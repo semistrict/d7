@@ -543,6 +543,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Read events", "Reading events", "Read events", "for a workstream"],
     "workstream-read",
   ),
+  d7_save_coordinator_state: tool(
+    ["Save state", "Saving state", "Saved state", "for a workstream coordinator"],
+    "workstream-write",
+  ),
   d7_catch_up: tool(["Catch up", "Catching up", "Caught up", "on workstreams"], "workstream-read"),
   d7_merge_workstreams: tool(["Merge", "Merging", "Merged", "workstreams"], "workstream-write"),
   d7_update_workstream: tool(["Update", "Updating", "Updated", "a workstream"], "workstream-write"),

@@ -365,6 +365,42 @@ export class WorkstreamWatches {
     if (row.due !== nextDue) this.host.wakeChanged();
   }
 
+  launchesOfWatcher(workstream: string, who: Watcher): ReadonlyArray<string> {
+    const row = this.lookup(workstream, who, "watch");
+    return row ? launchesOf(row) : [];
+  }
+
+  async seedLaunches(
+    workstream: string,
+    who: Watcher,
+    launches: ReadonlyArray<string>,
+  ): Promise<void> {
+    const clean = [...new Set(launches.map((id) => id.trim()).filter(Boolean))];
+    if (clean.length === 0) return;
+    await this.shard.write(async (db) => {
+      const row = this.lookup(workstream, who, "watch");
+      if (!row) {
+        await db.insert("workstreamWatches", {
+          workstream,
+          machine: who.machine,
+          watcher: who.watcher,
+          owner: who.owner,
+          login: who.login,
+          ongoing: 1,
+          launches: JSON.stringify(clean),
+          changes: "[]",
+          delivery: null,
+          due: null,
+          first_change_at: null,
+          kind: "watch",
+        });
+        return;
+      }
+      const merged = [...new Set([...launchesOf(row), ...clean])];
+      await db.patch("workstreamWatches", row.id, { launches: JSON.stringify(merged) });
+    });
+  }
+
   nextWake() {
     return (
       this.sql
@@ -431,9 +467,11 @@ export class WorkstreamWatches {
 
       let result: "delivered" | "retry" | "gone" = "delivered";
       if (changes.length) {
-        const delivery = prMode
-          ? prWake(row, row.delivery, changes)
-          : wake(row, row.delivery, changes);
+        const maxSeq = prMode
+          ? 0
+          : changes.reduce((highest, c) => Math.max(highest, c.seq ?? 0), 0);
+        const deliveryId = !prMode && maxSeq > 0 ? `${row.delivery}:seq:${maxSeq}` : row.delivery;
+        const delivery = prMode ? prWake(row, deliveryId, changes) : wake(row, deliveryId, changes);
         try {
           if (!(await this.host.deliver(row, delivery))) result = "gone";
         } catch {

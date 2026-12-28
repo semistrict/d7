@@ -1,6 +1,10 @@
 import {
+  WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinator,
+  type WorkstreamCoordinatorCheckpoint,
+  type WorkstreamCoordinatorHandoff,
+  type WorkstreamCoordinatorLeaseState,
   type WorkstreamRevision,
   type WorkstreamThreadReport,
   type WorkstreamThreadStatus,
@@ -9,7 +13,14 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 
 import type { EnvironmentThreadShell } from "./state/models.ts";
 
-export { workstreamCoordinatorAvatarSeed, type WorkstreamCoordinator };
+export {
+  WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
+  workstreamCoordinatorAvatarSeed,
+  type WorkstreamCoordinator,
+  type WorkstreamCoordinatorCheckpoint,
+  type WorkstreamCoordinatorHandoff,
+  type WorkstreamCoordinatorLeaseState,
+};
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -330,30 +341,91 @@ export function buildWorkstreamCoordinatorIdentity(workstream: {
   return { name, description, avatarSeed };
 }
 
+export function formatCoordinatorHandoffBlock(
+  handoff: WorkstreamCoordinatorHandoff | null | undefined,
+): string | null {
+  if (!handoff) return null;
+  const sections: string[] = [];
+
+  if (handoff.disconnectedMidTurn) {
+    sections.push(
+      "Warning: the previous coordinator went offline mid-turn. Inspect current workstream tasks, PRs, and linked threads before repeating any action.",
+    );
+  }
+
+  if (handoff.checkpoint) {
+    const cp = handoff.checkpoint;
+    const lines = [`Saved checkpoint: ${cp.summary}`];
+    if (cp.currentFocus) lines.push(`Current focus: ${cp.currentFocus}`);
+    if (cp.nextSteps.length > 0) {
+      lines.push(`Next steps:\n${cp.nextSteps.map((step) => `- ${step}`).join("\n")}`);
+    }
+    if (cp.openQuestions.length > 0) {
+      lines.push(`Open questions:\n${cp.openQuestions.map((q) => `- ${q}`).join("\n")}`);
+    }
+    sections.push(lines.join("\n"));
+  }
+
+  if (handoff.recap) {
+    const lines: string[] = ["Last turn recap:"];
+    if (handoff.recap.done) lines.push(`- Done: ${handoff.recap.done}`);
+    if (handoff.recap.next) lines.push(`- Next: ${handoff.recap.next}`);
+    if (handoff.recap.blocked) lines.push(`- Blocked: ${handoff.recap.blocked}`);
+    if (handoff.recap.needsUser) lines.push(`- Needs user: ${handoff.recap.needsUser}`);
+    if (lines.length > 1) sections.push(lines.join("\n"));
+  }
+
+  if (handoff.recentMessages.length > 0) {
+    const lines = handoff.recentMessages.map((msg) => `[${msg.role}] ${msg.text.trim()}`);
+    sections.push(`Recent messages from the previous coordinator:\n${lines.join("\n\n")}`);
+  }
+
+  if (handoff.unreadEvents.length > 0) {
+    const lines = handoff.unreadEvents.map((evt) => `- #${evt.seq} [${evt.type}] ${evt.summary}`);
+    const omitted = Math.max(
+      0,
+      handoff.latestEventSeq - handoff.lastAckedEventSeq - handoff.unreadEvents.length,
+    );
+    sections.push(
+      `Unread workstream events since seq #${handoff.lastAckedEventSeq}${omitted > 0 ? ` (showing ${handoff.unreadEvents.length}; call d7_list_workstream_events with sinceSeq ${handoff.lastAckedEventSeq} for full history)` : ""}:\n${lines.join("\n")}`,
+    );
+  }
+
+  if (sections.length === 0) return null;
+  return `<coordinator_handoff>\n${sections.join("\n\n")}\n</coordinator_handoff>`;
+}
+
 export function buildWorkstreamCoordinatorPrompt(input: {
   readonly workstream: Pick<WorkstreamSummary, "id" | "title" | "goal">;
   readonly mode: "start" | "restart" | "takeover";
   readonly previousThreadId?: string | null | undefined;
   readonly previousOwnerDisplayName?: string | null | undefined;
+  readonly handoff?: WorkstreamCoordinatorHandoff | null | undefined;
 }): string {
-  const { workstream, mode, previousThreadId, previousOwnerDisplayName } = input;
+  const { workstream, mode, previousThreadId, previousOwnerDisplayName, handoff } = input;
+  const effectivePreviousThreadId = previousThreadId ?? handoff?.previousThreadId ?? null;
+  const effectivePreviousOwner =
+    previousOwnerDisplayName ?? handoff?.previousOwnerDisplayName ?? null;
   const goal = workstream.goal.trim();
   const intro =
     mode === "restart"
-      ? `You are continuing as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}) in a fresh thread.${previousThreadId ? ` Your previous thread was ${previousThreadId} (read it with t3_thread_read only if you need prior details beyond the workstream state).` : ""}`
+      ? `You are continuing as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}) in a fresh thread.${effectivePreviousThreadId ? ` Your previous thread was ${effectivePreviousThreadId} (read it with t3_thread_read only if you need prior details beyond the handoff snapshot and workstream state).` : ""}`
       : mode === "takeover"
-        ? `You are taking over as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id})${previousOwnerDisplayName ? ` from ${previousOwnerDisplayName}` : ""}.${previousThreadId ? ` The prior coordinator thread was ${previousThreadId}.` : ""}`
+        ? `You are taking over as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id})${effectivePreviousOwner ? ` from ${effectivePreviousOwner}` : ""}.${effectivePreviousThreadId ? ` The prior coordinator thread was ${effectivePreviousThreadId}.` : ""}`
         : `You are the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}).`;
+  const handoffBlock = formatCoordinatorHandoffBlock(handoff);
 
   return [
     intro,
     ...(goal ? [`Goal: ${goal}`] : []),
+    ...(handoffBlock ? ["", handoffBlock] : []),
     "",
     "Your responsibilities:",
     `1. Call \`d7_get_workstream\` with \`workstreamId: ${JSON.stringify(workstream.id)}\` right now to inspect all tasks, checks, notes, pull requests, and linked threads.`,
     "2. Keep the workstream state accurate: reconcile task and check statuses with what linked threads have actually completed, and settle finished threads you own when their work is done so stale blockers do not linger.",
     "3. Keep work in flight: nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
-    "4. Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
+    "4. Save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine can take over seamlessly if this environment goes offline.",
+    "5. Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
   ].join("\n");
 }
 

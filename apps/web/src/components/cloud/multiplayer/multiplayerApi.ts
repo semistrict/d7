@@ -9,6 +9,7 @@ import type {
   WorkstreamTaskScheduleInput,
   WorkstreamTaskClaim,
   WorkstreamSummary,
+  WorkstreamCoordinatorHandoff,
   WorkstreamItemRecord,
   OrgPickupableTask,
   WorkstreamLinkedThread,
@@ -38,6 +39,7 @@ export type {
   WorkstreamTaskClaim,
   MultiplayerAuthor,
   WorkstreamSummary,
+  WorkstreamCoordinatorHandoff,
   WorkstreamItemRecord,
   OrgPickupableTask,
   WorkstreamLinkedThread,
@@ -515,6 +517,7 @@ export function setWorkstreamCoordinator(
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
+    readonly handoff?: WorkstreamCoordinatorHandoff | null;
   }>
 > {
   return fetchMultiplayerJson(
@@ -531,6 +534,7 @@ export function clearWorkstreamCoordinator(workstreamId: string): Promise<
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
+    readonly handoff?: WorkstreamCoordinatorHandoff | null;
   }>
 > {
   return fetchMultiplayerJson(

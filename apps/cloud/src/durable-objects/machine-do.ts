@@ -18,6 +18,7 @@ import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { syncedThreadLocation, syncedThreadTitle } from "../lib/synced-shell.ts";
 import { watchPrefix } from "../workstreams/workstreamWatches.ts";
+import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
   type QuestionHandover,
@@ -206,9 +207,37 @@ export class MachineDO extends DurableObject<AppEnv> {
         ...new Set([...this.questions.followedThreads(), ...this.workstreams.followedThreads()]),
       ],
       describedThreads: () => this.workstreams.describedThreads(),
-      connected: () => ctx.waitUntil(this.workstreams.refresh()),
+      connected: () => {
+        ctx.waitUntil(this.workstreams.refresh());
+        this.notifyOrgsConnectivity(true);
+      },
       holds: () => this.questions.holds(),
       delivered: (delivery, outcome) => {
+        if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && outcome.type === "accepted") {
+          const parsed = parseWatchDeliverySeq(delivery.id);
+          const owner = this.machine?.owner;
+          if (parsed && owner && env.USER_PROFILE_DO && env.ORG_DO) {
+            ctx.waitUntil(
+              (async () => {
+                const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+                  ({ orgId }) => orgId,
+                );
+                await Promise.all(
+                  orgIds.map((orgId) =>
+                    orgStub(env, orgId)
+                      .acknowledgeCoordinatorEvents(
+                        parsed.workstreamId,
+                        delivery.threadId,
+                        parsed.maxSeq,
+                      )
+                      .catch(() => undefined),
+                  ),
+                );
+              })().catch(() => undefined),
+            );
+          }
+          return;
+        }
         if (
           delivery.id.startsWith("integration:") ||
           delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) ||
@@ -218,6 +247,24 @@ export class MachineDO extends DurableObject<AppEnv> {
         (delivery.author === undefined ? this.questions : this.prompts).delivered(
           delivery,
           outcome,
+        );
+      },
+      coordinatorStartAccepted: (frame) => {
+        const owner = this.machine?.owner;
+        if (!owner || !env.USER_PROFILE_DO || !env.ORG_DO) return;
+        ctx.waitUntil(
+          (async () => {
+            const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+              ({ orgId }) => orgId,
+            );
+            await Promise.all(
+              orgIds.map((orgId) =>
+                orgStub(env, orgId)
+                  .handleCoordinatorStartAccepted(frame.workstreamId, frame.threadId)
+                  .catch(() => undefined),
+              ),
+            );
+          })().catch(() => undefined),
         );
       },
       coordinatorStartRefused: (frame) => {
@@ -302,8 +349,29 @@ export class MachineDO extends DurableObject<AppEnv> {
         }
       : null;
   }
+  private notifyOrgsConnectivity(online: boolean): void {
+    const owner = this.machine?.owner;
+    const machineId = this.ctx.id?.name ?? null;
+    if (!owner || !machineId || !this.env.USER_PROFILE_DO || !this.env.ORG_DO) return;
+    this.ctx.waitUntil(
+      (async () => {
+        const orgIds = (await userProfileStub(this.env, owner).listCachedOrgs()).map(
+          ({ orgId }) => orgId,
+        );
+        await Promise.all(
+          orgIds.map((orgId) =>
+            orgStub(this.env, orgId)
+              .handleMachineConnectivityChanged(owner, machineId, online)
+              .catch(() => undefined),
+          ),
+        );
+      })().catch(() => undefined),
+    );
+  }
+
   async revoke(owner: string) {
     if (this.machine?.owner !== owner) return;
+    this.notifyOrgsConnectivity(false);
     await this.questions.close();
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.ctx.storage.transactionSync(() => {
@@ -969,7 +1037,15 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.pending.clear();
   }
   private handleSocketDisconnect(ws: WebSocket) {
-    if (this.link.owns(ws)) return;
+    if (this.link.owns(ws)) {
+      const hasOtherLiveThreads = this.ctx
+        .getWebSockets("threads")
+        .some((socket) => socket !== ws && socket.readyState === 1);
+      if (!hasOtherLiveThreads) {
+        this.notifyOrgsConnectivity(false);
+      }
+      return;
+    }
     const isHostTag = this.ctx.getTags(ws).includes("host");
     if (isHostTag) {
       const hasOtherLiveHost = this.ctx

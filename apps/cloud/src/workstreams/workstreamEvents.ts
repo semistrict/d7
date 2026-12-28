@@ -1,5 +1,9 @@
 import type { ReportedPullRequest } from "@t3tools/contracts/dockyardProtocol";
-import type { WorkstreamEventRecord, WorkstreamEventType } from "@t3tools/contracts/workstreams";
+import type {
+  WorkstreamEventPayload,
+  WorkstreamEventRecord,
+  WorkstreamEventType,
+} from "@t3tools/contracts/workstreams";
 import type { WorkstreamEventRow, WorkstreamShard, WorkstreamWriter } from "./lunora.ts";
 
 const MAX_EVENTS_PER_WORKSTREAM = 200;
@@ -17,7 +21,7 @@ export interface RecordWorkstreamEventInput {
   readonly itemId?: string | null | undefined;
   readonly threadId?: string | null | undefined;
   readonly prUrl?: string | null | undefined;
-  readonly payload?: Readonly<Record<string, unknown>> | null | undefined;
+  readonly payload?: WorkstreamEventPayload | null | undefined;
   readonly createdAt?: number | undefined;
 }
 
@@ -32,7 +36,7 @@ export interface PullRequestEventChange {
   readonly summary: string;
   readonly deliverToThread: boolean;
   readonly failed: boolean;
-  readonly payload: Readonly<Record<string, unknown>>;
+  readonly payload: WorkstreamEventPayload;
 }
 
 function prLabel(pr: ReportedPullRequest): string {
@@ -162,12 +166,12 @@ export function diffWorkstreamPullRequests(
 }
 
 function mapEventRow(row: WorkstreamEventRow): WorkstreamEventRecord {
-  let payload: Readonly<Record<string, unknown>> | null = null;
+  let payload: WorkstreamEventPayload | null = null;
   if (row.payload_json) {
     try {
       const parsed = JSON.parse(row.payload_json);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        payload = parsed as Record<string, unknown>;
+        payload = parsed as WorkstreamEventPayload;
       }
     } catch {
       payload = null;

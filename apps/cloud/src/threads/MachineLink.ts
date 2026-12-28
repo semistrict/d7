@@ -64,6 +64,7 @@ export interface MachineLinkUser {
   ) => Promise<boolean | number> | undefined;
   readonly confirm?: (delivery: Delivery, outcome: DeliveryOutcome) => Promise<void> | undefined;
   readonly delivered: (delivery: Delivery, outcome: DeliveryOutcome) => void;
+  readonly coordinatorStartAccepted?: (frame: StartCoordinator) => void;
   readonly coordinatorStartRefused?: (
     frame: StartCoordinator,
     reason: string,
@@ -182,6 +183,11 @@ export class MachineLink {
               );
               return;
             }
+          }
+          if (delivery.type === "start-coordinator" && frame.outcome.type === "accepted") {
+            const removed = this.remove(delivery.id);
+            if (removed) this.user.coordinatorStartAccepted?.(delivery);
+            return;
           }
           this.remove(delivery.id);
           return;

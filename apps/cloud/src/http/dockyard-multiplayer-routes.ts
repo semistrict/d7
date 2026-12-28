@@ -203,6 +203,20 @@ export async function handleDockyardMultiplayerRoutes(
     return result ? json(result, 200) : json({ error: "Workstream not found." }, 404);
   }
 
+  // PUT /api/dockyard/workstreams/:id/coordinator/checkpoint
+  const coordinatorCheckpointMatch =
+    /^\/api\/dockyard\/workstreams\/([^/]+)\/coordinator\/checkpoint$/.exec(pathname);
+  if (coordinatorCheckpointMatch?.[1]) {
+    if (method !== "PUT") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(coordinatorCheckpointMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const saved = await orgDo.saveCoordinatorCheckpoint(wsId, body, source);
+    return saved.ok
+      ? json({ workstreamId: wsId, checkpoint: saved.checkpoint }, 200)
+      : json({ error: saved.error }, saved.status);
+  }
+
   // PUT / DELETE /api/dockyard/workstreams/:id/coordinator
   const coordinatorMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/coordinator$/.exec(pathname);
   if (coordinatorMatch?.[1]) {

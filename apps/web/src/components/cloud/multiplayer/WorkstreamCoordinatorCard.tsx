@@ -2,13 +2,14 @@ import {
   buildWorkstreamCoordinatorIdentity,
   buildWorkstreamCoordinatorPrompt,
   workstreamCoordinatorAvatarSeed,
+  type WorkstreamCoordinatorLeaseState,
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
 } from "@t3tools/client-runtime/workstreams";
 import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { T, useGT, Var } from "gt-react";
+import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowRightLeftIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -31,7 +32,27 @@ import {
   type LaunchTarget,
 } from "./threadLaunchTarget";
 
-function CoordinatorStatusBadge({ status }: { readonly status: WorkstreamThreadStatus | null }) {
+function CoordinatorStatusBadge({
+  status,
+  leaseState,
+}: {
+  readonly status: WorkstreamThreadStatus | null;
+  readonly leaseState: WorkstreamCoordinatorLeaseState | null;
+}) {
+  if (leaseState === "offline_grace") {
+    return (
+      <Badge variant="warning" size="sm">
+        <T>Offline</T>
+      </Badge>
+    );
+  }
+  if (leaseState === "released") {
+    return (
+      <Badge variant="secondary" size="sm">
+        <T>Available</T>
+      </Badge>
+    );
+  }
   switch (status) {
     case "working":
       return (
@@ -98,9 +119,20 @@ export function WorkstreamCoordinatorCard({
   );
 
   const coordinator = workstream.coordinator ?? null;
+  const leaseState = coordinator?.leaseState ?? null;
+  const isReleased = leaseState === "released";
+  const isOfflineGrace = leaseState === "offline_grace";
+  const unreadEventCount = coordinator?.unreadEventCount ?? 0;
+  const leaseExpiryTime =
+    isOfflineGrace && coordinator?.leaseExpiresAt
+      ? new Date(coordinator.leaseExpiresAt).toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : null;
   const avatarSeed = coordinator?.avatarSeed || workstreamCoordinatorAvatarSeed(workstream.id);
   const identity = buildWorkstreamCoordinatorIdentity(workstream);
-  const activeThreadId = coordinator?.threadId ?? null;
+  const activeThreadId = isReleased ? null : (coordinator?.threadId ?? null);
   const linked = activeThreadId
     ? (threads.find((thread) => thread.threadId === activeThreadId) ?? null)
     : null;
@@ -233,9 +265,11 @@ export function WorkstreamCoordinatorCard({
 
     const prompt = buildWorkstreamCoordinatorPrompt({
       workstream,
-      mode,
-      previousThreadId,
-      previousOwnerDisplayName: coordinator?.ownerDisplayName,
+      mode: isReleased ? "takeover" : mode,
+      previousThreadId: assigned.data.previousThreadId ?? previousThreadId,
+      previousOwnerDisplayName:
+        coordinator?.ownerDisplayName ?? coordinator?.previousOwnerDisplayName,
+      handoff: assigned.data.handoff,
     });
     void startTurn({
       environmentId: launched.environmentId,
@@ -301,20 +335,65 @@ export function WorkstreamCoordinatorCard({
           <h2 className="text-xs font-semibold text-foreground group-hover:underline">
             <T>Coordinator</T>
           </h2>
-          {activeThreadId ? <CoordinatorStatusBadge status={status} /> : null}
+          {activeThreadId || isReleased ? (
+            <CoordinatorStatusBadge status={status} leaseState={leaseState} />
+          ) : null}
+          {unreadEventCount > 0 && (isOfflineGrace || isReleased) ? (
+            <Badge variant="outline" size="sm">
+              {gt`${plural(
+                { count: unreadEventCount },
+                {
+                  one: part`${{ count: unreadEventCount }} queued event`,
+                  other: part`${{ count: unreadEventCount }} queued events`,
+                },
+              )}`}
+            </Badge>
+          ) : null}
         </div>
         {activeThreadId ? (
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <DockyardMemberAvatar
-              displayName={coordinator?.ownerDisplayName ?? gt`Member`}
-              avatarUrl={coordinator?.ownerAvatarUrl}
-              size="xs"
-            />
-            <span className="truncate">
-              <T>
-                Run by <Var>{coordinator?.ownerDisplayName ?? gt`a teammate`}</Var>
-              </T>
-            </span>
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <DockyardMemberAvatar
+                displayName={coordinator?.ownerDisplayName ?? gt`Member`}
+                avatarUrl={coordinator?.ownerAvatarUrl}
+                size="xs"
+              />
+              <span className="truncate">
+                {leaseExpiryTime ? (
+                  <T>
+                    Run by <Var>{coordinator?.ownerDisplayName ?? gt`a teammate`}</Var> · offline
+                    until <Var>{leaseExpiryTime}</Var>
+                  </T>
+                ) : (
+                  <T>
+                    Run by <Var>{coordinator?.ownerDisplayName ?? gt`a teammate`}</Var>
+                  </T>
+                )}
+              </span>
+            </div>
+            {coordinator?.checkpoint?.currentFocus ? (
+              <p className="truncate text-2xs text-muted-foreground">
+                {coordinator.checkpoint.currentFocus}
+              </p>
+            ) : null}
+          </div>
+        ) : isReleased ? (
+          <div className="flex flex-col gap-0.5">
+            <p className="text-xs text-muted-foreground">
+              {coordinator?.previousOwnerDisplayName ? (
+                <T>
+                  Previous machine offline (<Var>{coordinator.previousOwnerDisplayName}</Var>).
+                  Ready to resume with saved state.
+                </T>
+              ) : (
+                <T>Previous machine offline. Ready to resume with saved state.</T>
+              )}
+            </p>
+            {coordinator?.checkpoint?.currentFocus ? (
+              <p className="truncate text-2xs text-muted-foreground">
+                {coordinator.checkpoint.currentFocus}
+              </p>
+            ) : null}
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">

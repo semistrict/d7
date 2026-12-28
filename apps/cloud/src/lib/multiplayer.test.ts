@@ -3094,6 +3094,230 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     threadsSocket.close();
   });
 
+  it("manages coordinator leases across machine disconnects, expires after 5m grace, fences stale owners, and delivers hybrid handoff state + unread events on takeover", async () => {
+    const { orgDo, orgEnv, env, alice, bob, getScheduledAlarm } = await createTestOrgHarness();
+    const state = createDurableObjectState();
+    let machine!: InstanceType<typeof MachineDO>;
+    const machineEnv = {
+      ...env,
+      ORG_DO: { getByName: () => orgDo },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id: "m_alice", linked_at: "2026-01-01T00:00:00Z" }],
+          listCachedOrgs: async () => [{ orgId: "org_acme" }],
+        }),
+      },
+      MACHINE_DO: { getByName: () => machine },
+    } as unknown as typeof env;
+    machine = new MachineDO(state, machineEnv);
+    machine.enroll(alice.userId);
+    Object.assign(orgEnv, {
+      USER_PROFILE_DO: machineEnv.USER_PROFILE_DO,
+      MACHINE_DO: machineEnv.MACHINE_DO,
+    });
+
+    const hostSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://host.internal/?id=env_alice&label=AliceMac")),
+    );
+    const threadsSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://threads.internal/?id=env_alice")),
+    );
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+    const frames = () => threadsSocket.sent.map((raw) => decodeCloudFrame(raw));
+    const baseNow = 1_700_200_000_000;
+    let clock = baseNow;
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+    const ws = await orgDo.createWorkstream({
+      title: "Leased Agent Stream",
+      goal: "Verify seamless failover",
+      createdByUserId: alice.userId,
+      participantUserIds: [bob.userId],
+    });
+
+    // Alice starts the coordinator and saves a running-state checkpoint + synced thread snapshot.
+    const assigned = await orgDo.setWorkstreamCoordinator(
+      ws.id,
+      {
+        threadId: "coord-alice",
+        environmentId: "env_alice",
+        title: "Leased Agent Stream Coordinator",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+        ownerAvatarUrl: null,
+        ownerLogin: alice.githubLogin,
+        machineId: "m_alice",
+      },
+      { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    );
+    expect(assigned?.workstream.coordinator).toMatchObject({
+      threadId: "coord-alice",
+      leaseState: "active",
+      leaseGeneration: 1,
+    });
+
+    const aliceCaller = {
+      owner: alice.userId,
+      machine: "m_alice",
+      watcher: "coord-alice",
+      login: alice.githubLogin,
+    };
+    const saved = await orgDo.saveCoordinatorCheckpoint(
+      ws.id,
+      {
+        summary: "Triaging CI flakes on worker build.",
+        currentFocus: "Waiting on PR #42 checks",
+        nextSteps: ["Merge PR #42 once green", "Deploy staging"],
+        openQuestions: ["Should we enable canary?"],
+      },
+      aliceCaller,
+    );
+    expect(saved.ok).toBe(true);
+
+    // Sync a cloud thread history snapshot and a mid-turn working report with prior recap.
+    machine.save(
+      "env_alice",
+      "thread:coord-alice",
+      "rev-1",
+      new TextEncoder().encode(
+        JSON.stringify({
+          messages: [
+            { role: "user", text: "Kick off workstream", createdAt: "2026-12-28T10:00:00Z" },
+            {
+              role: "assistant",
+              text: "Started reviewing PR #42 and filed follow-up task.",
+              createdAt: "2026-12-28T10:01:00Z",
+            },
+          ],
+        }),
+      ).buffer,
+    );
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "coord-alice",
+      {
+        status: "working",
+        finishedAt: clock,
+        about: {
+          title: "Leased Agent Stream Coordinator",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-1",
+            done: "Triaged initial tasks.",
+            next: "Watch PR #42.",
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+
+    // Brief disconnect enters offline_grace for 5 minutes; reconnecting cancels expiry.
+    await orgDo.handleMachineConnectivityChanged(alice.userId, "m_alice", false);
+    const inGrace = (await orgDo.getWorkstream(ws.id))?.workstream.coordinator;
+    expect(inGrace).toMatchObject({
+      leaseState: "offline_grace",
+      offlineSince: baseNow,
+      leaseExpiresAt: baseNow + 5 * 60 * 1000,
+    });
+    expect(getScheduledAlarm()).toBeLessThanOrEqual(baseNow + 5 * 60 * 1000);
+
+    clock += 60_000;
+    await orgDo.handleMachineConnectivityChanged(alice.userId, "m_alice", true);
+    expect((await orgDo.getWorkstream(ws.id))?.workstream.coordinator).toMatchObject({
+      leaseState: "active",
+      offlineSince: null,
+      leaseExpiresAt: null,
+    });
+
+    // Now Alice's machine goes away for >5 minutes while two new events arrive unread.
+    hostSocket.close();
+    threadsSocket.close();
+    await orgDo.handleMachineConnectivityChanged(alice.userId, "m_alice", false);
+    const offlineAt = clock;
+
+    clock += 30_000;
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "task",
+      title: "Fix offline regression",
+      author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+    });
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "check",
+      title: "Staging smoke test",
+      status: "failing",
+      author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+    });
+
+    // Advance past 5m offline grace and fire alarm -> lease releases and old coordinator is fenced.
+    clock = offlineAt + 5 * 60 * 1000 + 1;
+    await orgDo.alarm();
+
+    const released = (await orgDo.getWorkstream(ws.id))?.workstream.coordinator;
+    expect(released).toMatchObject({
+      threadId: null,
+      leaseState: "released",
+      leaseGeneration: 2,
+      previousOwnerDisplayName: alice.displayName,
+      checkpoint: {
+        summary: "Triaging CI flakes on worker build.",
+        currentFocus: "Waiting on PR #42 checks",
+      },
+    });
+    expect(released?.unreadEventCount).toBeGreaterThanOrEqual(2);
+
+    // Stale fenced coordinator cannot overwrite checkpoint anymore.
+    const fencedSave = await orgDo.saveCoordinatorCheckpoint(
+      ws.id,
+      { summary: "Stale write" },
+      aliceCaller,
+    );
+    expect(fencedSave).toMatchObject({ ok: false, status: 409 });
+
+    // Bob takes over on his machine and receives full hybrid handoff (checkpoint + recap + history + unread events).
+    const takeover = await orgDo.setWorkstreamCoordinator(
+      ws.id,
+      {
+        threadId: "coord-bob",
+        environmentId: "env_bob",
+        title: "Leased Agent Stream Coordinator",
+        ownerUserId: bob.userId,
+        ownerDisplayName: bob.displayName,
+        ownerAvatarUrl: null,
+        ownerLogin: bob.githubLogin,
+        machineId: "m_bob",
+      },
+      { userId: bob.userId, userLogin: bob.githubLogin, canWrite: true },
+    );
+    expect(takeover?.workstream.coordinator).toMatchObject({
+      threadId: "coord-bob",
+      leaseState: "active",
+      leaseGeneration: 3,
+      checkpoint: { currentFocus: "Waiting on PR #42 checks" },
+    });
+    expect(takeover?.handoff).toMatchObject({
+      previousThreadId: "coord-alice",
+      previousOwnerDisplayName: alice.displayName,
+      disconnectedMidTurn: true,
+      checkpoint: { summary: "Triaging CI flakes on worker build." },
+      recap: { done: "Triaged initial tasks.", next: "Watch PR #42." },
+    });
+    expect(takeover?.handoff?.recentMessages.map((m) => m.text)).toContain(
+      "Started reviewing PR #42 and filed follow-up task.",
+    );
+    const unreadTypes = takeover?.handoff?.unreadEvents.map((e) => e.type) ?? [];
+    expect(unreadTypes).toContain("task.created");
+    expect(unreadTypes).toContain("check.created");
+    expect(
+      frames().some((f) => f.type === "retire-coordinator" && f.threadId === "coord-alice"),
+    ).toBe(false);
+  });
+
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {
     const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
     const request = (path: string, viewer: typeof alice, body?: unknown) =>

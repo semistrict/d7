@@ -3,6 +3,7 @@ import { createInMemoryQueryCache } from "@lunora/client";
 import { expect, it, vi } from "vite-plus/test";
 import { WorkstreamCache } from "./workstreamCache.ts";
 import {
+  buildWorkstreamCoordinatorPrompt,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
   type LocalWorkstreamThreadShell,
@@ -447,4 +448,62 @@ it("ignores stale optimistic commits after cache close or workstream removal and
   cache.close();
   txClosed.commit(closeSpy);
   expect(closeSpy).not.toHaveBeenCalled();
+});
+
+it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent history, and unread events", () => {
+  const prompt = buildWorkstreamCoordinatorPrompt({
+    workstream: { id: "ws_1", title: "Release", goal: "Ship v2" },
+    mode: "takeover",
+    handoff: {
+      previousThreadId: "coord-1",
+      previousOwnerDisplayName: "Alice",
+      previousStatus: "working",
+      disconnectedMidTurn: true,
+      checkpoint: {
+        summary: "Waiting for staging smoke tests.",
+        currentFocus: "PR #99",
+        nextSteps: ["Promote to prod"],
+        openQuestions: ["Rollback window?"],
+        updatedAt: 1000,
+        updatedByThreadId: "coord-1",
+      },
+      recap: {
+        turnId: "t1",
+        done: "Opened PR #99.",
+        next: "Watch CI.",
+        blocked: null,
+        needsUser: null,
+      },
+      recentMessages: [
+        { role: "assistant", text: "CI checks started on PR #99.", createdAt: null },
+      ],
+      unreadEvents: [
+        {
+          id: "evt_1",
+          workstreamId: "ws_1",
+          seq: 5,
+          type: "task.created",
+          summary: 'Task created: "Verify canary"',
+          actorUserId: "bob",
+          actorDisplayName: "Bob",
+          sourceThreadId: null,
+          itemId: "item_1",
+          threadId: null,
+          prUrl: null,
+          payload: null,
+          createdAt: 2000,
+        },
+      ],
+      lastAckedEventSeq: 4,
+      latestEventSeq: 5,
+    },
+  });
+
+  expect(prompt).toContain("<coordinator_handoff>");
+  expect(prompt).toContain("went offline mid-turn");
+  expect(prompt).toContain("Waiting for staging smoke tests.");
+  expect(prompt).toContain("Opened PR #99.");
+  expect(prompt).toContain("CI checks started on PR #99.");
+  expect(prompt).toContain('#5 [task.created] Task created: "Verify canary"');
+  expect(prompt).toContain("d7_save_coordinator_state");
 });
