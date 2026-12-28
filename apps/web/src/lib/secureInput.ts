@@ -34,7 +34,7 @@ function getDeepActiveElement(doc: Document): Element | null {
   return active;
 }
 
-export function isSecureTextElement(target: EventTarget | null): boolean {
+function isSecureTextElement(target: EventTarget | null): boolean {
   if (!isHTMLElementOfAnyWindow(target)) return false;
   if (target.tagName === "INPUT" && (target as HTMLInputElement).type === "password") {
     return true;
@@ -71,7 +71,7 @@ function anyFocusedDocumentHoldsSecureInput(): boolean {
  * Releases any leaked macOS Carbon Secure Event Input lock in the desktop host
  * unless a focused D7 window still holds focus in a password/masked input or embedded frame.
  */
-export function releaseDesktopSecureInput(): void {
+function releaseDesktopSecureInput(): void {
   const release = window.desktopBridge?.releaseSecureInput;
   if (!release) return;
   if (anyFocusedDocumentHoldsSecureInput()) return;
