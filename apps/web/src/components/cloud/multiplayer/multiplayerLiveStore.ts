@@ -13,6 +13,7 @@ import {
 import {
   WorkstreamCache,
   workstreamStorage,
+  type OptimisticWorkstreamHandle,
   type WorkstreamDetailState,
 } from "@t3tools/client-runtime/workstream-cache";
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
@@ -41,6 +42,7 @@ import {
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
   type ThreadAccessSummary,
+  type WorkstreamDetail,
   type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
@@ -1534,6 +1536,25 @@ export function applyWorkstreamDeleted(workstreamId: string): void {
     rebuildSharedThreadsSnapshot();
   }
   notifyListeners();
+}
+
+export function beginOptimisticWorkstreamUpdate(
+  workstreamId: string,
+  update: (detail: WorkstreamDetail) => WorkstreamDetail,
+): OptimisticWorkstreamHandle {
+  const cache = workstreamCache;
+  const epoch = storeEpoch;
+  const handle = cache.beginOptimistic(workstreamId, update);
+  return {
+    commit: (applyAuthoritative) => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.commit(applyAuthoritative);
+    },
+    rollback: () => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.rollback();
+    },
+  };
 }
 
 export function applyWorkstreamItemUpserted(

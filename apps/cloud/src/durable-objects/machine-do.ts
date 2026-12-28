@@ -1,9 +1,10 @@
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   type CloudCall,
   type CloudCallResult,
   type Delivery,
   type DeliveryPolicy,
+  WORKSTREAM_PR_PREFIX,
   WORKSTREAM_WATCH_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
@@ -21,6 +22,7 @@ import {
   syncedThreadTitle,
 } from "../lib/synced-shell.ts";
 import { watchPrefix } from "../workstreams/workstreamWatches.ts";
+import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
   type QuestionHandover,
@@ -149,6 +151,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.workstreams = new WorkstreamThreads(ctx, {
       owner: () => this.machine?.owner ?? null,
       environmentId: () => this.machine?.environmentId ?? null,
+      machineId: () => this.ctx.id?.name ?? null,
       hasThread: (threadId) => this.hasThread(threadId),
       orgIds: async (owner) =>
         (await userProfileStub(env, owner).listCachedOrgs()).map(({ orgId }) => orgId),
@@ -178,24 +181,109 @@ export class MachineDO extends DurableObject<AppEnv> {
         const target = integration(delivery.id);
         if (target)
           return target.link.confirm(target.id, this.machine?.environmentId ?? "", outcome);
+        if (
+          delivery.id.startsWith(WORKSTREAM_PR_PREFIX) &&
+          (outcome.type === "refused" || outcome.type === "moved")
+        ) {
+          const owner = this.machine?.owner;
+          const wsId = delivery.id.slice(WORKSTREAM_PR_PREFIX.length).split(":")[0];
+          if (owner && wsId) {
+            return (async () => {
+              const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+                ({ orgId }) => orgId,
+              );
+              await Promise.all(
+                orgIds.map((orgId) =>
+                  orgStub(env, orgId).handlePrNoticeRefused(
+                    wsId,
+                    delivery.threadId,
+                    delivery.text,
+                    delivery.notice?.outcome === "failed",
+                  ),
+                ),
+              );
+            })();
+          }
+        }
         return;
       },
       followedThreads: () => [
         ...new Set([...this.questions.followedThreads(), ...this.workstreams.followedThreads()]),
       ],
       describedThreads: () => this.workstreams.describedThreads(),
-      connected: () => ctx.waitUntil(this.workstreams.refresh()),
+      connected: () => {
+        ctx.waitUntil(this.workstreams.refresh());
+        this.notifyOrgsConnectivity(true);
+      },
       holds: () => this.questions.holds(),
       delivered: (delivery, outcome) => {
+        if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && outcome.type === "accepted") {
+          const parsed = parseWatchDeliverySeq(delivery.id);
+          const owner = this.machine?.owner;
+          if (parsed && owner && env.USER_PROFILE_DO && env.ORG_DO) {
+            ctx.waitUntil(
+              (async () => {
+                const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+                  ({ orgId }) => orgId,
+                );
+                await Promise.all(
+                  orgIds.map((orgId) =>
+                    orgStub(env, orgId)
+                      .acknowledgeCoordinatorEvents(
+                        parsed.workstreamId,
+                        delivery.threadId,
+                        parsed.maxSeq,
+                      )
+                      .catch(() => undefined),
+                  ),
+                );
+              })().catch(() => undefined),
+            );
+          }
+          return;
+        }
         if (
           delivery.id.startsWith("integration:") ||
-          delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX)
+          delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) ||
+          delivery.id.startsWith(WORKSTREAM_PR_PREFIX)
         )
           return;
         (delivery.author === undefined ? this.questions : this.prompts).delivered(
           delivery,
           outcome,
         );
+      },
+      coordinatorStartAccepted: (frame) => {
+        const owner = this.machine?.owner;
+        if (!owner || !env.USER_PROFILE_DO || !env.ORG_DO) return;
+        ctx.waitUntil(
+          (async () => {
+            const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+              ({ orgId }) => orgId,
+            );
+            await Promise.all(
+              orgIds.map((orgId) =>
+                orgStub(env, orgId)
+                  .handleCoordinatorStartAccepted(frame.workstreamId, frame.threadId)
+                  .catch(() => undefined),
+              ),
+            );
+          })().catch(() => undefined),
+        );
+      },
+      coordinatorStartRefused: (frame) => {
+        const owner = this.machine?.owner;
+        if (!owner) return;
+        return (async () => {
+          const orgIds = (await userProfileStub(env, owner).listCachedOrgs()).map(
+            ({ orgId }) => orgId,
+          );
+          await Promise.all(
+            orgIds.map((orgId) =>
+              orgStub(env, orgId).handleCoordinatorStartRefused(frame.workstreamId, frame.threadId),
+            ),
+          );
+        })();
       },
       reported: (report) => {
         this.questions.review(report.threadId);
@@ -257,11 +345,37 @@ export class MachineDO extends DurableObject<AppEnv> {
   describe(owner: string) {
     const machine = this.machine;
     return machine?.owner === owner
-      ? { environmentId: machine.environmentId, label: machine.label, online: Boolean(this.host) }
+      ? {
+          environmentId: machine.environmentId,
+          label: machine.label,
+          online: Boolean(this.host),
+          protocol: this.link.protocol,
+        }
       : null;
   }
+  private notifyOrgsConnectivity(online: boolean): void {
+    const owner = this.machine?.owner;
+    const machineId = this.ctx.id?.name ?? null;
+    if (!owner || !machineId || !this.env.USER_PROFILE_DO || !this.env.ORG_DO) return;
+    this.ctx.waitUntil(
+      (async () => {
+        const orgIds = (await userProfileStub(this.env, owner).listCachedOrgs()).map(
+          ({ orgId }) => orgId,
+        );
+        await Promise.all(
+          orgIds.map((orgId) =>
+            orgStub(this.env, orgId)
+              .handleMachineConnectivityChanged(owner, machineId, online)
+              .catch(() => undefined),
+          ),
+        );
+      })().catch(() => undefined),
+    );
+  }
+
   async revoke(owner: string) {
     if (this.machine?.owner !== owner) return;
+    this.notifyOrgsConnectivity(false);
     await this.questions.close();
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.ctx.storage.transactionSync(() => {
@@ -283,6 +397,10 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   queueWorkstreamNotice(owner: string, workstream: string, delivery: Delivery): boolean {
     if (this.machine?.owner !== owner) return false;
+    // Direct PR notices rely on v3 settled-thread handling and local watch deduplication.
+    if (delivery.id.startsWith(WORKSTREAM_PR_PREFIX) && (this.link.protocol ?? 0) < 3) {
+      return false;
+    }
     // Only the latest catch-up is needed after time offline. Leave in-flight deliveries alone.
     if (!this.link.connected) this.link.recallMatching(delivery.threadId, watchPrefix(workstream));
     this.link.deliver(delivery);
@@ -302,6 +420,36 @@ export class MachineDO extends DurableObject<AppEnv> {
       threadId: ThreadId.make(threadId),
       workstreamId,
     });
+  }
+
+  startWorkstreamCoordinator(
+    owner: string,
+    input: {
+      readonly threadId: string;
+      readonly workstreamId: string;
+      readonly title: string;
+      readonly goal: string;
+      readonly projectRepos: ReadonlyArray<string>;
+      readonly avatarSeed: string;
+      readonly prompt: string;
+    },
+  ):
+    | { readonly started: true; readonly environmentId: string | null }
+    | { readonly started: false } {
+    if (this.machine?.owner !== owner) return { started: false };
+    if (!this.link.connected || (this.link.protocol ?? 0) < 3) return { started: false };
+    this.link.deliver({
+      type: "start-coordinator",
+      id: "start-coordinator:" + randomToken(),
+      threadId: ThreadId.make(input.threadId),
+      workstreamId: TrimmedNonEmptyString.make(input.workstreamId),
+      title: TrimmedNonEmptyString.make(input.title.trim() || "Workstream"),
+      goal: input.goal,
+      projectRepos: [...input.projectRepos],
+      avatarSeed: TrimmedNonEmptyString.make(input.avatarSeed),
+      prompt: input.prompt,
+    });
+    return { started: true, environmentId: this.machine.environmentId };
   }
 
   /** Call when threads of the owner entered or left a workstream. */
@@ -950,7 +1098,15 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.pending.clear();
   }
   private handleSocketDisconnect(ws: WebSocket) {
-    if (this.link.owns(ws)) return;
+    if (this.link.owns(ws)) {
+      const hasOtherLiveThreads = this.ctx
+        .getWebSockets("threads")
+        .some((socket) => socket !== ws && socket.readyState === 1);
+      if (!hasOtherLiveThreads) {
+        this.notifyOrgsConnectivity(false);
+      }
+      return;
+    }
     const isHostTag = this.ctx.getTags(ws).includes("host");
     if (isHostTag) {
       const hasOtherLiveHost = this.ctx

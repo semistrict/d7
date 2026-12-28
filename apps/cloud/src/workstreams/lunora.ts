@@ -88,6 +88,8 @@ const schema = defineSchema({
     changes: v.string(),
     delivery: nullableText,
     due: nullableNumber,
+    first_change_at: v.optional(nullableNumber),
+    kind: v.optional(nullableText),
   })
     .index("byWatcher", ["workstream", "machine", "watcher"])
     .index("byDue", ["due"])
@@ -99,6 +101,22 @@ const schema = defineSchema({
     pull_requests_json: v.string(),
     recap_json: nullableText,
   }).index("byThread", ["thread_id"]),
+  workstreamEvents: defineTable({
+    workstream_id: v.string(),
+    seq: v.number(),
+    type: v.string(),
+    summary: v.string(),
+    actor_user_id: nullableText,
+    actor_display_name: nullableText,
+    source_thread_id: nullableText,
+    item_id: nullableText,
+    thread_id: nullableText,
+    pr_url: nullableText,
+    payload_json: nullableText,
+    created_at: v.number(),
+  })
+    .index("byWorkstreamSeq", ["workstream_id", "seq"])
+    .index("byWorkstreamTime", ["workstream_id", "created_at"]),
   cloudProjects: defineTable({
     title: v.string(),
     description: v.string(),
@@ -145,6 +163,7 @@ export type WorkstreamItemRow = Projection<"workstreamItems"> & { id: string };
 export type WorkstreamThreadRow = Projection<"workstreamThreads">;
 export type WorkstreamWatchRow = Projection<"workstreamWatches"> & { id: string };
 export type WorkstreamReportRow = Projection<"workstreamReports">;
+export type WorkstreamEventRow = Projection<"workstreamEvents"> & { id: string };
 export type CloudProjectRow = Projection<"cloudProjects"> & { id: string; sync_revision: number };
 export type CloudProjectCheckoutRow = Projection<"cloudProjectCheckouts"> & { id: string };
 
@@ -159,7 +178,12 @@ function viewColumns(table: keyof typeof schema.tables) {
   if (table === "workstreams") {
     columns.push("json_extract(__doc__, '$._commitSeq') AS sync_revision");
   }
-  if (table === "workstreams" || table === "workstreamItems" || table === "workstreamWatches")
+  if (
+    table === "workstreams" ||
+    table === "workstreamItems" ||
+    table === "workstreamWatches" ||
+    table === "workstreamEvents"
+  )
     columns.unshift("id");
   return columns;
 }
@@ -194,6 +218,7 @@ const cutover = {
       "org_workstream_watches",
       "json_array(workstream,machine,watcher)",
       "COALESCE(due,0)",
+      new Set(["first_change_at", "kind"]),
     ),
     ...importTable(
       "workstreams",
@@ -226,6 +251,16 @@ const coordinatorView = {
   ],
 };
 
+const eventsAndDebounceView = {
+  id: "021_workstream_events_and_debounce",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstream_watches",
+    `CREATE VIEW org_workstream_watches AS SELECT ${viewColumns("workstreamWatches").join(", ")} FROM workstreamWatches`,
+    "DROP VIEW IF EXISTS org_workstream_events",
+    `CREATE VIEW org_workstream_events AS SELECT ${viewColumns("workstreamEvents").join(", ")} FROM workstreamEvents`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -239,7 +274,7 @@ export class WorkstreamShard {
   migrate() {
     this.storage.transactionSync(() => {
       runShardMigrations(this.sql, shardSchema);
-      runSqlMigrations(this.storage.sql, [cutover, coordinatorView]);
+      runSqlMigrations(this.storage.sql, [cutover, coordinatorView, eventsAndDebounceView]);
     });
   }
 

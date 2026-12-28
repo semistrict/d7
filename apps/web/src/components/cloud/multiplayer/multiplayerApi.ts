@@ -15,6 +15,7 @@ import type {
   WorkstreamTaskScheduleInput,
   WorkstreamTaskClaim,
   WorkstreamSummary,
+  WorkstreamCoordinatorHandoff,
   WorkstreamItemRecord,
   OrgPickupableTask,
   WorkstreamLinkedThread,
@@ -51,6 +52,7 @@ export type {
   WorkstreamTaskClaim,
   MultiplayerAuthor,
   WorkstreamSummary,
+  WorkstreamCoordinatorHandoff,
   WorkstreamItemRecord,
   OrgPickupableTask,
   WorkstreamLinkedThread,
@@ -420,6 +422,7 @@ export function createWorkstreamItem(
     readonly autoFileAfterMs?: number | null | undefined;
     readonly provenance?: WorkstreamTaskProvenance | null | undefined;
   },
+  options?: { readonly environmentId?: string | null | undefined },
 ): Promise<
   DockyardApiResult<{
     readonly item: WorkstreamItemRecord;
@@ -431,6 +434,9 @@ export function createWorkstreamItem(
     `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items`,
     {
       method: "POST",
+      ...(options?.environmentId
+        ? { headers: { "X-D7-Environment-Id": options.environmentId } }
+        : {}),
       body: JSON.stringify(input),
     },
   );
@@ -446,6 +452,7 @@ export function updateWorkstreamItem(
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
   },
+  options?: { readonly environmentId?: string | null | undefined },
 ): Promise<
   DockyardApiResult<{
     readonly item: WorkstreamItemRecord;
@@ -457,6 +464,9 @@ export function updateWorkstreamItem(
     `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}`,
     {
       method: "PATCH",
+      ...(options?.environmentId
+        ? { headers: { "X-D7-Environment-Id": options.environmentId } }
+        : {}),
       body: JSON.stringify(input),
     },
   );
@@ -529,6 +539,7 @@ export function setWorkstreamCoordinator(
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
+    readonly handoff?: WorkstreamCoordinatorHandoff | null;
   }>
 > {
   return fetchMultiplayerJson(
@@ -545,6 +556,7 @@ export function clearWorkstreamCoordinator(workstreamId: string): Promise<
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
+    readonly handoff?: WorkstreamCoordinatorHandoff | null;
   }>
 > {
   return fetchMultiplayerJson(

@@ -1,5 +1,10 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { overlayLocalWorkstreamThreads } from "@t3tools/client-runtime/workstreams";
+import {
+  isOptimisticWorkstreamItemId,
+  newOptimisticWorkstreamItemId,
+  overlayLocalWorkstreamThreads,
+  partitionWorkstreamTasks,
+} from "@t3tools/client-runtime/workstreams";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -10,6 +15,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CircleAlertIcon,
+  CircleCheckIcon,
   CircleDashedIcon,
   ClockIcon,
   FolderGit2Icon,
@@ -31,7 +37,7 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
@@ -93,6 +99,7 @@ import {
   applyWorkstreamItemUpserted,
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
+  beginOptimisticWorkstreamUpdate,
   loadOrgTasks,
   loadWorkstreamDetail,
   popActivePresence,
@@ -118,6 +125,62 @@ import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";
 type DelayUnit = "hours" | "days";
+
+interface ItemFormDraft {
+  readonly workstreamId: string;
+  readonly tab: WorkstreamTab;
+  readonly title: string;
+  readonly body: string;
+  readonly prompt: string;
+  readonly showScheduleOptions: boolean;
+  readonly triggerKind: WorkstreamTaskTriggerKind;
+  readonly scheduledAtInput: string;
+  readonly dependsOnTaskId: string;
+  readonly delayAmount: string;
+  readonly delayUnit: DelayUnit;
+  readonly avoidWeekends: boolean;
+  readonly warnOnFailingChecks: boolean;
+  readonly checkStatus: WorkstreamCheckStatus;
+}
+
+function createEmptyItemDraft(
+  workstreamId: string,
+  tab: WorkstreamTab,
+  showScheduleOptions = false,
+): ItemFormDraft {
+  return {
+    workstreamId,
+    tab,
+    title: "",
+    body: "",
+    prompt: "",
+    showScheduleOptions,
+    triggerKind: "immediate",
+    scheduledAtInput: "",
+    dependsOnTaskId: "",
+    delayAmount: "24",
+    delayUnit: "hours",
+    avoidWeekends: true,
+    warnOnFailingChecks: true,
+    checkStatus: "pending",
+  };
+}
+
+function isItemDraftEmpty(draft: ItemFormDraft): boolean {
+  return (
+    draft.title.length === 0 &&
+    draft.body.length === 0 &&
+    draft.prompt.length === 0 &&
+    draft.triggerKind === "immediate" &&
+    draft.scheduledAtInput.length === 0 &&
+    draft.dependsOnTaskId.length === 0 &&
+    draft.delayAmount === "24" &&
+    draft.delayUnit === "hours" &&
+    draft.avoidWeekends &&
+    draft.warnOnFailingChecks &&
+    draft.checkStatus === "pending"
+  );
+}
 
 function computeTomorrowNineAmMs(): number {
   const date = new Date();
@@ -573,6 +636,8 @@ function WorkstreamTaskRow({
   allTasks,
   currentUserId,
   isAdmin,
+  isMutating,
+  runItemMutation,
   beginningTaskKey,
   isBeginningAny,
   onBeginTask,
@@ -583,15 +648,17 @@ function WorkstreamTaskRow({
   readonly allTasks: ReadonlyArray<WorkstreamItemRecord>;
   readonly currentUserId: string | null;
   readonly isAdmin: boolean;
+  readonly isMutating: boolean;
+  readonly runItemMutation: (itemId: string, fn: () => Promise<void>) => Promise<void>;
   readonly beginningTaskKey: string | null;
   readonly isBeginningAny: boolean;
   readonly onBeginTask: (task: OrgPickupableTask) => Promise<boolean>;
   readonly onUninvitedMentions: (candidates: ReadonlyArray<UninvitedMentionCandidate>) => void;
 }) {
   const gt = useGT();
-  const [busy, setBusy] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const workstreamId = workstream.id;
+  const isOptimistic = isOptimisticWorkstreamItemId(item.id);
   const taskKey = `${workstreamId}:${item.id}`;
   const isBeginning = beginningTaskKey === taskKey;
   const status: WorkstreamTaskStatus =
@@ -607,175 +674,257 @@ function WorkstreamTaskRow({
   const canSnooze = !isDone && (schedule?.state === "ready" || schedule?.state === "scheduled");
 
   const handleComplete = async () => {
-    if (busy || isDone) return;
-    setBusy(true);
-    const result = await completeWorkstreamTask(workstreamId, item.id);
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not complete task`,
-        description: result.error,
+    if (isMutating || isDone || isOptimistic) return;
+    await runItemMutation(item.id, async () => {
+      const completedAt = Date.now();
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => {
+        const existing = detail.items.find((entry) => entry.id === item.id);
+        if (!existing || existing.status === "done") return detail;
+        return {
+          ...detail,
+          workstream: {
+            ...detail.workstream,
+            doneTaskCount: (detail.workstream.doneTaskCount ?? 0) + 1,
+          },
+          items: detail.items.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  status: "done",
+                  completedAt,
+                  updatedAt: completedAt,
+                  ...(entry.schedule
+                    ? {
+                        schedule: {
+                          ...entry.schedule,
+                          state: "none",
+                          dueAt: null,
+                          snoozedUntil: null,
+                        },
+                      }
+                    : {}),
+                }
+              : entry,
+          ),
+        };
       });
-      return;
-    }
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
-    for (const activated of result.data.activatedTasks) {
-      applyWorkstreamItemUpserted(workstreamId, activated, result.data.workstream);
-    }
-    if (result.data.activatedTasks.length > 0) {
-      const firstActivated = result.data.activatedTasks[0]!;
-      toastManager.add({
-        type: "success",
-        title: gt`Completed "${{ title: item.title }}"`,
-        description:
-          result.data.activatedTasks.length === 1
-            ? gt`Next rollout step armed: "${{ title: firstActivated.title }}"`
-            : gt`${plural(
-                { count: result.data.activatedTasks.length },
-                {
-                  one: part`${{ count: result.data.activatedTasks.length }} downstream task armed`,
-                  other: part`${{ count: result.data.activatedTasks.length }} downstream tasks armed`,
-                },
-              )}`,
+      const result = await completeWorkstreamTask(workstreamId, item.id);
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not complete task`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() => {
+        applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+        for (const activated of result.data.activatedTasks) {
+          applyWorkstreamItemUpserted(workstreamId, activated, result.data.workstream);
+        }
       });
-    }
+      if (result.data.activatedTasks.length > 0) {
+        const firstActivated = result.data.activatedTasks[0]!;
+        toastManager.add({
+          type: "success",
+          title: gt`Completed "${{ title: item.title }}"`,
+          description:
+            result.data.activatedTasks.length === 1
+              ? gt`Next rollout step armed: "${{ title: firstActivated.title }}"`
+              : gt`${plural(
+                  { count: result.data.activatedTasks.length },
+                  {
+                    one: part`${{ count: result.data.activatedTasks.length }} downstream task armed`,
+                    other: part`${{ count: result.data.activatedTasks.length }} downstream tasks armed`,
+                  },
+                )}`,
+        });
+      }
+    });
   };
 
   const handleStatusChange = async (nextStatus: WorkstreamTaskStatus) => {
-    if (busy || nextStatus === status) return;
+    if (isMutating || isOptimistic || nextStatus === status) return;
     if (nextStatus === "done") {
       await handleComplete();
       return;
     }
-    setBusy(true);
-    const result = await updateWorkstreamItem(workstreamId, item.id, { status: nextStatus });
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not update task`,
-        description: result.error,
+    await runItemMutation(item.id, async () => {
+      const updatedAt = Date.now();
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => {
+        const existing = detail.items.find((entry) => entry.id === item.id);
+        if (!existing || existing.status === nextStatus) return detail;
+        const wasDone = existing.status === "done";
+        return {
+          ...detail,
+          workstream: {
+            ...detail.workstream,
+            doneTaskCount: Math.max(0, (detail.workstream.doneTaskCount ?? 0) - (wasDone ? 1 : 0)),
+          },
+          items: detail.items.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  status: nextStatus,
+                  completedAt: null,
+                  updatedAt,
+                }
+              : entry,
+          ),
+        };
       });
-      return;
-    }
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
-    if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
-      onUninvitedMentions(result.data.mentions.uninvited);
-    }
+      const result = await updateWorkstreamItem(workstreamId, item.id, { status: nextStatus });
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not update task`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream),
+      );
+      if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
+        onUninvitedMentions(result.data.mentions.uninvited);
+      }
+    });
   };
 
   const handleClaim = async () => {
-    if (busy || isDone) return;
-    setBusy(true);
-    const result = await claimWorkstreamTask(workstreamId, item.id);
-    setBusy(false);
-    if (!result.ok) {
-      if (result.conflict || result.status === 409) {
-        const claimer = result.claim?.displayName;
+    if (isMutating || isDone) return;
+    await runItemMutation(item.id, async () => {
+      const result = await claimWorkstreamTask(workstreamId, item.id);
+      if (!result.ok) {
+        if (result.conflict || result.status === 409) {
+          const claimer = result.claim?.displayName;
+          toastManager.add({
+            type: "warning",
+            title: claimer
+              ? gt`Already claimed by ${{ name: claimer }}`
+              : gt`Task is already claimed`,
+            description: result.error,
+          });
+          void loadOrgTasks({ force: true });
+          return;
+        }
         toastManager.add({
-          type: "warning",
-          title: claimer
-            ? gt`Already claimed by ${{ name: claimer }}`
-            : gt`Task is already claimed`,
+          type: "error",
+          title: gt`Could not claim task`,
           description: result.error,
         });
-        void loadOrgTasks({ force: true });
         return;
       }
-      toastManager.add({
-        type: "error",
-        title: gt`Could not claim task`,
-        description: result.error,
-      });
-      return;
-    }
-    applyTaskUpdated(result.data.task);
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+      applyTaskUpdated(result.data.task);
+      applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    });
   };
 
   const handleRelease = async () => {
-    if (busy) return;
-    setBusy(true);
-    const result = await releaseWorkstreamTask(workstreamId, item.id);
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not release task`,
-        description: result.error,
-      });
-      return;
-    }
-    applyTaskUpdated(result.data.task);
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    if (isMutating) return;
+    await runItemMutation(item.id, async () => {
+      const result = await releaseWorkstreamTask(workstreamId, item.id);
+      if (!result.ok) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not release task`,
+          description: result.error,
+        });
+        return;
+      }
+      applyTaskUpdated(result.data.task);
+      applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    });
   };
 
   const handleSnooze = async (untilMs: number) => {
-    if (busy) return;
-    setBusy(true);
-    const result = await snoozeWorkstreamTask(workstreamId, item.id, { untilMs });
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not snooze task`,
-        description: result.error,
-      });
-      return;
-    }
-    setSnoozeOpen(false);
-    applyTaskUpdated(result.data.task);
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    if (isMutating) return;
+    await runItemMutation(item.id, async () => {
+      const result = await snoozeWorkstreamTask(workstreamId, item.id, { untilMs });
+      if (!result.ok) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not snooze task`,
+          description: result.error,
+        });
+        return;
+      }
+      setSnoozeOpen(false);
+      applyTaskUpdated(result.data.task);
+      applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    });
   };
 
   const handleTogglePause = async () => {
-    if (busy || !schedule) return;
+    if (isMutating || !schedule) return;
     const nextPaused = schedule.state !== "paused";
-    setBusy(true);
-    const result = await pauseWorkstreamTask(workstreamId, item.id, { paused: nextPaused });
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: nextPaused ? gt`Could not pause task` : gt`Could not resume task`,
-        description: result.error,
-      });
-      return;
-    }
-    applyTaskUpdated(result.data.task);
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    await runItemMutation(item.id, async () => {
+      const result = await pauseWorkstreamTask(workstreamId, item.id, { paused: nextPaused });
+      if (!result.ok) {
+        toastManager.add({
+          type: "error",
+          title: nextPaused ? gt`Could not pause task` : gt`Could not resume task`,
+          description: result.error,
+        });
+        return;
+      }
+      applyTaskUpdated(result.data.task);
+      applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    });
   };
 
   const handleDelete = async () => {
-    if (busy) return;
-    setBusy(true);
-    const result = await deleteWorkstreamItem(workstreamId, item.id);
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete task`,
-        description: result.error,
+    if (isMutating || isOptimistic) return;
+    await runItemMutation(item.id, async () => {
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => {
+        const existing = detail.items.find((entry) => entry.id === item.id);
+        if (!existing) return detail;
+        const wasDone = existing.status === "done";
+        return {
+          ...detail,
+          workstream: {
+            ...detail.workstream,
+            taskCount: Math.max(0, (detail.workstream.taskCount ?? 0) - 1),
+            doneTaskCount: Math.max(0, (detail.workstream.doneTaskCount ?? 0) - (wasDone ? 1 : 0)),
+          },
+          items: detail.items.filter((entry) => entry.id !== item.id),
+        };
       });
-      return;
-    }
-    applyWorkstreamItemDeleted(workstreamId, item.id, result.data.workstream);
+      const result = await deleteWorkstreamItem(workstreamId, item.id);
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not delete task`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemDeleted(workstreamId, item.id, result.data.workstream),
+      );
+    });
   };
+
+  const rowDisabled = isMutating || isBeginning || isOptimistic;
 
   return (
     <div
       data-workstream-task-row={item.id}
+      data-optimistic-item={isOptimistic ? "true" : undefined}
       className={cn(
         "flex flex-col gap-2.5 rounded-lg border bg-card p-3",
         schedule?.state === "ready" && !isDone ? "border-warning/40" : "border-border",
+        isOptimistic && "opacity-80",
       )}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
           <button
             type="button"
-            disabled={busy || isBeginning}
+            disabled={rowDisabled}
             aria-label={isDone ? gt`Mark task incomplete` : gt`Mark task complete`}
             onClick={() => void handleStatusChange(isDone ? "todo" : "done")}
             className="mt-0.5 cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -858,7 +1007,7 @@ function WorkstreamTaskRow({
           <div className="w-36">
             <Select
               value={status}
-              disabled={busy || isBeginning}
+              disabled={rowDisabled}
               onValueChange={(value) => {
                 if (value) void handleStatusChange(value as WorkstreamTaskStatus);
               }}
@@ -897,7 +1046,7 @@ function WorkstreamTaskRow({
           <Button
             size="icon-xs"
             variant="ghost-destructive"
-            disabled={busy || isBeginning}
+            disabled={rowDisabled}
             aria-label={gt`Delete task`}
             onClick={() => void handleDelete()}
           >
@@ -913,7 +1062,7 @@ function WorkstreamTaskRow({
             size="xs"
             variant={schedule?.state === "ready" || !claim ? "default" : "outline"}
             data-task-begin-button={item.id}
-            disabled={busy || isBeginningAny}
+            disabled={rowDisabled || isBeginningAny}
             aria-busy={isBeginning}
             onClick={() => void onBeginTask(toOrgPickupableTask(workstream, item))}
           >
@@ -925,7 +1074,7 @@ function WorkstreamTaskRow({
               type="button"
               size="xs"
               variant="outline"
-              disabled={busy || isBeginning}
+              disabled={rowDisabled}
               onClick={() => void handleClaim()}
             >
               <HandIcon />
@@ -936,7 +1085,7 @@ function WorkstreamTaskRow({
               type="button"
               size="xs"
               variant="outline"
-              disabled={busy || isBeginning}
+              disabled={rowDisabled}
               onClick={() => void handleRelease()}
             >
               <Undo2Icon />
@@ -947,7 +1096,7 @@ function WorkstreamTaskRow({
             <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}>
               <PopoverTrigger
                 render={
-                  <Button type="button" size="xs" variant="outline" disabled={busy || isBeginning}>
+                  <Button type="button" size="xs" variant="outline" disabled={rowDisabled}>
                     <ClockIcon />
                     <T>Snooze</T>
                   </Button>
@@ -959,7 +1108,7 @@ function WorkstreamTaskRow({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    disabled={busy}
+                    disabled={rowDisabled}
                     onClick={() => void handleSnooze(Date.now() + 2 * 60 * 60 * 1000)}
                   >
                     <T>+2h</T>
@@ -968,7 +1117,7 @@ function WorkstreamTaskRow({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    disabled={busy}
+                    disabled={rowDisabled}
                     onClick={() => void handleSnooze(computeTomorrowNineAmMs())}
                   >
                     <T>Tomorrow 9:00 AM</T>
@@ -982,7 +1131,7 @@ function WorkstreamTaskRow({
               type="button"
               size="xs"
               variant="outline"
-              disabled={busy || isBeginning}
+              disabled={rowDisabled}
               onClick={() => void handleTogglePause()}
             >
               {schedule.state === "paused" ? <PlayIcon /> : <PauseIcon />}
@@ -993,7 +1142,7 @@ function WorkstreamTaskRow({
             type="button"
             size="xs"
             variant="outline"
-            disabled={busy || isBeginning}
+            disabled={rowDisabled}
             onClick={() => void handleComplete()}
           >
             <CheckIcon />
@@ -1008,54 +1157,123 @@ function WorkstreamTaskRow({
 function WorkstreamCheckRow({
   workstreamId,
   item,
+  environmentId,
+  isMutating,
+  runItemMutation,
   onUninvitedMentions,
 }: {
   readonly workstreamId: string;
   readonly item: WorkstreamItemRecord;
+  readonly environmentId: string | null;
+  readonly isMutating: boolean;
+  readonly runItemMutation: (itemId: string, fn: () => Promise<void>) => Promise<void>;
   readonly onUninvitedMentions: (candidates: ReadonlyArray<UninvitedMentionCandidate>) => void;
 }) {
   const gt = useGT();
-  const [busy, setBusy] = useState(false);
+  const isOptimistic = isOptimisticWorkstreamItemId(item.id);
   const status: WorkstreamCheckStatus =
     item.status === "passing" || item.status === "failing" ? item.status : "pending";
 
   const handleStatusChange = async (nextStatus: WorkstreamCheckStatus) => {
-    if (busy || nextStatus === status) return;
-    setBusy(true);
-    const result = await updateWorkstreamItem(workstreamId, item.id, { status: nextStatus });
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not update check`,
-        description: result.error,
+    if (isMutating || isOptimistic || nextStatus === status) return;
+    await runItemMutation(item.id, async () => {
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => {
+        const existing = detail.items.find((entry) => entry.id === item.id);
+        if (!existing || existing.status === nextStatus) return detail;
+        const passingDelta =
+          (nextStatus === "passing" ? 1 : 0) - (existing.status === "passing" ? 1 : 0);
+        const failingDelta =
+          (nextStatus === "failing" ? 1 : 0) - (existing.status === "failing" ? 1 : 0);
+        return {
+          ...detail,
+          workstream: {
+            ...detail.workstream,
+            passingCheckCount: Math.max(
+              0,
+              (detail.workstream.passingCheckCount ?? 0) + passingDelta,
+            ),
+            failingCheckCount: Math.max(
+              0,
+              (detail.workstream.failingCheckCount ?? 0) + failingDelta,
+            ),
+          },
+          items: detail.items.map((entry) =>
+            entry.id === item.id ? { ...entry, status: nextStatus, updatedAt: Date.now() } : entry,
+          ),
+        };
       });
-      return;
-    }
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
-    if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
-      onUninvitedMentions(result.data.mentions.uninvited);
-    }
+      const result = await updateWorkstreamItem(
+        workstreamId,
+        item.id,
+        { status: nextStatus },
+        { environmentId },
+      );
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not update check`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream),
+      );
+      if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
+        onUninvitedMentions(result.data.mentions.uninvited);
+      }
+    });
   };
 
   const handleDelete = async () => {
-    if (busy) return;
-    setBusy(true);
-    const result = await deleteWorkstreamItem(workstreamId, item.id);
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete check`,
-        description: result.error,
+    if (isMutating || isOptimistic) return;
+    await runItemMutation(item.id, async () => {
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => {
+        const existing = detail.items.find((entry) => entry.id === item.id);
+        if (!existing) return detail;
+        return {
+          ...detail,
+          workstream: {
+            ...detail.workstream,
+            checkCount: Math.max(0, (detail.workstream.checkCount ?? 0) - 1),
+            passingCheckCount: Math.max(
+              0,
+              (detail.workstream.passingCheckCount ?? 0) - (existing.status === "passing" ? 1 : 0),
+            ),
+            failingCheckCount: Math.max(
+              0,
+              (detail.workstream.failingCheckCount ?? 0) - (existing.status === "failing" ? 1 : 0),
+            ),
+          },
+          items: detail.items.filter((entry) => entry.id !== item.id),
+        };
       });
-      return;
-    }
-    applyWorkstreamItemDeleted(workstreamId, item.id, result.data.workstream);
+      const result = await deleteWorkstreamItem(workstreamId, item.id);
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not delete check`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemDeleted(workstreamId, item.id, result.data.workstream),
+      );
+    });
   };
 
+  const rowDisabled = isMutating || isOptimistic;
+
   return (
-    <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-3">
+    <div
+      className={cn(
+        "flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-3",
+        isOptimistic && "opacity-80",
+      )}
+    >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         {status === "passing" ? (
           <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
@@ -1087,7 +1305,7 @@ function WorkstreamCheckRow({
         <div className="w-36">
           <Select
             value={status}
-            disabled={busy}
+            disabled={rowDisabled}
             onValueChange={(value) => {
               if (value) void handleStatusChange(value as WorkstreamCheckStatus);
             }}
@@ -1121,7 +1339,7 @@ function WorkstreamCheckRow({
         <Button
           size="icon-xs"
           variant="ghost-destructive"
-          disabled={busy}
+          disabled={rowDisabled}
           aria-label={gt`Delete check`}
           onClick={() => void handleDelete()}
         >
@@ -1135,31 +1353,51 @@ function WorkstreamCheckRow({
 function WorkstreamNoteRow({
   workstreamId,
   item,
+  isMutating,
+  runItemMutation,
 }: {
   readonly workstreamId: string;
   readonly item: WorkstreamItemRecord;
+  readonly isMutating: boolean;
+  readonly runItemMutation: (itemId: string, fn: () => Promise<void>) => Promise<void>;
 }) {
   const gt = useGT();
-  const [busy, setBusy] = useState(false);
+  const isOptimistic = isOptimisticWorkstreamItemId(item.id);
 
   const handleDelete = async () => {
-    if (busy) return;
-    setBusy(true);
-    const result = await deleteWorkstreamItem(workstreamId, item.id);
-    setBusy(false);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete note`,
-        description: result.error,
+    if (isMutating || isOptimistic) return;
+    await runItemMutation(item.id, async () => {
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => {
+        if (!detail.items.some((entry) => entry.id === item.id)) return detail;
+        return {
+          ...detail,
+          workstream: {
+            ...detail.workstream,
+            noteCount: Math.max(0, (detail.workstream.noteCount ?? 0) - 1),
+          },
+          items: detail.items.filter((entry) => entry.id !== item.id),
+        };
       });
-      return;
-    }
-    applyWorkstreamItemDeleted(workstreamId, item.id, result.data.workstream);
+      const result = await deleteWorkstreamItem(workstreamId, item.id);
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not delete note`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemDeleted(workstreamId, item.id, result.data.workstream),
+      );
+    });
   };
 
   return (
-    <div className="rounded-lg border border-border bg-card p-3.5">
+    <div
+      className={cn("rounded-lg border border-border bg-card p-3.5", isOptimistic && "opacity-80")}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex items-center gap-2">
@@ -1185,7 +1423,7 @@ function WorkstreamNoteRow({
         <Button
           size="icon-xs"
           variant="ghost-destructive"
-          disabled={busy}
+          disabled={isMutating || isOptimistic}
           aria-label={gt`Delete note`}
           onClick={() => void handleDelete()}
         >
@@ -1211,20 +1449,60 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
 
   const [activeTab, setActiveTab] = useState<WorkstreamTab>("tasks");
-  const [newTitle, setNewTitle] = useState("");
-  const [newBody, setNewBody] = useState("");
-  const [newPrompt, setNewPrompt] = useState("");
-  const [showScheduleOptions, setShowScheduleOptions] = useState(false);
-  const [triggerKind, setTriggerKind] = useState<WorkstreamTaskTriggerKind>("immediate");
-  const [scheduledAtInput, setScheduledAtInput] = useState("");
-  const [dependsOnTaskId, setDependsOnTaskId] = useState<string>("");
-  const [delayAmount, setDelayAmount] = useState("24");
-  const [delayUnit, setDelayUnit] = useState<DelayUnit>("hours");
-  const [avoidWeekends, setAvoidWeekends] = useState(true);
-  const [warnOnFailingChecks, setWarnOnFailingChecks] = useState(true);
+  const [expandedDoneWorkstreamId, setExpandedDoneWorkstreamId] = useState<string | null>(null);
+  const showDoneTasks = expandedDoneWorkstreamId === workstreamId;
+  const [draft, setDraft] = useState<ItemFormDraft>(() =>
+    createEmptyItemDraft(workstreamId, "tasks"),
+  );
+  const currentDraft =
+    draft.workstreamId === workstreamId && draft.tab === activeTab
+      ? draft
+      : createEmptyItemDraft(workstreamId, activeTab);
+  const {
+    title: newTitle,
+    body: newBody,
+    prompt: newPrompt,
+    showScheduleOptions,
+    triggerKind,
+    scheduledAtInput,
+    dependsOnTaskId,
+    delayAmount,
+    delayUnit,
+    avoidWeekends,
+    warnOnFailingChecks,
+    checkStatus: newCheckStatus,
+  } = currentDraft;
+  const updateDraft = (patch: Partial<ItemFormDraft>) => {
+    setDraft((current) => {
+      const base =
+        current.workstreamId === workstreamId && current.tab === activeTab
+          ? current
+          : createEmptyItemDraft(workstreamId, activeTab);
+      return { ...base, ...patch, workstreamId, tab: activeTab };
+    });
+  };
+  const selectTab = (nextTab: WorkstreamTab) => {
+    setActiveTab(nextTab);
+    setDraft((current) =>
+      current.workstreamId === workstreamId && current.tab === nextTab
+        ? current
+        : createEmptyItemDraft(workstreamId, nextTab),
+    );
+  };
+  const inFlightItemIdsRef = useRef<Set<string>>(new Set());
+  const [inFlightItemIds, setInFlightItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const runItemMutation = async (itemId: string, fn: () => Promise<void>) => {
+    if (inFlightItemIdsRef.current.has(itemId)) return;
+    inFlightItemIdsRef.current.add(itemId);
+    setInFlightItemIds(new Set(inFlightItemIdsRef.current));
+    await Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        inFlightItemIdsRef.current.delete(itemId);
+        setInFlightItemIds(new Set(inFlightItemIdsRef.current));
+      });
+  };
   const [snoozingBannerTaskId, setSnoozingBannerTaskId] = useState<string | null>(null);
-  const [newCheckStatus, setNewCheckStatus] = useState<WorkstreamCheckStatus>("pending");
-  const [addingItem, setAddingItem] = useState(false);
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
   const handleNewThread = useNewThreadHandler();
   const projects = useProjects();
@@ -1295,9 +1573,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   );
 
   const tasks = items.filter((item) => item.kind === "task" && item.filingState !== "pending");
-  const readyTasks = tasks.filter(
-    (item) => item.status !== "done" && item.schedule?.state === "ready",
-  );
+  const selectableUpstreamTasks = tasks.filter((item) => !isOptimisticWorkstreamItemId(item.id));
+  const { active: activeTasks, done: doneTasks } = partitionWorkstreamTasks(tasks);
+  const readyTasks = activeTasks.filter((item) => item.schedule?.state === "ready");
   const checks = items.filter((item) => item.kind === "check");
   const notes = items.filter((item) => item.kind === "note");
   const passingChecks = checks.filter((item) => item.status === "passing").length;
@@ -1319,7 +1597,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     const trimmedBody = newBody.trim();
     const trimmedPrompt = newPrompt.trim();
     const kind = activeTab === "tasks" ? "task" : activeTab === "checks" ? "check" : "note";
-    if (addingItem || (kind === "note" ? !trimmedTitle && !trimmedBody : !trimmedTitle)) return;
+    if (kind === "note" ? !trimmedTitle && !trimmedBody : !trimmedTitle) return;
 
     let schedule: WorkstreamTaskScheduleInput | undefined;
     if (kind === "task") {
@@ -1370,17 +1648,104 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       }
     }
 
-    setAddingItem(true);
-    const result = await createWorkstreamItem(workstreamId, {
+    const submittedDraft: ItemFormDraft = {
+      ...currentDraft,
+      workstreamId,
+      tab: activeTab,
+    };
+    const submittedCheckStatus = newCheckStatus;
+    const now = Date.now();
+    const expectedAuthorId = context?.user.userId ?? "";
+    const existingAuthoritativeIds = new Set(
+      items.filter((entry) => !isOptimisticWorkstreamItemId(entry.id)).map((entry) => entry.id),
+    );
+    const priorPendingMatches = items.filter(
+      (entry) =>
+        isOptimisticWorkstreamItemId(entry.id) &&
+        entry.kind === kind &&
+        entry.title === trimmedTitle &&
+        entry.body === trimmedBody,
+    ).length;
+    const optimisticItem: WorkstreamItemRecord = {
+      id: newOptimisticWorkstreamItemId(),
+      workstreamId,
       kind,
       title: trimmedTitle,
-      body: trimmedBody || undefined,
+      body: trimmedBody,
+      status: kind === "task" ? "todo" : kind === "check" ? submittedCheckStatus : null,
+      author: context
+        ? {
+            userId: context.user.userId,
+            displayName: formatDockyardMemberLabel(context.user),
+            avatarUrl: context.user.avatarUrl,
+          }
+        : { userId: "", displayName: "" },
       ...(kind === "task" && trimmedPrompt ? { prompt: trimmedPrompt } : {}),
-      ...(kind === "task" && schedule ? { schedule } : {}),
-      ...(kind === "check" ? { status: newCheckStatus } : {}),
+      filingState: "filed",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (current) => {
+      const echoedMatches = current.items.filter(
+        (entry) =>
+          !isOptimisticWorkstreamItemId(entry.id) &&
+          !existingAuthoritativeIds.has(entry.id) &&
+          entry.kind === kind &&
+          entry.title === trimmedTitle &&
+          entry.body === trimmedBody &&
+          (!expectedAuthorId || entry.author.userId === expectedAuthorId),
+      ).length;
+      if (echoedMatches > priorPendingMatches) {
+        return current;
+      }
+      return {
+        ...current,
+        workstream: {
+          ...current.workstream,
+          ...(kind === "task"
+            ? { taskCount: (current.workstream.taskCount ?? 0) + 1 }
+            : kind === "check"
+              ? {
+                  checkCount: (current.workstream.checkCount ?? 0) + 1,
+                  ...(submittedCheckStatus === "passing"
+                    ? { passingCheckCount: (current.workstream.passingCheckCount ?? 0) + 1 }
+                    : submittedCheckStatus === "failing"
+                      ? { failingCheckCount: (current.workstream.failingCheckCount ?? 0) + 1 }
+                      : {}),
+                }
+              : { noteCount: (current.workstream.noteCount ?? 0) + 1 }),
+        },
+        items: [...current.items, optimisticItem],
+      };
     });
-    setAddingItem(false);
+
+    setDraft(createEmptyItemDraft(workstreamId, activeTab, submittedDraft.showScheduleOptions));
+
+    const result = await createWorkstreamItem(
+      workstreamId,
+      {
+        kind,
+        title: trimmedTitle,
+        body: trimmedBody || undefined,
+        ...(kind === "task" && trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+        ...(kind === "task" && schedule ? { schedule } : {}),
+        ...(kind === "check" ? { status: submittedCheckStatus } : {}),
+      },
+      { environmentId: primaryEnvironmentId },
+    );
     if (!result.ok) {
+      optimistic.rollback();
+      setDraft((current) => {
+        if (
+          current.workstreamId !== submittedDraft.workstreamId ||
+          current.tab !== submittedDraft.tab ||
+          !isItemDraftEmpty(current)
+        ) {
+          return current;
+        }
+        return submittedDraft;
+      });
       toastManager.add({
         type: "error",
         title: gt`Could not add item`,
@@ -1388,20 +1753,15 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       });
       return;
     }
-    applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream);
+    optimistic.commit(() =>
+      applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream),
+    );
     if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
       setUninvitedState({
         workstreamId,
         candidates: result.data.mentions.uninvited,
       });
     }
-    setNewTitle("");
-    setNewBody("");
-    setNewPrompt("");
-    setTriggerKind("immediate");
-    setScheduledAtInput("");
-    setDependsOnTaskId("");
-    setNewCheckStatus("pending");
   };
 
   const handleBannerSnooze = async (item: WorkstreamItemRecord, untilMs: number) => {
@@ -2357,7 +2717,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     type="button"
                     role="tab"
                     aria-selected={activeTab === "tasks"}
-                    onClick={() => setActiveTab("tasks")}
+                    onClick={() => selectTab("tasks")}
                     className={cn(
                       "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       activeTab === "tasks"
@@ -2376,7 +2736,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     type="button"
                     role="tab"
                     aria-selected={activeTab === "checks"}
-                    onClick={() => setActiveTab("checks")}
+                    onClick={() => selectTab("checks")}
                     className={cn(
                       "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       activeTab === "checks"
@@ -2395,7 +2755,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     type="button"
                     role="tab"
                     aria-selected={activeTab === "notes"}
-                    onClick={() => setActiveTab("notes")}
+                    onClick={() => selectTab("notes")}
                     className={cn(
                       "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       activeTab === "notes"
@@ -2438,7 +2798,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               : gt`Note or decision title…`
                         }
                         value={newTitle}
-                        onValueChange={setNewTitle}
+                        onValueChange={(value) => updateDraft({ title: value })}
                       />
                     </div>
                     {activeTab === "checks" ? (
@@ -2446,7 +2806,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                         <Select
                           value={newCheckStatus}
                           onValueChange={(value) => {
-                            if (value) setNewCheckStatus(value as WorkstreamCheckStatus);
+                            if (value) updateDraft({ checkStatus: value as WorkstreamCheckStatus });
                           }}
                         >
                           <SelectTrigger size="sm">
@@ -2474,13 +2834,8 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                         </Select>
                       </div>
                     ) : null}
-                    <Button
-                      size="sm"
-                      type="submit"
-                      disabled={addingItem || !canSubmitItem}
-                      aria-busy={addingItem}
-                    >
-                      {addingItem ? <Spinner size="xs" /> : <PlusIcon />}
+                    <Button size="sm" type="submit" disabled={!canSubmitItem}>
+                      <PlusIcon />
                       {activeTab === "tasks" ? (
                         <T>Add task</T>
                       ) : activeTab === "checks" ? (
@@ -2500,7 +2855,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           : gt`Optional details…`
                       }
                       value={newBody}
-                      onValueChange={setNewBody}
+                      onValueChange={(value) => updateDraft({ body: value })}
                     />
                   ) : null}
                   {activeTab === "tasks" ? (
@@ -2511,7 +2866,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           size="xs"
                           variant="ghost-muted"
                           data-toggle-task-schedule="true"
-                          onClick={() => setShowScheduleOptions((value) => !value)}
+                          onClick={() => updateDraft({ showScheduleOptions: !showScheduleOptions })}
                         >
                           {showScheduleOptions ? <ChevronDownIcon /> : <ChevronRightIcon />}
                           <CalendarClockIcon />
@@ -2533,7 +2888,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               rows={2}
                               placeholder={gt`Optional agent prompt or step-by-step runbook…`}
                               value={newPrompt}
-                              onValueChange={setNewPrompt}
+                              onValueChange={(value) => updateDraft({ prompt: value })}
                             />
                           </div>
 
@@ -2545,7 +2900,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               <Select
                                 value={triggerKind}
                                 onValueChange={(value) => {
-                                  if (value) setTriggerKind(value as WorkstreamTaskTriggerKind);
+                                  if (value)
+                                    updateDraft({
+                                      triggerKind: value as WorkstreamTaskTriggerKind,
+                                    });
                                 }}
                               >
                                 <SelectTrigger size="xs">
@@ -2583,7 +2941,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                   size="compact"
                                   aria-label={gt`Scheduled date and time`}
                                   value={scheduledAtInput}
-                                  onChange={(event) => setScheduledAtInput(event.target.value)}
+                                  onChange={(event) =>
+                                    updateDraft({ scheduledAtInput: event.target.value })
+                                  }
                                 />
                               </div>
                             ) : null}
@@ -2596,16 +2956,19 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                   </span>
                                   <Select
                                     value={dependsOnTaskId}
-                                    onValueChange={(value) => setDependsOnTaskId(value ?? "")}
+                                    onValueChange={(value) =>
+                                      updateDraft({ dependsOnTaskId: value ?? "" })
+                                    }
                                   >
                                     <SelectTrigger size="xs">
                                       <SelectValue placeholder={gt`Select upstream task…`}>
-                                        {tasks.find((candidate) => candidate.id === dependsOnTaskId)
-                                          ?.title ?? gt`Select upstream task…`}
+                                        {selectableUpstreamTasks.find(
+                                          (candidate) => candidate.id === dependsOnTaskId,
+                                        )?.title ?? gt`Select upstream task…`}
                                       </SelectValue>
                                     </SelectTrigger>
                                     <SelectPopup>
-                                      {tasks.map((candidate) => (
+                                      {selectableUpstreamTasks.map((candidate) => (
                                         <SelectItem key={candidate.id} value={candidate.id}>
                                           {candidate.title}
                                         </SelectItem>
@@ -2623,7 +2986,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                     min={0}
                                     aria-label={gt`Delay amount`}
                                     value={delayAmount}
-                                    onChange={(event) => setDelayAmount(event.target.value)}
+                                    onChange={(event) =>
+                                      updateDraft({ delayAmount: event.target.value })
+                                    }
                                   />
                                 </div>
                                 <div className="flex w-24 flex-col gap-1">
@@ -2633,7 +2998,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                   <Select
                                     value={delayUnit}
                                     onValueChange={(value) => {
-                                      if (value) setDelayUnit(value as DelayUnit);
+                                      if (value) updateDraft({ delayUnit: value as DelayUnit });
                                     }}
                                   >
                                     <SelectTrigger size="xs">
@@ -2659,7 +3024,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                             {triggerKind === "after_task" || triggerKind === "at_time" ? (
                               <button
                                 type="button"
-                                onClick={() => setAvoidWeekends((value) => !value)}
+                                onClick={() => updateDraft({ avoidWeekends: !avoidWeekends })}
                                 className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
                               >
                                 <CheckboxMark checked={avoidWeekends} />
@@ -2670,7 +3035,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                             ) : null}
                             <button
                               type="button"
-                              onClick={() => setWarnOnFailingChecks((value) => !value)}
+                              onClick={() =>
+                                updateDraft({ warnOnFailingChecks: !warnOnFailingChecks })
+                              }
                               className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
                             >
                               <CheckboxMark checked={warnOnFailingChecks} />
@@ -2691,28 +3058,89 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                       <T>No tasks yet. Add one above to start tracking work together.</T>
                     </p>
                   ) : (
-                    <div className="flex flex-col gap-2">
-                      {tasks.map((item) => (
-                        <WorkstreamTaskRow
-                          key={item.id}
-                          workstream={workstream}
-                          item={item}
-                          allTasks={tasks}
-                          currentUserId={context?.user.userId ?? null}
-                          isAdmin={Boolean(context?.activeOrg.isAdmin)}
-                          beginningTaskKey={beginningTaskKey}
-                          isBeginningAny={isBeginningAny}
-                          onBeginTask={(task) =>
-                            beginTask(task, {
-                              workstreamGoal: workstream.goal,
-                              workstreamProjectRepos: workstream.projectRepos,
-                            })
-                          }
-                          onUninvitedMentions={(candidates) =>
-                            setUninvitedState({ workstreamId, candidates })
-                          }
-                        />
-                      ))}
+                    <div className="flex flex-col gap-3">
+                      {activeTasks.length > 0 ? (
+                        <div className="flex flex-col gap-2" data-workstream-active-tasks="true">
+                          {activeTasks.map((item) => (
+                            <WorkstreamTaskRow
+                              key={item.id}
+                              workstream={workstream}
+                              item={item}
+                              allTasks={tasks}
+                              currentUserId={context?.user.userId ?? null}
+                              isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                              isMutating={inFlightItemIds.has(item.id)}
+                              runItemMutation={runItemMutation}
+                              beginningTaskKey={beginningTaskKey}
+                              isBeginningAny={isBeginningAny}
+                              onBeginTask={(task) =>
+                                beginTask(task, {
+                                  workstreamGoal: workstream.goal,
+                                  workstreamProjectRepos: workstream.projectRepos,
+                                })
+                              }
+                              onUninvitedMentions={(candidates) =>
+                                setUninvitedState({ workstreamId, candidates })
+                              }
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {doneTasks.length > 0 ? (
+                        <div className="flex flex-col gap-2 pt-1" data-workstream-done-tasks="true">
+                          <button
+                            type="button"
+                            aria-expanded={showDoneTasks}
+                            data-workstream-done-tasks-toggle="true"
+                            onClick={() =>
+                              setExpandedDoneWorkstreamId((current) =>
+                                current === workstreamId ? null : workstreamId,
+                              )
+                            }
+                            className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <CircleCheckIcon
+                              aria-hidden="true"
+                              className="size-3.5 text-success-foreground"
+                            />
+                            <T>Done</T>
+                            <span className="text-2xs tabular-nums">{doneTasks.length}</span>
+                            {showDoneTasks ? (
+                              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                            ) : (
+                              <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+                            )}
+                          </button>
+                          {showDoneTasks ? (
+                            <div className="flex flex-col gap-2">
+                              {doneTasks.map((item) => (
+                                <WorkstreamTaskRow
+                                  key={item.id}
+                                  workstream={workstream}
+                                  item={item}
+                                  allTasks={tasks}
+                                  currentUserId={context?.user.userId ?? null}
+                                  isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                                  isMutating={inFlightItemIds.has(item.id)}
+                                  runItemMutation={runItemMutation}
+                                  beginningTaskKey={beginningTaskKey}
+                                  isBeginningAny={isBeginningAny}
+                                  onBeginTask={(task) =>
+                                    beginTask(task, {
+                                      workstreamGoal: workstream.goal,
+                                      workstreamProjectRepos: workstream.projectRepos,
+                                    })
+                                  }
+                                  onUninvitedMentions={(candidates) =>
+                                    setUninvitedState({ workstreamId, candidates })
+                                  }
+                                />
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   )
                 ) : activeTab === "checks" ? (
@@ -2727,6 +3155,9 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           key={item.id}
                           workstreamId={workstreamId}
                           item={item}
+                          environmentId={primaryEnvironmentId}
+                          isMutating={inFlightItemIds.has(item.id)}
+                          runItemMutation={runItemMutation}
                           onUninvitedMentions={(candidates) =>
                             setUninvitedState({ workstreamId, candidates })
                           }
@@ -2741,7 +3172,13 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 ) : (
                   <div className="flex flex-col gap-2.5">
                     {notes.map((item) => (
-                      <WorkstreamNoteRow key={item.id} workstreamId={workstreamId} item={item} />
+                      <WorkstreamNoteRow
+                        key={item.id}
+                        workstreamId={workstreamId}
+                        item={item}
+                        isMutating={inFlightItemIds.has(item.id)}
+                        runItemMutation={runItemMutation}
+                      />
                     ))}
                   </div>
                 )}

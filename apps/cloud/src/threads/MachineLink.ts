@@ -11,7 +11,9 @@ import {
   type MachineFrame,
   MachineFrameJson,
   RetireCoordinator,
+  StartCoordinator,
   ThreadState,
+  WORKSTREAM_PR_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
@@ -23,7 +25,9 @@ const SOCKET_TAG = "threads";
 
 const encodeFrame = Schema.encodeSync(CloudFrameJson);
 const decodeFrame = Schema.decodeUnknownOption(MachineFrameJson);
-const DeliveryJson = Schema.fromJsonString(Schema.Union([DeliverySchema, RetireCoordinator]));
+const DeliveryJson = Schema.fromJsonString(
+  Schema.Union([DeliverySchema, RetireCoordinator, StartCoordinator]),
+);
 const encodeDelivery = Schema.encodeSync(DeliveryJson);
 const decodeDelivery = Schema.decodeUnknownSync(DeliveryJson);
 const ThreadStateJson = Schema.fromJsonString(ThreadState);
@@ -60,6 +64,11 @@ export interface MachineLinkUser {
   ) => Promise<boolean | number> | undefined;
   readonly confirm?: (delivery: Delivery, outcome: DeliveryOutcome) => Promise<void> | undefined;
   readonly delivered: (delivery: Delivery, outcome: DeliveryOutcome) => void;
+  readonly coordinatorStartAccepted?: (frame: StartCoordinator) => void;
+  readonly coordinatorStartRefused?: (
+    frame: StartCoordinator,
+    reason: string,
+  ) => Promise<void> | undefined;
   readonly reported: (report: ThreadReport) => void;
   readonly released: (threadId: string, holdIds: ReadonlyArray<string>) => void;
 }
@@ -163,6 +172,23 @@ export class MachineLink {
         if (!row) return;
         const delivery = decodeDelivery(row.body);
         if ("type" in delivery) {
+          if (delivery.type === "start-coordinator" && frame.outcome.type === "refused") {
+            const cleanup = this.user.coordinatorStartRefused?.(delivery, frame.outcome.reason);
+            if (cleanup) {
+              this.after(
+                socket,
+                cleanup.then(() => {
+                  this.remove(delivery.id);
+                }),
+              );
+              return;
+            }
+          }
+          if (delivery.type === "start-coordinator" && frame.outcome.type === "accepted") {
+            const removed = this.remove(delivery.id);
+            if (removed) this.user.coordinatorStartAccepted?.(delivery);
+            return;
+          }
           this.remove(delivery.id);
           return;
         }
@@ -210,7 +236,22 @@ export class MachineLink {
     if (!row || !socket) return;
     const delivery = decodeDelivery(row.body);
     if ("type" in delivery) {
+      if (delivery.type === "start-coordinator" && (this.protocol ?? 0) < 3) return;
       this.send(delivery);
+      return;
+    }
+    if (delivery.id.startsWith(WORKSTREAM_PR_PREFIX) && (this.protocol ?? 0) < 3) {
+      const outcome: DeliveryOutcome = {
+        type: "refused",
+        reason: "Machine protocol predates workstream PR delivery.",
+      };
+      const commit = () => {
+        if (!this.remove(delivery.id)) return;
+        this.user.delivered(delivery, outcome);
+      };
+      const confirmation = this.user.confirm?.(delivery, outcome);
+      if (confirmation) this.after(socket, confirmation.then(commit));
+      else commit();
       return;
     }
     if (delivery.policy) {
@@ -248,7 +289,7 @@ export class MachineLink {
       );
   }
 
-  deliver(delivery: Delivery | RetireCoordinator): void {
+  deliver(delivery: Delivery | RetireCoordinator | StartCoordinator): void {
     // Older desktops ignore new frame types. Keep those out of the normal message queue.
     const lane =
       "type" in delivery || delivery.policy ? "conditional:" + delivery.id : delivery.threadId;
