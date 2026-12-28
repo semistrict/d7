@@ -17,6 +17,12 @@ import * as Schema from "effect/Schema";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "../../vcs/gitNulFiles.ts";
+import {
+  isRelativeSubmoduleUrl,
+  isSafeSubmoduleName,
+  makeSubmoduleMirrors,
+  resolveRelativeSubmoduleUrl,
+} from "../../vcs/submoduleMirrors.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
@@ -246,19 +252,6 @@ const normalizeSubmodulePath = (raw: string): string | null => {
   return segments.length === 0 ? null : segments.join("/");
 };
 
-const isSafeSubmoduleName = (name: string): boolean =>
-  name !== "" &&
-  !CONTROL_CHARS.test(name) &&
-  !name.includes("\\") &&
-  !name.startsWith("/") &&
-  !name.endsWith("/") &&
-  !name
-    .split("/")
-    .some(
-      (segment) =>
-        segment === "" || segment === "." || segment === ".." || isGitMetadataSegment(segment),
-    );
-
 const pathsOverlapCaseInsensitive = (a: string, b: string): boolean => {
   const la = a.toLowerCase();
   const lb = b.toLowerCase();
@@ -291,48 +284,6 @@ const findSubmoduleOverlap = (
 
 const isSafeSubmoduleUrl = (url: string): boolean =>
   url !== "" && !url.startsWith("-") && !CONTROL_CHARS.test(url);
-
-const isRelativeSubmoduleUrl = (rawUrl: string): boolean =>
-  rawUrl.startsWith("./") || rawUrl.startsWith("../");
-
-const resolveRelativeSubmoduleUrl = (
-  baseUrl: string | null,
-  rawUrl: string,
-  pathService: Path.Path,
-  repoRoot?: string,
-): string | null => {
-  if (!isRelativeSubmoduleUrl(rawUrl)) {
-    return rawUrl;
-  }
-  if (baseUrl === null) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(baseUrl)) {
-    try {
-      const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-      return new URL(rawUrl, base).toString();
-    } catch {
-      return null;
-    }
-  }
-  if (/^[^/\\]+:/.test(baseUrl) && !/^[a-zA-Z]:[/\\]/.test(baseUrl)) {
-    const colon = baseUrl.indexOf(":");
-    const hostPrefix = baseUrl.slice(0, colon + 1);
-    const repoPath = baseUrl.slice(colon + 1);
-    const absolute = repoPath.startsWith("/");
-    const segments = repoPath.split("/").filter((segment) => segment !== "" && segment !== ".");
-    for (const segment of rawUrl.split("/")) {
-      if (segment === "" || segment === ".") continue;
-      if (segment === "..") {
-        if (segments.pop() === undefined && !absolute) return null;
-      } else {
-        segments.push(segment);
-      }
-    }
-    if (absolute) return `${hostPrefix}/${segments.join("/")}`;
-    return segments.length === 0 ? null : `${hostPrefix}${segments.join("/")}`;
-  }
-  const resolvedBase = repoRoot !== undefined ? pathService.resolve(repoRoot, baseUrl) : baseUrl;
-  return pathService.resolve(resolvedBase, rawUrl);
-};
 
 const gitSubcommand = (args: ReadonlyArray<string>): string => {
   for (let index = 0; index < args.length; index++) {
@@ -388,6 +339,7 @@ const make = Effect.gen(function* () {
   // while network submodule clones run outside it on the already-claimed worktree. Each
   // repository's `worktree remove` acts only on its own worktrees, so separate repos never race.
   const repoLocks = yield* KeyedLock.make<string>();
+  const submoduleMirrors = yield* makeSubmoduleMirrors();
 
   const git = (
     cwd: string,
@@ -1821,14 +1773,26 @@ const make = Effect.gen(function* () {
 
   const checkOutAndVerifySubmodules: (
     parentDir: string,
+    commonDir: string,
     submodules: ReadonlyArray<PlannedSubmodule>,
     mode: Exclude<WorktreeSubmodules, "none">,
     fenced: boolean,
     hookDisables: ReadonlyArray<readonly [string, string]>,
     parentPrefix: string,
+    moduleChain: ReadonlyArray<string>,
     depth: number,
   ) => Effect.Effect<void, HandoffGitError> = Effect.fn("HandoffGit.checkOutAndVerifySubmodules")(
-    function* (parentDir, submodules, mode, fenced, hookDisables, parentPrefix, depth) {
+    function* (
+      parentDir,
+      commonDir,
+      submodules,
+      mode,
+      fenced,
+      hookDisables,
+      parentPrefix,
+      moduleChain,
+      depth,
+    ) {
       if (depth > MAX_SUBMODULE_DEPTH) {
         return yield* new HandoffGitStepError({
           step: "submodule",
@@ -1892,6 +1856,45 @@ const make = Effect.gen(function* () {
           ],
           hostPlatform,
         );
+        const nextModuleChain = [...moduleChain, sub.name];
+        const localCloneGitDirs = yield* submoduleMirrors.collectLocalGitDirs({
+          commonDir,
+          moduleChain: nextModuleChain,
+          legacyMirrorName: depth === 0 ? sub.name : undefined,
+        });
+        const mirrorDir = yield* submoduleMirrors
+          .ensure({
+            commonDir,
+            url: sub.url,
+            commit: sub.sha,
+            localCloneGitDirs,
+            fetchUnpushedFromLocal: false,
+            quiet: true,
+            runGit: ({ cwd, args, allowNonZeroExit }) =>
+              Effect.flatMap(remainingTimeout, (timeoutMs) =>
+                git(
+                  cwd,
+                  [...NO_HOOKS_ARGS, "-c", `init.defaultBranch=${SUBMODULE_PROBE_BRANCH}`, ...args],
+                  {
+                    env: cloneEnv,
+                    timeoutMs,
+                    ...(allowNonZeroExit ? { allowNonZeroExit: true } : {}),
+                  },
+                ),
+              ),
+          })
+          .pipe(
+            Effect.catch((error) => {
+              if (error._tag === "HandoffGitStepError") {
+                if (isTimeoutError(error.cause)) return Effect.fail(timeoutFailure(error.cause));
+                if (error.step === "submodule") return Effect.fail(error);
+              }
+              return Effect.logWarning(
+                "could not prepare shared submodule mirror for handoff; cloning directly",
+                { subPath: displayPath, cause: error },
+              ).pipe(Effect.as(null));
+            }),
+          );
         yield* fileSystem
           .makeDirectory(path.dirname(modDir), { recursive: true })
           .pipe(Effect.mapError((cause) => failCheckout(cause)));
@@ -1905,6 +1908,7 @@ const make = Effect.gen(function* () {
             "--quiet",
             "--no-checkout",
             "--template=",
+            ...(mirrorDir === null ? [] : ["--reference", mirrorDir]),
             "--separate-git-dir",
             modDir,
             "--",
@@ -2022,11 +2026,13 @@ const make = Effect.gen(function* () {
           if (nestedPlanned.length > 0) {
             yield* checkOutAndVerifySubmodules(
               subDir,
+              commonDir,
               nestedPlanned,
               mode,
               fenced,
               subHookDisables,
               displayPath,
+              nextModuleChain,
               depth + 1,
             );
           }
@@ -2449,11 +2455,13 @@ const make = Effect.gen(function* () {
       if (submoduleMode !== "none" && plannedSubmodules.length > 0) {
         yield* checkOutAndVerifySubmodules(
           input.worktreePath,
+          resolvedCommonDir,
           plannedSubmodules,
           submoduleMode,
           input.fenced === true,
           worktreeHookDisables,
           "",
+          [],
           0,
         );
       }

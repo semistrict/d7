@@ -9582,12 +9582,179 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             "rev-parse",
             "--absolute-git-dir",
           ]);
+          const alternatesPath = pathService.join(submoduleGitDir, "objects", "info", "alternates");
+          assert.equal(yield* fileSystem.exists(alternatesPath), true);
+          const mirrorObjectsDir = (yield* fileSystem.readFileString(alternatesPath)).trim();
+          const mirrorDir = pathService.dirname(mirrorObjectsDir);
+          const commonDir = yield* git(cwd, [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+          ]);
           assert.equal(
-            yield* fileSystem.exists(
-              pathService.join(submoduleGitDir, "objects", "info", "alternates"),
-            ),
+            pathService.dirname(mirrorDir),
+            pathService.join(commonDir, "submodule-mirrors"),
+          );
+          assert.equal(
+            yield* fileSystem.exists(pathService.join(mirrorDir, "objects", "info", "alternates")),
             false,
           );
+          assert.equal(
+            yield* git(mirrorDir, ["--git-dir", mirrorDir, "config", "--get", "gc.pruneExpire"]),
+            "never",
+          );
+          assert.equal(
+            yield* git(mirrorDir, ["--git-dir", mirrorDir, "config", "--get", "gc.auto"]),
+            "0",
+          );
+          assert.equal(
+            yield* git(mirrorDir, ["--git-dir", mirrorDir, "config", "--get", "fetch.prune"]),
+            "false",
+          );
+        }).pipe(withGitFileProtocol),
+    );
+
+    it.effect(
+      "reuses shared submodule mirrors across worktrees, nested submodules, and unpushed commits",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const pathService = yield* Path.Path;
+
+          const innerRepo = yield* makeTmpDir("git-submodule-inner-");
+          yield* initRepoWithCommit(innerRepo);
+          yield* writeTextFile(innerRepo, "INNER.md", "# inner\n");
+          yield* git(innerRepo, ["add", "."]);
+          yield* git(innerRepo, ["commit", "-m", "inner"]);
+
+          const outerRepo = yield* makeTmpDir("git-submodule-outer-");
+          yield* initRepoWithCommit(outerRepo);
+          yield* git(outerRepo, [
+            "submodule",
+            "add",
+            NodeURL.pathToFileURL(innerRepo).href,
+            "nested",
+          ]);
+          yield* git(outerRepo, ["commit", "-m", "add nested"]);
+
+          const inactiveRepo = yield* makeTmpDir("git-submodule-inactive-");
+          yield* initRepoWithCommit(inactiveRepo);
+
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* git(cwd, ["submodule", "add", NodeURL.pathToFileURL(outerRepo).href, "outer"]);
+          yield* git(cwd, [
+            "submodule",
+            "add",
+            NodeURL.pathToFileURL(inactiveRepo).href,
+            "inactive",
+          ]);
+          yield* git(cwd, ["commit", "-m", "add submodules"]);
+          yield* git(cwd, ["submodule", "deinit", "--force", "--", "inactive"]);
+          yield* git(cwd, ["config", "submodule.active", "outer"]);
+
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const commonDir = yield* git(cwd, [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+          ]);
+          const mirrorsRoot = pathService.join(commonDir, "submodule-mirrors");
+
+          const wt1 = pathService.join(yield* makeTmpDir("git-worktrees-"), "wt1");
+          yield* driver.createWorktree({
+            cwd,
+            path: wt1,
+            refName: initialBranch,
+            newRefName: "feature/mirror-wt1",
+          });
+          assert.equal(
+            yield* fileSystem.exists(pathService.join(wt1, "outer", "nested", "INNER.md")),
+            true,
+          );
+          assert.equal(yield* fileSystem.exists(pathService.join(wt1, "inactive", ".git")), false);
+          assert.equal(
+            yield* git(cwd, ["config", "--get", "submodule.inactive.url"]).pipe(
+              Effect.option,
+              Effect.map((o) => o._tag),
+            ),
+            "None",
+          );
+
+          const outerGitDir = yield* git(pathService.join(wt1, "outer"), [
+            "rev-parse",
+            "--absolute-git-dir",
+          ]);
+          const nestedGitDir = yield* git(pathService.join(wt1, "outer", "nested"), [
+            "rev-parse",
+            "--absolute-git-dir",
+          ]);
+          const outerAlt = (yield* fileSystem.readFileString(
+            pathService.join(outerGitDir, "objects", "info", "alternates"),
+          )).trim();
+          const nestedAlt = (yield* fileSystem.readFileString(
+            pathService.join(nestedGitDir, "objects", "info", "alternates"),
+          )).trim();
+          assert.equal(pathService.dirname(pathService.dirname(outerAlt)), mirrorsRoot);
+          assert.equal(pathService.dirname(pathService.dirname(nestedAlt)), mirrorsRoot);
+          // Only outer and nested were mirrored; inactive was never cloned.
+          assert.lengthOf(yield* fileSystem.readDirectory(mirrorsRoot), 2);
+
+          // Remove wt1 and main checkout's submodule; wt2 still reuses the mirror with no pack transfer.
+          yield* git(cwd, ["worktree", "remove", "--force", wt1]);
+          yield* git(cwd, ["submodule", "deinit", "--force", "--", "outer"]);
+          const wt2Lines = yield* Ref.make<ReadonlyArray<string>>([]);
+          const wt2 = pathService.join(yield* makeTmpDir("git-worktrees-"), "wt2");
+          yield* driver.createWorktree(
+            {
+              cwd,
+              path: wt2,
+              refName: initialBranch,
+              newRefName: "feature/mirror-wt2",
+            },
+            {
+              progress: {
+                onSubmoduleLine: (line) => Ref.update(wt2Lines, (items) => [...items, line]),
+              },
+            },
+          );
+          assert.equal(
+            (yield* Ref.get(wt2Lines)).some((line) => line.startsWith("Receiving objects")),
+            false,
+          );
+          assert.equal(
+            yield* fileSystem.exists(pathService.join(wt2, "outer", "nested", "INNER.md")),
+            true,
+          );
+
+          // Commit an unpushed change inside wt2's submodule; wt3 pulls it into the mirror locally.
+          yield* writeTextFile(pathService.join(wt2, "outer"), "LOCAL.md", "# unpushed\n");
+          yield* git(pathService.join(wt2, "outer"), ["add", "LOCAL.md"]);
+          yield* git(pathService.join(wt2, "outer"), [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "unpushed submodule commit",
+          ]);
+          const unpushedSha = yield* git(pathService.join(wt2, "outer"), ["rev-parse", "HEAD"]);
+          yield* git(wt2, ["add", "outer"]);
+          yield* git(wt2, ["commit", "-m", "pin unpushed submodule"]);
+
+          const wt3 = pathService.join(yield* makeTmpDir("git-worktrees-"), "wt3");
+          yield* driver.createWorktree({
+            cwd,
+            path: wt3,
+            refName: "feature/mirror-wt2",
+            newRefName: "feature/mirror-wt3",
+          });
+          assert.equal(
+            yield* git(pathService.join(wt3, "outer"), ["rev-parse", "HEAD"]),
+            unpushedSha,
+          );
+          assert.equal(yield* fileSystem.exists(pathService.join(wt3, "outer", "LOCAL.md")), true);
         }).pipe(withGitFileProtocol),
     );
 

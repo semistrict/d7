@@ -356,6 +356,29 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             "export const inner = 1;\n",
           );
           assert.deepEqual(yield* status(worktree), [" M module"]);
+          const boxMirrorsRoot = path.join(box, ".git", "submodule-mirrors");
+          for (const subDir of [
+            path.join(worktree, "module"),
+            path.join(worktree, "module", "nested"),
+          ]) {
+            const subGitDir = yield* sh(subDir, ["rev-parse", "--absolute-git-dir"]);
+            const altPath = path.join(subGitDir, "objects", "info", "alternates");
+            assert.isTrue(yield* fileSystem.exists(altPath));
+            const mirrorDir = path.dirname((yield* fileSystem.readFileString(altPath)).trim());
+            assert.equal(path.dirname(mirrorDir), boxMirrorsRoot);
+            assert.equal(
+              yield* sh(mirrorDir, ["--git-dir", mirrorDir, "config", "--get", "gc.pruneExpire"]),
+              "never",
+            );
+            assert.equal(
+              yield* sh(mirrorDir, ["--git-dir", mirrorDir, "config", "--get", "gc.auto"]),
+              "0",
+            );
+            assert.equal(
+              yield* sh(mirrorDir, ["--git-dir", mirrorDir, "config", "--get", "fetch.prune"]),
+              "false",
+            );
+          }
           assert.equal(
             yield* fileSystem.readFileString(path.join(box, ".git", "config")),
             boxConfigBefore,
@@ -367,6 +390,21 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             yield* fileSystem.readFileString(path.join(box, ".git", "config")),
             boxConfigBefore,
           );
+          // Re-applying reuses the persisted shared mirrors.
+          const mirrorEntries = yield* fileSystem.readDirectory(boxMirrorsRoot);
+          assert.lengthOf(mirrorEntries, 2);
+          const reapplied = yield* handoff.apply({
+            repoRoot: box,
+            worktreePath: worktree,
+            handoffId: "module",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          });
+          assert.equal(yield* sh(path.join(worktree, "module"), ["rev-parse", "HEAD"]), bumped);
+          assert.deepEqual(yield* fileSystem.readDirectory(boxMirrorsRoot), mirrorEntries);
+          yield* reapplied.undo;
         }),
       ),
   );
