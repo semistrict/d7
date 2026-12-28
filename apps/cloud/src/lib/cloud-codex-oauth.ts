@@ -297,11 +297,26 @@ export async function saveCodexOAuthCredential(
   sql: DoSqlStorage,
   secret: string,
   cred: StoredCodexOAuthCredential,
-  options?: { readonly shouldCommit?: () => boolean },
+  options?: { readonly shouldCommit?: () => boolean; readonly expectedCiphertext?: string },
 ): Promise<boolean> {
   const ciphertext = await encryptJson(secret, CODEX_AUTH_ENC_PURPOSE, cred);
   if (options?.shouldCommit && !options.shouldCommit()) {
     return false;
+  }
+  if (options?.expectedCiphertext !== undefined) {
+    const updated = sql
+      .exec(
+        `UPDATE d7_cloud_do_provider_credentials
+         SET ciphertext = ?, account_label = ?, updated_at = ?
+         WHERE provider_id = 'openai-codex' AND ciphertext = ?
+         RETURNING provider_id`,
+        ciphertext,
+        cred.email ?? cred.accountId,
+        Date.now(),
+        options.expectedCiphertext,
+      )
+      .toArray();
+    return updated.length > 0;
   }
   sql.exec(
     `INSERT OR REPLACE INTO d7_cloud_do_provider_credentials (provider_id, ciphertext, account_label, updated_at)
@@ -313,10 +328,13 @@ export async function saveCodexOAuthCredential(
   return true;
 }
 
-export async function loadCodexOAuthCredential(
+export async function loadCodexOAuthCredentialWithVersion(
   sql: DoSqlStorage,
   secret: string,
-): Promise<StoredCodexOAuthCredential | null> {
+): Promise<{
+  readonly credential: StoredCodexOAuthCredential;
+  readonly ciphertext: string;
+} | null> {
   const row = sql
     .exec(
       "SELECT ciphertext FROM d7_cloud_do_provider_credentials WHERE provider_id = 'openai-codex'",
@@ -329,7 +347,28 @@ export async function loadCodexOAuthCredential(
     row.ciphertext,
   );
   if (!decoded?.access || !decoded?.accountId) return null;
-  return decoded;
+  return { credential: decoded, ciphertext: row.ciphertext };
+}
+
+export async function loadCodexOAuthCredential(
+  sql: DoSqlStorage,
+  secret: string,
+): Promise<StoredCodexOAuthCredential | null> {
+  const loaded = await loadCodexOAuthCredentialWithVersion(sql, secret);
+  return loaded?.credential ?? null;
+}
+
+export function deleteCodexOAuthCredentialIfMatch(
+  sql: DoSqlStorage,
+  expectedCiphertext: string,
+): boolean {
+  const deleted = sql
+    .exec(
+      "DELETE FROM d7_cloud_do_provider_credentials WHERE provider_id = 'openai-codex' AND ciphertext = ? RETURNING provider_id",
+      expectedCiphertext,
+    )
+    .toArray();
+  return deleted.length > 0;
 }
 
 export function readCodexAccountLabel(sql: DoSqlStorage): string | null {

@@ -113,6 +113,7 @@ export interface DoWsRpcTurnResult {
   readonly text: string;
   readonly failed?: boolean;
   readonly aborted?: boolean;
+  readonly deferred?: boolean;
 }
 
 export interface DoWsRpcProviderAuthHandler {
@@ -174,9 +175,10 @@ export interface DoWsRpcContext {
   readonly runTurn?: (input: DoWsRpcTurnInput) => Promise<DoWsRpcTurnResult>;
   readonly abortRun?: (threadId: ThreadId, runId?: RunId) => Promise<boolean>;
   readonly canExecuteTurn?: (runId: RunId) => boolean;
+  readonly isTurnAdmitted?: (runId: RunId) => boolean;
   readonly enqueueDurableTurn?: (intent: CloudDoTurnIntent) => void;
   readonly onTurnCommitted?: (intent: CloudDoTurnIntent) => void;
-  readonly onTurnFinalized?: (runId: RunId) => void;
+  readonly onTurnFinalized?: (runId: RunId, status: "completed" | "failed" | "interrupted") => void;
   readonly ensureRecoveryAlarm?: () => Promise<void>;
   readonly onThreadLifecycle?: (event: DoWsRpcThreadLifecycleEvent) => void;
   readonly onThreadProjectionUpdated?: (
@@ -855,6 +857,9 @@ export async function executeCloudDoTurn(
         onAssistantDelta: persistStreamingAssistant,
         onToolExecution: persistToolExecution,
       });
+      if (result.deferred) {
+        return;
+      }
       replyText = result.text;
       failed = result.failed === true;
       aborted = result.aborted === true;
@@ -879,6 +884,10 @@ export async function executeCloudDoTurn(
       replyText = "No PiDurable harness or Linux guest configured on this `CloudMachineDO` yet.";
     }
   } catch (err) {
+    if (ctx.isTurnAdmitted?.(input.runId)) {
+      await ctx.ensureRecoveryAlarm?.().catch(() => {});
+      return;
+    }
     failed = true;
     replyText = `Error executing turn: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -898,7 +907,14 @@ export async function executeCloudDoTurn(
             !existingRun ||
             (existingRun.status !== "running" && existingRun.status !== "queued")
           ) {
-            ctx.onTurnFinalized?.(input.runId);
+            ctx.onTurnFinalized?.(
+              input.runId,
+              existingRun?.status === "completed"
+                ? "completed"
+                : existingRun?.status === "failed"
+                  ? "failed"
+                  : "interrupted",
+            );
             return { committed: false as const, alreadyInterrupted: true };
           }
           const alreadyInterrupted = aborted;
@@ -991,7 +1007,7 @@ export async function executeCloudDoTurn(
             },
           });
           yield* sink.write({ events });
-          ctx.onTurnFinalized?.(input.runId);
+          ctx.onTurnFinalized?.(input.runId, finalRunStatus);
           return { committed: true as const, alreadyInterrupted };
         }),
       );
@@ -1033,7 +1049,14 @@ export async function reconcileCloudDoRunCompletion(
           const proj = yield* projections.getThreadProjection(input.threadId);
           const run = proj?.runs.find((r) => r.id === input.runId);
           if (!run || (run.status !== "running" && run.status !== "queued")) {
-            ctx.onTurnFinalized?.(input.runId);
+            ctx.onTurnFinalized?.(
+              input.runId,
+              run?.status === "completed"
+                ? "completed"
+                : run?.status === "failed"
+                  ? "failed"
+                  : "interrupted",
+            );
             return false;
           }
           const existingItem = proj?.turnItems.find(
@@ -1136,7 +1159,7 @@ export async function reconcileCloudDoRunCompletion(
             },
           });
           yield* sink.write({ events });
-          ctx.onTurnFinalized?.(input.runId);
+          ctx.onTurnFinalized?.(input.runId, input.status);
           return true;
         }),
       );
@@ -1172,6 +1195,9 @@ export async function emitCloudUserInputQuestion(
       const sink = yield* EventSink.EventSinkV2;
       const proj = yield* projections.getThreadProjection(input.threadId);
       if (!proj) return;
+      if (proj.runtimeRequests.some((r) => r.id === runtimeRequestId)) {
+        return;
+      }
       const latestRun = proj.runs.at(-1) ?? null;
       const runId = latestRun?.id ?? null;
       const providerInstanceId = proj.thread.providerInstanceId;
@@ -1485,6 +1511,9 @@ async function handleDispatchCommand(
     }),
   );
   if (Option.isSome(existingThreadReceipt)) {
+    if (type === "message.dispatch" || type === "runtime-request.respond") {
+      await ctx.ensureRecoveryAlarm?.().catch(() => {});
+    }
     return { sequence: existingThreadReceipt.value.resultSequence };
   }
 
@@ -1585,6 +1614,10 @@ async function handleDispatchCommand(
     const text = typeof cmd.text === "string" ? cmd.text : "";
     const runId = RunId.make(`run-${shortRandomId()}`);
     const defaultSel = ctx.getDefaultModelSelection?.();
+
+    // Arm recovery alarm BEFORE committing the turn intent so a crash right after commit
+    // (before broadcasts or queue kick) still wakes recovery on an idle machine.
+    await ctx.ensureRecoveryAlarm?.().catch(() => {});
 
     const { seq, committed, intent } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
@@ -1779,7 +1812,6 @@ async function handleDispatchCommand(
     if (!committed) {
       return { sequence: seq };
     }
-    await ctx.ensureRecoveryAlarm?.().catch(() => {});
 
     await broadcastThreadUpdate(ctx, threadId);
     await broadcastShellUpdate(ctx);
@@ -1902,7 +1934,7 @@ async function handleDispatchCommand(
               events,
               effects: [],
             });
-            ctx.onTurnFinalized?.(runToInterrupt.id);
+            ctx.onTurnFinalized?.(runToInterrupt.id, "interrupted");
             return receipt.resultSequence;
           }),
         );
@@ -1928,6 +1960,9 @@ async function handleDispatchCommand(
       cmd.answers && typeof cmd.answers === "object"
         ? (cmd.answers as ProviderUserInputAnswers)
         : {};
+    // Arm recovery alarm BEFORE committing delivered = 0 so a crash during broadcasts
+    // or live wake cannot strand the answer on an idle machine.
+    await ctx.ensureRecoveryAlarm?.().catch(() => {});
     const resolved = await updateCloudUserInputQuestion(ctx, {
       threadId,
       requestId,
@@ -1936,12 +1971,9 @@ async function handleDispatchCommand(
       commandId,
     });
     if (resolved) {
-      await ctx.ensureRecoveryAlarm?.().catch(() => {});
       const consumedByLiveWaiter =
         ctx.onRuntimeRequestResponded?.(threadId, requestId, answers) ?? false;
-      if (consumedByLiveWaiter) {
-        ctx.onRuntimeRequestDelivered?.(requestId);
-      } else {
+      if (!consumedByLiveWaiter) {
         const summary = Object.entries(answers)
           .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`)
           .join("\n");

@@ -23,7 +23,8 @@ import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import * as DateTime from "effect/DateTime";
 import type { AppEnv } from "../env.ts";
 import {
-  loadCodexOAuthCredential,
+  deleteCodexOAuthCredentialIfMatch,
+  loadCodexOAuthCredentialWithVersion,
   readCodexAccountLabel,
   refreshCodexOAuthToken,
   saveCodexOAuthCredential,
@@ -327,12 +328,23 @@ export function createCloudPiCredentialStore(
 
   const read = async (providerId: string): Promise<Credential | undefined> => {
     if (providerId === "openai-codex" && sql) {
-      let stored = await loadCodexOAuthCredential(sql, encryptionSecret);
-      if (!stored) return undefined;
+      const loaded = await loadCodexOAuthCredentialWithVersion(sql, encryptionSecret);
+      if (!loaded) return undefined;
+      let stored = loaded.credential;
       if (stored.expires <= Date.now() + 60_000 && stored.refresh) {
         try {
-          stored = await refreshCodexOAuthToken(stored.refresh);
-          await saveCodexOAuthCredential(sql, encryptionSecret, stored, commitOptions);
+          const refreshed = await refreshCodexOAuthToken(stored.refresh);
+          const committed = await saveCodexOAuthCredential(sql, encryptionSecret, refreshed, {
+            ...commitOptions,
+            expectedCiphertext: loaded.ciphertext,
+          });
+          if (committed) {
+            stored = refreshed;
+          } else {
+            const latest = await loadCodexOAuthCredentialWithVersion(sql, encryptionSecret);
+            if (!latest) return undefined;
+            stored = latest.credential;
+          }
         } catch {
           // Return existing token if refresh transiently fails.
         }
@@ -364,32 +376,51 @@ export function createCloudPiCredentialStore(
       return out;
     },
     modify: async (providerId, fn) => {
-      const current = await read(providerId);
+      const initialLoaded =
+        providerId === "openai-codex" && sql
+          ? await loadCodexOAuthCredentialWithVersion(sql, encryptionSecret)
+          : null;
+      const current: Credential | undefined =
+        providerId === "openai-codex" && sql
+          ? initialLoaded
+            ? {
+                type: "oauth",
+                access: initialLoaded.credential.access,
+                refresh: initialLoaded.credential.refresh,
+                expires: initialLoaded.credential.expires,
+                accountId: initialLoaded.credential.accountId,
+              }
+            : undefined
+          : await read(providerId);
       const next = await fn(current);
-      if (
-        providerId === "openai-codex" &&
-        sql &&
-        next &&
-        next.type === "oauth" &&
-        typeof next.access === "string" &&
-        typeof next.refresh === "string"
-      ) {
-        const accountId =
-          typeof (next as { accountId?: unknown }).accountId === "string"
-            ? String((next as { accountId?: string }).accountId)
-            : ((await loadCodexOAuthCredential(sql, encryptionSecret))?.accountId ?? "");
-        if (accountId) {
-          await saveCodexOAuthCredential(
-            sql,
-            encryptionSecret,
-            {
-              access: next.access,
-              refresh: next.refresh,
-              expires: next.expires,
-              accountId,
-            },
-            commitOptions,
-          );
+      if (providerId === "openai-codex" && sql && initialLoaded) {
+        if (next === undefined) {
+          deleteCodexOAuthCredentialIfMatch(sql, initialLoaded.ciphertext);
+        } else if (
+          next.type === "oauth" &&
+          typeof next.access === "string" &&
+          typeof next.refresh === "string"
+        ) {
+          const accountId =
+            typeof (next as { accountId?: unknown }).accountId === "string"
+              ? String((next as { accountId?: string }).accountId)
+              : initialLoaded.credential.accountId;
+          if (accountId) {
+            await saveCodexOAuthCredential(
+              sql,
+              encryptionSecret,
+              {
+                access: next.access,
+                refresh: next.refresh,
+                expires: next.expires,
+                accountId,
+              },
+              {
+                ...commitOptions,
+                expectedCiphertext: initialLoaded.ciphertext,
+              },
+            );
+          }
         }
       }
       return next;

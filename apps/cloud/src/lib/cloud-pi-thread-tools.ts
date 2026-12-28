@@ -217,6 +217,10 @@ export const CLOUD_THREAD_TOOLS_MIGRATIONS = [
       `ALTER TABLE d7_cloud_do_user_questions ADD COLUMN delivered INTEGER NOT NULL DEFAULT 1`,
     ],
   },
+  {
+    id: "013_cloud_machine_question_live_run",
+    statements: [`ALTER TABLE d7_cloud_do_user_questions ADD COLUMN live_run_id TEXT`],
+  },
 ] as const;
 
 function parseCronField(field: string, min: number, max: number): Set<number> | null {
@@ -1665,7 +1669,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
     name: "ask_user_question",
     description:
       "Ask the user 1-6 structured questions. Emits an interactive question prompt on the thread; waits briefly if a client is viewing the thread, otherwise returns `user_inactive` so you can call `record_question_assumption` or `keep_question_open`.",
-    replay: "unsafe",
+    replay: "safe",
     parameters: obj({
       questions: arr(questionItemSchema),
     }),
@@ -1675,53 +1679,66 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
         args,
         async (conversationId) => {
           const threadId = host.getActiveThreadId(conversationId) ?? "cloud-thread";
-          const questionId = `uq-${crypto.randomUUID().slice(0, 12)}`;
-          const now = Date.now();
-          host.sql.exec(
-            `INSERT INTO d7_cloud_do_user_questions
-             (question_id, thread_id, questions_json, status, answers_json, reasoning, created_at, updated_at)
-             VALUES (?, ?, ?, 'open', NULL, NULL, ?, ?)`,
-            questionId,
-            threadId,
-            JSON.stringify(args.questions),
-            now,
-            now,
-          );
-          const rpcCtx = host.getRpcContext();
-          if (rpcCtx) {
-            const normalizedQuestions: Array<OrchestrationV2UserInputQuestion> = args.questions.map(
-              (q, index) => ({
-                id: TrimmedNonEmptyString.make(q.id?.trim() || q.header.trim() || `q-${index + 1}`),
-                header: TrimmedNonEmptyString.make(q.header.trim() || "Question"),
-                question: TrimmedNonEmptyString.make(
-                  q.question.trim() || q.header.trim() || "Question",
-                ),
-                ...(q.body ? { body: q.body } : {}),
-                ...(q.multiSelect !== undefined ? { multiSelect: q.multiSelect } : {}),
-                options: q.options.map((o) => ({
-                  label: TrimmedNonEmptyString.make(o.label.trim() || "Option"),
-                  description: TrimmedNonEmptyString.make(
-                    o.description.trim() || o.label.trim() || "Option",
-                  ),
-                  ...(o.recommended !== undefined ? { recommended: o.recommended } : {}),
-                })),
-              }),
+          const questionId = api?.callId
+            ? `uq-${api.callId}`
+            : `uq-${crypto.randomUUID().slice(0, 12)}`;
+          const existing = host.sql
+            .exec(
+              "SELECT status, answers_json FROM d7_cloud_do_user_questions WHERE question_id = ?",
+              questionId,
+            )
+            .toArray()[0] as { status?: string; answers_json?: string | null } | undefined;
+          if (existing?.status === "answered" && existing.answers_json) {
+            try {
+              const answers = JSON.parse(existing.answers_json) as ProviderUserInputAnswers;
+              return { status: "answered", questionId, threadId, answers };
+            } catch {
+              // Fall through to re-check via waiter.
+            }
+          }
+          if (!existing) {
+            const now = Date.now();
+            host.sql.exec(
+              `INSERT INTO d7_cloud_do_user_questions
+               (question_id, thread_id, questions_json, status, answers_json, reasoning, delivered, created_at, updated_at)
+               VALUES (?, ?, ?, 'open', NULL, NULL, 0, ?, ?)`,
+              questionId,
+              threadId,
+              JSON.stringify(args.questions),
+              now,
+              now,
             );
-            await emitCloudUserInputQuestion(rpcCtx, {
-              threadId: ThreadId.make(threadId),
-              requestId: questionId,
-              questions: normalizedQuestions,
-            });
+            const rpcCtx = host.getRpcContext();
+            if (rpcCtx) {
+              const normalizedQuestions: Array<OrchestrationV2UserInputQuestion> =
+                args.questions.map((q, index) => ({
+                  id: TrimmedNonEmptyString.make(
+                    q.id?.trim() || q.header.trim() || `q-${index + 1}`,
+                  ),
+                  header: TrimmedNonEmptyString.make(q.header.trim() || "Question"),
+                  question: TrimmedNonEmptyString.make(
+                    q.question.trim() || q.header.trim() || "Question",
+                  ),
+                  ...(q.body ? { body: q.body } : {}),
+                  ...(q.multiSelect !== undefined ? { multiSelect: q.multiSelect } : {}),
+                  options: q.options.map((o) => ({
+                    label: TrimmedNonEmptyString.make(o.label.trim() || "Option"),
+                    description: TrimmedNonEmptyString.make(
+                      o.description.trim() || o.label.trim() || "Option",
+                    ),
+                    ...(o.recommended !== undefined ? { recommended: o.recommended } : {}),
+                  })),
+                }));
+              await emitCloudUserInputQuestion(rpcCtx, {
+                threadId: ThreadId.make(threadId),
+                requestId: questionId,
+                questions: normalizedQuestions,
+              });
+            }
           }
           if (host.waitForUserInputAnswer) {
             const answers = await host.waitForUserInputAnswer(threadId, questionId);
             if (answers) {
-              host.sql.exec(
-                "UPDATE d7_cloud_do_user_questions SET status = 'answered', answers_json = ?, updated_at = ? WHERE question_id = ?",
-                JSON.stringify(answers),
-                Date.now(),
-                questionId,
-              );
               return { status: "answered", questionId, threadId, answers };
             }
           }
