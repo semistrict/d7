@@ -13,6 +13,7 @@ import {
 import {
   WorkstreamCache,
   workstreamStorage,
+  type OptimisticWorkstreamHandle,
   type WorkstreamDetailState,
 } from "@t3tools/client-runtime/workstream-cache";
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
@@ -20,7 +21,6 @@ import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
   bindCloudProjectCheckout,
   createCloudProject,
-  deleteCloudProject,
   getThreadAccess,
   getWorkstreamDetail,
   listCloudProjects,
@@ -41,6 +41,7 @@ import {
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
   type ThreadAccessSummary,
+  type WorkstreamDetail,
   type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
@@ -918,20 +919,8 @@ export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
 }
 
-export function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
+function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
   return cloudProjectsCache.list;
-}
-
-export function getCloudProjectsHydratedSnapshot(): boolean {
-  return cloudProjectsCache.hydrated;
-}
-
-export function applyCloudProjectUpserted(project: CloudProject): void {
-  cloudProjectsCache.upsert(project);
-}
-
-export function applyCloudProjectDeleted(projectId: string): void {
-  cloudProjectsCache.remove(projectId);
 }
 
 export async function createCloudProjectOptimistic(input: CloudProjectCreateInput) {
@@ -953,17 +942,6 @@ export async function updateCloudProjectOptimistic(
   const result = await updateCloudProject(projectId, patch);
   if (result.ok) {
     handle.commit(result.data.project);
-  } else {
-    handle.rollback();
-  }
-  return result;
-}
-
-export async function deleteCloudProjectOptimistic(projectId: string) {
-  const handle = cloudProjectsCache.beginOptimisticDelete(projectId);
-  const result = await deleteCloudProject(projectId);
-  if (result.ok) {
-    handle.commit();
   } else {
     handle.rollback();
   }
@@ -1536,6 +1514,25 @@ export function applyWorkstreamDeleted(workstreamId: string): void {
   notifyListeners();
 }
 
+export function beginOptimisticWorkstreamUpdate(
+  workstreamId: string,
+  update: (detail: WorkstreamDetail) => WorkstreamDetail,
+): OptimisticWorkstreamHandle {
+  const cache = workstreamCache;
+  const epoch = storeEpoch;
+  const handle = cache.beginOptimistic(workstreamId, update);
+  return {
+    commit: (applyAuthoritative) => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.commit(applyAuthoritative);
+    },
+    rollback: () => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.rollback();
+    },
+  };
+}
+
 export function applyWorkstreamItemUpserted(
   workstreamId: string,
   item: WorkstreamItemRecord,
@@ -1732,14 +1729,6 @@ export function useCloudProjects(): ReadonlyArray<CloudProject> {
     subscribeMultiplayerLiveStore,
     getCloudProjectsSnapshot,
     () => EMPTY_CLOUD_PROJECTS,
-  );
-}
-
-export function useCloudProjectsHydrated(): boolean {
-  return useSyncExternalStore(
-    subscribeMultiplayerLiveStore,
-    getCloudProjectsHydratedSnapshot,
-    () => false,
   );
 }
 

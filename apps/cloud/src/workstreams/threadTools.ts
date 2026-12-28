@@ -77,8 +77,113 @@ const coordinator: ThreadTool = {
           workstreamId: id,
           coordinator: result.workstream.coordinator ?? null,
           previousThreadId: result.previousThreadId,
+          handoff: result.handoff ?? null,
         })
       : Response.json({ error: "Active workstream not found." }, { status: 404 });
+  },
+};
+
+const eventsTool: ThreadTool = {
+  name: "d7_list_workstream_events",
+  description:
+    "Query the unified event log for a workstream (tasks, checks, notes, thread updates, PR changes, membership, and coordinator changes), optionally after sinceSeq.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      workstreamId: { type: "string", minLength: 1 },
+      sinceSeq: {
+        type: "integer",
+        minimum: 0,
+        description: "Return events with seq strictly greater than sinceSeq.",
+      },
+      limit: {
+        type: "integer",
+        minimum: 1,
+        maximum: 200,
+        description: "Maximum events to return (default 50).",
+      },
+    },
+    required: ["workstreamId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
+    if (!id) return Response.json({ error: "workstreamId is required." }, { status: 400 });
+    const sinceSeq =
+      typeof args.sinceSeq === "number" && Number.isFinite(args.sinceSeq)
+        ? Math.max(0, Math.floor(args.sinceSeq))
+        : undefined;
+    const limit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(200, Math.floor(args.limit)))
+        : undefined;
+    const result = await org.listWorkstreamEvents(
+      id,
+      { userId: caller.owner, userLogin: caller.login, canWrite: true },
+      {
+        ...(sinceSeq !== undefined ? { sinceSeq } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      },
+    );
+    if (result && result.latestSeq > 0) {
+      await org
+        .acknowledgeCoordinatorEvents(id, caller.watcher, result.latestSeq)
+        .catch(() => undefined);
+    }
+    return result
+      ? Response.json(result)
+      : Response.json({ error: "Workstream not found." }, { status: 404 });
+  },
+};
+
+const saveCoordinatorStateTool: ThreadTool = {
+  name: "d7_save_coordinator_state",
+  description:
+    "Save a compact running-state checkpoint for this workstream's coordinator persistent agent so another environment can take over cleanly if this machine goes offline.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      workstreamId: { type: "string", minLength: 1 },
+      summary: {
+        type: "string",
+        minLength: 1,
+        maxLength: 2000,
+        description: "Concise summary of the coordinator's current working state and findings.",
+      },
+      currentFocus: {
+        type: ["string", "null"],
+        maxLength: 400,
+        description: "What the coordinator is actively driving or waiting on right now.",
+      },
+      nextSteps: {
+        type: "array",
+        items: { type: "string", maxLength: 300 },
+        maxItems: 10,
+        description: "Up to 10 concrete next steps.",
+      },
+      openQuestions: {
+        type: "array",
+        items: { type: "string", maxLength: 300 },
+        maxItems: 10,
+        description: "Up to 10 open questions or blockers.",
+      },
+    },
+    required: ["workstreamId", "summary"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
+    if (!id) return Response.json({ error: "workstreamId is required." }, { status: 400 });
+    const result = await org.saveCoordinatorCheckpoint(id, args, caller);
+    if (!result.ok) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+    return Response.json({
+      workstreamId: id,
+      checkpoint: result.checkpoint,
+    });
   },
 };
 
@@ -225,6 +330,8 @@ const tools = [
   watch(true),
   watch(false),
   coordinator,
+  eventsTool,
+  saveCoordinatorStateTool,
   listProjects,
   getProject,
   createProject,
