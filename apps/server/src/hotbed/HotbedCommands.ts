@@ -25,6 +25,8 @@ const EMPTY_RESULT: HotbedThreadCommandsResult = {
   commands: [],
 };
 
+const MAX_ERROR_DETAIL_CHARS = 200;
+
 // Project live commands and bound argv so large inline scripts never blow past maxOutputBytes.
 const SESSION_STATUS_JQ =
   '{id,cockpitUrl,commands:[(.commands // [])[] | select(.state == "running" or .state == "queued" or .state == "paused" or .state == "parked") | {id,workspaceId,node,description,argv:((.argv // "")[0:240]),kind,state,url,reason,progress,queuedAt,startedAt,cockpitUrl}]}';
@@ -77,6 +79,14 @@ function nonEmpty(value: string | null | undefined): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function boundedDetail(value: string | null | undefined): string | undefined {
+  const clean = nonEmpty(value)?.replace(/\s+/g, " ");
+  if (!clean) return undefined;
+  return clean.length > MAX_ERROR_DETAIL_CHARS
+    ? `${clean.slice(0, MAX_ERROR_DETAIL_CHARS - 1)}…`
+    : clean;
 }
 
 function normalizeProgress(
@@ -151,6 +161,45 @@ function normalizeCommand(raw: typeof RawCommand.Type): HotbedThreadCommand | nu
   };
 }
 
+function mapRunnerError(
+  operation: string,
+  error: ProcessRunner.ProcessRunError,
+): Effect.Effect<never, HotbedCommandError> {
+  const reason = error._tag === "ProcessTimeoutError" ? ("timeout" as const) : ("failed" as const);
+  return Effect.logWarning("Hotbed CLI process failed", {
+    operation,
+    errorTag: error._tag,
+    errorMessage: error.message,
+  }).pipe(Effect.andThen(Effect.fail(new HotbedCommandError({ reason }))));
+}
+
+function mapCliFailure(
+  operation: string,
+  result: ProcessRunner.ProcessRunOutput,
+): Effect.Effect<never, HotbedCommandError> {
+  const parsed = decodeCliError(result.stdout.trim());
+  const code = parsed._tag === "Some" ? nonEmpty(parsed.value.error?.code) : undefined;
+  const detail = parsed._tag === "Some" ? boundedDetail(parsed.value.error?.message) : undefined;
+  if (code === "NOT_FOUND") {
+    return Effect.fail(new HotbedCommandError({ reason: "not-found" }));
+  }
+  return Effect.logWarning("Hotbed CLI exited non-zero", {
+    operation,
+    exitCode: result.code,
+    ...(code !== undefined ? { code } : {}),
+    ...(detail !== undefined ? { detail } : {}),
+  }).pipe(
+    Effect.andThen(
+      Effect.fail(
+        new HotbedCommandError({
+          reason: "failed",
+          ...(detail !== undefined ? { detail } : {}),
+        }),
+      ),
+    ),
+  );
+}
+
 export const resolveHotbedCommand = Effect.gen(function* () {
   const env = yield* HostProcess.Environment;
   if (env.T3CODE_HOTBED === "0") return undefined;
@@ -165,7 +214,7 @@ export class HotbedCommands extends Context.Service<
   {
     readonly getThreadCommands: (
       input: HotbedThreadCommandsInput,
-    ) => Effect.Effect<HotbedThreadCommandsResult>;
+    ) => Effect.Effect<HotbedThreadCommandsResult, HotbedCommandError>;
     readonly stopCommand: (
       input: HotbedStopCommandInput,
     ) => Effect.Effect<void, HotbedCommandError>;
@@ -176,11 +225,14 @@ const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
   const command = yield* resolveHotbedCommand;
   const scope = yield* Effect.scope;
-  const inFlight = new Map<ThreadId, Deferred.Deferred<HotbedThreadCommandsResult>>();
+  const inFlight = new Map<
+    ThreadId,
+    Deferred.Deferred<HotbedThreadCommandsResult, HotbedCommandError>
+  >();
 
   const readThreadCommands = Effect.fn("HotbedCommands.readThreadCommands")(function* (
     threadId: ThreadId,
-  ): Effect.fn.Return<HotbedThreadCommandsResult> {
+  ): Effect.fn.Return<HotbedThreadCommandsResult, HotbedCommandError> {
     if (!command) return EMPTY_RESULT;
     const result = yield* runner
       .run({
@@ -190,12 +242,19 @@ const make = Effect.gen(function* () {
         timeout: "6 seconds",
         maxOutputBytes: 64 * 1024,
       })
-      .pipe(Effect.orElseSucceed(() => undefined));
-    if (!result || result.code !== 0) {
-      return EMPTY_RESULT;
+      .pipe(Effect.catch((error) => mapRunnerError("session status", error)));
+    if (result.code !== 0) {
+      const parsed = decodeCliError(result.stdout.trim());
+      if (parsed._tag === "Some" && parsed.value.error?.code === "NOT_FOUND") {
+        return EMPTY_RESULT;
+      }
+      return yield* mapCliFailure("session status", result);
     }
     const decoded = decodeSessionStatus(result.stdout.trim());
-    if (decoded._tag === "None") return EMPTY_RESULT;
+    if (decoded._tag === "None") {
+      yield* Effect.logWarning("Hotbed session status returned unexpected JSON", { threadId });
+      return yield* new HotbedCommandError({ reason: "failed" });
+    }
     const sessionId = nonEmpty(decoded.value.id) ?? null;
     const cockpitUrl = nonEmpty(decoded.value.cockpitUrl) ?? null;
     const commands = (decoded.value.commands ?? [])
@@ -206,13 +265,13 @@ const make = Effect.gen(function* () {
 
   const getThreadCommands = Effect.fn("HotbedCommands.getThreadCommands")(function* (
     input: HotbedThreadCommandsInput,
-  ): Effect.fn.Return<HotbedThreadCommandsResult> {
+  ): Effect.fn.Return<HotbedThreadCommandsResult, HotbedCommandError> {
     if (!command) return EMPTY_RESULT;
     yield* Effect.annotateCurrentSpan({ threadId: input.threadId });
     const deferred = yield* Effect.suspend(() => {
       const existing = inFlight.get(input.threadId);
       if (existing !== undefined) return Effect.succeed(existing);
-      const next = Deferred.makeUnsafe<HotbedThreadCommandsResult>();
+      const next = Deferred.makeUnsafe<HotbedThreadCommandsResult, HotbedCommandError>();
       inFlight.set(input.threadId, next);
       return readThreadCommands(input.threadId).pipe(
         Effect.ensuring(
@@ -234,9 +293,7 @@ const make = Effect.gen(function* () {
     input: HotbedStopCommandInput,
   ): Effect.fn.Return<void, HotbedCommandError> {
     if (!command) {
-      return yield* new HotbedCommandError({
-        message: "Hotbed CLI is not available on this environment.",
-      });
+      return yield* new HotbedCommandError({ reason: "unavailable" });
     }
     yield* Effect.annotateCurrentSpan({
       commandId: input.commandId,
@@ -249,28 +306,19 @@ const make = Effect.gen(function* () {
           "stop",
           input.commandId,
           ...(input.sessionId ? ["-s", input.sessionId] : []),
-          "--json",
+          // Project to a tiny value on success so large command payloads never trip output caps;
+          // CLI error envelopes still write structured JSON to stdout on non-zero exit.
+          "--jq",
+          ".id",
         ],
         env: { HOTBED_SESSION: "" },
         timeout: "10 seconds",
         maxOutputBytes: 16 * 1024,
+        outputMode: "truncate",
       })
-      .pipe(
-        Effect.mapError(
-          (error) =>
-            new HotbedCommandError({
-              message: `Could not run hotbed stop: ${error.message}`,
-            }),
-        ),
-      );
+      .pipe(Effect.catch((error) => mapRunnerError("stop", error)));
     if (result.code === 0) return;
-    const parsed = decodeCliError(result.stdout.trim());
-    const message =
-      (parsed._tag === "Some" ? nonEmpty(parsed.value.error?.message) : undefined) ??
-      nonEmpty(result.stderr) ??
-      nonEmpty(result.stdout) ??
-      `hotbed stop exited with code ${result.code}`;
-    return yield* new HotbedCommandError({ message });
+    return yield* mapCliFailure("stop", result);
   });
 
   return HotbedCommands.of({
@@ -288,11 +336,7 @@ export const layerNoop = Layer.succeed(
       Effect.succeed(EMPTY_RESULT),
     ),
     stopCommand: Effect.fn("HotbedCommands.stopCommand")(() =>
-      Effect.fail(
-        new HotbedCommandError({
-          message: "Hotbed CLI is not available on this environment.",
-        }),
-      ),
+      Effect.fail(new HotbedCommandError({ reason: "unavailable" })),
     ),
   }),
 );

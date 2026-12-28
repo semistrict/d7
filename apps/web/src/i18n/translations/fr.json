@@ -5224,6 +5224,7 @@
   "bb4c6b52c3671ab0": ["Ouvrir la session ", { "i": 1, "v": "v" }, " dans Hotbed Cockpit"],
   "c05b9e3f2df39c29": "Ouvrir dans Hotbed Cockpit",
   "edaec199964d7207": "Arrêter la commande",
+  "70d16783e1ca476d": "Impossible d’actualiser l’état de Hotbed.",
   "560be3ec0622a04c": "en cours",
   "f854bef94bef8739": "en échec",
   "5eec9a47686ed263": "arrêtée",

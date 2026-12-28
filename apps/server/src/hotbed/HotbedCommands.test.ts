@@ -123,7 +123,7 @@ describe("HotbedCommands", () => {
     );
   });
 
-  it.effect("returns empty result when thread has no Hotbed session", () =>
+  it.effect("returns empty result only when thread has no Hotbed session (NOT_FOUND)", () =>
     withHotbedCommands(
       () =>
         Effect.succeed(
@@ -141,6 +141,32 @@ describe("HotbedCommands", () => {
         expect(result).toEqual({ sessionId: null, cockpitUrl: null, commands: [] });
       }),
     ),
+  );
+
+  it.effect(
+    "fails getThreadCommands with structured HotbedCommandError on transient CLI failure",
+    () =>
+      withHotbedCommands(
+        () =>
+          Effect.succeed(
+            makeRunOutput({
+              code: 1,
+              stderr: "raw stack trace that must not leak to clients",
+            }),
+          ),
+        Effect.gen(function* () {
+          const service = yield* HotbedCommands.HotbedCommands;
+          const failed = yield* Effect.result(
+            service.getThreadCommands({ threadId: ThreadId.make("thread-err") }),
+          );
+          expect(failed._tag).toBe("Failure");
+          if (failed._tag === "Failure") {
+            expect(failed.failure.reason).toBe("failed");
+            expect(failed.failure.detail).toBeUndefined();
+            expect(failed.failure.message).toBe("Hotbed could not complete the request.");
+          }
+        }),
+      ),
   );
 
   it.effect("coalesces concurrent getThreadCommands requests for the same thread", () =>
@@ -176,39 +202,86 @@ describe("HotbedCommands", () => {
     }),
   );
 
-  it.effect("stops a command and surfaces JSON error messages on failure", () => {
-    const seenArgs: string[][] = [];
-    return withHotbedCommands(
-      (input) => {
-        seenArgs.push([...input.args]);
-        if (input.args[1] === "ok-cmd") {
+  it.effect(
+    "stops a command with bounded --jq projection and maps structured errors safely",
+    () => {
+      const seenInputs: ProcessRunner.ProcessRunInput[] = [];
+      return withHotbedCommands(
+        (input) => {
+          seenInputs.push(input);
+          if (input.args[1] === "ok-cmd") {
+            return Effect.succeed(
+              makeRunOutput({
+                code: 0,
+                stdout: '"ok-cmd"\n',
+              }),
+            );
+          }
+          if (input.args[1] === "missing-cmd") {
+            return Effect.succeed(
+              makeRunOutput({
+                code: 1,
+                stdout: JSON.stringify({
+                  ok: false,
+                  error: { code: "NOT_FOUND", message: "no command missing-cmd" },
+                }),
+              }),
+            );
+          }
+          if (input.args[1] === "raw-stderr-cmd") {
+            return Effect.succeed(
+              makeRunOutput({
+                code: 1,
+                stderr: "unstructured diagnostic output that should not be forwarded",
+              }),
+            );
+          }
           return Effect.succeed(
             makeRunOutput({
-              code: 0,
-              stdout: JSON.stringify({ ok: true }),
+              code: 1,
+              stdout: JSON.stringify({
+                ok: false,
+                error: { code: "FAILED_PRECONDITION", message: "command already finished" },
+              }),
             }),
           );
-        }
-        return Effect.succeed(
-          makeRunOutput({
-            code: 1,
-            stdout: JSON.stringify({ ok: false, error: { message: "command already finished" } }),
-          }),
-        );
-      },
-      Effect.gen(function* () {
-        const service = yield* HotbedCommands.HotbedCommands;
-        yield* service.stopCommand({ commandId: "ok-cmd", sessionId: "noble-hornet" });
-        const failed = yield* Effect.result(service.stopCommand({ commandId: "bad-cmd" }));
-        expect(failed._tag).toBe("Failure");
-        if (failed._tag === "Failure") {
-          expect(failed.failure.message).toBe("command already finished");
-        }
-        expect(seenArgs).toEqual([
-          ["stop", "ok-cmd", "-s", "noble-hornet", "--json"],
-          ["stop", "bad-cmd", "--json"],
-        ]);
-      }),
-    );
-  });
+        },
+        Effect.gen(function* () {
+          const service = yield* HotbedCommands.HotbedCommands;
+          yield* service.stopCommand({ commandId: "ok-cmd", sessionId: "noble-hornet" });
+
+          const missing = yield* Effect.result(service.stopCommand({ commandId: "missing-cmd" }));
+          expect(missing._tag).toBe("Failure");
+          if (missing._tag === "Failure") {
+            expect(missing.failure.reason).toBe("not-found");
+          }
+
+          const raw = yield* Effect.result(service.stopCommand({ commandId: "raw-stderr-cmd" }));
+          expect(raw._tag).toBe("Failure");
+          if (raw._tag === "Failure") {
+            expect(raw.failure.reason).toBe("failed");
+            expect(raw.failure.detail).toBeUndefined();
+            expect(raw.failure.message).toBe("Hotbed could not complete the request.");
+          }
+
+          const failed = yield* Effect.result(service.stopCommand({ commandId: "bad-cmd" }));
+          expect(failed._tag).toBe("Failure");
+          if (failed._tag === "Failure") {
+            expect(failed.failure.reason).toBe("failed");
+            expect(failed.failure.message).toBe("command already finished");
+          }
+
+          expect(seenInputs.map((i) => ({ args: [...i.args], outputMode: i.outputMode }))).toEqual([
+            {
+              args: ["stop", "ok-cmd", "-s", "noble-hornet", "--jq", ".id"],
+              outputMode: "truncate",
+            },
+            { args: ["stop", "missing-cmd", "--jq", ".id"], outputMode: "truncate" },
+            { args: ["stop", "raw-stderr-cmd", "--jq", ".id"], outputMode: "truncate" },
+            { args: ["stop", "bad-cmd", "--jq", ".id"], outputMode: "truncate" },
+          ]);
+        }),
+      );
+    },
+  );
 });

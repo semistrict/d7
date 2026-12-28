@@ -4503,6 +4503,7 @@
   "bb4c6b52c3671ab0": ["Hotbed Cockpit에서 세션 ", { "i": 1, "v": "v" }, " 열기"],
   "c05b9e3f2df39c29": "Hotbed Cockpit에서 열기",
   "edaec199964d7207": "명령 중지",
+  "70d16783e1ca476d": "Hotbed 상태를 새로 고칠 수 없습니다.",
   "560be3ec0622a04c": "실행 중",
   "f854bef94bef8739": "실패",
   "5eec9a47686ed263": "중지됨",

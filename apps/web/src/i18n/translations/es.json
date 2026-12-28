@@ -5199,6 +5199,7 @@
   "bb4c6b52c3671ab0": ["Abrir sesión ", { "i": 1, "v": "v" }, " en Hotbed Cockpit"],
   "c05b9e3f2df39c29": "Abrir en Hotbed Cockpit",
   "edaec199964d7207": "Detener comando",
+  "70d16783e1ca476d": "No se pudo actualizar el estado de Hotbed.",
   "560be3ec0622a04c": "en curso",
   "f854bef94bef8739": "fallida",
   "5eec9a47686ed263": "detenida",

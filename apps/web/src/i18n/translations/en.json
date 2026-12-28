@@ -4697,6 +4697,7 @@
   "bb4c6b52c3671ab0": ["Open session ", { "i": 1, "v": "v" }, " in Hotbed Cockpit"],
   "c05b9e3f2df39c29": "Open in Hotbed Cockpit",
   "edaec199964d7207": "Stop command",
+  "70d16783e1ca476d": "Could not refresh Hotbed status.",
   "560be3ec0622a04c": "running",
   "f854bef94bef8739": "failed",
   "5eec9a47686ed263": "stopped",

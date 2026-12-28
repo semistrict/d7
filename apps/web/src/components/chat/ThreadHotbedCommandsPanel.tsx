@@ -21,6 +21,7 @@ import type {
   HotbedThreadCommandsResult,
 } from "@t3tools/contracts/hotbed";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -134,8 +135,9 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
     environmentId: props.environmentId,
     input: { threadId: props.threadId },
   });
-  const result = useAtomValue(pollingActive ? queryAtom : IDLE_HOTBED_COMMANDS_ATOM);
-  const refreshHotbedCommands = useAtomRefresh(queryAtom);
+  const activeQueryAtom = pollingActive ? queryAtom : IDLE_HOTBED_COMMANDS_ATOM;
+  const result = useAtomValue(activeQueryAtom);
+  const refreshHotbedCommands = useAtomRefresh(activeQueryAtom);
   const stopCommand = useAtomCommand(serverEnvironment.stopHotbedCommand, {
     label: "hotbed command stop",
   });
@@ -143,8 +145,9 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
   const [visibleCount, setVisibleCount] = useState(HOTBED_PAGE_COUNT);
 
   if (!connected) return null;
-  const data = result._tag === "Success" ? result.value : null;
+  const data = Option.getOrNull(AsyncResult.value(result));
   if (data === null || data.commands.length === 0) return null;
+  const refreshFailed = result._tag === "Failure";
 
   const commands = sortHotbedThreadCommands(data.commands);
   const sessionUrl = hotbedSessionExternalUrl(data.cockpitUrl);
@@ -370,6 +373,11 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
             <T>Show less</T>
           )}
         </ThreadDetailsControl>
+      ) : null}
+      {refreshFailed ? (
+        <p className="px-2.5 pt-1 text-2xs text-muted-foreground">
+          <T>Could not refresh Hotbed status.</T>
+        </p>
       ) : null}
     </ThreadDetailsSection>
   );

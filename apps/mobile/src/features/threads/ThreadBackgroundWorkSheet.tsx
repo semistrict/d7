@@ -29,6 +29,7 @@ import {
   isPullRequestWatchTask,
   pullRequestWatchTaskId,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Haptics from "expo-haptics";
@@ -85,6 +86,25 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile:background-work:hotbed:idle"));
 
+function HotbedCommandSubtitle({
+  environmentId,
+  command,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly command: HotbedThreadCommand;
+}) {
+  const m = useMessages();
+  const live = command.state === "running" || command.state === "queued";
+  const nowMs = toServerClock(environmentId, useVisibleSecondClock(live));
+  const subtitle = hotbedCommandSubtitle(command, nowMs, m);
+  if (!subtitle) return null;
+  return (
+    <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+      {subtitle}
+    </Text>
+  );
+}
+
 export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<BackgroundWorkTarget>) {
   const navigation = useNavigation();
   const openLinkedRead = useOpenLinkedThreadRead();
@@ -103,9 +123,12 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     environmentId: target.environmentId,
     input: { threadId: target.threadId },
   });
-  const hotbedResult = useAtomValue(supportsHotbed ? hotbedAtom : IDLE_HOTBED_COMMANDS_ATOM);
-  const refreshHotbedCommands = useAtomRefresh(hotbedAtom);
-  const hotbedData = supportsHotbed && hotbedResult._tag === "Success" ? hotbedResult.value : null;
+  const activeHotbedAtom = supportsHotbed ? hotbedAtom : IDLE_HOTBED_COMMANDS_ATOM;
+  const hotbedResult = useAtomValue(activeHotbedAtom);
+  const refreshHotbedCommands = useAtomRefresh(activeHotbedAtom);
+  const hotbedData = supportsHotbed ? Option.getOrNull(AsyncResult.value(hotbedResult)) : null;
+  const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
+  const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
@@ -115,10 +138,6 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     reportFailure: false,
   });
   const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
-  const hotbedNowMs = toServerClock(
-    target.environmentId,
-    useVisibleSecondClock(hotbedCommands.length > 0),
-  );
   const pendingTasks = thread?.pendingBackgroundTasks ?? [];
   const turnItems = detail?.projection.turnItems ?? [];
   const presentation = presentPendingBackgroundWork(pendingTasks, m);
@@ -217,9 +236,22 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           contentContainerClassName="px-4 pt-2"
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
         >
-          {presentation === null && hotbedCommands.length === 0 ? (
+          {presentation === null &&
+          hotbedCommands.length === 0 &&
+          !hotbedLoading &&
+          !hotbedFailed ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Nothing running in the background.</T>
+            </Text>
+          ) : null}
+          {presentation === null && hotbedLoading ? (
+            <Text className="pt-6 text-center text-sm text-foreground-muted">
+              <T>Checking Hotbed…</T>
+            </Text>
+          ) : null}
+          {presentation === null && hotbedFailed && hotbedCommands.length === 0 ? (
+            <Text className="pt-6 text-center text-sm text-foreground-muted">
+              <T>Could not load Hotbed commands.</T>
             </Text>
           ) : null}
           {agents.length > 0 ? (
@@ -402,7 +434,6 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               </View>
               {hotbedCommands.map((command) => {
                 const title = hotbedCommandTitle(command);
-                const subtitle = hotbedCommandSubtitle(command, hotbedNowMs, m);
                 const url = hotbedCommandExternalUrl(command);
                 return (
                   <View key={command.id} className="min-h-14 flex-row items-center gap-2 py-1.5">
@@ -429,11 +460,10 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                         <Text className="font-t3-medium text-sm" numberOfLines={2}>
                           {title}
                         </Text>
-                        {subtitle ? (
-                          <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
-                            {subtitle}
-                          </Text>
-                        ) : null}
+                        <HotbedCommandSubtitle
+                          environmentId={target.environmentId}
+                          command={command}
+                        />
                       </View>
                     </Pressable>
                     {canStopHotbed ? (
@@ -450,6 +480,18 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   </View>
                 );
               })}
+              {hotbedFailed ? (
+                <Text className="pt-1 text-2xs text-foreground-muted">
+                  <T>Could not refresh Hotbed status.</T>
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+          {presentation !== null && hotbedFailed && hotbedCommands.length === 0 ? (
+            <View className="border-t border-border pt-2">
+              <Text className="text-xs text-foreground-muted">
+                <T>Could not load Hotbed commands.</T>
+              </Text>
             </View>
           ) : null}
         </ScrollView>

@@ -4949,6 +4949,7 @@
   "bb4c6b52c3671ab0": ["Öppna sessionen ", { "i": 1, "v": "v" }, " i Hotbed Cockpit"],
   "c05b9e3f2df39c29": "Öppna i Hotbed Cockpit",
   "edaec199964d7207": "Stoppa kommando",
+  "70d16783e1ca476d": "Det gick inte att uppdatera Hotbed-status.",
   "560be3ec0622a04c": "körs",
   "f854bef94bef8739": "misslyckad",
   "5eec9a47686ed263": "stoppad",

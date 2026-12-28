@@ -2385,7 +2385,7 @@ const WsPreviewStopLocalServerRpc = Rpc.make(WS_METHODS.previewStopLocalServer, 
 const WsHotbedGetThreadCommandsRpc = Rpc.make(WS_METHODS.hotbedGetThreadCommands, {
   payload: HotbedThreadCommandsInput,
   success: HotbedThreadCommandsResult,
-  error: EnvironmentAuthorizationError,
+  error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
 });
 
 const WsHotbedStopCommandRpc = Rpc.make(WS_METHODS.hotbedStopCommand, {

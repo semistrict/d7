@@ -43,6 +43,7 @@ import {
 import { formatDuration, formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, part, plural } from "gt-i18n";
@@ -97,6 +98,23 @@ const NO_TURN_ITEMS: ReadonlyArray<ThreadStructureTurnItem> = [];
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
+
+function HotbedCommandSubtitle(props: {
+  readonly environmentId: EnvironmentId;
+  readonly command: HotbedThreadCommand;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const live = props.command.state === "running" || props.command.state === "queued";
+  const nowMs = toServerClock(props.environmentId, useSecondClock(live));
+  const subtitle = hotbedCommandSubtitle(props.command, nowMs, m);
+  if (!subtitle) return null;
+  return (
+    <Text fontSize={12} color={theme.muted} numberOfLines={1}>
+      {subtitle}
+    </Text>
+  );
+}
 const COLLAPSED_WATCHES = 3;
 const COMMAND_LINES = 4;
 const COMMAND_CHARS = 160;
@@ -599,14 +617,15 @@ export function ThreadBackgroundWorkScreen() {
     input: { threadId: threadRef.threadId },
   });
   const hotbedResult = useAtomValue(supportsHotbed ? hotbedAtom : IDLE_HOTBED_COMMANDS_ATOM);
-  const hotbedData = supportsHotbed && hotbedResult._tag === "Success" ? hotbedResult.value : null;
+  const hotbedData = supportsHotbed ? Option.getOrNull(AsyncResult.value(hotbedResult)) : null;
+  const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
+  const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
     serverEnvironment.stopHotbedCommand.permissionAtom(environmentId),
   );
   const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
-  const hotbedNowMs = toServerClock(environmentId, useSecondClock(hotbedCommands.length > 0));
   const stopHotbedCommand = useCallback(
     async (command: HotbedThreadCommand) => {
       if (stoppingHotbedId !== null) return;
@@ -639,7 +658,7 @@ export function ThreadBackgroundWorkScreen() {
   const { empty, agents, work, watches, showRepository } = useMemo(() => {
     const items = presentPendingBackgroundWork(tasks, m)?.items;
     return {
-      empty: items === undefined && hotbedCommands.length === 0,
+      empty: items === undefined && hotbedCommands.length === 0 && !hotbedLoading && !hotbedFailed,
       ...backgroundWorkSections({
         environmentId,
         items: items ?? [],
@@ -649,7 +668,17 @@ export function ThreadBackgroundWorkScreen() {
         requests,
       }),
     };
-  }, [environmentId, hotbedCommands.length, tasks, m, turnItems, links, requests]);
+  }, [
+    environmentId,
+    hotbedCommands.length,
+    hotbedFailed,
+    hotbedLoading,
+    tasks,
+    m,
+    turnItems,
+    links,
+    requests,
+  ]);
   const reach = useLinkedThreadReach(environmentId, agents);
 
   const openThread = (target: SubagentThreadTarget, title: string) => {
@@ -699,6 +728,30 @@ export function ThreadBackgroundWorkScreen() {
             layout={{ paddingTop: 24 }}
           >
             {m(msg("Nothing running in the background."))}
+          </Text>
+        ) : null}
+        {agents.length + work.length + watches.length === 0 && hotbedLoading ? (
+          <Text
+            key="hotbed-loading"
+            fontSize={14}
+            color={theme.muted}
+            textAlign="center"
+            layout={{ paddingTop: 24 }}
+          >
+            {m(msg("Checking Hotbed…"))}
+          </Text>
+        ) : null}
+        {agents.length + work.length + watches.length === 0 &&
+        hotbedFailed &&
+        hotbedCommands.length === 0 ? (
+          <Text
+            key="hotbed-error"
+            fontSize={14}
+            color={theme.muted}
+            textAlign="center"
+            layout={{ paddingTop: 24 }}
+          >
+            {m(msg("Could not load Hotbed commands."))}
           </Text>
         ) : null}
         {agents.length > 0 ? (
@@ -790,7 +843,6 @@ export function ThreadBackgroundWorkScreen() {
             </View>
             {hotbedCommands.map((command) => {
               const title = hotbedCommandTitle(command);
-              const subtitle = hotbedCommandSubtitle(command, hotbedNowMs, m);
               const url = hotbedCommandExternalUrl(command);
               return (
                 <View
@@ -830,11 +882,7 @@ export function ThreadBackgroundWorkScreen() {
                       >
                         {title}
                       </Text>
-                      {subtitle ? (
-                        <Text fontSize={12} color={theme.muted} numberOfLines={1}>
-                          {subtitle}
-                        </Text>
-                      ) : null}
+                      <HotbedCommandSubtitle environmentId={environmentId} command={command} />
                     </View>
                   </Pressable>
                   {canStopHotbed ? (
@@ -854,6 +902,21 @@ export function ThreadBackgroundWorkScreen() {
                 </View>
               );
             })}
+            {hotbedFailed ? (
+              <Text fontSize={12} color={theme.muted} layout={{ paddingTop: 4 }}>
+                {m(msg("Could not refresh Hotbed status."))}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+        {agents.length + work.length + watches.length > 0 &&
+        hotbedFailed &&
+        hotbedCommands.length === 0 ? (
+          <View key="hotbed-inline-error" layout={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}>
+            <View layout={{ height: 1 }} style={{ background: theme.border }} />
+            <Text fontSize={12} color={theme.muted}>
+              {m(msg("Could not load Hotbed commands."))}
+            </Text>
           </View>
         ) : null}
       </ScrollPage>

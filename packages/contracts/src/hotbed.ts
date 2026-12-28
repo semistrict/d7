@@ -50,9 +50,31 @@ export const HotbedStopCommandInput = Schema.Struct({
 });
 export type HotbedStopCommandInput = typeof HotbedStopCommandInput.Type;
 
+export const HotbedCommandErrorReason = Schema.Literals([
+  "unavailable",
+  "not-found",
+  "timeout",
+  "failed",
+]);
+export type HotbedCommandErrorReason = typeof HotbedCommandErrorReason.Type;
+
 export class HotbedCommandError extends Schema.TaggedError<HotbedCommandError>()(
   "HotbedCommandError",
   {
-    message: Schema.String,
+    reason: HotbedCommandErrorReason,
+    detail: Schema.optionalKey(Schema.String),
   },
-) {}
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "unavailable":
+        return "Hotbed is not available on this environment.";
+      case "not-found":
+        return "That Hotbed command was not found.";
+      case "timeout":
+        return "Hotbed did not respond in time.";
+      case "failed":
+        return this.detail ?? "Hotbed could not complete the request.";
+    }
+  }
+}

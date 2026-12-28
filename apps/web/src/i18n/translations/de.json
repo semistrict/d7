@@ -5377,6 +5377,7 @@
   "bb4c6b52c3671ab0": ["Sitzung ", { "i": 1, "v": "v" }, " in Hotbed Cockpit öffnen"],
   "c05b9e3f2df39c29": "In Hotbed Cockpit öffnen",
   "edaec199964d7207": "Befehl stoppen",
+  "70d16783e1ca476d": "Hotbed-Status konnte nicht aktualisiert werden.",
   "560be3ec0622a04c": "läuft",
   "f854bef94bef8739": "fehlgeschlagen",
   "5eec9a47686ed263": "gestoppt",
