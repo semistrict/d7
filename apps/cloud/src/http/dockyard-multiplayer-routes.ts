@@ -25,6 +25,7 @@ import type {
 } from "../lib/multiplayer-types.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
+import { handleDockyardMemoryRoutes } from "./dockyard-memory-routes.ts";
 import { handleDockyardProjectRoutes } from "./dockyard-project-routes.ts";
 import { requestingMachineId, readOwnerThreadForkSource, resolveOwnerMachine } from "./machines.ts";
 
@@ -141,6 +142,9 @@ export async function handleDockyardMultiplayerRoutes(
 
   const projectResponse = await handleDockyardProjectRoutes(request, env, session);
   if (projectResponse) return projectResponse;
+
+  const memoryResponse = await handleDockyardMemoryRoutes(request, env, session);
+  if (memoryResponse) return memoryResponse;
 
   const watcher = request.headers.get("X-D7-Thread-Id")?.trim();
   const machine =
@@ -1627,12 +1631,26 @@ export async function handleDockyardMultiplayerRoutes(
     if (existingAccess && existingAccess.myRole === "none") {
       return json({ error: "Thread not found." }, 404);
     }
-    const workstreams = await orgDo.getThreadWorkstreamContext(threadId, {
-      userId: session.userId,
-      userLogin: session.githubLogin,
-      canWrite,
-    });
-    return json({ workstreams }, 200);
+    const environmentId =
+      request.headers.get("X-D7-Environment-Id")?.trim() ||
+      url.searchParams.get("environmentId")?.trim() ||
+      null;
+    const localProjectId = url.searchParams.get("projectId")?.trim() || null;
+    const repoCanonicalKey = url.searchParams.get("repo")?.trim() || null;
+    const [workstreams, memories] = await Promise.all([
+      orgDo.getThreadWorkstreamContext(threadId, {
+        userId: session.userId,
+        userLogin: session.githubLogin,
+        canWrite,
+      }),
+      orgDo.getThreadMemoriesContext({
+        userId: session.userId,
+        environmentId,
+        localProjectId,
+        repoCanonicalKey,
+      }),
+    ]);
+    return json({ workstreams, memories }, 200);
   }
 
   // GET /api/dockyard/threads/:threadId/live/ws?environmentId=...

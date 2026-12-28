@@ -545,6 +545,7 @@ export const layer: Layer.Layer<
     const deliveredWorkstreamContext = {
       guidance: makeDeliveredContext(),
       roster: makeDeliveredContext(),
+      memories: makeDeliveredContext(),
     };
     const deliveredSidePanels = makeDeliveredContext();
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
@@ -3385,13 +3386,21 @@ export const layer: Layer.Layer<
           secrets: serverSecrets,
           environment: serverEnvironment,
           threadId: projection.thread.id,
+          projectId: projection.thread.projectId,
+          cwd: resolvedRuntimePolicy.cwd,
+          fileSystem,
+          path,
           withRoster: linkOrigin === undefined || !linkOriginIsFenced(linkOrigin),
         });
         const undelivered = (part: keyof ThreadWorkstreamContext): WorkstreamContextPart =>
           deliveredWorkstreamContext[part].has(targetProviderThreadId, loaded[part].fingerprint)
             ? EMPTY_WORKSTREAM_CONTEXT[part]
             : loaded[part];
-        return { guidance: undelivered("guidance"), roster: undelivered("roster") };
+        return {
+          guidance: undelivered("guidance"),
+          roster: undelivered("roster"),
+          memories: undelivered("memories"),
+        };
       });
       // Telling these would turn a native resume into a prompted one, so they wait for the next turn.
       const workstreamContext = manualResume
@@ -3487,6 +3496,7 @@ export const layer: Layer.Layer<
         persistentAgentsStartupContext !== "" ||
         workstreamContext.guidance.text !== "" ||
         workstreamContext.roster.text !== "" ||
+        workstreamContext.memories.text !== "" ||
         sidePanelsContext !== "" ||
         (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
@@ -3841,10 +3851,11 @@ export const layer: Layer.Layer<
               : activeSideChatHandoff.summaryText;
           const startupPersistentAgents =
             compact || slashCommand ? "" : deliveryTarget.persistentAgentsStartupContext;
-          const { guidance, roster } =
+          const { guidance, roster, memories } =
             compact || slashCommand ? EMPTY_WORKSTREAM_CONTEXT : deliveryTarget.workstreamContext;
           deliveredWorkstreamContext.guidance.remember(targetThread.id, guidance.fingerprint);
           deliveredWorkstreamContext.roster.remember(targetThread.id, roster.fingerprint);
+          deliveredWorkstreamContext.memories.remember(targetThread.id, memories.fingerprint);
           const sidePanelsText = compact
             ? ""
             : deliveryTarget.freshNativeThread
@@ -3876,6 +3887,7 @@ export const layer: Layer.Layer<
             startupPersistentAgents,
             guidance.text,
             roster.text,
+            memories.text,
             sidePanelsText,
             nextTurnContext,
           ]

@@ -186,6 +186,21 @@ export class IntegrationDO extends DurableObject<AppEnv> {
     if (policy?.event === "ci_failure" && policy.expiresAt > Date.now() + 300_000) return 400;
     const target = resolved.target;
     const id = "del_" + crypto.randomUUID();
+    if (policy?.event === "memory") {
+      // Legacy Hotbed memory notices are disabled in favor of native Dockyard 7 Cloud memories.
+      this.sql.exec(
+        "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,status,reason,retry_at,policy) VALUES(?,?,?,?,?,?,NULL,'cancelled',?,NULL,?)",
+        id,
+        key,
+        digest,
+        target.threadId,
+        target.machineId,
+        target.environmentId,
+        "Replaced by native Dockyard 7 Cloud memories",
+        JSON.stringify(policy),
+      );
+      return receipt(this.row(id)!);
+    }
     this.sql.exec(
       "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,retry_at,policy) VALUES(?,?,?,?,?,?,?,?,?)",
       id,

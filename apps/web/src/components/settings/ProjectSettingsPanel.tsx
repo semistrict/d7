@@ -47,6 +47,7 @@ import {
   updateCloudProjectOptimistic,
   useCloudProjects,
 } from "../cloud/multiplayer/multiplayerLiveStore";
+import { CloudMemoriesSection } from "./CloudMemoriesSection";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectCloudSection } from "./ProjectCloudSection";
 import { SidePanelsSettings } from "./SidePanelsSettings";
@@ -658,6 +659,9 @@ function ProjectDetail({
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
         <ProjectCloudSection group={group} allMembers={allMembers} />
+        {linkedCloudProject ? (
+          <CloudMemoriesSection cloudProjectId={linkedCloudProject.id} />
+        ) : null}
         <ProjectActionsSettings />
         <SidePanelsSettings />
         <ProjectRepositoriesSettings members={group.memberProjects} />

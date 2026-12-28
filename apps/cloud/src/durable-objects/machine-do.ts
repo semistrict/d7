@@ -17,6 +17,7 @@ import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
+  syncedRunningThreadsForMemory,
   syncedShellProjects,
   syncedThreadLocation,
   syncedThreadTitle,
@@ -164,6 +165,9 @@ export class MachineDO extends DurableObject<AppEnv> {
     };
     this.link = new MachineLink(ctx, {
       authorize: (delivery, defer) => {
+        if (delivery.id.startsWith("cloud-memory:")) {
+          return Promise.resolve(defer ? false : Date.now() + 30_000);
+        }
         const target = integration(delivery.id);
         if (!target) return;
         const machine = this.machine;
@@ -450,6 +454,42 @@ export class MachineDO extends DurableObject<AppEnv> {
       prompt: input.prompt,
     });
     return { started: true, environmentId: this.machine.environmentId };
+  }
+
+  async deliverCloudMemoryNotice(input: {
+    readonly owner: string;
+    readonly memoryId: string;
+    readonly revision: number;
+    readonly event: "created" | "updated" | "archived" | "restored";
+    readonly text: string;
+    readonly excludeThreadId?: string | undefined;
+    readonly scopedToProject: boolean;
+    readonly localProjectIds: ReadonlyArray<string>;
+    readonly repoCanonicalKey: string | null;
+  }): Promise<number> {
+    if (this.machine?.owner !== input.owner || !this.link.connected) return 0;
+    const shell = await this.history(input.owner, "shell");
+    if (!shell) return 0;
+    const targets = syncedRunningThreadsForMemory(shell, {
+      excludeThreadId: input.excludeThreadId,
+      scopedToProject: input.scopedToProject,
+      localProjectIds: new Set(input.localProjectIds),
+      repoCanonicalKey: input.repoCanonicalKey,
+    });
+    for (const target of targets) {
+      this.link.deliver({
+        id: `cloud-memory:${input.memoryId}:${input.revision}:${input.event}:${target.threadId}`,
+        threadId: ThreadId.make(target.threadId),
+        mode: "queue",
+        text: input.text,
+        policy: { event: "memory", runId: target.activeRunId },
+        notice: {
+          summary: "Dockyard 7 memory",
+          outcome: "updated",
+        },
+      });
+    }
+    return targets.length;
   }
 
   /** Call when threads of the owner entered or left a workstream. */

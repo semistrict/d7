@@ -1,10 +1,22 @@
 import type {
-  CloudProject,
-  CloudProjectCheckoutBindInput,
-  CloudProjectCreateInput,
-  CloudProjectMachineCheckoutInput,
-  CloudProjectUpdatePatch,
+  CloudMemory,
+  CloudMemoryCreateInput,
+  CloudMemoryImportEntry,
+  CloudMemoryRevision,
+  CloudMemoryScope,
+  CloudMemoryUpdatePatch,
+  ThreadMemoryContextEntry,
+} from "@t3tools/contracts/cloudMemories";
+import {
+  normalizeCloudProjectRepoKey,
+  normalizeCloudProjectRepoSlug,
+  type CloudProject,
+  type CloudProjectCheckoutBindInput,
+  type CloudProjectCreateInput,
+  type CloudProjectMachineCheckoutInput,
+  type CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
+import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
 import { DurableObject } from "cloudflare:workers";
 import {
@@ -903,6 +915,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   private readonly workstreamEvents: WorkstreamEvents;
   private readonly workstreams: WorkstreamShard;
   private readonly projects: CloudProjects;
+  private readonly memories: CloudMemories;
   private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private readonly pendingCoordinatorStarts = new Set<string>();
@@ -914,6 +927,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.workstreams = new WorkstreamShard(ctx.storage);
     this.workstreamEvents = new WorkstreamEvents(ctx.storage.sql, this.workstreams);
     this.projects = new CloudProjects(ctx.storage.sql, this.workstreams);
+    this.memories = new CloudMemories(ctx.storage.sql, this.workstreams);
     this.threadReports = new ThreadReports(ctx.storage.sql);
     this.watches = new WorkstreamWatches(ctx.storage.sql, this.workstreams, {
       active: (owner) => {
@@ -1667,6 +1681,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       type: "snapshot",
       workstreams: this.listWorkstreamsSync(),
       projects: this.projects.listSync(this.getOrgId(), userId),
+      memories: this.memories.listSync(this.getOrgId()),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
       mentions: mentionSnapshot.mentions,
@@ -8409,5 +8424,255 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       this.broadcastProject(project);
     }
     return changed.length;
+  }
+
+  private resolveMemberDisplayNameSync(userId: string): string | null {
+    const row = this.ctx.storage.sql
+      .exec<{ display_name: string | null; github_login: string | null }>(
+        "SELECT display_name, github_login FROM org_members WHERE user_id = ?",
+        userId,
+      )
+      .toArray()[0];
+    return row?.display_name?.trim() || row?.github_login?.trim() || null;
+  }
+
+  private resolveCloudProjectIdForThreadSync(input: {
+    readonly userId: string;
+    readonly cloudProjectId?: string | null;
+    readonly environmentId?: string | null;
+    readonly localProjectId?: string | null;
+    readonly repoCanonicalKey?: string | null;
+  }): string | null {
+    const allProjects = this.projects.listSync(this.getOrgId(), input.userId, {
+      includeArchived: false,
+    });
+    if (input.cloudProjectId) {
+      const byId = allProjects.find((project) => project.id === input.cloudProjectId);
+      if (byId) return byId.id;
+    }
+    if (input.environmentId && input.localProjectId) {
+      const bound = allProjects.find((project) =>
+        project.checkouts.some(
+          (checkout) =>
+            checkout.environmentId === input.environmentId &&
+            checkout.localProjectId === input.localProjectId,
+        ),
+      );
+      if (bound) return bound.id;
+    }
+    const normalizedRepo = normalizeCloudProjectRepoKey(input.repoCanonicalKey);
+    const normalizedSlug = normalizeCloudProjectRepoSlug(input.repoCanonicalKey)?.toLowerCase();
+    if (normalizedRepo || normalizedSlug) {
+      const byRepo = allProjects.find(
+        (project) =>
+          (normalizedRepo !== null && project.repoCanonicalKey === normalizedRepo) ||
+          (normalizedSlug !== undefined && project.repoFullName?.toLowerCase() === normalizedSlug),
+      );
+      if (byRepo) return byRepo.id;
+    }
+    return null;
+  }
+
+  private formatMemoryLiveNotice(
+    memory: CloudMemory,
+    event: "created" | "updated" | "archived" | "restored",
+  ): string {
+    const scopeLabel =
+      memory.scope === "user"
+        ? `user memory for ${memory.targetUserDisplayName ?? memory.targetUserId}`
+        : memory.scope === "project"
+          ? "project memory"
+          : "organization memory";
+    return [
+      `[Dockyard 7] ${scopeLabel} "${memory.slug}" was ${event} by ${memory.updatedByDisplayName}.`,
+      memory.summary,
+      memory.archivedReason ? `Reason: ${memory.archivedReason}` : "",
+      memory.archivedAt === null
+        ? `Call d7_get_memory with memoryId "${memory.id}" if it applies.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  private notifyRunningThreadsOfMemory(
+    memory: CloudMemory,
+    event: "created" | "updated" | "archived" | "restored",
+    authorThreadId?: string,
+  ): void {
+    if (!this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) return;
+    const targetUserIds =
+      memory.scope === "user" && memory.targetUserId
+        ? [memory.targetUserId]
+        : this.ctx.storage.sql
+            .exec<{ user_id: string }>("SELECT user_id FROM org_members WHERE status = 'active'")
+            .toArray()
+            .map((row) => row.user_id);
+    if (targetUserIds.length === 0) return;
+
+    const project = memory.projectId
+      ? this.projects.getSync(this.getOrgId(), memory.projectId, null)
+      : null;
+    const text = this.formatMemoryLiveNotice(memory, event);
+    const deliver = async () => {
+      await Promise.allSettled(
+        targetUserIds.map(async (userId) => {
+          const machines = await userProfileStub(this.env, userId).machineList();
+          const localProjectIds =
+            project?.checkouts
+              .filter((checkout) => checkout.ownerUserId === userId)
+              .map((checkout) => checkout.localProjectId) ?? [];
+          await Promise.allSettled(
+            machines.map(({ id }) =>
+              this.env.MACHINE_DO.getByName(id).deliverCloudMemoryNotice({
+                owner: userId,
+                memoryId: memory.id,
+                revision: memory.revision,
+                event,
+                text,
+                excludeThreadId: authorThreadId,
+                scopedToProject: memory.projectId !== null,
+                localProjectIds,
+                repoCanonicalKey: project?.repoCanonicalKey ?? null,
+              }),
+            ),
+          );
+        }),
+      );
+    };
+    this.ctx.waitUntil(deliver());
+  }
+
+  async listCloudMemories(options?: {
+    readonly scope?: CloudMemoryScope | undefined;
+    readonly projectId?: string | undefined;
+    readonly targetUserId?: string | undefined;
+    readonly query?: string | undefined;
+    readonly includeArchived?: boolean | undefined;
+    readonly sinceRevision?: number | undefined;
+  }): Promise<ReadonlyArray<CloudMemory>> {
+    return this.memories.listSync(this.getOrgId(), options);
+  }
+
+  async getCloudMemoryDetail(
+    idOrSlug: string,
+    hint?: { readonly projectId?: string | null; readonly targetUserId?: string | null },
+  ): Promise<{
+    readonly memory: CloudMemory;
+    readonly revisions: ReadonlyArray<CloudMemoryRevision>;
+  } | null> {
+    const memory = this.memories.getSync(this.getOrgId(), idOrSlug, hint);
+    if (!memory) return null;
+    return { memory, revisions: this.memories.getRevisionsSync(memory.id) };
+  }
+
+  async getThreadMemoriesContext(input: {
+    readonly userId: string;
+    readonly cloudProjectId?: string | null;
+    readonly environmentId?: string | null;
+    readonly localProjectId?: string | null;
+    readonly repoCanonicalKey?: string | null;
+  }): Promise<ReadonlyArray<ThreadMemoryContextEntry>> {
+    const cloudProjectId = this.resolveCloudProjectIdForThreadSync(input);
+    return this.memories.forThreadContextSync(this.getOrgId(), {
+      userId: input.userId,
+      cloudProjectId,
+    });
+  }
+
+  async createCloudMemory(
+    input: CloudMemoryCreateInput,
+    actor: CloudMemoryActor,
+    authorThreadId?: string,
+  ): Promise<CloudMemory> {
+    const memory = await this.memories.create(this.getOrgId(), input, actor, (uid) =>
+      this.resolveMemberDisplayNameSync(uid),
+    );
+    await this.broadcastEvent({ type: "memory.upserted", memory });
+    this.notifyRunningThreadsOfMemory(memory, "created", authorThreadId);
+    return memory;
+  }
+
+  async updateCloudMemory(
+    memoryId: string,
+    patch: CloudMemoryUpdatePatch,
+    actor: CloudMemoryActor,
+    authorThreadId?: string,
+  ): Promise<CloudMemory | null> {
+    const memory = await this.memories.update(this.getOrgId(), memoryId, patch, actor, (uid) =>
+      this.resolveMemberDisplayNameSync(uid),
+    );
+    if (!memory) return null;
+    await this.broadcastEvent({ type: "memory.upserted", memory });
+    this.notifyRunningThreadsOfMemory(memory, "updated", authorThreadId);
+    return memory;
+  }
+
+  async archiveCloudMemory(
+    memoryId: string,
+    reason: string | null,
+    actor: CloudMemoryActor,
+    authorThreadId?: string,
+  ): Promise<CloudMemory | null> {
+    const memory = await this.memories.archive(this.getOrgId(), memoryId, reason, actor);
+    if (!memory) return null;
+    await this.broadcastEvent({ type: "memory.upserted", memory });
+    this.notifyRunningThreadsOfMemory(memory, "archived", authorThreadId);
+    return memory;
+  }
+
+  async restoreCloudMemory(
+    memoryId: string,
+    actor: CloudMemoryActor,
+    authorThreadId?: string,
+  ): Promise<CloudMemory | null> {
+    const memory = await this.memories.restore(this.getOrgId(), memoryId, actor);
+    if (!memory) return null;
+    await this.broadcastEvent({ type: "memory.upserted", memory });
+    this.notifyRunningThreadsOfMemory(memory, "restored", authorThreadId);
+    return memory;
+  }
+
+  async deleteCloudMemory(memoryId: string): Promise<boolean> {
+    const deleted = await this.memories.delete(memoryId);
+    if (deleted) {
+      await this.broadcastEvent({ type: "memory.deleted", memoryId });
+    }
+    return deleted;
+  }
+
+  async importCloudMemories(
+    entries: ReadonlyArray<CloudMemoryImportEntry>,
+    actor: CloudMemoryActor,
+  ): Promise<{ readonly imported: ReadonlyArray<CloudMemory>; readonly skipped: number }> {
+    const orgProjects = this.projects.listSync(this.getOrgId(), actor.userId, {
+      includeArchived: false,
+    });
+    const result = await this.memories.importBatch(this.getOrgId(), entries, actor, {
+      resolveProjectId: (entry) => {
+        if (entry.projectId) {
+          const byId = orgProjects.find((p) => p.id === entry.projectId);
+          if (byId) return byId.id;
+        }
+        if (entry.projectRepo) {
+          const key = normalizeCloudProjectRepoKey(entry.projectRepo);
+          const slug = normalizeCloudProjectRepoSlug(entry.projectRepo)?.toLowerCase();
+          const raw = entry.projectRepo.trim().toLowerCase();
+          const matched = orgProjects.find(
+            (p) =>
+              (key && p.repoCanonicalKey === key) ||
+              (slug && p.repoFullName?.toLowerCase() === slug) ||
+              p.title.trim().toLowerCase() === raw,
+          );
+          if (matched) return matched.id;
+        }
+        return null;
+      },
+      resolveUserDisplayName: (uid) => this.resolveMemberDisplayNameSync(uid),
+    });
+    for (const memory of result.imported) {
+      await this.broadcastEvent({ type: "memory.upserted", memory });
+    }
+    return result;
   }
 }

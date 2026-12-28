@@ -1,3 +1,4 @@
+import type { CloudMemory } from "@t3tools/contracts/cloudMemories";
 import type { CloudProject } from "@t3tools/contracts/cloudProjects";
 import type {
   WorkstreamCoordinator,
@@ -323,6 +324,7 @@ export type MultiplayerLiveServerEvent =
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
+      readonly memories?: ReadonlyArray<CloudMemory>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
@@ -335,6 +337,8 @@ export type MultiplayerLiveServerEvent =
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
   | { readonly type: "project.upserted"; readonly project: CloudProject }
   | { readonly type: "project.deleted"; readonly projectId: string }
+  | { readonly type: "memory.upserted"; readonly memory: CloudMemory }
+  | { readonly type: "memory.deleted"; readonly memoryId: string }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
   | {
       readonly type: "workstream.deleted";

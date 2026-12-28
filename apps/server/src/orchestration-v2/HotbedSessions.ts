@@ -60,6 +60,7 @@ export const make = Effect.fn("HotbedSessions.make")(function* (command: string)
     cwd: string,
     model: string,
     continuing: boolean,
+    options?: { readonly omitMemories?: boolean },
   ) {
     let dir = path.resolve(cwd);
     while (!(yield* fs.exists(path.join(dir, ".git")))) {
@@ -75,6 +76,7 @@ export const make = Effect.fn("HotbedSessions.make")(function* (command: string)
       ]);
       if (key === threadId) return "";
     }
+    const omitMemories = continuing || options?.omitMemories === true;
     const briefing = yield* session(
       threadId,
       [
@@ -83,7 +85,8 @@ export const make = Effect.fn("HotbedSessions.make")(function* (command: string)
         owner,
         "--model",
         model,
-        ...(continuing ? ["--omit-skills", "--omit-memories"] : []),
+        ...(continuing ? ["--omit-skills"] : []),
+        ...(omitMemories ? ["--omit-memories"] : []),
       ],
       cwd,
     );

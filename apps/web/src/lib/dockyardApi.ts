@@ -1,3 +1,4 @@
+import { cloudMemoriesStorage } from "@t3tools/client-runtime/cloud-memories-cache";
 import { cloudProjectsStorage } from "@t3tools/client-runtime/cloud-projects-cache";
 import { workstreamStorage } from "@t3tools/client-runtime/workstream-cache";
 import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
@@ -372,6 +373,9 @@ function clearWorkstreamStorage() {
       ?.clear()
       .catch(() => {}),
     cloudProjectsStorage(userId)
+      ?.clear()
+      .catch(() => {}),
+    cloudMemoriesStorage(userId)
       ?.clear()
       .catch(() => {}),
   ]);

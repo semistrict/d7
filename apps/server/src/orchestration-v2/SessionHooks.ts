@@ -12,6 +12,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { makeMcpConnections } from "../mcp/McpConnections.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -96,6 +98,8 @@ export const layer = Layer.effect(
     const settings = yield* ServerSettingsService;
     const projects = yield* ProjectStoreV2;
     const threads = yield* ProjectionStoreV2;
+    const serverSecrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+    const hostEnv = yield* HostProcess.Environment;
     const hotbed = yield* HotbedSessions.automatic;
     const connections = yield* makeMcpConnections(McpProtocol.v2025_11_25);
 
@@ -216,8 +220,17 @@ export const layer = Layer.effect(
         if (!hotbed || isMiniOrbThreadId(thread.id)) return undefined;
         const config = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
         if (!config || !HotbedSessions.enabled(config, thread)) return undefined;
+        // Native Dockyard 7 Cloud memories replace Hotbed memories whenever this machine is linked to D7.
+        const linkedToDockyard =
+          Option.isSome(serverSecrets) &&
+          Option.isSome(
+            yield* serverSecrets.value
+              .get("d7-machine")
+              .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>())),
+          );
+        const omitMemories = linkedToDockyard && hostEnv.T3CODE_HOTBED_MEMORIES !== "1";
         const context = yield* hotbed
-          .start(thread.id, cwd, model, source === "continue")
+          .start(thread.id, cwd, model, source === "continue", { omitMemories })
           .pipe(Effect.orElseSucceed(() => undefined));
         if (context !== undefined) return context;
         yield* Effect.logWarning("Could not start Hotbed session", { threadId: thread.id });

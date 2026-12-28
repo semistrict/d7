@@ -866,6 +866,31 @@ describe("Hotbed deliveries", () => {
     await machine.state.background();
   });
 
+  it("cancels legacy Hotbed memory notices instead of dispatching them", async () => {
+    const { cloud, machine, send, linkHeaders, thread, enable } = await approvedLink();
+    await enable("notifications");
+    await machine.connect(2);
+    const response = await send(thread + "/messages", {
+      method: "POST",
+      headers: { ...linkHeaders, "Idempotency-Key": "memory:legacy:1" },
+      body: JSON.stringify({
+        kind: "notice",
+        mode: "queue",
+        event: "memory",
+        wake: "running",
+        runId: "run-1",
+        text: "legacy hotbed memory",
+      }),
+    });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      status: "cancelled",
+      reason: "Replaced by native Dockyard 7 Cloud memories",
+    });
+    await cloud.integration.alarm();
+    expect(machine.deliveries()).toEqual([]);
+  });
+
   const address = { threadId: "reviewed" };
   async function linked() {
     const cloud = createCloud();

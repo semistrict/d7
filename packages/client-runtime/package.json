@@ -60,6 +60,7 @@
     "./workstream-cache": "./src/workstreamCache.ts",
     "./cloud-projects": "./src/cloudProjects.ts",
     "./cloud-projects-cache": "./src/cloudProjectsCache.ts",
+    "./cloud-memories-cache": "./src/cloudMemoriesCache.ts",
     "./workflows": "./src/workflows.ts",
     "./locales": "./src/locales.ts",
     "./model-search": "./src/modelSearch.ts",

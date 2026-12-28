@@ -88,3 +88,36 @@ export function syncedShellProjects(
   }
   return checkouts;
 }
+
+export function syncedRunningThreadsForMemory(
+  shell: ArrayBuffer,
+  filter: {
+    readonly excludeThreadId?: string | undefined;
+    readonly scopedToProject: boolean;
+    readonly localProjectIds: ReadonlySet<string>;
+    readonly repoCanonicalKey: string | null;
+  },
+): ReadonlyArray<{ readonly threadId: string; readonly activeRunId: string }> {
+  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const projectsById = new Map<string, SyncedProject>();
+  for (const project of parsed.projects ?? []) {
+    projectsById.set(project.id, project);
+  }
+  const matches: Array<{ readonly threadId: string; readonly activeRunId: string }> = [];
+  for (const thread of parsed.threads ?? []) {
+    if (!thread.activeRunId) continue;
+    if (filter.excludeThreadId && thread.id === filter.excludeThreadId) continue;
+    if (thread.handoff?.state === "departed") continue;
+    if (filter.scopedToProject) {
+      let matched = filter.localProjectIds.has(thread.projectId);
+      if (!matched && filter.repoCanonicalKey) {
+        const localProject = projectsById.get(thread.projectId);
+        const repo = cloudProjectRepoInfoFromIdentity(localProject?.repositoryIdentity);
+        matched = repo.repoCanonicalKey === filter.repoCanonicalKey;
+      }
+      if (!matched) continue;
+    }
+    matches.push({ threadId: thread.id, activeRunId: thread.activeRunId });
+  }
+  return matches;
+}
