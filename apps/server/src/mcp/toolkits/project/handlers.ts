@@ -500,10 +500,12 @@ const launchesThread = McpToolAccess.startsThreads(
             );
       }
       // An outside caller that names no workspace follows the new-threads-in-a-worktree
-      // default, as the composer does.
+      // default, as the composer does. A forwarded call from a linked environment's agent
+      // carries `senderThread` and keeps the agent's root default unless it asks for a worktree.
       const requestedStrategy =
         workspaceStrategy === undefined &&
         caller === undefined &&
+        scope.client?.senderThread === undefined &&
         project !== undefined &&
         projectSettings !== undefined &&
         (projectSettings.defaultThreadEnvMode ??
