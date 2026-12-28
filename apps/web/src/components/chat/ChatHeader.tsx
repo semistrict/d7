@@ -509,7 +509,7 @@ export const ChatHeader = memo(function ChatHeader({
               render={<Badge variant="info" size="sm" data-cloud-independent-badge="true" />}
               label={
                 <T>
-                  Runs independently in Dockyard Cloud — stays active even when your desktop app is
+                  Runs independently in Dockyard Cloud. Stays active even when your desktop app is
                   closed.
                 </T>
               }

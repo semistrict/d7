@@ -227,10 +227,7 @@ const REASONING_CAPABILITIES: ServerProviderModel["capabilities"] = {
   ],
 };
 
-export function resolveEnvApiKeyForPiProvider(
-  env: AppEnv,
-  provider: string,
-): string | undefined {
+export function resolveEnvApiKeyForPiProvider(env: AppEnv, provider: string): string | undefined {
   if (provider === "anthropic") {
     return env.ANTHROPIC_API_KEY?.trim() || undefined;
   }
@@ -392,7 +389,7 @@ export function createCloudPiCredentialStore(env: AppEnv, sql?: DoSqlStorage): C
         const accountId =
           typeof (next as { accountId?: unknown }).accountId === "string"
             ? String((next as { accountId?: string }).accountId)
-            : (await loadCodexOAuthCredential(sql, encryptionSecret))?.accountId ?? "";
+            : ((await loadCodexOAuthCredential(sql, encryptionSecret))?.accountId ?? "");
         if (accountId) {
           await saveCodexOAuthCredential(sql, encryptionSecret, {
             access: next.access,

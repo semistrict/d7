@@ -61,8 +61,9 @@ export function extractCodexAccountInfo(
 ): { readonly accountId: string; readonly email: string | null } {
   const accessClaims = decodeJwtPayload(accessToken);
   const idClaims = idToken ? decodeJwtPayload(idToken) : null;
-  const authClaim = (accessClaims?.[OPENAI_JWT_AUTH_CLAIM] ??
-    idClaims?.[OPENAI_JWT_AUTH_CLAIM]) as Record<string, unknown> | undefined;
+  const authClaim = (accessClaims?.[OPENAI_JWT_AUTH_CLAIM] ?? idClaims?.[OPENAI_JWT_AUTH_CLAIM]) as
+    | Record<string, unknown>
+    | undefined;
   const accountId =
     typeof authClaim?.chatgpt_account_id === "string" && authClaim.chatgpt_account_id.length > 0
       ? authClaim.chatgpt_account_id
@@ -70,12 +71,13 @@ export function extractCodexAccountInfo(
   if (!accountId) {
     throw new Error("Could not extract ChatGPT account ID from OpenAI OAuth token.");
   }
+  const profileClaim = accessClaims?.["https://api.openai.com/profile"] as
+    | Record<string, unknown>
+    | undefined;
   const email =
     (typeof idClaims?.email === "string" && idClaims.email) ||
     (typeof accessClaims?.email === "string" && accessClaims.email) ||
-    (typeof (accessClaims?.["https://api.openai.com/profile"] as Record<string, unknown> | undefined)?.email === "string"
-      ? String((accessClaims?.["https://api.openai.com/profile"] as Record<string, unknown>).email)
-      : null);
+    (typeof profileClaim?.email === "string" ? profileClaim.email : null);
   return { accountId, email };
 }
 

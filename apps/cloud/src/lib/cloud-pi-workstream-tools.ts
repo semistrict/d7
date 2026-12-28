@@ -1,12 +1,25 @@
 import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
-import { arr, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
+import {
+  arr,
+  bool,
+  int,
+  lit,
+  nullable,
+  num,
+  obj,
+  opt,
+  str,
+  union,
+} from "@earendil-works/pi-schema";
 import type {
   WorkstreamCheckStatus,
   WorkstreamItemKind,
   WorkstreamStatus,
   WorkstreamTaskStatus,
-} from "@t3tools/contracts/workstreams";
+  WorkstreamTemplate,
+} from "./multiplayer-types.ts";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
+import type { WorkstreamTaskSchedulePatch } from "./multiplayer.ts";
 import { callThreadTool } from "../workstreams/threadTools.ts";
 import type { Watcher } from "../workstreams/workstreamWatches.ts";
 
@@ -34,6 +47,7 @@ interface ResolvedOrgCaller {
   readonly login: string;
   readonly displayName: string;
   readonly avatarUrl: string | null;
+  readonly isAdmin: boolean;
   readonly environmentId: string;
   readonly machineId: string;
   readonly threadId: string;
@@ -69,6 +83,7 @@ async function resolveOrgCaller(
   const displayName = profile?.displayName?.trim() || login;
   const avatarUrl = profile?.avatarUrl ?? null;
   const org = orgStub(host.env, orgId);
+  const access = await org.getActiveMemberAccess(info.owner).catch(() => null);
   return {
     orgId,
     org,
@@ -76,6 +91,7 @@ async function resolveOrgCaller(
     login,
     displayName,
     avatarUrl,
+    isAdmin: access?.isAdmin ?? false,
     environmentId: info.environmentId,
     machineId: info.machineId,
     threadId,
@@ -95,45 +111,150 @@ function formatJson(value: unknown): string {
   return `${text.slice(0, 24_000)}\n... [truncated ${text.length - 24_000} chars]`;
 }
 
+function toSchedulePatch(input?: {
+  readonly triggerKind?: "immediate" | "at_time" | "after_task";
+  readonly scheduledAtIso?: string;
+  readonly dependsOnTaskId?: string;
+  readonly delayHours?: number;
+  readonly avoidWeekends?: boolean;
+  readonly timezone?: string;
+  readonly gateMode?: "none" | "warn_on_failing_checks";
+}): WorkstreamTaskSchedulePatch | undefined {
+  if (!input) return undefined;
+  const scheduledAt =
+    input.scheduledAtIso !== undefined ? Date.parse(input.scheduledAtIso) : undefined;
+  if (scheduledAt !== undefined && !Number.isFinite(scheduledAt)) {
+    throw new Error(`Invalid scheduledAtIso timestamp: ${input.scheduledAtIso}`);
+  }
+  const triggerKind =
+    input.triggerKind ??
+    (input.dependsOnTaskId ? "after_task" : scheduledAt !== undefined ? "at_time" : "immediate");
+  return {
+    triggerKind,
+    ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+    ...(input.dependsOnTaskId !== undefined ? { dependsOnTaskId: input.dependsOnTaskId } : {}),
+    ...(input.delayHours !== undefined
+      ? { delayMs: Math.round(input.delayHours * 3_600_000) }
+      : {}),
+    ...(input.avoidWeekends !== undefined ? { avoidWeekends: input.avoidWeekends } : {}),
+    ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
+    ...(input.gateMode !== undefined ? { gateMode: input.gateMode } : {}),
+  };
+}
+
+const scheduleInputSchema = obj({
+  triggerKind: opt(union([lit("immediate"), lit("at_time"), lit("after_task")])),
+  scheduledAtIso: opt(str({ description: "Due time (ISO-8601)." })),
+  dependsOnTaskId: opt(str({ description: "Prerequisite task id." })),
+  delayHours: opt(num({ description: "Hours after dependency." })),
+  avoidWeekends: opt(bool()),
+  timezone: opt(str()),
+  gateMode: opt(union([lit("none"), lit("warn_on_failing_checks")])),
+});
+
+const itemStatusSchema = union([
+  lit("ready"),
+  lit("in_progress"),
+  lit("blocked"),
+  lit("done"),
+  lit("pending"),
+  lit("passing"),
+  lit("failing"),
+]);
+
+const workstreamTemplateSchema = union([
+  lit("feature"),
+  lit("migration"),
+  lit("bug_sweep"),
+  lit("research"),
+  lit("custom"),
+]);
+
+const workstreamStatusSchema = union([
+  lit("active"),
+  lit("paused"),
+  lit("completed"),
+  lit("archived"),
+]);
+
 /**
- * Registers Dockyard 7 workstream tools (`d7_list_workstreams`, `d7_get_workstream`,
- * `d7_update_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`,
- * `d7_link_workstream_thread`, `d7_watch_workstream`, `d7_unwatch_workstream`,
- * `d7_thread_tool`) directly against `OrgDO` inside Cloudflare Workers so cloud threads
- * and workstream minders participate natively in Dockyard 7 workstreams.
+ * Registers the full Dockyard 7 workstream & team toolset (`d7_*`) directly against `OrgDO`
+ * inside Cloudflare Workers so cloud threads and workstream coordinators have complete parity.
  */
 export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): Extension {
-  const runTool = async <T>(
-    name: string,
-    args: unknown,
-    fn: () => Promise<T>,
-  ): Promise<{ content: [{ type: "text"; text: string }]; isError?: boolean }> => {
+  const runTool = async <T>(name: string, args: unknown, fn: () => Promise<T>) => {
     const inputSummary = JSON.stringify(args);
     host.onToolStart?.({ name, input: inputSummary });
     try {
       const result = await fn();
       const text = formatJson(result);
       host.onToolEnd?.({ name, input: inputSummary, output: text, isError: false });
-      return { content: [{ type: "text", text }] };
+      return { output: [{ type: "text" as const, text }] };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       host.onToolEnd?.({ name, input: inputSummary, output: message, isError: true });
-      return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+      return { output: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
     }
   };
 
   const listWorkstreams = defineTool({
     name: "d7_list_workstreams",
-    description: "List Dockyard 7 workstreams in the user's organization.",
+    description:
+      "List Dockyard 7 workstreams in the active organization. Pass includeThreads=true to include linked threads.",
     replay: "safe",
     parameters: obj({
       teamSlug: opt(str({ description: "Optional team slug filter." })),
+      includeThreads: opt(bool({ description: "Include each workstream's linked threads." })),
     }),
     execute: (args) =>
       runTool("d7_list_workstreams", args, async () => {
         const caller = await resolveOrgCaller(host);
-        const workstreams = await caller.org.listWorkstreams(args.teamSlug ?? null);
+        const workstreams = args.includeThreads
+          ? await caller.org.listWorkstreamsWithThreads(args.teamSlug ?? null, caller.viewer)
+          : await caller.org.listWorkstreams(args.teamSlug ?? null);
         return { orgId: caller.orgId, workstreams };
+      }),
+  });
+
+  const createWorkstream = defineTool({
+    name: "d7_create_workstream",
+    description: "Create a shared Dockyard 7 workstream.",
+    replay: "unsafe",
+    parameters: obj({
+      title: str({ description: "Workstream title." }),
+      goal: opt(str({ description: "Goal or desired outcome." })),
+      template: opt(workstreamTemplateSchema),
+      teamSlug: opt(str()),
+      teamId: opt(str()),
+      projectRepos: opt(arr(str(), { description: "Repository slugs (first is primary)." })),
+      linkCurrentThread: opt(bool({ description: "Link this thread immediately." })),
+    }),
+    execute: (args) =>
+      runTool("d7_create_workstream", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const workstream = await caller.org.createWorkstream({
+          title: args.title,
+          ...(args.goal !== undefined ? { goal: args.goal } : {}),
+          ...(args.template !== undefined ? { template: args.template as WorkstreamTemplate } : {}),
+          ...(args.teamSlug !== undefined ? { teamSlug: args.teamSlug } : {}),
+          ...(args.teamId !== undefined ? { teamId: args.teamId } : {}),
+          ...(args.projectRepos !== undefined ? { projectRepos: args.projectRepos } : {}),
+          createdByUserId: caller.owner,
+        });
+        if (args.linkCurrentThread) {
+          await caller.org.linkWorkstreamThread(
+            workstream.id,
+            {
+              threadId: caller.threadId,
+              environmentId: caller.environmentId,
+              ownerUserId: caller.owner,
+              ownerDisplayName: caller.displayName,
+            },
+            caller.viewer,
+            caller.watcher,
+          );
+        }
+        return { workstream };
       }),
   });
 
@@ -160,13 +281,17 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
 
   const updateWorkstream = defineTool({
     name: "d7_update_workstream",
-    description: "Update a workstream's title, goal, or status.",
+    description: "Update a workstream's title, goal, status, template, team, or project repos.",
     replay: "unsafe",
     parameters: obj({
       workstreamId: str({ description: "Workstream ID." }),
       title: opt(str({ description: "Updated title." })),
       goal: opt(str({ description: "Updated goal." })),
-      status: opt(union([lit("active"), lit("paused"), lit("completed"), lit("archived")])),
+      status: opt(workstreamStatusSchema),
+      template: opt(workstreamTemplateSchema),
+      teamSlug: opt(nullable(str())),
+      teamId: opt(nullable(str())),
+      projectRepos: opt(arr(str())),
     }),
     execute: (args) =>
       runTool("d7_update_workstream", args, async () => {
@@ -177,11 +302,33 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
             ...(args.title !== undefined ? { title: args.title } : {}),
             ...(args.goal !== undefined ? { goal: args.goal } : {}),
             ...(args.status !== undefined ? { status: args.status as WorkstreamStatus } : {}),
+            ...(args.template !== undefined
+              ? { template: args.template as WorkstreamTemplate }
+              : {}),
+            ...(args.teamSlug !== undefined ? { teamSlug: args.teamSlug } : {}),
+            ...(args.teamId !== undefined ? { teamId: args.teamId } : {}),
+            ...(args.projectRepos !== undefined ? { projectRepos: args.projectRepos } : {}),
           },
           caller.watcher,
         );
         if (!updated) throw new Error(`Workstream ${args.workstreamId} not found.`);
         return updated;
+      }),
+  });
+
+  const deleteWorkstream = defineTool({
+    name: "d7_delete_workstream",
+    description: "Permanently delete a Dockyard 7 workstream and its items.",
+    replay: "unsafe",
+    parameters: obj({
+      workstreamId: str({ description: "Workstream ID to delete." }),
+    }),
+    execute: (args) =>
+      runTool("d7_delete_workstream", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const deleted = await caller.org.deleteWorkstream(args.workstreamId);
+        if (!deleted) throw new Error(`Workstream ${args.workstreamId} not found.`);
+        return { workstreamId: args.workstreamId, deleted: true };
       }),
   });
 
@@ -194,21 +341,15 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       kind: union([lit("task"), lit("check"), lit("note")]),
       title: str({ description: "Short title for the item." }),
       body: opt(str({ description: "Optional markdown body or details." })),
-      status: opt(
-        union([
-          lit("ready"),
-          lit("in_progress"),
-          lit("blocked"),
-          lit("done"),
-          lit("pending"),
-          lit("passing"),
-          lit("failing"),
-        ]),
-      ),
+      status: opt(itemStatusSchema),
+      prompt: opt(str({ description: "Self-contained prompt for pickupable tasks." })),
+      autoFileAfterMs: opt(int({ minimum: 0 })),
+      schedule: opt(scheduleInputSchema),
     }),
     execute: (args) =>
       runTool("d7_add_workstream_item", args, async () => {
         const caller = await resolveOrgCaller(host);
+        const schedule = toSchedulePatch(args.schedule);
         const created = await caller.org.addWorkstreamItem(
           args.workstreamId,
           {
@@ -218,6 +359,11 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
             ...(args.status !== undefined
               ? { status: args.status as WorkstreamTaskStatus | WorkstreamCheckStatus }
               : {}),
+            ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+            ...(args.autoFileAfterMs !== undefined
+              ? { autoFileAfterMs: args.autoFileAfterMs }
+              : {}),
+            ...(schedule !== undefined ? { schedule } : {}),
             author: {
               userId: caller.owner,
               displayName: caller.displayName,
@@ -240,21 +386,15 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       itemId: str({ description: "Workstream item ID." }),
       title: opt(str({ description: "Updated title." })),
       body: opt(str({ description: "Updated body." })),
-      status: opt(
-        union([
-          lit("ready"),
-          lit("in_progress"),
-          lit("blocked"),
-          lit("done"),
-          lit("pending"),
-          lit("passing"),
-          lit("failing"),
-        ]),
-      ),
+      status: opt(itemStatusSchema),
+      prompt: opt(nullable(str())),
+      schedule: opt(nullable(scheduleInputSchema)),
     }),
     execute: (args) =>
       runTool("d7_update_workstream_item", args, async () => {
         const caller = await resolveOrgCaller(host);
+        const schedule =
+          args.schedule === null ? null : toSchedulePatch(args.schedule ?? undefined);
         const updated = await caller.org.updateWorkstreamItem(
           args.workstreamId,
           args.itemId,
@@ -264,16 +404,41 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
             ...(args.status !== undefined
               ? { status: args.status as WorkstreamTaskStatus | WorkstreamCheckStatus }
               : {}),
+            ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+            ...(args.schedule !== undefined ? { schedule: schedule ?? null } : {}),
           },
           {
             userId: caller.owner,
             displayName: caller.displayName,
             avatarUrl: caller.avatarUrl,
+            isAdmin: caller.isAdmin,
           },
           caller.watcher,
         );
         if (!updated) throw new Error(`Item ${args.itemId} not found in ${args.workstreamId}.`);
         return updated;
+      }),
+  });
+
+  const deleteWorkstreamItem = defineTool({
+    name: "d7_delete_workstream_item",
+    description: "Delete a task, check, or note from a Dockyard 7 workstream.",
+    replay: "unsafe",
+    parameters: obj({
+      workstreamId: str({ description: "Workstream ID." }),
+      itemId: str({ description: "Workstream item ID." }),
+    }),
+    execute: (args) =>
+      runTool("d7_delete_workstream_item", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const deleted = await caller.org.deleteWorkstreamItem(
+          args.workstreamId,
+          args.itemId,
+          { userId: caller.owner, isAdmin: caller.isAdmin },
+          caller.watcher,
+        );
+        if (!deleted) throw new Error(`Item ${args.itemId} not found in ${args.workstreamId}.`);
+        return deleted;
       }),
   });
 
@@ -305,6 +470,440 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
           );
         }
         return last ?? { linked: ids };
+      }),
+  });
+
+  const unlinkWorkstreamThread = defineTool({
+    name: "d7_unlink_workstream_thread",
+    description: "Unlink a thread (defaults to this thread) from a Dockyard 7 workstream.",
+    replay: "unsafe",
+    parameters: obj({
+      workstreamId: str({ description: "Workstream ID." }),
+      threadId: opt(str({ description: "Thread ID to unlink (defaults to this thread)." })),
+    }),
+    execute: (args) =>
+      runTool("d7_unlink_workstream_thread", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const threadId = args.threadId?.trim() || caller.threadId;
+        const result = await caller.org.unlinkWorkstreamThread(
+          args.workstreamId,
+          threadId,
+          caller.viewer,
+          caller.watcher,
+        );
+        if (!result) throw new Error(`Workstream ${args.workstreamId} not found.`);
+        return result;
+      }),
+  });
+
+  const suggestTask = defineTool({
+    name: "d7_suggest_task",
+    description:
+      "Suggest a follow-up task or bug discovered outside the current job into a workstream or the organization backlog.",
+    replay: "unsafe",
+    parameters: obj({
+      title: str({ description: "Concise task title." }),
+      prompt: str({ description: "Self-contained instructions for whoever picks it up." }),
+      summary: opt(str({ description: "Context and why this matters." })),
+      workstreamId: opt(str({ description: "Optional target workstream ID." })),
+      relevantPaths: opt(arr(str(), { description: "Relevant file paths or path:line entries." })),
+      autoFileAfterMs: opt(int({ minimum: 0 })),
+      schedule: opt(scheduleInputSchema),
+    }),
+    execute: (args) =>
+      runTool("d7_suggest_task", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const schedule = toSchedulePatch(args.schedule);
+        const created = await caller.org.suggestTask({
+          ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
+          title: args.title,
+          ...(args.summary !== undefined ? { body: args.summary } : {}),
+          prompt: args.prompt,
+          provenance: {
+            sourceThreadId: caller.threadId,
+            sourceEnvironmentId: caller.environmentId,
+            ...(args.relevantPaths ? { relevantPaths: args.relevantPaths } : {}),
+          },
+          ...(schedule !== undefined ? { schedule } : {}),
+          ...(args.autoFileAfterMs !== undefined ? { autoFileAfterMs: args.autoFileAfterMs } : {}),
+          author: {
+            userId: caller.owner,
+            displayName: caller.displayName,
+            avatarUrl: caller.avatarUrl,
+          },
+        });
+        if (!created) throw new Error("Target workstream not found.");
+        return created;
+      }),
+  });
+
+  const taskAction = defineTool({
+    name: "d7_task_action",
+    description:
+      "Act on a workstream task: claim, release, complete, snooze, pause, resume, hold, unhold, or file.",
+    replay: "unsafe",
+    parameters: obj({
+      workstreamId: str({ description: "Workstream ID." }),
+      itemId: str({ description: "Task item ID." }),
+      action: union([
+        lit("claim"),
+        lit("release"),
+        lit("complete"),
+        lit("snooze"),
+        lit("pause"),
+        lit("resume"),
+        lit("hold"),
+        lit("unhold"),
+        lit("file"),
+      ]),
+      untilMs: opt(num({ description: "Epoch ms for snooze." })),
+      resumeAfterMs: opt(num({ description: "Milliseconds for hold auto-resume." })),
+      outcomeSummary: opt(str({ description: "Outcome summary when completing a task." })),
+      forceTakeover: opt(bool({ description: "Take over a task claimed by someone else." })),
+    }),
+    execute: (args) =>
+      runTool("d7_task_action", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const actor = {
+          userId: caller.owner,
+          displayName: caller.displayName,
+          avatarUrl: caller.avatarUrl,
+        };
+        switch (args.action) {
+          case "claim": {
+            const res = await caller.org.claimWorkstreamTask(
+              args.workstreamId,
+              args.itemId,
+              actor,
+              {
+                linkedThreadId: caller.threadId,
+                linkedEnvironmentId: caller.environmentId,
+                ...(args.forceTakeover ? { forceTakeover: true } : {}),
+              },
+              caller.watcher,
+            );
+            if (!res.ok) throw new Error(res.error);
+            return res;
+          }
+          case "release": {
+            const res = await caller.org.releaseWorkstreamTask(
+              args.workstreamId,
+              args.itemId,
+              actor,
+              caller.isAdmin,
+              caller.watcher,
+            );
+            if (!res.ok) throw new Error(res.error);
+            return res;
+          }
+          case "complete": {
+            const res = await caller.org.completeWorkstreamTask(
+              args.workstreamId,
+              args.itemId,
+              actor,
+              args.outcomeSummary !== undefined
+                ? { outcomeSummary: args.outcomeSummary }
+                : undefined,
+              caller.watcher,
+            );
+            if (!res.ok) throw new Error(res.error);
+            return res;
+          }
+          case "snooze": {
+            const untilMs = args.untilMs ?? Date.now() + 3_600_000;
+            const res = await caller.org.snoozeWorkstreamTask(
+              args.workstreamId,
+              args.itemId,
+              untilMs,
+              caller.watcher,
+            );
+            if (!res.ok) throw new Error(res.error);
+            return res;
+          }
+          case "pause":
+          case "resume": {
+            const res = await caller.org.pauseWorkstreamTask(
+              args.workstreamId,
+              args.itemId,
+              args.action === "pause",
+              caller.watcher,
+            );
+            if (!res.ok) throw new Error(res.error);
+            return res;
+          }
+          case "hold":
+          case "unhold": {
+            const res = await caller.org.holdPendingTaskSuggestion(
+              args.workstreamId,
+              args.itemId,
+              caller.owner,
+              {
+                paused: args.action === "hold",
+                ...(args.resumeAfterMs !== undefined ? { resumeAfterMs: args.resumeAfterMs } : {}),
+              },
+            );
+            if (!res.ok) throw new Error(res.error);
+            return res;
+          }
+          case "file": {
+            const res = await caller.org.filePendingTaskSuggestion(
+              args.workstreamId,
+              args.itemId,
+              caller.owner,
+              undefined,
+              caller.watcher,
+            );
+            if (!res.ok) throw new Error(res.error);
+            return res;
+          }
+        }
+      }),
+  });
+
+  const listTasks = defineTool({
+    name: "d7_list_tasks",
+    description:
+      "List active, scheduled, and ready-to-pick-up tasks across the organization or within a workstream.",
+    replay: "safe",
+    parameters: obj({
+      workstreamId: opt(str()),
+      status: opt(
+        union([
+          lit("ready"),
+          lit("scheduled"),
+          lit("claimed"),
+          lit("todo"),
+          lit("done"),
+          lit("all"),
+        ]),
+      ),
+    }),
+    execute: (args) =>
+      runTool("d7_list_tasks", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        return caller.org.listOrgTasks(caller.owner, {
+          ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
+          ...(args.status !== undefined ? { status: args.status } : {}),
+        });
+      }),
+  });
+
+  const listMembers = defineTool({
+    name: "d7_list_members",
+    description: "List members and teams in the active Dockyard 7 organization.",
+    replay: "safe",
+    parameters: obj({
+      teamSlug: opt(str({ description: "Optional team slug filter." })),
+    }),
+    execute: (args) =>
+      runTool("d7_list_members", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const [members, teams] = await Promise.all([
+          caller.org.listMembers(),
+          caller.org.listTeams(),
+        ]);
+        const filteredTeams = args.teamSlug
+          ? teams.filter((team) => team.slug === args.teamSlug || team.teamId === args.teamSlug)
+          : teams;
+        return { orgId: caller.orgId, members, teams: filteredTeams };
+      }),
+  });
+
+  const catchUp = defineTool({
+    name: "d7_catch_up",
+    description:
+      "Concise summary of where work stands across this thread's workstreams or a specific workstream.",
+    replay: "safe",
+    parameters: obj({
+      workstreamId: opt(str()),
+      all: opt(bool({ description: "Include all active workstreams, not just this thread's." })),
+    }),
+    execute: (args) =>
+      runTool("d7_catch_up", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const workstreams = await caller.org.catchUp(
+          {
+            workstreamId: args.workstreamId ?? null,
+            threadId: args.all ? null : caller.threadId,
+          },
+          caller.viewer,
+        );
+        if (!workstreams) throw new Error("Workstream not found.");
+        return { workstreams };
+      }),
+  });
+
+  const mergeWorkstreams = defineTool({
+    name: "d7_merge_workstreams",
+    description: "Merge one or more source workstreams into a target workstream.",
+    replay: "unsafe",
+    parameters: obj({
+      targetWorkstreamId: str({ description: "Workstream ID to keep." }),
+      sourceWorkstreamIds: arr(str(), {
+        description: "Source workstream IDs to fold into target.",
+      }),
+    }),
+    execute: (args) =>
+      runTool("d7_merge_workstreams", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const merged = await caller.org.mergeWorkstreams(
+          args.targetWorkstreamId,
+          args.sourceWorkstreamIds,
+          {
+            ...caller.viewer,
+            displayName: caller.displayName,
+            avatarUrl: caller.avatarUrl,
+          },
+          caller.watcher,
+        );
+        if (!merged) throw new Error("Target or source workstream not found.");
+        return merged;
+      }),
+  });
+
+  const updateWorkstreamParticipants = defineTool({
+    name: "d7_update_workstream_participants",
+    description: "Add, remove, or replace participant users and teams on a Dockyard 7 workstream.",
+    replay: "unsafe",
+    parameters: obj({
+      workstreamId: str({ description: "Workstream ID." }),
+      participantUserIds: opt(arr(str())),
+      participantTeamIds: opt(arr(str())),
+      addUserIds: opt(arr(str())),
+      removeUserIds: opt(arr(str())),
+      addTeamIds: opt(arr(str())),
+      removeTeamIds: opt(arr(str())),
+    }),
+    execute: (args) =>
+      runTool("d7_update_workstream_participants", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        const updated = await caller.org.updateWorkstreamParticipants(
+          args.workstreamId,
+          {
+            ...(args.participantUserIds ? { participantUserIds: args.participantUserIds } : {}),
+            ...(args.participantTeamIds ? { participantTeamIds: args.participantTeamIds } : {}),
+            ...(args.addUserIds ? { addUserIds: args.addUserIds } : {}),
+            ...(args.removeUserIds ? { removeUserIds: args.removeUserIds } : {}),
+            ...(args.addTeamIds ? { addTeamIds: args.addTeamIds } : {}),
+            ...(args.removeTeamIds ? { removeTeamIds: args.removeTeamIds } : {}),
+          },
+          caller.watcher,
+        );
+        if (!updated) throw new Error(`Workstream ${args.workstreamId} not found.`);
+        return { workstream: updated };
+      }),
+  });
+
+  const scheduleRollout = defineTool({
+    name: "d7_schedule_rollout",
+    description:
+      "Schedule a multi-stage sequential rollout inside a workstream so each stage activates after the previous stage completes.",
+    replay: "unsafe",
+    parameters: obj({
+      workstreamId: str({ description: "Target workstream ID." }),
+      stages: arr(
+        obj({
+          title: str(),
+          prompt: str(),
+          summary: opt(str()),
+          scheduledAtIso: opt(str()),
+          delayHoursAfterPrevious: opt(num()),
+          avoidWeekends: opt(bool()),
+          timezone: opt(str()),
+          gateMode: opt(union([lit("none"), lit("warn_on_failing_checks")])),
+        }),
+        { description: "Ordered rollout stages (1-10)." },
+      ),
+      relevantPaths: opt(arr(str())),
+    }),
+    execute: (args) =>
+      runTool("d7_schedule_rollout", args, async () => {
+        const caller = await resolveOrgCaller(host);
+        if (args.stages.length === 0 || args.stages.length > 10) {
+          throw new Error("Rollout must contain between 1 and 10 stages.");
+        }
+        const createdStages: Array<{
+          readonly index: number;
+          readonly taskId: string;
+          readonly title: string;
+          readonly dependsOnTaskId: string | null;
+          readonly scheduledAt: number | null;
+          readonly delayMs: number | null;
+        }> = [];
+        let previousTaskId: string | null = null;
+
+        for (let index = 0; index < args.stages.length; index++) {
+          const stage = args.stages[index]!;
+          const scheduledAt =
+            stage.scheduledAtIso !== undefined ? Date.parse(stage.scheduledAtIso) : null;
+          if (scheduledAt !== null && !Number.isFinite(scheduledAt)) {
+            throw new Error(
+              `Invalid scheduledAtIso on stage ${index + 1}: ${stage.scheduledAtIso}`,
+            );
+          }
+          const delayMs =
+            stage.delayHoursAfterPrevious !== undefined
+              ? Math.round(stage.delayHoursAfterPrevious * 3_600_000)
+              : null;
+          const schedule: WorkstreamTaskSchedulePatch = previousTaskId
+            ? {
+                triggerKind: "after_task",
+                dependsOnTaskId: previousTaskId,
+                ...(delayMs !== null ? { delayMs } : {}),
+                ...(stage.avoidWeekends !== undefined
+                  ? { avoidWeekends: stage.avoidWeekends }
+                  : {}),
+                ...(stage.timezone !== undefined ? { timezone: stage.timezone } : {}),
+                ...(stage.gateMode !== undefined ? { gateMode: stage.gateMode } : {}),
+              }
+            : scheduledAt !== null
+              ? {
+                  triggerKind: "at_time",
+                  scheduledAt,
+                  ...(stage.avoidWeekends !== undefined
+                    ? { avoidWeekends: stage.avoidWeekends }
+                    : {}),
+                  ...(stage.timezone !== undefined ? { timezone: stage.timezone } : {}),
+                  ...(stage.gateMode !== undefined ? { gateMode: stage.gateMode } : {}),
+                }
+              : {
+                  triggerKind: "immediate",
+                  ...(stage.gateMode !== undefined ? { gateMode: stage.gateMode } : {}),
+                };
+
+          const created = await caller.org.addWorkstreamItem(
+            args.workstreamId,
+            {
+              kind: "task",
+              title: stage.title,
+              ...(stage.summary !== undefined ? { body: stage.summary } : {}),
+              prompt: stage.prompt,
+              schedule,
+              provenance: {
+                sourceThreadId: caller.threadId,
+                sourceEnvironmentId: caller.environmentId,
+                ...(args.relevantPaths ? { relevantPaths: args.relevantPaths } : {}),
+              },
+              author: {
+                userId: caller.owner,
+                displayName: caller.displayName,
+                avatarUrl: caller.avatarUrl,
+              },
+            },
+            caller.watcher,
+          );
+          if (!created) throw new Error(`Workstream ${args.workstreamId} not found.`);
+          createdStages.push({
+            index,
+            taskId: created.item.id,
+            title: created.item.title,
+            dependsOnTaskId: previousTaskId,
+            scheduledAt,
+            delayMs,
+          });
+          previousTaskId = created.item.id;
+        }
+        return { workstreamId: args.workstreamId, stages: createdStages };
       }),
   });
 
@@ -361,21 +960,32 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
     name: "d7-cloud-workstreams",
     tools: [
       listWorkstreams,
+      createWorkstream,
       getWorkstream,
       updateWorkstream,
+      deleteWorkstream,
       addWorkstreamItem,
       updateWorkstreamItem,
+      deleteWorkstreamItem,
       linkWorkstreamThread,
+      unlinkWorkstreamThread,
+      suggestTask,
+      taskAction,
+      listTasks,
+      listMembers,
+      catchUp,
+      mergeWorkstreams,
+      updateWorkstreamParticipants,
+      scheduleRollout,
       watchWorkstream,
       unwatchWorkstream,
     ],
-    systemPrompt: () => [
-      section(
-        "dockyard-workstreams",
+    sections: [
+      section("dockyard-workstreams", () =>
         [
           "You are running inside Dockyard Cloud (a Cloudflare Durable Object with a persistent Linux 7.4 + CladeFS environment), independently of the user's desktop app.",
-          "You have direct access to Dockyard 7 workstream tools (`d7_list_workstreams`, `d7_get_workstream`, `d7_update_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_link_workstream_thread`, `d7_watch_workstream`, `d7_unwatch_workstream`).",
-          "When acting as a workstream minder or coordinator, call `d7_watch_workstream` so Dockyard automatically wakes this cloud thread whenever linked threads, tasks, checks, or PRs change — do not poll in loops.",
+          "You have full access to Dockyard 7 workstream & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_watch_workstream`, `d7_unwatch_workstream`).",
+          "When acting as a workstream coordinator, call `d7_watch_workstream` so Dockyard wakes this cloud thread whenever linked threads, tasks, checks, or PRs change; do not poll in loops.",
         ].join("\n"),
       ),
     ],

@@ -6,7 +6,11 @@ import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 
-import { useEnvironmentProviders, useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
+import {
+  useEnvironmentProviders,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "~/state/environments";
 import { EnvironmentMachineIcon } from "../../EnvironmentMachineIcon";
 import {
   Select,
@@ -68,9 +72,9 @@ export function useCoordinatorLaunchSelection(options?: {
     });
 
   const [manualEnvironmentId, setManualEnvironmentId] = useState<EnvironmentId | null>(null);
-  const [manualModelKeyByEnv, setManualModelKeyByEnv] = useState<
-    Readonly<Record<string, string>>
-  >({});
+  const [manualModelKeyByEnv, setManualModelKeyByEnv] = useState<Readonly<Record<string, string>>>(
+    {},
+  );
 
   const fallbackEnvironmentId =
     (options?.preferredEnvironmentId &&
@@ -81,8 +85,7 @@ export function useCoordinatorLaunchSelection(options?: {
     null;
 
   const selectedEnvironmentId =
-    manualEnvironmentId &&
-    connectedChoices.some((env) => env.environmentId === manualEnvironmentId)
+    manualEnvironmentId && connectedChoices.some((env) => env.environmentId === manualEnvironmentId)
       ? manualEnvironmentId
       : fallbackEnvironmentId;
 
@@ -98,7 +101,7 @@ export function useCoordinatorLaunchSelection(options?: {
         instanceId: provider.instanceId,
         model: model.slug,
         label: model.shortName || model.name,
-        subLabel: model.subProvider ?? provider.displayName,
+        subLabel: model.subProvider ?? provider.displayName ?? null,
         isDefault: model.isDefault === true,
       });
     }
@@ -185,7 +188,7 @@ export function WorkstreamCoordinatorLaunchControls({
       >
         <SelectTrigger
           size="sm"
-          className="h-7 max-w-44 gap-1.5 px-2 text-xs"
+          className="h-7 max-w-44"
           aria-label={gt`Run coordinator on`}
           data-workstream-coordinator-env-select="true"
         >
@@ -206,7 +209,7 @@ export function WorkstreamCoordinatorLaunchControls({
                   <EnvironmentMachineIcon kind={env.machine} className="size-3 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{env.label}</span>
                   {env.machine === "cloud" ? (
-                    <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                    <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-3xs font-normal text-muted-foreground">
                       <T>Independent</T>
                     </span>
                   ) : null}
@@ -228,7 +231,7 @@ export function WorkstreamCoordinatorLaunchControls({
         >
           <SelectTrigger
             size="sm"
-            className="h-7 max-w-48 gap-1.5 px-2 text-xs"
+            className="h-7 max-w-48"
             aria-label={gt`Coordinator model`}
             data-workstream-coordinator-model-select="true"
           >
@@ -244,7 +247,7 @@ export function WorkstreamCoordinatorLaunchControls({
                   <span className="flex w-full min-w-0 items-center justify-between gap-2">
                     <span className="min-w-0 truncate">{model.label}</span>
                     {model.subLabel ? (
-                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                      <span className="shrink-0 text-3xs text-muted-foreground">
                         {model.subLabel}
                       </span>
                     ) : null}

@@ -43,11 +43,21 @@ const encodeShellStreamItem = Schema.encodeSync(Schema.toCodecJson(Orchestration
 const encodeThreadStreamItem = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadStreamItem),
 );
-const encodeThreadProjection = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
+const encodeThreadProjection = Schema.encodeSync(
+  Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
+);
 
 const DEFAULT_PROVIDER_INSTANCE = ProviderInstanceId.make("pi");
 const DEFAULT_PROVIDER_DRIVER = ProviderDriverKind.make("pi");
 const DEFAULT_MODEL_SLUG = "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1214";
+
+function shortRandomId(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (const b of bytes) out += b.toString(16).padStart(2, "0");
+  return out;
+}
 
 export interface DoWsRpcThreadLifecycleEvent {
   readonly threadId: ThreadId;
@@ -113,6 +123,8 @@ export interface DoWsRpcContext {
   readonly providerAuth?: DoWsRpcProviderAuthHandler;
   readonly runTurn?: (input: DoWsRpcTurnInput) => Promise<DoWsRpcTurnResult>;
   readonly onThreadLifecycle?: (event: DoWsRpcThreadLifecycleEvent) => void;
+  readonly onThreadProjectionUpdated?: (threadId: ThreadId, projectionJson: unknown) => void;
+  readonly getScheduledTasks?: () => ReadonlyArray<unknown>;
   readonly hub?: DoWsRpcHub;
 }
 
@@ -349,7 +361,11 @@ function sendExitFailure(ws: WebSocket, requestId: string | number, message: str
   });
 }
 
-function sendChunk(ws: WebSocket, requestId: string | number, values: ReadonlyArray<unknown>): void {
+function sendChunk(
+  ws: WebSocket,
+  requestId: string | number,
+  values: ReadonlyArray<unknown>,
+): void {
   if (values.length === 0) return;
   sendJson(ws, {
     _tag: "Chunk",
@@ -463,9 +479,8 @@ async function broadcastShellUpdate(ctx: DoWsRpcContext): Promise<void> {
 }
 
 async function broadcastThreadUpdate(ctx: DoWsRpcContext, threadId: ThreadId): Promise<void> {
-  if (!ctx.hub) return;
-  const subs = ctx.hub.threadSubscribers(threadId);
-  if (subs.length === 0) return;
+  const subs = ctx.hub?.threadSubscribers(threadId) ?? [];
+  if (subs.length === 0 && !ctx.onThreadProjectionUpdated) return;
   const result = await ctx.runtime.runPromise(
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -476,6 +491,10 @@ async function broadcastThreadUpdate(ctx: DoWsRpcContext, threadId: ThreadId): P
     }),
   );
   if (!result.projection) return;
+  if (ctx.onThreadProjectionUpdated) {
+    ctx.onThreadProjectionUpdated(threadId, encodeThreadProjection(result.projection));
+  }
+  if (subs.length === 0) return;
   const item = encodeThreadStreamItem({
     kind: "snapshot",
     snapshotSequence: result.seq,
@@ -503,8 +522,8 @@ async function executeCloudDoTurn(
     readonly deliveryId?: string | null;
   },
 ): Promise<void> {
-  const assistantMsgId = MessageId.make(`msg-asst-${crypto.randomUUID().slice(0, 12)}`);
-  const assistantItemId = TurnItemId.make(`item-asst-${crypto.randomUUID().slice(0, 12)}`);
+  const assistantMsgId = MessageId.make(`msg-asst-${shortRandomId()}`);
+  const assistantItemId = TurnItemId.make(`item-asst-${shortRandomId()}`);
   const startedAt = DateTime.nowUnsafe();
   let replyText = "";
   let failed = false;
@@ -519,7 +538,7 @@ async function executeCloudDoTurn(
         yield* sink.write({
           events: [
             {
-              id: EventId.make(`evt-msg-delta-${crypto.randomUUID().slice(0, 12)}`),
+              id: EventId.make(`evt-msg-delta-${shortRandomId()}`),
               type: "message.updated",
               threadId: input.threadId,
               providerInstanceId: input.modelSelection.instanceId,
@@ -540,7 +559,7 @@ async function executeCloudDoTurn(
               },
             },
             {
-              id: EventId.make(`evt-titem-delta-${crypto.randomUUID().slice(0, 12)}`),
+              id: EventId.make(`evt-titem-delta-${shortRandomId()}`),
               type: "turn-item.updated",
               threadId: input.threadId,
               runId: input.runId,
@@ -594,7 +613,7 @@ async function executeCloudDoTurn(
         yield* sink.write({
           events: [
             {
-              id: EventId.make(`evt-tool-${crypto.randomUUID().slice(0, 12)}`),
+              id: EventId.make(`evt-tool-${shortRandomId()}`),
               type: "turn-item.updated",
               threadId: input.threadId,
               runId: input.runId,
@@ -651,7 +670,7 @@ async function executeCloudDoTurn(
       const elapsedMs = Math.round(performance.now() - t0);
       const parts: string[] = [];
       parts.push(
-        `Ran in **Linux 7.4 (\`--mode separate\`, CladeFS DO)** — exit \`${res.exitCode ?? 0}\` (${elapsedMs} ms):`,
+        `Ran in **Linux 7.4 (\`--mode separate\`, CladeFS DO)** (exit \`${res.exitCode ?? 0}\`, ${elapsedMs} ms):`,
       );
       if (res.stdout) parts.push("```\n" + res.stdout.trimEnd() + "\n```");
       if (res.stderr) parts.push("**stderr:**\n```\n" + res.stderr.trimEnd() + "\n```");
@@ -672,7 +691,7 @@ async function executeCloudDoTurn(
       const sink = yield* EventSink.EventSinkV2;
       const events: Array<OrchestrationV2DomainEvent> = [
         {
-          id: EventId.make(`evt-msg-${crypto.randomUUID().slice(0, 12)}`),
+          id: EventId.make(`evt-msg-${shortRandomId()}`),
           type: "message.updated",
           threadId: input.threadId,
           providerInstanceId: input.modelSelection.instanceId,
@@ -693,7 +712,7 @@ async function executeCloudDoTurn(
           },
         },
         {
-          id: EventId.make(`evt-titem-asst-${crypto.randomUUID().slice(0, 12)}`),
+          id: EventId.make(`evt-titem-asst-${shortRandomId()}`),
           type: "turn-item.updated",
           threadId: input.threadId,
           runId: input.runId,
@@ -721,7 +740,7 @@ async function executeCloudDoTurn(
           },
         },
         {
-          id: EventId.make(`evt-run-done-${crypto.randomUUID().slice(0, 12)}`),
+          id: EventId.make(`evt-run-done-${shortRandomId()}`),
           type: "run.updated",
           threadId: input.threadId,
           runId: input.runId,
@@ -773,16 +792,16 @@ async function ensureCloudScratchProject(ctx: DoWsRpcContext): Promise<ProjectId
     Effect.gen(function* () {
       const store = yield* ProjectStore.ProjectStoreV2;
       const byRoot = yield* store.findActiveByWorkspaceRoot("/home/agent/workspace");
-      if (Option.isSome(byRoot)) return byRoot.value.id;
+      if (Option.isSome(byRoot)) return byRoot.value.projectId;
       const all = yield* store.list();
-      return all[0]?.id ?? null;
+      return all[0]?.projectId ?? null;
     }),
   );
   if (existing) return existing;
   const projectId = ProjectId.make("proj-cloud-workspace");
   await handleDispatchCommand(ctx, {
     type: "project.create",
-    commandId: `cmd-scratch-${crypto.randomUUID().slice(0, 12)}`,
+    commandId: `cmd-scratch-${shortRandomId()}`,
     projectId,
     title: "Cloud Workspace",
     workspaceRoot: "/home/agent/workspace",
@@ -796,7 +815,7 @@ async function handleDispatchCommand(
 ): Promise<{ sequence: number }> {
   const type = typeof cmd.type === "string" ? cmd.type : "";
   const commandId = CommandId.make(
-    typeof cmd.commandId === "string" ? cmd.commandId : `cmd-${crypto.randomUUID().slice(0, 12)}`,
+    typeof cmd.commandId === "string" ? cmd.commandId : `cmd-${shortRandomId()}`,
   );
   const now = DateTime.nowUnsafe();
 
@@ -816,11 +835,11 @@ async function handleDispatchCommand(
             project: Option.isSome(existingOpt) ? existingOpt.value : undefined,
             workspaceOwner: Option.isSome(ownerOpt) ? ownerOpt.value : undefined,
           },
-          eventId: EventId.make(`evt-proj-${crypto.randomUUID().slice(0, 12)}`),
+          eventId: EventId.make(`evt-proj-${shortRandomId()}`),
           now,
         });
         if (planned._tag === "Failure") {
-          return yield* Effect.fail(planned.failure);
+          return yield* planned.failure;
         }
         const curSeq = yield* eventStore.latestSequence();
         const nextSeq = curSeq + 1;
@@ -878,7 +897,7 @@ async function handleDispatchCommand(
           commandId,
           events: [
             {
-              id: EventId.make(`evt-thr-${crypto.randomUUID().slice(0, 12)}`),
+              id: EventId.make(`evt-thr-${shortRandomId()}`),
               type: "thread.created",
               threadId,
               providerInstanceId: instanceId,
@@ -896,10 +915,10 @@ async function handleDispatchCommand(
   if (type === "message.dispatch") {
     const threadId = ThreadId.make(String(cmd.threadId));
     const messageId = MessageId.make(
-      typeof cmd.messageId === "string" ? cmd.messageId : `msg-usr-${crypto.randomUUID().slice(0, 12)}`,
+      typeof cmd.messageId === "string" ? cmd.messageId : `msg-usr-${shortRandomId()}`,
     );
     const text = typeof cmd.text === "string" ? cmd.text : "";
-    const runId = RunId.make(`run-${crypto.randomUUID().slice(0, 12)}`);
+    const runId = RunId.make(`run-${shortRandomId()}`);
 
     const { seq, runOrdinal, assistantItemOrdinal, modelSelection } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
@@ -925,7 +944,7 @@ async function handleDispatchCommand(
         };
         const nextOrdinal = (proj?.runs.length ?? 0) + 1;
         const nextItemOrdinal = (proj?.turnItems.length ?? 0) + 1;
-        const userItemId = TurnItemId.make(`item-usr-${crypto.randomUUID().slice(0, 12)}`);
+        const userItemId = TurnItemId.make(`item-usr-${shortRandomId()}`);
         const events: Array<OrchestrationV2DomainEvent> = [];
 
         // Auto-title thread from first message if still generic
@@ -935,7 +954,7 @@ async function handleDispatchCommand(
           text.trim().length > 0
         ) {
           events.push({
-            id: EventId.make(`evt-title-${crypto.randomUUID().slice(0, 12)}`),
+            id: EventId.make(`evt-title-${shortRandomId()}`),
             type: "thread.metadata-updated",
             threadId,
             providerInstanceId: instanceId,
@@ -950,7 +969,7 @@ async function handleDispatchCommand(
 
         events.push(
           {
-            id: EventId.make(`evt-umsg-${crypto.randomUUID().slice(0, 12)}`),
+            id: EventId.make(`evt-umsg-${shortRandomId()}`),
             type: "message.updated",
             threadId,
             providerInstanceId: instanceId,
@@ -971,7 +990,7 @@ async function handleDispatchCommand(
             },
           },
           {
-            id: EventId.make(`evt-titem-usr-${crypto.randomUUID().slice(0, 12)}`),
+            id: EventId.make(`evt-titem-usr-${shortRandomId()}`),
             type: "turn-item.updated",
             threadId,
             runId,
@@ -1002,7 +1021,7 @@ async function handleDispatchCommand(
             },
           },
           {
-            id: EventId.make(`evt-run-${crypto.randomUUID().slice(0, 12)}`),
+            id: EventId.make(`evt-run-${shortRandomId()}`),
             type: "run.created",
             threadId,
             runId,
@@ -1107,7 +1126,8 @@ async function handleDispatchCommand(
           } else if (cmd.persistentIdentity && typeof cmd.persistentIdentity === "object") {
             nextThread = {
               ...nextThread,
-              persistentIdentity: cmd.persistentIdentity as OrchestrationV2AppThread["persistentIdentity"],
+              persistentIdentity:
+                cmd.persistentIdentity as OrchestrationV2AppThread["persistentIdentity"],
             };
           } else if (cmd.patch && typeof cmd.patch === "object" && thread.persistentIdentity) {
             nextThread = {
@@ -1138,7 +1158,7 @@ async function handleDispatchCommand(
           commandId,
           events: [
             {
-              id: EventId.make(`evt-mut-${crypto.randomUUID().slice(0, 12)}`),
+              id: EventId.make(`evt-mut-${shortRandomId()}`),
               type: eventType,
               threadId,
               providerInstanceId: thread.providerInstanceId,
@@ -1156,11 +1176,7 @@ async function handleDispatchCommand(
       ctx.onThreadLifecycle?.({
         threadId,
         status:
-          type === "thread.settle"
-            ? "settled"
-            : type === "thread.archive"
-              ? "archived"
-              : "deleted",
+          type === "thread.settle" ? "settled" : type === "thread.archive" ? "archived" : "deleted",
       });
     }
     return { sequence: seq };
@@ -1222,7 +1238,7 @@ export async function handleDoWsRpcMessage(
     const requestId = frame.id;
     try {
       if (frame.tag === WS_METHODS.serverProbe) {
-        sendExitSuccess(ws, requestId, { serverTime: new Date().toISOString() });
+        sendExitSuccess(ws, requestId, { serverTime: DateTime.formatIso(DateTime.nowUnsafe()) });
         continue;
       }
 
@@ -1347,7 +1363,10 @@ export async function handleDoWsRpcMessage(
         continue;
       }
 
-      if (frame.tag === WS_METHODS.serverGetSettings || frame.tag === WS_METHODS.serverUpdateSettings) {
+      if (
+        frame.tag === WS_METHODS.serverGetSettings ||
+        frame.tag === WS_METHODS.serverUpdateSettings
+      ) {
         sendExitSuccess(ws, requestId, ctx.getSettings?.() ?? DEFAULT_SERVER_SETTINGS);
         continue;
       }
@@ -1378,11 +1397,9 @@ export async function handleDoWsRpcMessage(
         const rawThreadId =
           typeof input.threadId === "string" && input.threadId.trim().length > 0
             ? input.threadId.trim()
-            : `thr-${crypto.randomUUID().slice(0, 12)}`;
+            : `thr-${shortRandomId()}`;
         const threadId = ThreadId.make(rawThreadId);
-        const rawInit = input.initialMessage as
-          | { messageId?: string; text?: string }
-          | undefined;
+        const rawInit = input.initialMessage as { messageId?: string; text?: string } | undefined;
         const initText = typeof rawInit?.text === "string" ? rawInit.text : "";
         const rawTitle =
           typeof input.title === "string" && input.title.trim().length > 0
@@ -1393,7 +1410,7 @@ export async function handleDoWsRpcMessage(
           commandId:
             typeof input.commandId === "string"
               ? `${input.commandId}:create`
-              : `cmd-create-${crypto.randomUUID().slice(0, 12)}`,
+              : `cmd-create-${shortRandomId()}`,
           threadId,
           projectId: input.projectId,
           title:
@@ -1410,14 +1427,12 @@ export async function handleDoWsRpcMessage(
           const dispatchRes = await handleDispatchCommand(ctx, {
             type: "message.dispatch",
             commandId:
-              typeof input.commandId === "string"
-                ? input.commandId
-                : `cmd-msg-${crypto.randomUUID().slice(0, 12)}`,
+              typeof input.commandId === "string" ? input.commandId : `cmd-msg-${shortRandomId()}`,
             threadId,
             messageId:
               typeof rawInit.messageId === "string"
                 ? rawInit.messageId
-                : `msg-usr-${crypto.randomUUID().slice(0, 12)}`,
+                : `msg-usr-${shortRandomId()}`,
             text: rawInit.text,
             modelSelection: input.modelSelection,
           });
@@ -1524,7 +1539,7 @@ export async function handleDoWsRpcMessage(
       }
 
       if (frame.tag === WS_METHODS.scheduledTasksSubscribe) {
-        sendChunk(ws, requestId, [{ tasks: [] }]);
+        sendChunk(ws, requestId, [{ tasks: ctx.getScheduledTasks?.() ?? [] }]);
         continue;
       }
 

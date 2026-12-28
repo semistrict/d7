@@ -23,14 +23,7 @@ export interface DoServerCoreConfig {
   readonly transactionSync?: <A>(fn: () => A) => A;
 }
 
-/**
- * Subsetted real `apps/server` persistence & Orchestration V2 core running natively on
- * Cloudflare Durable Object SQLite (`ctx.storage.sql`) with zero Node-only dependencies.
- *
- * Runs the real `statev2.sqlite` migrations (`Migrations.runMigrations()`) and provides
- * `EventStoreV2`, `ProjectStoreV2`, `ProjectionStoreV2`, `EventSinkV2`, `CommandReceiptStoreV2`,
- * `EffectOutboxV2`, `TurnItemPositionStoreV2`, and `ProviderSessionRuntime`.
- */
+/** Subsetted `apps/server` persistence & Orchestration V2 core running on DO SQLite with zero Node-only deps. */
 export function makeDoServerCoreLayer(config: DoServerCoreConfig) {
   const layerSql = DoSqliteClient.layer({
     sql: config.sql,

@@ -26,7 +26,12 @@ import type {
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
 import { handleDockyardProjectRoutes } from "./dockyard-project-routes.ts";
-import { requestingMachineId, readOwnerThreadForkSource, resolveOwnerMachine } from "./machines.ts";
+import {
+  machineStub,
+  requestingMachineId,
+  readOwnerThreadForkSource,
+  resolveOwnerMachine,
+} from "./machines.ts";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -1543,7 +1548,7 @@ export async function handleDockyardMultiplayerRoutes(
           })
             .then(async (machine) => {
               if (!machine) return;
-              await env.MACHINE_DO.getByName(machine.machineId).revokeCollabThreadAccess({
+              await machineStub(env, machine.machineId).revokeCollabThreadAccess({
                 ownerUserId: access.ownerUserId!,
                 threadId,
                 ...(allowedUserIds.length > 0 ? { allowedUserIds } : { revokeAll: true }),
@@ -1607,7 +1612,7 @@ export async function handleDockyardMultiplayerRoutes(
     if (!machine) {
       return json({ error: "Thread owner's machine not found." }, 404);
     }
-    return env.MACHINE_DO.getByName(machine.machineId).fetch("https://collab.internal/ws", {
+    return machineStub(env, machine.machineId).fetch("https://collab.internal/ws", {
       headers: {
         Upgrade: "websocket",
         "X-D7-Thread-Id": threadId,
@@ -1792,7 +1797,7 @@ export async function handleDockyardMultiplayerRoutes(
     if (!machine) {
       return json({ error: "Thread owner's machine not found." }, 404);
     }
-    const result = await env.MACHINE_DO.getByName(machine.machineId).dispatchCollaboratorPrompt({
+    const result = await machineStub(env, machine.machineId).dispatchCollaboratorPrompt({
       ownerUserId: access.ownerUserId,
       ownerDisplayName: access.ownerDisplayName || access.ownerUserId,
       threadId,
@@ -1842,7 +1847,7 @@ export async function handleDockyardMultiplayerRoutes(
     });
     const cancelled =
       machine !== null &&
-      (await env.MACHINE_DO.getByName(machine.machineId).cancelPrompt(
+      (await machineStub(env, machine.machineId).cancelPrompt(
         session.userId,
         threadId,
         decodeURIComponent(waitingPromptMatch[2]),

@@ -66,7 +66,9 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
     parameters: obj({
       command: str({ description: "Bash command to execute." }),
       cwd: opt(str({ description: "Working directory (defaults to /home/agent/workspace)." })),
-      timeoutMs: opt(int({ description: "Timeout in milliseconds (default 60000).", minimum: 1000 })),
+      timeoutMs: opt(
+        int({ description: "Timeout in milliseconds (default 60000).", minimum: 1000 }),
+      ),
     }),
     async execute(args) {
       host.onToolStart?.({ name: "bash", input: args.command });
@@ -144,7 +146,12 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       }
       const lines = args.content.split("\n").length;
       return {
-        output: [{ type: "text", text: `Wrote ${absPath} (${args.content.length} bytes, ${lines} lines).` }],
+        output: [
+          {
+            type: "text",
+            text: `Wrote ${absPath} (${args.content.length} bytes, ${lines} lines).`,
+          },
+        ],
         details: { path: absPath, bytes: args.content.length, lines },
       };
     },
@@ -196,7 +203,9 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
         ? existing.replaceAll(args.oldText, args.newText)
         : existing.replace(args.oldText, args.newText);
       const b64 = btoa(unescape(encodeURIComponent(next)));
-      const writeRes = await execBash(`printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`);
+      const writeRes = await execBash(
+        `printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
+      );
       if ((writeRes.exitCode ?? 0) !== 0) {
         return {
           output: [{ type: "text", text: writeRes.stderr.trim() || `Failed to write ${absPath}` }],

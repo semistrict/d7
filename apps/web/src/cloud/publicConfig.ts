@@ -104,11 +104,7 @@ export function getDynamicDockyardRelayUrl(): string | null {
 }
 
 export function hasRelayDiscovery() {
-  return (
-    dockyardRelay() !== null ||
-    dynamicDockyardRelayUrl !== null ||
-    hasCloudPublicConfig()
-  );
+  return dockyardRelay() !== null || dynamicDockyardRelayUrl !== null || hasCloudPublicConfig();
 }
 
 function resolveConnectConfig() {

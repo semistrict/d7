@@ -1,13 +1,13 @@
-import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { describe, it } from "vitest";
+import * as NodeAssert from "node:assert/strict";
+import * as NodeSqlite from "node:sqlite";
+import { describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as DoSqliteClient from "./doSqliteClient.ts";
 
 /** Simulates Cloudflare DO `ctx.storage.sql` (including rejecting BEGIN/COMMIT and WAL PRAGMA). */
 function makeSimulatedDoSql(): DoSqliteClient.DoSqlStorage {
-  const db = new DatabaseSync(":memory:");
+  const db = new NodeSqlite.DatabaseSync(":memory:");
   return {
     exec(query: string, ...bindings: ReadonlyArray<unknown>) {
       if (/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(query)) {
@@ -17,9 +17,12 @@ function makeSimulatedDoSql(): DoSqliteClient.DoSqlStorage {
         throw new Error(`Cloudflare DO SQLite forbids PRAGMA journal_mode`);
       }
       const stmt = db.prepare(query);
-      const isQuery = /^\s*(SELECT|PRAGMA|WITH|EXPLAIN)/i.test(query) || /\bRETURNING\b/i.test(query);
+      const isQuery =
+        /^\s*(SELECT|PRAGMA|WITH|EXPLAIN)/i.test(query) || /\bRETURNING\b/i.test(query);
       const rows = isQuery
-        ? (stmt.all(...(bindings as any[])) as Array<Record<string, unknown>>).map((r) => ({ ...r }))
+        ? (stmt.all(...(bindings as any[])) as Array<Record<string, unknown>>).map((r) => ({
+            ...r,
+          }))
         : (stmt.run(...(bindings as any[])), []);
       return {
         toArray: () => rows,
@@ -30,13 +33,15 @@ function makeSimulatedDoSql(): DoSqliteClient.DoSqlStorage {
 }
 
 describe("DoSqliteClient", () => {
-  it("runs queries, transactions, multi-statement trigger DDL, and ignores DO-forbidden PRAGMAs", async () => {
-    const sql = makeSimulatedDoSql();
-    const program = Effect.gen(function* () {
-      const client = yield* SqlClient.SqlClient;
-      yield* client`PRAGMA journal_mode = WAL;`;
-      yield* client`PRAGMA busy_timeout = 5000;`;
-      yield* client.unsafe(`
+  it.effect(
+    "runs queries, transactions, multi-statement trigger DDL, and ignores DO-forbidden PRAGMAs",
+    () => {
+      const sql = makeSimulatedDoSql();
+      return Effect.gen(function* () {
+        const client = yield* SqlClient.SqlClient;
+        yield* client`PRAGMA journal_mode = WAL;`;
+        yield* client`PRAGMA busy_timeout = 5000;`;
+        yield* client.unsafe(`
         CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, flag INTEGER NOT NULL);
         CREATE TABLE audit (msg TEXT NOT NULL);
         CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
@@ -44,25 +49,23 @@ describe("DoSqliteClient", () => {
         END;
       `);
 
-      yield* client.withTransaction(
-        Effect.gen(function* () {
-          yield* client`INSERT INTO items (name, flag) VALUES (${"alpha"}, ${true})`;
-          yield* client`INSERT INTO items (name, flag) VALUES (${"beta"}, ${false})`;
-        }),
-      );
+        yield* client.withTransaction(
+          Effect.gen(function* () {
+            yield* client`INSERT INTO items (name, flag) VALUES (${"alpha"}, ${true})`;
+            yield* client`INSERT INTO items (name, flag) VALUES (${"beta"}, ${false})`;
+          }),
+        );
 
-      const items = yield* client<{ id: number; name: string; flag: number }>`
+        const items = yield* client<{ id: number; name: string; flag: number }>`
         SELECT id, name, flag FROM items ORDER BY id ASC
       `;
-      const audit = yield* client<{ msg: string }>`SELECT msg FROM audit ORDER BY rowid ASC`;
-      return { items, audit };
-    }).pipe(Effect.provide(DoSqliteClient.layer({ sql })));
-
-    const res = await Effect.runPromise(program);
-    assert.deepEqual(res.items, [
-      { id: 1, name: "alpha", flag: 1 },
-      { id: 2, name: "beta", flag: 0 },
-    ]);
-    assert.deepEqual(res.audit, [{ msg: "alpha" }, { msg: "beta" }]);
-  });
+        const audit = yield* client<{ msg: string }>`SELECT msg FROM audit ORDER BY rowid ASC`;
+        NodeAssert.deepEqual(items, [
+          { id: 1, name: "alpha", flag: 1 },
+          { id: 2, name: "beta", flag: 0 },
+        ]);
+        NodeAssert.deepEqual(audit, [{ msg: "alpha" }, { msg: "beta" }]);
+      }).pipe(Effect.provide(DoSqliteClient.layer({ sql })));
+    },
+  );
 });

@@ -5,7 +5,7 @@ import {
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
 } from "@t3tools/client-runtime/workstreams";
-import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
@@ -36,6 +36,10 @@ import {
   useLaunchOnTarget,
   type LaunchTarget,
 } from "./threadLaunchTarget";
+import {
+  useCoordinatorLaunchSelection,
+  WorkstreamCoordinatorLaunchControls,
+} from "./WorkstreamCoordinatorLaunchControls";
 
 function CoordinatorStatusBadge({ status }: { readonly status: WorkstreamThreadStatus | null }) {
   switch (status) {
@@ -120,11 +124,26 @@ export function WorkstreamCoordinatorCard({
     (linked?.environmentId ?? coordinator?.environmentId) != null;
   const openEnvironmentId = linked?.environmentId ?? coordinator?.environmentId ?? null;
   const isArchived = workstream.status === "archived";
+  const launchSelection = useCoordinatorLaunchSelection({
+    preferredEnvironmentId: openEnvironmentId
+      ? EnvironmentId.make(openEnvironmentId)
+      : primaryEnvironmentId,
+  });
 
   const resolveLaunchTarget = (): LaunchTarget | null => {
+    const chosenEnvId = launchSelection.selectedEnvironmentId ?? primaryEnvironmentId;
     const usableProjects = projects.filter(
       (project) => project.archivedAt == null && project.isScratch !== true,
     );
+    if (chosenEnvId) {
+      const envProjects = usableProjects.filter((project) => project.environmentId === chosenEnvId);
+      for (const repo of workstream.projectRepos ?? []) {
+        const matched = matchLocalProjectByRepoSlug(repo, envProjects, chosenEnvId);
+        if (matched) return { kind: "project", project: matched };
+      }
+      if (envProjects[0]) return { kind: "project", project: envProjects[0] };
+      return { kind: "scratch", environmentId: chosenEnvId };
+    }
     for (const repo of workstream.projectRepos ?? []) {
       const matched = matchLocalProjectByRepoSlug(repo, usableProjects, primaryEnvironmentId);
       if (matched) return { kind: "project", project: matched };
@@ -155,6 +174,7 @@ export function WorkstreamCoordinatorCard({
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
+      ...(launchSelection.modelSelection ? { modelSelection: launchSelection.modelSelection } : {}),
     });
     if (!launched.ok) {
       setBusyAction(null);
@@ -336,6 +356,12 @@ export function WorkstreamCoordinatorCard({
 
       {!isArchived ? (
         <div className="flex flex-wrap items-center gap-1.5">
+          {canWrite ? (
+            <WorkstreamCoordinatorLaunchControls
+              selection={launchSelection}
+              disabled={busyAction !== null}
+            />
+          ) : null}
           {!activeThreadId ? (
             canWrite ? (
               <Button

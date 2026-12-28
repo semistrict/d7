@@ -1,4 +1,7 @@
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
+import * as DateTime from "effect/DateTime";
+
+const nowMs = () => DateTime.nowUnsafe().epochMilliseconds;
 
 export interface DoAgentToolExec {
   exec(
@@ -36,8 +39,21 @@ export interface DoAgentRunRow {
 export type DoAgentRunEvent =
   | { type: "step_started"; runId: string; threadId: string; step: number }
   | { type: "assistant_text"; runId: string; threadId: string; text: string }
-  | { type: "tool_call"; runId: string; threadId: string; name: string; input: Record<string, unknown> }
-  | { type: "tool_result"; runId: string; threadId: string; name: string; output: string; exitCode: number }
+  | {
+      type: "tool_call";
+      runId: string;
+      threadId: string;
+      name: string;
+      input: Record<string, unknown>;
+    }
+  | {
+      type: "tool_result";
+      runId: string;
+      threadId: string;
+      name: string;
+      output: string;
+      exitCode: number;
+    }
   | { type: "completed"; runId: string; threadId: string; finalText: string }
   | { type: "failed"; runId: string; threadId: string; error: string };
 
@@ -67,8 +83,14 @@ const AGENT_TOOLS = [
       parameters: {
         type: "object",
         properties: {
-          command: { type: "string", description: "Bash command string to run via `/bin/bash -c`." },
-          cwd: { type: "string", description: "Optional working directory (default /home/agent/workspace)." },
+          command: {
+            type: "string",
+            description: "Bash command string to run via `/bin/bash -c`.",
+          },
+          cwd: {
+            type: "string",
+            description: "Optional working directory (default /home/agent/workspace).",
+          },
           timeoutMs: { type: "number", description: "Optional timeout in ms (default 30000)." },
         },
         required: ["command"],
@@ -117,7 +139,7 @@ export class DoAgentLoop {
     readonly systemPrompt?: string;
     readonly maxSteps?: number;
   }): DoAgentRunRow {
-    const now = Date.now();
+    const now = nowMs();
     const model = input.model ?? this.#cfg.getModel?.() ?? "gpt-4.1";
     const systemPrompt = input.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
     const messages: OpenAiMessage[] = [
@@ -150,7 +172,10 @@ export class DoAgentLoop {
   listRuns(threadId?: string): DoAgentRunRow[] {
     if (threadId) {
       return this.#cfg.sql
-        .exec(`SELECT * FROM d7_do_agent_runs WHERE thread_id = ? ORDER BY updated_at DESC`, threadId)
+        .exec(
+          `SELECT * FROM d7_do_agent_runs WHERE thread_id = ? ORDER BY updated_at DESC`,
+          threadId,
+        )
         .toArray() as unknown as DoAgentRunRow[];
     }
     return this.#cfg.sql
@@ -161,7 +186,7 @@ export class DoAgentLoop {
   stopRun(id: string): void {
     this.#cfg.sql.exec(
       `UPDATE d7_do_agent_runs SET status = 'stopped', updated_at = ? WHERE id = ? AND status IN ('queued', 'running')`,
-      Date.now(),
+      nowMs(),
       id,
     );
   }
@@ -179,17 +204,27 @@ export class DoAgentLoop {
     const nextStep = run.step_count + 1;
     if (nextStep > run.max_steps) {
       this.#finish(run.id, "failed", run.messages_json, run.step_count, "max_steps exceeded");
-      this.#cfg.onEvent?.({ type: "failed", runId: run.id, threadId: run.thread_id, error: "max_steps exceeded" });
+      this.#cfg.onEvent?.({
+        type: "failed",
+        runId: run.id,
+        threadId: run.thread_id,
+        error: "max_steps exceeded",
+      });
       return false;
     }
 
     this.#cfg.sql.exec(
       `UPDATE d7_do_agent_runs SET status = 'running', step_count = ?, updated_at = ? WHERE id = ?`,
       nextStep,
-      Date.now(),
+      nowMs(),
       run.id,
     );
-    this.#cfg.onEvent?.({ type: "step_started", runId: run.id, threadId: run.thread_id, step: nextStep });
+    this.#cfg.onEvent?.({
+      type: "step_started",
+      runId: run.id,
+      threadId: run.thread_id,
+      step: nextStep,
+    });
 
     const apiKey = this.#cfg.getApiKey();
     if (!apiKey) {
@@ -294,15 +329,20 @@ export class DoAgentLoop {
       this.#cfg.sql.exec(
         `UPDATE d7_do_agent_runs SET messages_json = ?, updated_at = ? WHERE id = ?`,
         JSON.stringify(messages),
-        Date.now(),
+        nowMs(),
         run.id,
       );
-      await this.#cfg.scheduleAlarm(Date.now() + 25);
+      await this.#cfg.scheduleAlarm(nowMs() + 25);
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.#finish(run.id, "failed", JSON.stringify(messages), nextStep, message);
-      this.#cfg.onEvent?.({ type: "failed", runId: run.id, threadId: run.thread_id, error: message });
+      this.#cfg.onEvent?.({
+        type: "failed",
+        runId: run.id,
+        threadId: run.thread_id,
+        error: message,
+      });
       return false;
     }
   }
@@ -320,7 +360,7 @@ export class DoAgentLoop {
       messagesJson,
       stepCount,
       lastError,
-      Date.now(),
+      nowMs(),
       id,
     );
   }

@@ -1,5 +1,5 @@
-import * as NodeCrypto from "node:crypto";
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
+import * as DateTime from "effect/DateTime";
 import {
   computeDpopAccessTokenHash,
   computeDpopJwkThumbprint,
@@ -12,6 +12,15 @@ import {
   createCloudPiModels,
   parseCloudPiModelSlug,
 } from "../lib/cloud-pi-models.ts";
+import { createCloudPiBrowserExtension } from "../lib/cloud-pi-browser-tools.ts";
+import { createCloudPiForgeExtension } from "../lib/cloud-pi-forge-tools.ts";
+import {
+  CLOUD_THREAD_TOOLS_MIGRATIONS,
+  computeNextCronRunAt,
+  createCloudPiThreadExtension,
+} from "../lib/cloud-pi-thread-tools.ts";
+import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-tools.ts";
+import { runSqlMigrations } from "../db/migrate.ts";
 import {
   ensureDefaultCloudMachine,
   isCloudMachineId,
@@ -34,15 +43,16 @@ vi.mock("cloudflare:workers", () => ({
 
 const { CloudMachineDO, registerCloudMachineVmFactory } = await import("./cloud-machine-do.ts");
 
-function makeDpopKeyPair() {
-  const { privateKey, publicKey } = NodeCrypto.generateKeyPairSync("ec", {
-    namedCurve: "P-256",
-  });
-  const publicJwk = publicKey.export({ format: "jwk" }) as DpopPublicJwk;
+async function makeDpopKeyPair() {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+    "sign",
+    "verify",
+  ]);
+  const publicJwk = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as DpopPublicJwk;
   const thumbprint = computeDpopJwkThumbprint(publicJwk);
   let seq = 0;
 
-  const sign = (input: {
+  const sign = async (input: {
     readonly method: string;
     readonly url: string;
     readonly accessToken?: string;
@@ -57,14 +67,16 @@ function makeDpopKeyPair() {
         htm: input.method.toUpperCase(),
         htu: input.url,
         jti: input.jti ?? `jti-${seq}-${Math.random().toString(36).slice(2)}`,
-        iat: Math.floor(Date.now() / 1_000),
+        iat: Math.floor(DateTime.nowUnsafe().epochMilliseconds / 1_000),
         ...(input.accessToken ? { ath: computeDpopAccessTokenHash(input.accessToken) } : {}),
       }),
     ).toString("base64url");
-    const sig = NodeCrypto.sign("sha256", Buffer.from(`${header}.${payload}`), {
-      key: privateKey,
-      dsaEncoding: "ieee-p1363",
-    }).toString("base64url");
+    const rawSig = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      pair.privateKey,
+      new TextEncoder().encode(`${header}.${payload}`),
+    );
+    const sig = Buffer.from(rawSig).toString("base64url");
     return `${header}.${payload}.${sig}`;
   };
 
@@ -125,8 +137,8 @@ describe("CloudMachineDO", () => {
     expect(unauth.status).toBe(401);
     expect(unauth.headers.get("WWW-Authenticate")).toBe("DPoP");
 
-    const ownerKey = makeDpopKeyPair();
-    const attackerKey = makeDpopKeyPair();
+    const ownerKey = await makeDpopKeyPair();
+    const attackerKey = await makeDpopKeyPair();
 
     // Non-owner cannot mint bootstrap credential.
     expect(await machine.issueCredential("gh:bob", attackerKey.thumbprint)).toBeNull();
@@ -141,7 +153,7 @@ describe("CloudMachineDO", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          DPoP: attackerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
+          DPoP: await attackerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
         },
         body: new URLSearchParams({ subject_token: issued!.credential }),
       }),
@@ -154,7 +166,7 @@ describe("CloudMachineDO", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          DPoP: ownerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
+          DPoP: await ownerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
         },
         body: new URLSearchParams({ subject_token: issued!.credential }),
       }),
@@ -176,7 +188,7 @@ describe("CloudMachineDO", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          DPoP: ownerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
+          DPoP: await ownerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
         },
         body: new URLSearchParams({ subject_token: issued!.credential }),
       }),
@@ -186,7 +198,7 @@ describe("CloudMachineDO", () => {
     // Authenticated GET /api/do/status runs all 192 statev2.sqlite migrations.
     const statusUrl = `${baseUrl}/api/do/status`;
     const fixedJti = "fixed-replay-jti";
-    const statusProof = ownerKey.sign({
+    const statusProof = await ownerKey.sign({
       method: "GET",
       url: statusUrl,
       accessToken: tokenJson.access_token,
@@ -229,7 +241,7 @@ describe("CloudMachineDO", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          DPoP: ownerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
+          DPoP: await ownerKey.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
         },
         body: new URLSearchParams({
           subject_token: tokenJson.access_token,
@@ -246,7 +258,7 @@ describe("CloudMachineDO", () => {
       new Request(statusUrl, {
         headers: {
           Authorization: `DPoP ${tokenJson.access_token}`,
-          DPoP: ownerKey.sign({
+          DPoP: await ownerKey.sign({
             method: "GET",
             url: statusUrl,
             accessToken: tokenJson.access_token,
@@ -272,14 +284,14 @@ describe("CloudMachineDO", () => {
       },
     }));
 
-    const key = makeDpopKeyPair();
+    const key = await makeDpopKeyPair();
     const issued = await machine.issueCredential("gh:alice", key.thumbprint);
     const tokenRes = await machine.fetch(
       new Request(`${baseUrl}/oauth/token`, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          DPoP: key.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
+          DPoP: await key.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
         },
         body: new URLSearchParams({ subject_token: issued!.credential }),
       }),
@@ -294,7 +306,7 @@ describe("CloudMachineDO", () => {
         headers: {
           "Content-Type": "application/json",
           Authorization: `DPoP ${accessToken}`,
-          DPoP: key.sign({ method: "POST", url: execUrl, accessToken }),
+          DPoP: await key.sign({ method: "POST", url: execUrl, accessToken }),
         },
         body: JSON.stringify({ cmd: "/bin/bash", args: ["-c", "echo hi | tr a-z A-Z"] }),
       }),
@@ -348,7 +360,7 @@ describe("CloudMachineDO", () => {
         headers: {
           "Content-Type": "application/json",
           Authorization: `DPoP ${accessToken}`,
-          DPoP: key.sign({ method: "POST", url: runsUrl, accessToken }),
+          DPoP: await key.sign({ method: "POST", url: runsUrl, accessToken }),
         },
         body: JSON.stringify({ id: "run-1", threadId: "thr-1", prompt: "Check hotbed" }),
       }),
@@ -364,7 +376,7 @@ describe("CloudMachineDO", () => {
       new Request(`${runsUrl}?threadId=thr-1`, {
         headers: {
           Authorization: `DPoP ${accessToken}`,
-          DPoP: key.sign({ method: "GET", url: runsUrl, accessToken }),
+          DPoP: await key.sign({ method: "GET", url: runsUrl, accessToken }),
         },
       }),
     );
@@ -387,7 +399,7 @@ describe("CloudMachineDO", () => {
         getByName: () => ({
           machineList: async () => [...machineRows],
           addMachine: async (id: string) => {
-            machineRows.push({ id, linked_at: Date.now() });
+            machineRows.push({ id, linked_at: 1_700_000_000_000 });
             return true;
           },
           removeMachine: async (id: string) => {
@@ -449,14 +461,14 @@ describe("CloudMachineDO", () => {
     const baseUrl = "https://m-c0d000000000000000000000000000000000000000000003.d7.example";
     machine.enroll("gh:alice", "WS Cloud DO", "env-cloud-3");
 
-    const key = makeDpopKeyPair();
+    const key = await makeDpopKeyPair();
     const issued = await machine.issueCredential("gh:alice", key.thumbprint);
     const tokenRes = await machine.fetch(
       new Request(`${baseUrl}/oauth/token`, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
-          DPoP: key.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
+          DPoP: await key.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
         },
         body: new URLSearchParams({ subject_token: issued!.credential }),
       }),
@@ -469,7 +481,7 @@ describe("CloudMachineDO", () => {
       new Request(sessionUrl, {
         headers: {
           Authorization: `DPoP ${accessToken}`,
-          DPoP: key.sign({ method: "GET", url: sessionUrl, accessToken }),
+          DPoP: await key.sign({ method: "GET", url: sessionUrl, accessToken }),
         },
       }),
     );
@@ -488,7 +500,7 @@ describe("CloudMachineDO", () => {
         method: "POST",
         headers: {
           Authorization: `DPoP ${accessToken}`,
-          DPoP: key.sign({ method: "POST", url: ticketUrl, accessToken }),
+          DPoP: await key.sign({ method: "POST", url: ticketUrl, accessToken }),
         },
       }),
     );
@@ -498,7 +510,7 @@ describe("CloudMachineDO", () => {
 
     // 3. Upgrade /ws?wsTicket=...&dpop=...
     const wsUrl = `${baseUrl}/ws`;
-    const wsProof = key.sign({ method: "GET", url: wsUrl, accessToken: ticket });
+    const wsProof = await key.sign({ method: "GET", url: wsUrl, accessToken: ticket });
     const serverWs = await upgradeSocket(() =>
       machine.fetch(
         new Request(
@@ -511,7 +523,7 @@ describe("CloudMachineDO", () => {
     // Reusing the same single-use wsTicket fails closed with 401.
     const replayWs = await machine.fetch(
       new Request(
-        `${wsUrl}?wsTicket=${encodeURIComponent(ticket)}&dpop=${encodeURIComponent(key.sign({ method: "GET", url: wsUrl, accessToken: ticket }))}`,
+        `${wsUrl}?wsTicket=${encodeURIComponent(ticket)}&dpop=${encodeURIComponent(await key.sign({ method: "GET", url: wsUrl, accessToken: ticket }))}`,
         { headers: { Upgrade: "websocket" } },
       ),
     );
@@ -584,12 +596,22 @@ describe("CloudMachineDO", () => {
     const machine = new CloudMachineDO(ctx, env);
     expect(machine.enroll("gh:alice", "Alice Cloud DO", "env-cloud-oauth")).toBe(true);
 
-    const serverWs = { sent: [] as string[], send(msg: string) { this.sent.push(msg); } };
+    const serverWs = {
+      sent: [] as string[],
+      send(msg: string) {
+        this.sent.push(msg);
+      },
+    };
 
     // Subscribe to server config + provider auth.
     await machine.webSocketMessage(
       serverWs as unknown as WebSocket,
-      JSON.stringify({ _tag: "Request", id: "cfg-sub", tag: "server.subscribeConfig", payload: {} }),
+      JSON.stringify({
+        _tag: "Request",
+        id: "cfg-sub",
+        tag: "server.subscribeConfig",
+        payload: {},
+      }),
     );
     await machine.webSocketMessage(
       serverWs as unknown as WebSocket,
@@ -702,7 +724,12 @@ describe("CloudMachineDO", () => {
     );
     await machine.webSocketMessage(
       serverWs as unknown as WebSocket,
-      JSON.stringify({ _tag: "Request", id: "cfg-logged-out", tag: "server.getConfig", payload: {} }),
+      JSON.stringify({
+        _tag: "Request",
+        id: "cfg-logged-out",
+        tag: "server.getConfig",
+        payload: {},
+      }),
     );
     const cfgLoggedOut = JSON.parse(serverWs.sent.at(-1)!) as {
       exit: { value: { providers: Array<{ auth: { status: string } }> } };
@@ -849,9 +876,18 @@ describe("CloudMachineDO", () => {
       ORG_DO: {
         getByName: () => ({
           workstreamThreadsOf: async () => [
-            { threadId: "thr_coord_1", environmentId: "env_cloud_ws", recap: null, reported: false },
+            {
+              threadId: "thr_coord_1",
+              environmentId: "env_cloud_ws",
+              recap: null,
+              reported: false,
+            },
           ],
-          recordWorkstreamThread: async (_owner: string, threadId: string, news: { status: string }) => {
+          recordWorkstreamThread: async (
+            _owner: string,
+            threadId: string,
+            news: { status: string },
+          ) => {
             recordedReports.push({ threadId, status: news.status });
           },
           acknowledgeCoordinatorEvents: async (wsId: string, threadId: string, seq: number) => {
@@ -895,6 +931,7 @@ describe("CloudMachineDO", () => {
     const delivered = await machine.queueWorkstreamNotice("usr_alice", "ws_123", {
       id: "workstream:ws_123:update:seq:7",
       threadId: "thr_coord_1" as never,
+      mode: "queue",
       text: "! echo wake",
     });
     expect(delivered).toBe(true);
@@ -916,5 +953,381 @@ describe("CloudMachineDO", () => {
     expect(retiredJson.thread.settledAt).not.toBeNull();
     expect(retiredJson.thread.persistentIdentity ?? null).toBeNull();
     expect(recordedReports.some((r) => r.threadId === "thr_coord_1")).toBe(true);
+  });
+
+  it("supports multiplayer collab live view, collaborator prompts, and access revocation on CloudMachineDO", async () => {
+    const state = createDurableObjectState();
+    const env = makeTestEnv();
+    registerCloudMachineVmFactory(async () => ({
+      exec: async () => ({ exitCode: 0, stdout: "collab-ok\n", stderr: "" }),
+    }));
+    const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
+    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_mp", `c0d0${"2".repeat(44)}`);
+
+    await machine.startWorkstreamCoordinator("usr_alice", {
+      threadId: "thr_mp_1",
+      workstreamId: "ws_mp",
+      title: "Shared Cloud Thread",
+      goal: "Test multiplayer",
+      projectRepos: [],
+      avatarSeed: "seed-mp",
+      prompt: "! echo hello",
+    });
+
+    // Non-owner cannot send collaborator prompts.
+    const denied = await machine.dispatchCollaboratorPrompt({
+      ownerUserId: "usr_alice",
+      ownerDisplayName: "Alice",
+      threadId: "thr_mp_1",
+      actingUserId: "usr_bob",
+      actingDisplayName: "Bob",
+      actingLogin: "bob",
+      actingAvatarUrl: null,
+      text: "! echo nope",
+    });
+    expect(denied).toMatchObject({ ok: false, status: 403 });
+
+    // Owner prompt dispatches immediately without waiting.
+    const sent = await machine.dispatchCollaboratorPrompt({
+      ownerUserId: "usr_alice",
+      ownerDisplayName: "Alice",
+      threadId: "thr_mp_1",
+      actingUserId: "usr_alice",
+      actingDisplayName: "Alice",
+      actingLogin: "alice",
+      actingAvatarUrl: null,
+      text: "! echo live",
+    });
+    expect(sent).toEqual({ ok: true, waiting: false });
+    expect(machine.cancelPrompt("usr_alice", "thr_mp_1", "p-1")).toBe(false);
+
+    // Collaborator connects to collab.internal/ws and receives meta + cached-snapshot + ping/pong + revocation.
+    const collabWs = await upgradeSocket(() =>
+      machine.fetch(
+        new Request("https://collab.internal/ws", {
+          headers: {
+            Upgrade: "websocket",
+            "X-D7-Thread-Id": "thr_mp_1",
+            "X-D7-Owner-User-Id": "usr_alice",
+            "X-D7-Owner-Display-Name": encodeURIComponent("Alice"),
+            "X-D7-Role": "view",
+            "X-D7-User-Id": "usr_bob",
+            "X-D7-Org-Id": "org_1",
+          },
+        }),
+      ),
+    );
+    const frames = collabWs.sent.map((raw) => JSON.parse(raw) as { type: string; live?: boolean });
+    expect(frames.some((f) => f.type === "meta" && f.live === true)).toBe(true);
+    expect(frames.some((f) => f.type === "cached-snapshot")).toBe(true);
+
+    // Ping/pong works on collab socket.
+    const serverSockets = state.getWebSockets("collab-thread:thr_mp_1");
+    expect(serverSockets).toHaveLength(1);
+    await machine.webSocketMessage(serverSockets[0]!, '{"type":"ping"}');
+    expect(collabWs.sent).toContain('{"type":"pong"}');
+
+    // Revoking access notifies and closes Bob's socket.
+    machine.revokeCollabThreadAccess({
+      ownerUserId: "usr_alice",
+      threadId: "thr_mp_1",
+      allowedUserIds: ["usr_charlie"],
+    });
+    expect(collabWs.sent.some((raw) => raw.includes('"type":"revoked"'))).toBe(true);
+  });
+
+  it("wires full d7_*, t3_*, forge, cron alarm, and env.BROWSER preview extensions", async () => {
+    const state = createDurableObjectState();
+    runSqlMigrations(state.storage.sql, [...CLOUD_THREAD_TOOLS_MIGRATIONS]);
+
+    // 1. Workstream extension registers all 20 d7_* tools with valid pi-durable output & sections.
+    const createdItems: Array<string> = [];
+    const orgMock = {
+      getActiveMemberAccess: async () => ({ isAdmin: true }),
+      listWorkstreams: async () => [{ id: "ws_1", title: "Alpha" }],
+      listWorkstreamsWithThreads: async () => [{ id: "ws_1", title: "Alpha", threads: [] }],
+      createWorkstream: async (input: { title: string }) => ({ id: "ws_new", title: input.title }),
+      deleteWorkstream: async () => true,
+      addWorkstreamItem: async (_wsId: string, input: { title: string }) => {
+        createdItems.push(input.title);
+        return {
+          item: { id: `item_${createdItems.length}`, title: input.title },
+          workstream: { id: "ws_1" },
+        };
+      },
+      deleteWorkstreamItem: async () => ({ itemId: "item_1", workstream: { id: "ws_1" } }),
+      unlinkWorkstreamThread: async () => ({ threads: [], workstream: { id: "ws_1" } }),
+      suggestTask: async (input: { title: string }) => ({
+        item: { id: "item_sug", title: input.title },
+        workstream: { id: "ws_1" },
+        task: { id: "item_sug" },
+      }),
+      listOrgTasks: async () => ({ tasks: [], pendingSuggestions: [] }),
+      listMembers: async () => [{ userId: "usr_alice", githubLogin: "alice" }],
+      listTeams: async () => [{ teamId: "team_1", slug: "core" }],
+      catchUp: async () => [{ workstreamId: "ws_1", title: "Alpha", summary: "All green" }],
+      mergeWorkstreams: async () => ({ workstream: { id: "ws_target" } }),
+      updateWorkstreamParticipants: async () => ({ id: "ws_1" }),
+      claimWorkstreamTask: async () => ({
+        ok: true,
+        item: { id: "item_1" },
+        workstream: { id: "ws_1" },
+        task: {},
+      }),
+    };
+    const env = makeTestEnv({
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ login: "alice", displayName: "Alice", avatarUrl: null }),
+          listCachedOrgs: async () => [{ orgId: "org_1", isPersonal: false }],
+          getActiveOrgId: async () => "org_1",
+          getFreshForgeToken: async () => ({
+            provider: "github",
+            login: "alice",
+            accessToken: "gho_test_token",
+            expiresAt: 1_900_000_000_000,
+            scope: "repo",
+          }),
+          machineList: async () => [
+            { id: `c0d0${"3".repeat(44)}`, linked_at: "2026-01-01T00:00:00Z" },
+          ],
+        }),
+      } as unknown as AppEnv["USER_PROFILE_DO"],
+      ORG_DO: {
+        getByName: () => orgMock,
+      } as unknown as AppEnv["ORG_DO"],
+    });
+
+    const wsExt = createCloudPiWorkstreamExtension({
+      env,
+      getMachineInfo: () => ({
+        owner: "usr_alice",
+        environmentId: "env_cloud_1",
+        machineId: `c0d0${"3".repeat(44)}`,
+      }),
+      getActiveThreadId: () => "thr_active",
+    });
+    expect(wsExt.sections?.length).toBe(1);
+    const wsToolNames = new Set((wsExt.tools ?? []).map((t) => t.name));
+    for (const required of [
+      "d7_create_workstream",
+      "d7_delete_workstream",
+      "d7_delete_workstream_item",
+      "d7_unlink_workstream_thread",
+      "d7_suggest_task",
+      "d7_task_action",
+      "d7_list_tasks",
+      "d7_list_members",
+      "d7_catch_up",
+      "d7_merge_workstreams",
+      "d7_update_workstream_participants",
+      "d7_schedule_rollout",
+    ]) {
+      expect(wsToolNames.has(required)).toBe(true);
+    }
+
+    const firstOutputText = (res: {
+      readonly output?: ReadonlyArray<{ readonly text?: string }>;
+    }) => res.output?.[0]?.text ?? "";
+
+    const rolloutTool = wsExt.tools!.find((t) => t.name === "d7_schedule_rollout")!;
+    const rolloutRes = await rolloutTool.execute(
+      {
+        workstreamId: "ws_1",
+        stages: [
+          { title: "Stage 10%", prompt: "Roll out 10%" },
+          { title: "Stage 100%", prompt: "Roll out 100%", delayHoursAfterPrevious: 24 },
+        ],
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(rolloutRes.isError).toBeUndefined();
+    expect(createdItems).toEqual(["Stage 10%", "Stage 100%"]);
+
+    // 2. Cron helper computes exact next UTC minute.
+    const nextCron = computeNextCronRunAt("30 9 * * *", Date.UTC(2026, 0, 1, 9, 0, 0));
+    expect(nextCron).toBe(Date.UTC(2026, 0, 1, 9, 30, 0));
+
+    // 3. Thread extension registers cross-thread, questions, delegation, and cron tools.
+    const alarms: number[] = [];
+    const threadExt = createCloudPiThreadExtension({
+      env,
+      sql: state.storage.sql as never,
+      getMachineInfo: () => ({
+        owner: "usr_alice",
+        environmentId: "env_cloud_1",
+        label: "Dockyard Cloud",
+        machineId: `c0d0${"3".repeat(44)}`,
+      }),
+      getActiveThreadId: () => "thr_active",
+      getServerRuntime: () => {
+        throw new Error("not needed for this call");
+      },
+      getRpcContext: () => null,
+      scheduleAlarm: async (atMs) => {
+        alarms.push(atMs);
+      },
+    });
+    const threadToolNames = new Set((threadExt.tools ?? []).map((t) => t.name));
+    for (const required of [
+      "t3_environment_links",
+      "t3_thread_list",
+      "t3_thread_read",
+      "t3_thread_send",
+      "t3_thread_launch",
+      "t3_thread_ask",
+      "t3_thread_answer",
+      "t3_thread_organize",
+      "t3_thread_identity",
+      "ask_user_question",
+      "record_question_assumption",
+      "keep_question_open",
+      "delegate_task",
+      "task_status",
+      "task_cancel",
+      "schedule_task",
+      "list_scheduled_tasks",
+      "delete_scheduled_task",
+      "run_scheduled_task_now",
+    ]) {
+      expect(threadToolNames.has(required)).toBe(true);
+    }
+
+    const schedTool = threadExt.tools!.find((t) => t.name === "schedule_task")!;
+    const schedRes = await schedTool.execute(
+      { title: "Hourly check", prompt: "Run check", cronExpression: "0 * * * *" } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(schedRes.isError).toBeUndefined();
+    expect(alarms.length).toBe(1);
+
+    const askTool = threadExt.tools!.find((t) => t.name === "ask_user_question")!;
+    const askRes = await askTool.execute(
+      {
+        questions: [
+          {
+            header: "Deploy",
+            question: "Deploy now?",
+            options: [
+              { label: "Yes", description: "Deploy" },
+              { label: "No", description: "Wait" },
+            ],
+          },
+        ],
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    const askPayload = JSON.parse(firstOutputText(askRes as never)) as {
+      questionId: string;
+      status: string;
+    };
+    expect(askPayload.status).toBe("user_inactive");
+    const assumeTool = threadExt.tools!.find((t) => t.name === "record_question_assumption")!;
+    const assumeRes = await assumeTool.execute(
+      {
+        questionId: askPayload.questionId,
+        selections: { Deploy: "Yes" },
+        reasoning: "Proceeding with default.",
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(assumeRes.isError).toBeUndefined();
+
+    // 4. Forge extension calls GitHub REST API with getFreshForgeToken().
+    const forgeCalls: string[] = [];
+    const forgeExt = createCloudPiForgeExtension({
+      env,
+      getOwner: () => "usr_alice",
+      fetch: async (input) => {
+        forgeCalls.push(String(input));
+        return Response.json([
+          {
+            number: 42,
+            title: "Ship Cloud DO",
+            state: "open",
+            html_url: "https://github.com/semistrict/d7/pull/42",
+            user: { login: "alice" },
+            head: { ref: "t3/d7-cloud-do", sha: "abc123" },
+            base: { ref: "main" },
+          },
+        ]);
+      },
+    });
+    const prListTool = forgeExt.tools!.find((t) => t.name === "pull_request_list")!;
+    const prRes = await prListTool.execute(
+      { repository: "semistrict/d7" } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(prRes.isError).toBeUndefined();
+    expect(forgeCalls[0]).toContain("/repos/semistrict/d7/pulls");
+    expect(firstOutputText(prRes as never)).toContain("Ship Cloud DO");
+
+    // 5. Browser Rendering extension drives env.BROWSER CDP acquire + snapshot + screenshot + close.
+    const listeners = new Map<string, Array<(ev: { data?: string }) => void>>();
+    const mockWs = {
+      accept: () => {},
+      close: () => {},
+      addEventListener: (type: string, fn: (ev: { data?: string }) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      send: (raw: string) => {
+        const msg = JSON.parse(raw) as { id: number; method: string };
+        let result: Record<string, unknown> = {};
+        if (msg.method === "Runtime.evaluate") {
+          result = {
+            result: {
+              value: {
+                url: "https://example.com",
+                title: "Example",
+                elements: [{ ref: "e1", role: "link", name: "More info" }],
+                text: "Example Domain",
+              },
+            },
+          };
+        } else if (msg.method === "Page.captureScreenshot") {
+          result = { data: "iVBORw0KGgo=" };
+        }
+        queueMicrotask(() => {
+          for (const fn of listeners.get("message") ?? []) {
+            fn({ data: JSON.stringify({ id: msg.id, result }) });
+          }
+        });
+      },
+    };
+    const browserBinding = {
+      fetch: async (input: string) => {
+        if (input.includes("/v1/acquire")) {
+          return Response.json({ sessionId: "sess_browser_1" });
+        }
+        return { status: 101, webSocket: mockWs } as unknown as Response;
+      },
+    } as unknown as Fetcher;
+
+    const browserExt = createCloudPiBrowserExtension({
+      getBrowserBinding: () => browserBinding,
+    });
+    const openTool = browserExt.tools!.find((t) => t.name === "preview_open")!;
+    const openRes = await openTool.execute(
+      { url: "https://example.com" } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(openRes.isError).toBeUndefined();
+    const snapTool = browserExt.tools!.find((t) => t.name === "preview_snapshot")!;
+    const snapRes = await snapTool.execute({} as never, {} as never, {} as never);
+    expect(firstOutputText(snapRes as never)).toContain("Example Domain");
+    const shotTool = browserExt.tools!.find((t) => t.name === "preview_screenshot")!;
+    const shotRes = await shotTool.execute({} as never, {} as never, {} as never);
+    expect(firstOutputText(shotRes as never)).toContain("image/png");
+    const closeTool = browserExt.tools!.find((t) => t.name === "preview_close")!;
+    const closeRes = await closeTool.execute({} as never, {} as never, {} as never);
+    expect(firstOutputText(closeRes as never)).toContain('"closed": true');
   });
 });

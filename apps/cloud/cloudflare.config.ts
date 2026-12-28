@@ -30,7 +30,12 @@ export default defineConfig((ctx) => {
       },
       env: {
         ASSETS: bindings.assets(),
-        ...(isGiteaMode ? {} : { AI: bindings.ai({ dev: { remote: true } }) }),
+        ...(isGiteaMode
+          ? {}
+          : {
+              AI: bindings.ai({ dev: { remote: true } }),
+              BROWSER: bindings.browser({ dev: { remote: true } }),
+            }),
 
         ORG_REGISTRY_DO: bindings.durableObject({
           worker: "dockyard7",

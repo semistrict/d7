@@ -9,6 +9,7 @@ import type { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 export interface AppEnv {
   ASSETS?: Fetcher;
   AI?: Ai;
+  BROWSER?: Fetcher;
 
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;

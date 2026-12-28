@@ -31,7 +31,15 @@ import {
   type CloudSession,
 } from "./lib/session.ts";
 
-export { CloudMachineDO, IntegrationDO, MachineDO, OrgDO, OrgRegistryDO, UserProfileDO, UserRegistryDO };
+export {
+  CloudMachineDO,
+  IntegrationDO,
+  MachineDO,
+  OrgDO,
+  OrgRegistryDO,
+  UserProfileDO,
+  UserRegistryDO,
+};
 
 function injectDockyardHead(html: string): string {
   let out = html.replace(/<title>[^<]*<\/title>/, "<title>Dockyard 7</title>");

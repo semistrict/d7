@@ -210,7 +210,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
                       {env.label}
                     </span>
                     {env.machine === "cloud" ? (
-                      <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+                      <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-3xs font-normal text-muted-foreground">
                         <T>Independent</T>
                       </span>
                     ) : null}

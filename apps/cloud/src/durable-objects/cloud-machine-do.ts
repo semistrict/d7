@@ -63,9 +63,18 @@ import {
   parseCloudPiModelSlug,
   resolveEnvApiKeyForPiProvider,
 } from "../lib/cloud-pi-models.ts";
+import { createCloudPiBrowserExtension } from "../lib/cloud-pi-browser-tools.ts";
+import { createCloudPiForgeExtension } from "../lib/cloud-pi-forge-tools.ts";
+import {
+  CLOUD_THREAD_TOOLS_MIGRATIONS,
+  createCloudPiThreadExtension,
+  listCloudScheduledTasks,
+  runDueCloudScheduledTasks,
+} from "../lib/cloud-pi-thread-tools.ts";
 import { createCloudPiLinuxExtension } from "../lib/cloud-pi-tools.ts";
 import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-tools.ts";
 import { decryptJson, encryptJson, randomToken } from "../lib/crypto.ts";
+import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { verifyRequestDpop } from "../lib/session.ts";
 import type { WorkstreamThreadNews } from "../threads/WorkstreamThreads.ts";
 
@@ -112,6 +121,43 @@ const ACCESS_TOKEN_TTL_MS = 3_600_000;
 const WS_TICKET_TTL_MS = 60_000;
 const DPOP_JTI_TTL_MS = 5 * 60_000;
 const DEFAULT_SCOPE = AuthStandardClientScopes.join(" ");
+const MAX_COLLAB_SOCKETS = 64;
+
+type CollabRole = "owner" | "collaborate" | "view";
+interface CollabSocketAttachment {
+  readonly kind: "collab";
+  readonly id: string;
+  readonly threadId: string;
+  readonly userId: string;
+  readonly orgId: string;
+  readonly role: CollabRole;
+  readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
+}
+
+function isCollabRole(value: string): value is CollabRole {
+  return value === "owner" || value === "collaborate" || value === "view";
+}
+
+function isCollabAttachment(value: unknown): value is CollabSocketAttachment {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { kind?: unknown }).kind === "collab" &&
+    typeof (value as { id?: unknown }).id === "string" &&
+    typeof (value as { threadId?: unknown }).threadId === "string" &&
+    typeof (value as { userId?: unknown }).userId === "string"
+  );
+}
+
+function decodeHeaderValue(value: string | null): string {
+  if (!value) return "";
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 export interface CloudMachineVmFactory {
   (ctx: DurableObjectState, env: AppEnv): Promise<DoAgentToolExec>;
@@ -138,15 +184,7 @@ function unauthorized(reason = "invalid_credential"): Response {
   );
 }
 
-/**
- * D7 Cloud Durable Object hosting a full subsetted `apps/server` instance natively on Cloudflare:
- * - Real `statev2.sqlite` migrations & `OrchestrationV2` stores in `ctx.storage.sql` via `DoSqliteClient`
- * - Durable unattended multi-step agent loop (`DoAgentLoop`) driven by `ctx.storage.setAlarm()`
- * - In-DO `--mode separate` Linux 7.4 VM (`WorkerLinuxVm` from `@rekernel/cloudflare`) with real
- *   `bash`, `fork()`, `coreutils`, `hotbed` HostCommand, and persistent ext4 on DO SQLite + CladeFS/R2
- * - Same `MachineDO` RPC + DPoP relay credential + `/api/auth/websocket-ticket` + `/ws` Effect RPC
- *   contract behind `m-<id>.d7.semistrict.com`.
- */
+/** D7 Cloud Durable Object hosting `apps/server` Orchestration V2, PiDurable, and Linux 7.4 + CladeFS. */
 export class CloudMachineDO extends DurableObject<AppEnv> {
   readonly #sql: DoSqlStorage;
   readonly #agentLoop: DoAgentLoop;
@@ -247,6 +285,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           )`,
         ],
       },
+      ...CLOUD_THREAD_TOOLS_MIGRATIONS,
     ]);
 
     this.#agentLoop = new DoAgentLoop({
@@ -410,13 +449,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (!machine || machine.owner !== owner) return null;
     const runtime = this.#ensureServerRuntime();
     if (name === "shell") {
-      const shell = await runtime.runPromise(
+      const result = await runtime.runPromise(
         Effect.gen(function* () {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
-          return yield* projections.getShellSnapshot();
+          const projectStore = yield* ProjectStore.ProjectStoreV2;
+          const shell = yield* projections.getShellSnapshot();
+          const projects = yield* projectStore.listShells();
+          return { ...shell, projects };
         }),
       );
-      const bytes = new TextEncoder().encode(JSON.stringify(encodeShellSnapshotJson(shell)));
+      const bytes = new TextEncoder().encode(JSON.stringify(encodeShellSnapshotJson(result)));
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     }
     if (name.startsWith("thread:")) {
@@ -429,15 +471,29 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }),
       );
       if (!projection) return null;
-      const bytes = new TextEncoder().encode(JSON.stringify(encodeThreadProjectionJson(projection)));
+      const bytes = new TextEncoder().encode(
+        JSON.stringify(encodeThreadProjectionJson(projection)),
+      );
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     }
     return null;
   }
 
-  async locate(owner: string, threadId: string): Promise<string | null> {
+  async locate(
+    owner: string,
+    target: string | { readonly environmentId?: string | undefined; readonly threadId: string },
+  ): Promise<string | null> {
     const machine = this.#machine;
     if (!machine || machine.owner !== owner) return null;
+    if (typeof target !== "string") {
+      if (target.environmentId !== undefined && target.environmentId !== machine.environment_id) {
+        return null;
+      }
+      if (target.environmentId === machine.environment_id) {
+        return machine.environment_id;
+      }
+    }
+    const threadId = typeof target === "string" ? target : target.threadId;
     const runtime = this.#ensureServerRuntime();
     const projection = await runtime.runPromise(
       Effect.gen(function* () {
@@ -479,13 +535,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const branch = event.branch ?? projection?.thread.branch ?? null;
     const news: WorkstreamThreadNews = {
       status: event.status,
-      ...(event.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX) ? { fromWatch: true } : {}),
+      ...(event.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX)
+        ? { fromWatch: true as const }
+        : {}),
       finishedAt: event.status === "idle" ? (event.finishedAt ?? Date.now()) : null,
       ...(title
         ? {
             about: {
               title,
               branch,
+              pullRequests: [],
             },
           }
         : {}),
@@ -557,9 +616,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
               ? "archived"
               : shellThread.settledAt !== null
                 ? "settled"
-                : shellThread.latestRunStatus === "running"
+                : shellThread.status === "running" ||
+                    shellThread.status === "queued" ||
+                    shellThread.status === "preparing" ||
+                    shellThread.status === "starting" ||
+                    shellThread.status === "waiting"
                   ? "working"
-                  : shellThread.latestRunStatus === "failed"
+                  : shellThread.status === "failed"
                     ? "failed"
                     : "idle";
         const news: WorkstreamThreadNews = {
@@ -568,6 +631,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           about: {
             title: shellThread.title,
             branch: shellThread.branch,
+            pullRequests: [],
           },
         };
         const org = orgStub(this.env, orgId) as unknown as {
@@ -674,7 +738,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       readonly prompt: string;
       readonly modelSelection?: { readonly instanceId: string; readonly model: string };
     },
-  ): Promise<{ readonly started: true; readonly environmentId: string | null } | { readonly started: false }> {
+  ): Promise<
+    { readonly started: true; readonly environmentId: string | null } | { readonly started: false }
+  > {
     const machine = this.#machine;
     if (!machine || machine.owner !== owner) return { started: false };
     try {
@@ -684,7 +750,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         Effect.gen(function* () {
           const store = yield* ProjectStore.ProjectStoreV2;
           const all = yield* store.list();
-          return all[0]?.id ?? null;
+          return all[0]?.projectId ?? null;
         }),
       );
       const projectId = existingProj ?? "proj-cloud-workspace";
@@ -887,7 +953,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
               flowId,
               authorizationUrl: pkce.url,
               expiresAt,
-              message: "Finish signing in with ChatGPT, then paste the localhost:1455 redirect URL.",
+              message:
+                "Finish signing in with ChatGPT, then paste the localhost:1455 redirect URL.",
               methods: this.#codexAuthMethods(),
               interaction: {
                 type: "browser",
@@ -1181,6 +1248,50 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
               onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
             }),
           );
+          registry.install(
+            createCloudPiThreadExtension({
+              env: this.env,
+              sql: this.#sql,
+              getMachineInfo: () => {
+                const m = this.#machine;
+                if (!m) return null;
+                return {
+                  owner: m.owner,
+                  environmentId: m.environment_id,
+                  label: m.label,
+                  machineId: this.#readMeta("machine_id") ?? m.environment_id,
+                };
+              },
+              getActiveThreadId: () => this.#activeThreadId,
+              getServerRuntime: () => this.#ensureServerRuntime(),
+              getRpcContext: () => {
+                const m = this.#machine;
+                return m ? this.#makeRpcContext(m) : null;
+              },
+              scheduleAlarm: (atMs) => this.ctx.storage.setAlarm(atMs),
+              ...(typeof this.ctx.waitUntil === "function"
+                ? { waitUntil: (promise: Promise<unknown>) => this.ctx.waitUntil(promise) }
+                : {}),
+              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
+              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
+            }),
+          );
+          registry.install(
+            createCloudPiForgeExtension({
+              env: this.env,
+              getOwner: () => this.#machine?.owner ?? null,
+              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
+              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
+            }),
+          );
+          registry.install(
+            createCloudPiBrowserExtension({
+              getBrowserBinding: () => this.env.BROWSER,
+              getVm: () => this.#getVm(),
+              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
+              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
+            }),
+          );
           return Harness.open(storage, instrument({ models, registry }), context);
         },
       });
@@ -1219,7 +1330,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       const elapsedMs = Math.round(performance.now() - t0);
       const parts: Array<string> = [];
       parts.push(
-        `Ran in **Linux 7.4 (\`--mode separate\`, CladeFS DO)** — exit \`${res.exitCode ?? 0}\` (${elapsedMs} ms):`,
+        `Ran in **Linux 7.4 (\`--mode separate\`, CladeFS DO)** (exit \`${res.exitCode ?? 0}\`, ${elapsedMs} ms):`,
       );
       if (res.stdout) parts.push("```\n" + res.stdout.trimEnd() + "\n```");
       if (res.stderr) parts.push("**stderr:**\n```\n" + res.stderr.trimEnd() + "\n```");
@@ -1290,12 +1401,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       watchHandle.start(async (call) => {
         if (call.kind !== "value") return;
         const live = call.value.docs["pi.live"] as LiveState | undefined;
-        const failure = live?.runFailure as { reason?: string; detail?: string; error?: string } | undefined;
+        const failure = live?.runFailure as
+          | { reason?: string; detail?: string; error?: string }
+          | undefined;
         if (failure?.detail || failure?.error) {
           lastFailureDetail = failure.detail || failure.error || "";
         }
         const text =
-          live?.run && typeof (live.run as { streaming?: { text?: string } }).streaming?.text === "string"
+          live?.run &&
+          typeof (live.run as { streaming?: { text?: string } }).streaming?.text === "string"
             ? (live.run as { streaming?: { text?: string } }).streaming!.text!
             : "";
         if (text && text !== lastStreamed) {
@@ -1344,6 +1458,163 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       await this.#lifecycle.alarm();
     }
     await this.#agentLoop.stepNext();
+    const machine = this.#machine;
+    if (machine) {
+      const nextWake = await runDueCloudScheduledTasks({
+        sql: this.#sql,
+        runtime: this.#ensureServerRuntime(),
+        rpcCtx: this.#makeRpcContext(machine),
+      }).catch(() => null);
+      if (nextWake !== null) {
+        const currentAlarm = await this.ctx.storage.getAlarm().catch(() => null);
+        if (currentAlarm === null || nextWake < currentAlarm) {
+          await this.ctx.storage.setAlarm(nextWake);
+        }
+      }
+    }
+  }
+
+  async #notifyDelegatedTaskLifecycle(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
+    if (event.status !== "idle" && event.status !== "failed") return;
+    const rows = this.ctx.storage.sql
+      .exec<{
+        task_id: string;
+        parent_thread_id: string;
+        child_thread_id: string;
+        title: string;
+        work_state: string;
+      }>(
+        "SELECT task_id, parent_thread_id, child_thread_id, title, work_state FROM d7_cloud_do_delegated_tasks WHERE child_thread_id = ? AND work_state = 'working'",
+        String(event.threadId),
+      )
+      .toArray();
+    const row = rows[0];
+    if (!row) return;
+    const runtime = this.#ensureServerRuntime();
+    const proj = await runtime.runPromise(
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        return yield* projections.getThreadProjection(event.threadId);
+      }),
+    );
+    const lastAssistant = [...(proj?.messages ?? [])].reverse().find((m) => m.role === "assistant");
+    const summary = lastAssistant?.text ?? (event.status === "failed" ? "(failed)" : "(completed)");
+    const nextState = event.status === "failed" ? "failed" : "result_available";
+    this.ctx.storage.sql.exec(
+      "UPDATE d7_cloud_do_delegated_tasks SET work_state = ?, summary = ?, updated_at = ? WHERE task_id = ?",
+      nextState,
+      summary,
+      Date.now(),
+      row.task_id,
+    );
+    const machine = this.#machine;
+    if (!machine) return;
+    const rpcCtx = this.#makeRpcContext(machine);
+    await dispatchCloudDoCommand(rpcCtx, {
+      type: "message.dispatch",
+      commandId: `cmd-del-done-${crypto.randomUUID().slice(0, 12)}`,
+      threadId: row.parent_thread_id,
+      text: `[Delegated task ${row.task_id} (${row.title}) finished with state ${nextState}]\n\n${summary.slice(0, 8000)}`,
+    }).catch(() => {});
+  }
+
+  #broadcastCollabSnapshot(threadId: string, snapshot: unknown): void {
+    const payload = JSON.stringify({ type: "cached-snapshot", snapshot });
+    for (const ws of this.ctx.getWebSockets(`collab-thread:${threadId}`)) {
+      const att: unknown = ws.deserializeAttachment();
+      if (!isCollabAttachment(att)) continue;
+      try {
+        ws.send(payload);
+      } catch {
+        // Ignore closed collaborator sockets.
+      }
+    }
+  }
+
+  async dispatchCollaboratorPrompt(input: {
+    ownerUserId: string;
+    ownerDisplayName: string;
+    threadId: string;
+    actingUserId: string;
+    actingDisplayName: string;
+    actingLogin: string | null;
+    actingAvatarUrl: string | null;
+    text: string;
+  }) {
+    if (input.actingUserId !== input.ownerUserId) {
+      return {
+        ok: false as const,
+        status: 403,
+        error: "Only the thread owner can send prompts to this session.",
+      };
+    }
+    const machine = this.#machine;
+    if (!machine || machine.owner !== input.ownerUserId) {
+      return { ok: false as const, status: 404, error: "Machine not found." };
+    }
+    const formatted = formatCollaboratorPromptText({
+      rawText: input.text,
+      isOwner: true,
+      displayName: input.actingDisplayName,
+      login: input.actingLogin,
+      ownerDisplayName: input.ownerDisplayName,
+    });
+    if (!formatted) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: "Prompt text must be non-empty and under 32,000 characters.",
+      };
+    }
+    const located = await this.locate(input.ownerUserId, input.threadId);
+    if (!located) {
+      return { ok: false as const, status: 404, error: "Thread not found on cloud machine." };
+    }
+    const rpcCtx = this.#makeRpcContext(machine);
+    await dispatchCloudDoCommand(rpcCtx, {
+      type: "message.dispatch",
+      commandId: `cmd-collab-${crypto.randomUUID().slice(0, 12)}`,
+      threadId: input.threadId,
+      text: formatted.agentText,
+    });
+    return { ok: true as const, waiting: false };
+  }
+
+  cancelPrompt(_owner: string, _threadId: string, _promptId: string): boolean {
+    return false;
+  }
+
+  revokeCollabThreadAccess(input: {
+    ownerUserId: string;
+    threadId: string;
+    allowedUserIds?: ReadonlyArray<string> | null;
+    revokeAll?: boolean;
+  }): void {
+    if (this.#machine?.owner !== input.ownerUserId) return;
+    for (const ws of this.ctx.getWebSockets(`collab-thread:${input.threadId}`)) {
+      const att: unknown = ws.deserializeAttachment();
+      if (!isCollabAttachment(att)) continue;
+      if (att.userId === input.ownerUserId) continue;
+      const shouldRevoke =
+        Boolean(input.revokeAll) ||
+        (Array.isArray(input.allowedUserIds) && !input.allowedUserIds.includes(att.userId));
+      if (!shouldRevoke) continue;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "revoked",
+            reason: "Thread access was revoked by the owner.",
+          }),
+        );
+      } catch {
+        // Ignore send errors on closing sockets.
+      }
+      try {
+        ws.close(4003, "Access revoked");
+      } catch {
+        // Ignore close errors.
+      }
+    }
   }
 
   #makeRpcContext(machine: CloudMachineRow): DoWsRpcContext {
@@ -1359,16 +1630,54 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       providerAuth: this.#providerAuthHandler(),
       runTurn: (turnInput) => this.#runPiDurableTurn(turnInput),
       onThreadLifecycle: (event) => {
-        const report = this.#reportThreadToWorkstreamOrgs(event).catch(() => {});
+        const work = Promise.allSettled([
+          this.#reportThreadToWorkstreamOrgs(event),
+          this.#notifyDelegatedTaskLifecycle(event),
+        ]);
         if (typeof this.ctx.waitUntil === "function") {
-          this.ctx.waitUntil(report);
+          this.ctx.waitUntil(work);
         }
       },
+      onThreadProjectionUpdated: (threadId, projectionJson) => {
+        this.#broadcastCollabSnapshot(String(threadId), projectionJson);
+      },
+      getScheduledTasks: () =>
+        listCloudScheduledTasks(this.#sql).map((row) => ({
+          id: row.id,
+          title: row.title,
+          prompt: row.prompt,
+          threadId: row.thread_id,
+          enabled: row.enabled === 1,
+          nextRunAt: row.next_run_at ? new Date(row.next_run_at).toISOString() : null,
+          lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
+          lastRunStatus: row.last_run_status,
+          lastRunError: row.last_run_error,
+          runCount: row.run_count,
+        })),
       hub: this.#wsHub,
     };
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const attachment: unknown =
+      typeof ws.deserializeAttachment === "function" ? ws.deserializeAttachment() : null;
+    if (isCollabAttachment(attachment)) {
+      if (typeof message === "string") {
+        if (message === '{"type":"ping"}') {
+          ws.send('{"type":"pong"}');
+        } else {
+          try {
+            const parsed = JSON.parse(message) as { type?: unknown };
+            if (parsed?.type === "ping") {
+              ws.send('{"type":"pong"}');
+            }
+          } catch {
+            // Ignore malformed collaborator frames.
+          }
+        }
+      }
+      return;
+    }
     const machine = this.#machine;
     if (!machine) {
       ws.close(4003, "Unenrolled");
@@ -1398,7 +1707,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (contentType.includes("application/json")) {
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
       subjectToken = typeof body?.subject_token === "string" ? body.subject_token : "";
-      subjectTokenType = typeof body?.subject_token_type === "string" ? body.subject_token_type : "";
+      subjectTokenType =
+        typeof body?.subject_token_type === "string" ? body.subject_token_type : "";
       requestedScope = typeof body?.scope === "string" ? body.scope : "";
     } else {
       const form = new URLSearchParams(await request.text());
@@ -1545,10 +1855,69 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const machine = this.#machine;
     if (!machine) return new Response("Not enrolled", { status: 404 });
 
-    if (url.pathname === "/.well-known/t3/environment" && request.method === "GET") {
-      return Response.json(
-        makeCloudDoEnvironmentDescriptor(machine.environment_id, machine.label),
+    if (url.hostname === "collab.internal") {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return new Response(null, { status: 426 });
+      }
+      const threadId = request.headers.get("X-D7-Thread-Id")?.trim() ?? "";
+      const ownerUserId = request.headers.get("X-D7-Owner-User-Id")?.trim() ?? "";
+      const ownerDisplayName =
+        decodeHeaderValue(request.headers.get("X-D7-Owner-Display-Name")).trim() || ownerUserId;
+      const rawRole = request.headers.get("X-D7-Role")?.trim() ?? "";
+      const userId = request.headers.get("X-D7-User-Id")?.trim() ?? "";
+      const orgId = request.headers.get("X-D7-Org-Id")?.trim() ?? "";
+      if (!threadId || !ownerUserId || !userId || !orgId || !isCollabRole(rawRole)) {
+        return new Response(null, { status: 400 });
+      }
+      if (machine.owner !== ownerUserId) {
+        return new Response(null, { status: 403 });
+      }
+      if (this.ctx.getWebSockets("collab").length >= MAX_COLLAB_SOCKETS) {
+        return new Response(null, { status: 429 });
+      }
+      const pair = new WebSocketPair();
+      const collabId = randomToken();
+      const attachment: CollabSocketAttachment = {
+        kind: "collab",
+        id: collabId,
+        threadId,
+        userId,
+        orgId,
+        role: rawRole,
+        ownerUserId,
+        ownerDisplayName,
+      };
+      this.ctx.acceptWebSocket(pair[1], ["collab", collabId, `collab-thread:${threadId}`]);
+      pair[1].serializeAttachment(attachment);
+      pair[1].send(
+        JSON.stringify({
+          type: "meta",
+          live: true,
+          threadId,
+          environmentId: machine.environment_id,
+          machineLabel: machine.label,
+          ownerUserId,
+          ownerDisplayName,
+          role: rawRole,
+        }),
       );
+      if (userId === ownerUserId) {
+        pair[1].send(JSON.stringify({ type: "waiting-prompts", prompts: [] }));
+      }
+      const cached = await this.history(ownerUserId, `thread:${threadId}`);
+      if (cached) {
+        try {
+          const snapshot = JSON.parse(new TextDecoder().decode(cached)) as unknown;
+          pair[1].send(JSON.stringify({ type: "cached-snapshot", snapshot }));
+        } catch {
+          // Ignore malformed snapshot JSON.
+        }
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+
+    if (url.pathname === "/.well-known/t3/environment" && request.method === "GET") {
+      return Response.json(makeCloudDoEnvironmentDescriptor(machine.environment_id, machine.label));
     }
 
     if (url.pathname === "/oauth/token" && request.method === "POST") {

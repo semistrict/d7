@@ -1,6 +1,6 @@
-import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { describe, it } from "vitest";
+import * as NodeAssert from "node:assert/strict";
+import * as NodeSqlite from "node:sqlite";
+import { describe, it } from "vite-plus/test";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -12,19 +12,24 @@ import { DoAgentLoop } from "./doAgentLoop.ts";
 import { makeDoServerCoreRuntime } from "./doRuntime.ts";
 
 function makeStrictDoSql(): DoSqlStorage {
-  const db = new DatabaseSync(":memory:");
+  const db = new NodeSqlite.DatabaseSync(":memory:");
   return {
     exec(query: string, ...bindings: ReadonlyArray<unknown>) {
       if (/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(query)) {
         throw new Error(`DO SQLite forbids explicit transaction SQL: ${query}`);
       }
-      if (/^\s*PRAGMA\s+(journal_mode|synchronous|busy_timeout|auto_vacuum|temp_store)\b/i.test(query)) {
+      if (
+        /^\s*PRAGMA\s+(journal_mode|synchronous|busy_timeout|auto_vacuum|temp_store)\b/i.test(query)
+      ) {
         throw new Error(`DO SQLite forbids PRAGMA: ${query}`);
       }
       const stmt = db.prepare(query);
-      const isQuery = /^\s*(SELECT|PRAGMA|WITH|EXPLAIN)/i.test(query) || /\bRETURNING\b/i.test(query);
+      const isQuery =
+        /^\s*(SELECT|PRAGMA|WITH|EXPLAIN)/i.test(query) || /\bRETURNING\b/i.test(query);
       const rows = isQuery
-        ? (stmt.all(...(bindings as any[])) as Array<Record<string, unknown>>).map((r) => ({ ...r }))
+        ? (stmt.all(...(bindings as any[])) as Array<Record<string, unknown>>).map((r) => ({
+            ...r,
+          }))
         : (stmt.run(...(bindings as any[])), []);
       return {
         toArray: () => rows,
@@ -61,10 +66,10 @@ describe("apps/server Cloudflare DO core runtime", () => {
         }),
       );
 
-      assert.equal(result.latestMigration, BUILD_MIGRATION_HEAD);
-      assert.equal(result.seq, 0);
-      assert.equal(result.projectCount, 0);
-      assert.equal(result.shellThreads, 0);
+      NodeAssert.equal(result.latestMigration, BUILD_MIGRATION_HEAD);
+      NodeAssert.equal(result.seq, 0);
+      NodeAssert.equal(result.projectCount, 0);
+      NodeAssert.equal(result.shellThreads, 0);
     } finally {
       await runtime.dispose();
     }
@@ -83,8 +88,8 @@ describe("apps/server Cloudflare DO core runtime", () => {
       getApiKey: () => "sk-test",
       getVm: async () => ({
         async exec(_cmd, args) {
-          assert.equal(args[0], "-c");
-          assert.match(args[1]!, /uname/);
+          NodeAssert.equal(args[0], "-c");
+          NodeAssert.match(args[1]!, /uname/);
           return { exitCode: 0, stdout: "Linux worker 7.4.0\n", stderr: "" };
         },
       }),
@@ -102,7 +107,10 @@ describe("apps/server Cloudflare DO core runtime", () => {
                       {
                         id: "call_1",
                         type: "function",
-                        function: { name: "bash", arguments: JSON.stringify({ command: "uname -a" }) },
+                        function: {
+                          name: "bash",
+                          arguments: JSON.stringify({ command: "uname -a" }),
+                        },
                       },
                     ],
                   },
@@ -128,19 +136,23 @@ describe("apps/server Cloudflare DO core runtime", () => {
       },
     });
 
-    const created = loop.enqueueRun({ id: "run-1", threadId: "thr-1", prompt: "Check kernel version" });
-    assert.equal(created.status, "queued");
-    assert.equal(alarmScheduled, 1);
+    const created = loop.enqueueRun({
+      id: "run-1",
+      threadId: "thr-1",
+      prompt: "Check kernel version",
+    });
+    NodeAssert.equal(created.status, "queued");
+    NodeAssert.equal(alarmScheduled, 1);
 
     // Step 1 executes tool call & schedules next alarm
-    assert.equal(await loop.stepNext(), true);
-    assert.equal(alarmScheduled, 2);
+    NodeAssert.equal(await loop.stepNext(), true);
+    NodeAssert.equal(alarmScheduled, 2);
 
     // Step 2 completes the run
-    assert.equal(await loop.stepNext(), false);
+    NodeAssert.equal(await loop.stepNext(), false);
     const done = loop.getRun("run-1")!;
-    assert.equal(done.status, "completed");
-    assert.equal(done.step_count, 2);
-    assert.match(done.messages_json, /Kernel is Linux 7\.4\.0/);
+    NodeAssert.equal(done.status, "completed");
+    NodeAssert.equal(done.step_count, 2);
+    NodeAssert.match(done.messages_json, /Kernel is Linux 7\.4\.0/);
   });
 });

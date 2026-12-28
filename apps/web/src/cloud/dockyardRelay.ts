@@ -69,7 +69,9 @@ async function fetchDesktopRelaySession(): Promise<DesktopRelaySessionPayload | 
     method: "POST",
   });
   if (!response.ok) return null;
-  const parsed = (await response.json().catch(() => null)) as Partial<DesktopRelaySessionPayload> | null;
+  const parsed = (await response
+    .json()
+    .catch(() => null)) as Partial<DesktopRelaySessionPayload> | null;
   if (
     !parsed ||
     typeof parsed.relayUrl !== "string" ||
