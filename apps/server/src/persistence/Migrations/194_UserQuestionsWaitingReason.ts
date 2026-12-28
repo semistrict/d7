@@ -3,7 +3,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`
-    ALTER TABLE user_questions ADD COLUMN waiting_reason TEXT
-  `;
+  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(user_questions)`;
+  if (!columns.some((column) => column.name === "waiting_reason")) {
+    yield* sql`
+      ALTER TABLE user_questions ADD COLUMN waiting_reason TEXT
+    `;
+  }
 });
