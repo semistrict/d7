@@ -78,11 +78,22 @@ import {
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { linkWorkstreamThread } from "../cloud/multiplayer/multiplayerApi";
+import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
+  linkWorkstreamThread,
+  updateThreadAccess,
+  type ThreadAccessMode,
+} from "../cloud/multiplayer/multiplayerApi";
+import {
+  applyThreadAccessUpdated,
   applyWorkstreamThreadsUpdated,
+  clearPendingDraftAccessMode,
   clearPendingDraftWorkstream,
+  getPendingDraftAccessMode,
   getPendingDraftWorkstream,
+  setPendingDraftAccessMode,
+  setPendingDraftWorkstream,
 } from "../cloud/multiplayer/multiplayerLiveStore";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -1709,13 +1720,41 @@ export function useComposerSend(input: ComposerSendInput) {
 
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
+    let pendingWorkstreamForSend: { readonly id: string; readonly title: string } | null = null;
+    let draftAccessModeForSend: ThreadAccessMode | null = null;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       if (isLocalDraftThread) {
-        const pendingWorkstream = getPendingDraftWorkstream(threadIdForSend);
-        if (pendingWorkstream) {
+        const signedInToDockyard = getDockyardContextSnapshot() !== null;
+        pendingWorkstreamForSend = getPendingDraftWorkstream(threadIdForSend);
+        if (signedInToDockyard) {
+          draftAccessModeForSend = getPendingDraftAccessMode(threadIdForSend);
+          clearPendingDraftAccessMode(threadIdForSend);
+          // Persist visibility before workstream linking or turn start so a Private pick is never exposed.
+          const accessResult = await updateThreadAccess(threadIdForSend, {
+            environmentId,
+            title,
+            accessMode: draftAccessModeForSend,
+          }).catch(() => null);
+          if (accessResult?.ok) {
+            applyThreadAccessUpdated(accessResult.data.access);
+          } else if (draftAccessModeForSend === "private") {
+            toastManager.add(
+              stackedThreadToast({
+                type: "warning",
+                title: m(msg("Could not save private thread visibility")),
+                description:
+                  accessResult && !accessResult.ok
+                    ? accessResult.error
+                    : m(msg("Check the thread's Share & access settings after it starts.")),
+              }),
+            );
+          }
+        }
+        if (pendingWorkstreamForSend) {
+          const workstreamToLink = pendingWorkstreamForSend;
           clearPendingDraftWorkstream(threadIdForSend);
           // Link before turn start so turn 1 immediately inherits workstream notes as skills.
-          await linkWorkstreamThread(pendingWorkstream.id, {
+          await linkWorkstreamThread(workstreamToLink.id, {
             threadId: threadIdForSend,
             environmentId,
             title,
@@ -1724,7 +1763,7 @@ export function useComposerSend(input: ComposerSendInput) {
             .then((linkResult) => {
               if (linkResult.ok) {
                 applyWorkstreamThreadsUpdated(
-                  pendingWorkstream.id,
+                  workstreamToLink.id,
                   linkResult.data.threads,
                   linkResult.data.workstream,
                 );
@@ -1912,13 +1951,17 @@ export function useComposerSend(input: ComposerSendInput) {
     if (failure !== null && !serverRemoved) {
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
-        restoreFailedDraftThread(
-          draftId,
-          draftThread,
+        const restoredThreadId =
           wasBootstrapThreadDeleted(failureError) || wasLaunchThreadIdTaken(failureError)
             ? newThreadId()
-            : threadIdForSend,
-        );
+            : threadIdForSend;
+        restoreFailedDraftThread(draftId, draftThread, restoredThreadId);
+        if (pendingWorkstreamForSend) {
+          setPendingDraftWorkstream(restoredThreadId, pendingWorkstreamForSend);
+        }
+        if (draftAccessModeForSend && draftAccessModeForSend !== DEFAULT_THREAD_ACCESS_MODE) {
+          setPendingDraftAccessMode(restoredThreadId, draftAccessModeForSend);
+        }
         clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
       }
       // Only an acknowledged send replaces its optimistic row, so a failed one leaves here.

@@ -29,6 +29,7 @@ import {
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
 import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
   archiveCloudMemory,
   bindCloudProjectCheckout,
   createCloudMemory,
@@ -57,6 +58,7 @@ import {
   type OrgPresencePeer,
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
+  type ThreadAccessMode,
   type ThreadAccessSummary,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
@@ -2080,6 +2082,36 @@ export function usePendingDraftWorkstream(
   );
 }
 
+const pendingDraftAccessModeByThreadId = new Map<string, ThreadAccessMode>();
+
+export function setPendingDraftAccessMode(threadId: string, accessMode: ThreadAccessMode): void {
+  if (accessMode === DEFAULT_THREAD_ACCESS_MODE) {
+    if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
+  } else {
+    if (pendingDraftAccessModeByThreadId.get(threadId) === accessMode) return;
+    pendingDraftAccessModeByThreadId.set(threadId, accessMode);
+  }
+  notifyListeners();
+}
+
+export function getPendingDraftAccessMode(threadId: string | null | undefined): ThreadAccessMode {
+  if (!threadId) return DEFAULT_THREAD_ACCESS_MODE;
+  return pendingDraftAccessModeByThreadId.get(threadId) ?? DEFAULT_THREAD_ACCESS_MODE;
+}
+
+export function clearPendingDraftAccessMode(threadId: string): void {
+  if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
+  notifyListeners();
+}
+
+export function usePendingDraftAccessMode(threadId: string | null | undefined): ThreadAccessMode {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getPendingDraftAccessMode(threadId),
+    () => DEFAULT_THREAD_ACCESS_MODE,
+  );
+}
+
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
@@ -2089,6 +2121,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
   pendingDraftWorkstreamByThreadId.clear();
+  pendingDraftAccessModeByThreadId.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

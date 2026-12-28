@@ -181,6 +181,7 @@ export function WorkstreamCoordinatorCard({
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
+      threadDefaults: workstream.threadDefaults,
     });
     if (!launched.ok) {
       setBusyAction(null);

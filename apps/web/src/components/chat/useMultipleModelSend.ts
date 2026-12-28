@@ -9,6 +9,16 @@ import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
 import { newMessageId } from "~/lib/utils";
+import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
+import { linkWorkstreamThread, updateThreadAccess } from "../cloud/multiplayer/multiplayerApi";
+import {
+  applyThreadAccessUpdated,
+  applyWorkstreamThreadsUpdated,
+  clearPendingDraftAccessMode,
+  clearPendingDraftWorkstream,
+  getPendingDraftAccessMode,
+  getPendingDraftWorkstream,
+} from "../cloud/multiplayer/multiplayerLiveStore";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import {
   type ComposerThreadTarget,
@@ -162,6 +172,9 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         draftId ? useComposerDraftStore.getState().getDraftSession(draftId)?.group : undefined,
         environmentId,
       );
+      const signedInToDockyard = getDockyardContextSnapshot() !== null;
+      const draftAccessMode = getPendingDraftAccessMode(threadId);
+      const pendingWorkstream = getPendingDraftWorkstream(threadId);
       const starts = Promise.all(
         targets.map(async (target) => {
           const started = await startFanoutThread({
@@ -175,7 +188,38 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             ]),
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
-            start: (targetThreadId) => {
+            start: async (targetThreadId) => {
+              if (signedInToDockyard) {
+                await updateThreadAccess(targetThreadId, {
+                  environmentId,
+                  title,
+                  accessMode: draftAccessMode,
+                })
+                  .then((accessResult) => {
+                    if (accessResult.ok) {
+                      applyThreadAccessUpdated(accessResult.data.access);
+                    }
+                  })
+                  .catch(() => undefined);
+                if (pendingWorkstream) {
+                  await linkWorkstreamThread(pendingWorkstream.id, {
+                    threadId: targetThreadId,
+                    environmentId,
+                    title,
+                    branch,
+                  })
+                    .then((linkResult) => {
+                      if (linkResult.ok) {
+                        applyWorkstreamThreadsUpdated(
+                          pendingWorkstream.id,
+                          linkResult.data.threads,
+                          linkResult.data.workstream,
+                        );
+                      }
+                    })
+                    .catch(() => undefined);
+                }
+              }
               return startThreadTurn({
                 environmentId,
                 input: {
@@ -248,8 +292,12 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           }),
         );
       }
-      if (failedSelections.length === 0 && usesAttachmentUploads) {
-        releaseDraftAttachments(attachmentsSnapshot);
+      if (failedSelections.length === 0) {
+        clearPendingDraftWorkstream(threadId);
+        clearPendingDraftAccessMode(threadId);
+        if (usesAttachmentUploads) {
+          releaseDraftAttachments(attachmentsSnapshot);
+        }
       }
     });
     if (sendResult._tag === "Failure") {

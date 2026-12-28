@@ -130,6 +130,90 @@ export interface WorkstreamCoordinator {
   readonly checkpoint?: WorkstreamCoordinatorCheckpoint | null;
 }
 
+/** How a thread is shared within its Dockyard 7 organization. */
+export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
+export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+/** New threads are visible and open to prompt suggestions across the org unless set otherwise. */
+export const DEFAULT_THREAD_ACCESS_MODE: ThreadAccessMode = "org_collaborate";
+
+export type WorkstreamThreadEnvMode = "local" | "worktree";
+export type WorkstreamThreadRuntimeMode = "approval-required" | "auto-accept-edits" | "full-access";
+
+export interface WorkstreamThreadDefaultsModelSelection {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly effort?: string | undefined;
+}
+
+/** Per-workstream defaults applied when starting new threads or running workstream tasks. */
+export interface WorkstreamThreadDefaults {
+  readonly accessMode?: ThreadAccessMode | undefined;
+  readonly envMode?: WorkstreamThreadEnvMode | undefined;
+  readonly runtimeMode?: WorkstreamThreadRuntimeMode | undefined;
+  readonly modelSelection?: WorkstreamThreadDefaultsModelSelection | undefined;
+  readonly baseBranch?: string | null | undefined;
+  readonly startFromOrigin?: boolean | undefined;
+}
+
+export function sanitizeWorkstreamThreadDefaults(raw: unknown): WorkstreamThreadDefaults | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const accessMode =
+    obj.accessMode === "private" ||
+    obj.accessMode === "org_view" ||
+    obj.accessMode === "org_collaborate"
+      ? obj.accessMode
+      : undefined;
+  const envMode = obj.envMode === "local" || obj.envMode === "worktree" ? obj.envMode : undefined;
+  const runtimeMode =
+    obj.runtimeMode === "approval-required" ||
+    obj.runtimeMode === "auto-accept-edits" ||
+    obj.runtimeMode === "full-access"
+      ? obj.runtimeMode
+      : undefined;
+  let modelSelection: WorkstreamThreadDefaultsModelSelection | undefined;
+  if (
+    obj.modelSelection &&
+    typeof obj.modelSelection === "object" &&
+    !Array.isArray(obj.modelSelection)
+  ) {
+    const rawSelection = obj.modelSelection as Record<string, unknown>;
+    const instanceId =
+      typeof rawSelection.instanceId === "string"
+        ? rawSelection.instanceId.trim().slice(0, 256)
+        : "";
+    const model =
+      typeof rawSelection.model === "string" ? rawSelection.model.trim().slice(0, 256) : "";
+    const effort =
+      typeof rawSelection.effort === "string" && rawSelection.effort.trim().length > 0
+        ? rawSelection.effort.trim().slice(0, 64)
+        : undefined;
+    if (instanceId && model) {
+      modelSelection = {
+        instanceId,
+        model,
+        ...(effort !== undefined ? { effort } : {}),
+      };
+    }
+  }
+  const baseBranch =
+    typeof obj.baseBranch === "string" && obj.baseBranch.trim().length > 0
+      ? obj.baseBranch.trim().slice(0, 256)
+      : undefined;
+  const startFromOrigin =
+    typeof obj.startFromOrigin === "boolean" ? obj.startFromOrigin : undefined;
+
+  const result: WorkstreamThreadDefaults = {
+    ...(accessMode !== undefined ? { accessMode } : {}),
+    ...(envMode !== undefined ? { envMode } : {}),
+    ...(runtimeMode !== undefined ? { runtimeMode } : {}),
+    ...(modelSelection !== undefined ? { modelSelection } : {}),
+    ...(baseBranch !== undefined ? { baseBranch } : {}),
+    ...(startFromOrigin !== undefined ? { startFromOrigin } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : null;
+}
+
 /** What a thread in a workstream is doing. The last four are threads nobody works in anymore. */
 export type WorkstreamThreadStatus =
   | "working"

@@ -1,4 +1,5 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type { WorkstreamThreadDefaults } from "@t3tools/client-runtime/workstreams";
 import {
   CommandId,
   type EnvironmentId,
@@ -8,8 +9,11 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadLaunchInput } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { newThreadId, randomUUID } from "~/lib/utils";
 import {
@@ -126,11 +130,28 @@ export type LaunchTarget =
   | { readonly kind: "project"; readonly project: EnvironmentProject }
   | { readonly kind: "scratch"; readonly environmentId: EnvironmentId };
 
+export function resolveWorkstreamDefaultModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  threadDefaults: WorkstreamThreadDefaults | null | undefined,
+): ModelSelection | null {
+  const configured = threadDefaults?.modelSelection;
+  if (!configured) return null;
+  const candidate = createModelSelection(
+    ProviderInstanceId.make(configured.instanceId),
+    configured.model,
+    configured.effort ? [{ id: "reasoningEffort", value: configured.effort }] : undefined,
+  );
+  return resolveDefaultProviderModelSelection(providers, candidate);
+}
+
 function resolveLaunchModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   serverConfig: ServerConfig | undefined,
   project: EnvironmentProject | null,
+  threadDefaults?: WorkstreamThreadDefaults | null,
 ): ModelSelection | null {
+  const workstreamModel = resolveWorkstreamDefaultModelSelection(providers, threadDefaults);
+  if (workstreamModel) return workstreamModel;
   const settings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
   const chosen = resolveProjectSettings(settings, project?.id ?? null, project ?? undefined)
     .settings.defaultModelSelection;
@@ -144,6 +165,19 @@ function resolveLaunchModelSelection(
   );
 }
 
+export function resolveLaunchRuntimeMode(
+  serverConfig: ServerConfig | undefined,
+  threadDefaults?: WorkstreamThreadDefaults | null,
+): RuntimeMode {
+  const ceiling = serverConfig?.managedPolicy?.limits?.maxRuntimeMode;
+  const requested: RuntimeMode =
+    threadDefaults?.runtimeMode ?? serverConfig?.settings?.defaultRuntimeMode ?? "full-access";
+  if (ceiling && isRuntimeModeAbove(requested, ceiling)) {
+    return ceiling;
+  }
+  return requested;
+}
+
 export interface LaunchRequest extends Pick<
   OrchestrationV2ThreadLaunchInput,
   "history" | "initialMessage"
@@ -154,6 +188,7 @@ export interface LaunchRequest extends Pick<
    * `fromOrigin` prefers the pushed branch, for work that lives on someone else's machine.
    */
   readonly base: { readonly branch: string; readonly fromOrigin: boolean } | null;
+  readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
 }
 
 export type LaunchOutcome =
@@ -190,20 +225,36 @@ export function useLaunchOnTarget() {
       if (scratch._tag !== "Success") return { ok: false, reason: "unavailable" };
       projectId = scratch.value.projectId;
     }
-    const modelSelection = resolveLaunchModelSelection(providers, serverConfig, project);
+    const modelSelection = resolveLaunchModelSelection(
+      providers,
+      serverConfig,
+      project,
+      request.threadDefaults,
+    );
     if (!modelSelection) return { ok: false, reason: "unavailable" };
 
-    const { base } = request;
+    const runtimeMode = resolveLaunchRuntimeMode(serverConfig, request.threadDefaults);
+    const { base, threadDefaults } = request;
     const strategies: Array<OrchestrationV2ThreadLaunchInput["workspaceStrategy"]> = [];
-    if (project?.repositoryIdentity != null) {
+    if (threadDefaults?.envMode !== "local" && project?.repositoryIdentity != null) {
       if (base) {
         strategies.push({
           type: "worktree",
           baseRef: GitRefName.make(base.branch),
           startFromOrigin: base.fromOrigin,
         });
+      } else if (threadDefaults?.baseBranch) {
+        strategies.push({
+          type: "worktree",
+          baseRef: GitRefName.make(threadDefaults.baseBranch),
+          startFromOrigin: threadDefaults.startFromOrigin === true,
+        });
       }
-      strategies.push({ type: "worktree", baseRef: GitRefName.make("HEAD") });
+      strategies.push({
+        type: "worktree",
+        baseRef: GitRefName.make("HEAD"),
+        ...(threadDefaults?.startFromOrigin ? { startFromOrigin: true } : {}),
+      });
     }
     strategies.push({ type: "root" });
 
@@ -219,7 +270,7 @@ export function useLaunchOnTarget() {
           title: TrimmedNonEmptyString.make(request.title),
           generateTitle: false,
           modelSelection,
-          runtimeMode: serverConfig?.managedPolicy?.limits?.maxRuntimeMode ?? "full-access",
+          runtimeMode,
           interactionMode: "default",
           workspaceStrategy,
           ...(request.history === undefined ? {} : { history: request.history }),

@@ -30,6 +30,8 @@ import {
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { userProfileStub, type AppEnv } from "../env.ts";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
+  sanitizeWorkstreamThreadDefaults,
   WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinator,
@@ -38,6 +40,7 @@ import {
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamEventRecord,
   type WorkstreamEventType,
+  type WorkstreamThreadDefaults,
   type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 import {
@@ -2077,6 +2080,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .toArray()[0];
     const { participantUserIds, participantTeamIds } = this.parseWorkstreamParticipantsSync(row);
     const projectRepos = this.parseWorkstreamProjectReposSync(row);
+    let threadDefaults: WorkstreamThreadDefaults | null = null;
+    if (row.thread_defaults_json) {
+      try {
+        threadDefaults = sanitizeWorkstreamThreadDefaults(JSON.parse(row.thread_defaults_json));
+      } catch {
+        threadDefaults = null;
+      }
+    }
     const storedCoordinator = parseStoredCoordinator(row.coordinator_json);
     const coordinator = toPublicCoordinator(
       storedCoordinator,
@@ -2094,6 +2105,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       teamId: row.team_id,
       teamSlug: row.team_slug,
       projectRepos,
+      threadDefaults,
       participantUserIds,
       participantTeamIds,
       taskCount,
@@ -3084,7 +3096,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         actingAvatarUrl: ownerAvatarUrl,
         actingCanWrite: true,
         actingUserLogin: ownerLogin,
-        accessMode: "private",
+        accessMode: DEFAULT_THREAD_ACCESS_MODE,
         addCollaboratorUserIds: participantUserIds,
         addCollaboratorTeamIds: participantTeamIds,
       }).catch(() => null);
@@ -3822,6 +3834,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly teamId?: string | null;
     readonly teamSlug?: string | null;
     readonly projectRepos?: ReadonlyArray<string>;
+    readonly threadDefaults?: WorkstreamThreadDefaults | null;
     readonly participantUserIds?: ReadonlyArray<string>;
     readonly participantTeamIds?: ReadonlyArray<string>;
     readonly createdByUserId: string;
@@ -3840,6 +3853,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     });
     const projectRepos = sanitizeWorkstreamProjectRepos(input.projectRepos);
     const projectReposJson = JSON.stringify(projectRepos);
+    const sanitizedDefaults =
+      input.threadDefaults !== undefined
+        ? sanitizeWorkstreamThreadDefaults(input.threadDefaults)
+        : null;
+    const threadDefaultsJson = sanitizedDefaults ? JSON.stringify(sanitizedDefaults) : null;
     const participantUserIds = [
       ...new Set(
         [input.createdByUserId, ...(input.participantUserIds ?? [])]
@@ -3867,6 +3885,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           team_id: team.teamId,
           team_slug: team.teamSlug,
           project_repos_json: projectReposJson,
+          thread_defaults_json: threadDefaultsJson,
           participant_user_ids_json: participantUserIdsJson,
           participant_team_ids_json: participantTeamIdsJson,
           created_by_user_id: input.createdByUserId,
@@ -3933,6 +3952,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly teamId?: string | null;
       readonly teamSlug?: string | null;
       readonly projectRepos?: ReadonlyArray<string>;
+      readonly threadDefaults?: WorkstreamThreadDefaults | null;
     },
     source?: Watcher,
   ): Promise<WorkstreamSummary | null> {
@@ -3957,6 +3977,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       patch.projectRepos !== undefined
         ? JSON.stringify(sanitizeWorkstreamProjectRepos(patch.projectRepos))
         : (existing.project_repos_json ?? "[]");
+    const threadDefaultsJson =
+      patch.threadDefaults !== undefined
+        ? (() => {
+            const sanitized = sanitizeWorkstreamThreadDefaults(patch.threadDefaults);
+            return sanitized ? JSON.stringify(sanitized) : null;
+          })()
+        : (existing.thread_defaults_json ?? null);
 
     let teamId = existing.team_id;
     let teamSlug = existing.team_slug;
@@ -3985,6 +4012,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         team_id: teamId,
         team_slug: teamSlug,
         project_repos_json: projectReposJson,
+        thread_defaults_json: threadDefaultsJson,
         ...(archivedNow ? { coordinator_json: null } : {}),
         updated_at: now,
       }),
@@ -6732,7 +6760,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       ownerUserId: row.owner_user_id,
       ownerDisplayName: row.owner_display_name,
       ownerAvatarUrl: row.owner_avatar_url,
-      accessMode: isThreadAccessMode(row.access_mode) ? row.access_mode : "org_view",
+      accessMode: isThreadAccessMode(row.access_mode)
+        ? row.access_mode
+        : DEFAULT_THREAD_ACCESS_MODE,
       collaboratorUserIds,
       collaboratorTeamIds,
       updatedAt: row.updated_at,
@@ -7124,7 +7154,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const nextMode: ThreadAccessMode =
       input.accessMode !== undefined && isThreadAccessMode(input.accessMode)
         ? input.accessMode
-        : (existing?.accessMode ?? "org_view");
+        : (existing?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE);
     const nextEnvironmentId =
       input.environmentId !== undefined
         ? cleanOptionalId(input.environmentId)
@@ -7269,6 +7299,71 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       actingTeamIds,
       input.actingCanWrite,
     );
+  }
+
+  /**
+   * Registers newly discovered threads with the org's default access mode without
+   * ever overwriting an existing access record (such as an explicit Private choice).
+   */
+  async ensureDefaultThreadAccess(input: {
+    readonly environmentId: string;
+    readonly ownerUserId: string;
+    readonly ownerDisplayName: string;
+    readonly ownerAvatarUrl?: string | null;
+    readonly threads: ReadonlyArray<{
+      readonly threadId: string;
+      readonly title: string;
+    }>;
+  }): Promise<number> {
+    const cleanEnvironmentId = cleanOptionalId(input.environmentId);
+    const ownerUserId = input.ownerUserId.trim();
+    if (!ownerUserId || input.threads.length === 0) return 0;
+    const ownerDisplayName = input.ownerDisplayName.trim() || ownerUserId;
+    const incomingAvatar =
+      typeof input.ownerAvatarUrl === "string" && input.ownerAvatarUrl.trim().length > 0
+        ? input.ownerAvatarUrl.trim().slice(0, 2048)
+        : null;
+    const ownerAvatarUrl = incomingAvatar ?? this.lookupMemberAvatarSync(ownerUserId) ?? null;
+    const now = Date.now();
+    const insertedThreadIds: string[] = [];
+
+    this.ctx.storage.transactionSync(() => {
+      for (const entry of input.threads.slice(0, 200)) {
+        const threadId = entry.threadId.trim();
+        if (!threadId) continue;
+        const existing = this.ctx.storage.sql
+          .exec<{ thread_id: string }>(
+            "SELECT thread_id FROM org_thread_access WHERE thread_id = ? LIMIT 1",
+            threadId,
+          )
+          .toArray()[0];
+        if (existing) continue;
+        const cleanTitle = entry.title.trim().slice(0, 300);
+        this.ctx.storage.sql.exec(
+          `INSERT OR IGNORE INTO org_thread_access (
+             thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          threadId,
+          cleanEnvironmentId,
+          cleanTitle,
+          ownerUserId,
+          ownerDisplayName,
+          ownerAvatarUrl,
+          DEFAULT_THREAD_ACCESS_MODE,
+          now,
+          now,
+        );
+        insertedThreadIds.push(threadId);
+      }
+    });
+
+    for (const threadId of insertedThreadIds) {
+      const record = this.readThreadAccessRowSync(threadId);
+      if (record) {
+        this.broadcastThreadAccessUpdated(record, { skipPeerBroadcast: true });
+      }
+    }
+    return insertedThreadIds.length;
   }
 
   private mapAccessRequestRow(orgId: string, row: ThreadAccessRequestRow): OrgThreadAccessRequest {

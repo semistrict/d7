@@ -28,6 +28,7 @@ import type {
   OrgPickupableTask,
   WorkstreamLinkedThread,
   WorkstreamDetail,
+  WorkstreamThreadDefaults,
 } from "@t3tools/client-runtime/workstreams";
 import { getMessages, msg } from "gt-react";
 import type { DockyardApiResult } from "~/lib/dockyardApi";
@@ -48,31 +49,36 @@ export type {
   CloudProjectCreateInput,
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
-export type {
-  WorkstreamStatus,
-  WorkstreamTemplate,
-  WorkstreamItemKind,
-  WorkstreamTaskStatus,
-  WorkstreamCheckStatus,
-  WorkstreamItemStatus,
-  ThreadAccessMode,
-  ThreadAccessRole,
-  WorkstreamTaskFilingState,
-  WorkstreamTaskTriggerKind,
-  WorkstreamTaskGateMode,
-  WorkstreamTaskScheduleState,
-  WorkstreamTaskCheckoutSnapshot,
-  WorkstreamTaskProvenance,
-  WorkstreamTaskSchedule,
-  WorkstreamTaskScheduleInput,
-  WorkstreamTaskClaim,
-  MultiplayerAuthor,
-  WorkstreamSummary,
-  WorkstreamCoordinatorHandoff,
-  WorkstreamItemRecord,
-  OrgPickupableTask,
-  WorkstreamLinkedThread,
-  WorkstreamDetail,
+export {
+  DEFAULT_THREAD_ACCESS_MODE,
+  type WorkstreamStatus,
+  type WorkstreamTemplate,
+  type WorkstreamItemKind,
+  type WorkstreamTaskStatus,
+  type WorkstreamCheckStatus,
+  type WorkstreamItemStatus,
+  type ThreadAccessMode,
+  type ThreadAccessRole,
+  type WorkstreamTaskFilingState,
+  type WorkstreamTaskTriggerKind,
+  type WorkstreamTaskGateMode,
+  type WorkstreamTaskScheduleState,
+  type WorkstreamTaskCheckoutSnapshot,
+  type WorkstreamTaskProvenance,
+  type WorkstreamTaskSchedule,
+  type WorkstreamTaskScheduleInput,
+  type WorkstreamTaskClaim,
+  type MultiplayerAuthor,
+  type WorkstreamSummary,
+  type WorkstreamCoordinatorHandoff,
+  type WorkstreamItemRecord,
+  type OrgPickupableTask,
+  type WorkstreamLinkedThread,
+  type WorkstreamDetail,
+  type WorkstreamThreadDefaults,
+  type WorkstreamThreadDefaultsModelSelection,
+  type WorkstreamThreadEnvMode,
+  type WorkstreamThreadRuntimeMode,
 } from "@t3tools/client-runtime/workstreams";
 
 export interface OrgPresencePeer {
@@ -348,6 +354,7 @@ export function createWorkstream(input: {
   readonly teamId?: string | null | undefined;
   readonly teamSlug?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
+  readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
 }): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson("/api/dockyard/workstreams", {
     method: "POST",
@@ -378,6 +385,7 @@ export function updateWorkstream(
     readonly teamId?: string | null | undefined;
     readonly teamSlug?: string | null | undefined;
     readonly projectRepos?: ReadonlyArray<string> | undefined;
+    readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
@@ -517,6 +525,7 @@ export function linkWorkstreamThread(
     readonly title?: string | null | undefined;
     readonly branch?: string | null | undefined;
     readonly shareWithWorkstream?: boolean | undefined;
+    readonly accessMode?: ThreadAccessMode | undefined;
   },
 ): Promise<
   DockyardApiResult<{

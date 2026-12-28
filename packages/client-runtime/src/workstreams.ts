@@ -1,10 +1,18 @@
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
+  sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
+  type ThreadAccessMode,
+  type ThreadAccessRole,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamRevision,
+  type WorkstreamThreadDefaults,
+  type WorkstreamThreadDefaultsModelSelection,
+  type WorkstreamThreadEnvMode,
   type WorkstreamThreadReport,
+  type WorkstreamThreadRuntimeMode,
   type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -12,10 +20,18 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export {
+  DEFAULT_THREAD_ACCESS_MODE,
+  sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
+  type ThreadAccessMode,
+  type ThreadAccessRole,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamThreadDefaults,
+  type WorkstreamThreadDefaultsModelSelection,
+  type WorkstreamThreadEnvMode,
+  type WorkstreamThreadRuntimeMode,
 };
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
@@ -24,8 +40,6 @@ export type WorkstreamItemKind = "task" | "check" | "note";
 export type WorkstreamTaskStatus = "todo" | "in_progress" | "review" | "done";
 export type WorkstreamCheckStatus = "pending" | "passing" | "failing";
 export type WorkstreamItemStatus = WorkstreamTaskStatus | WorkstreamCheckStatus | null;
-export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
-export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
 export type WorkstreamTaskFilingState = "pending" | "filed";
 export type WorkstreamTaskTriggerKind = "immediate" | "at_time" | "after_task";
 export type WorkstreamTaskGateMode = "none" | "warn_on_failing_checks";
@@ -122,6 +136,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly teamId: string | null;
   readonly teamSlug: string | null;
   readonly projectRepos?: ReadonlyArray<string>;
+  readonly threadDefaults?: WorkstreamThreadDefaults | null;
   readonly participantUserIds?: ReadonlyArray<string>;
   readonly participantTeamIds?: ReadonlyArray<string>;
   readonly taskCount?: number;
