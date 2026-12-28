@@ -892,12 +892,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const isStale = () =>
       options.abortIfReshown &&
       (shownTabIds.has(tabId) || (secureInputCleanupGenerations.get(tabId) ?? 0) !== generation);
+    let blurred = false;
     if (wc != null && !wc.isDestroyed()) {
-      yield* blurGuestSecureInput(wc, isStale);
+      blurred = yield* blurGuestSecureInput(wc, isStale);
     }
-    if (isStale()) return;
+    const sourceStillHoldsUnblurredFocus = () =>
+      !blurred && wc != null && !wc.isDestroyed() && holdsKeyboardFocus(wc);
+    if (isStale() || sourceStillHoldsUnblurredFocus()) return;
     if (!(yield* canSafelyReleaseMacSecureInput(webContentsId))) return;
-    if (isStale()) return;
+    if (isStale() || sourceStillHoldsUnblurredFocus()) return;
     yield* macSecureInput.release;
   });
 

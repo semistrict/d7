@@ -2970,6 +2970,37 @@ describe("PreviewManager", () => {
             yield* Effect.promise(() => Promise.resolve());
             expect(ninthFrameExecute).not.toHaveBeenCalled();
             expect(release).toHaveBeenCalledTimes(1);
+
+            // 4. A still-focused guest whose blur returns false (e.g. closed shadow root) must not drain Carbon until focus leaves.
+            const guestFourBlurDone = yield* Deferred.make<void>();
+            const guestFourBlur = vi.fn(async () => {
+              Deferred.doneUnsafe(guestFourBlurDone, Exit.void);
+              return false;
+            });
+            const guestFour = makeTestPreviewWebContents(capturePage, 53, hostWebContents);
+            Object.assign(guestFour, {
+              isFocused: () => true,
+              focusedFrame: { routingId: 53 },
+              mainFrame: {
+                routingId: 53,
+                framesInSubtree: [{ isDestroyed: () => false, executeJavaScript: guestFourBlur }],
+              },
+            });
+            fromId.mockReturnValue(guestFour);
+
+            yield* manager.createTab("tab_closed_shadow");
+            yield* manager.registerWebview("tab_closed_shadow", guestFour.id);
+            yield* manager.setShown("tab_closed_shadow", true);
+            yield* manager.setShown("tab_closed_shadow", false);
+            yield* Deferred.await(guestFourBlurDone);
+            yield* Effect.promise(() => Promise.resolve());
+            expect(release).toHaveBeenCalledTimes(1);
+
+            // Once focus leaves the guest, closing drains Carbon cleanly.
+            Object.assign(guestFour, { focusedFrame: null });
+            yield* manager.setShown("tab_closed_shadow", true);
+            yield* manager.closeTab("tab_closed_shadow");
+            expect(release).toHaveBeenCalledTimes(2);
           }),
         "darwin",
         macSecureInput,
