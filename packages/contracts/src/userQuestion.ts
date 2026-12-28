@@ -119,7 +119,8 @@ export const USER_QUESTION_INACTIVE_NOTE =
   "2. If this question genuinely requires the user's answer before you can proceed, call `keep_question_open` with this `questionId` (and an optional `reason` explaining what is blocked) and end your turn. The question will stay open in this thread and the sidebar until they answer.";
 
 export const USER_QUESTION_OUTCOME_NOTE = {
-  dismissed: "The user dismissed this question without answering. Continue without an answer.",
+  dismissed:
+    "The user dismissed this question without answering. Do not assume approval or start executing; pause and discuss the framing or options with the user in chat.",
   cancelled:
     "The question closed because the run ended or was steered. Ask again only if it is still needed.",
   user_inactive: USER_QUESTION_INACTIVE_NOTE,

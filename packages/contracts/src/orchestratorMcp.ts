@@ -1375,7 +1375,7 @@ export const OrchestratorMcpAskUserQuestionResult = Schema.Union([
   Schema.Struct({
     status: Schema.Literals(["user_inactive", "dismissed", "cancelled"]).annotate({
       description:
-        "user_inactive: user did not answer after 3 minutes and is away from the app; either call `record_question_assumption` to proceed autonomously with your best assumption, or call `keep_question_open` and end your turn if the user's answer is required. dismissed: user dismissed without answering. cancelled: closed because the run ended or was steered.",
+        "user_inactive: user is away after 3 min; call `record_question_assumption` if safe to proceed, or `keep_question_open` and end your turn. dismissed: user rejected the prompt without answering; do not execute, stop and discuss in chat. cancelled: run ended or was steered.",
     }),
     questionId: UserQuestionId,
     note: Schema.String.annotate({ description: "What to do next." }),

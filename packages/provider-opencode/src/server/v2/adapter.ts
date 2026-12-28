@@ -568,7 +568,8 @@ const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<R
 
 // Rejection without a message stops the whole execution, meaning Cancel.
 const DECLINED = "The user declined this request.";
-const DISMISSED = "The user dismissed this question. Continue without an answer.";
+const DISMISSED =
+  "The user dismissed this question without answering. Do not assume approval or start executing; pause and discuss the framing or options with the user in chat.";
 
 // Steer before decline; otherwise the model sees only Unable to execute command and retries.
 const declinedNote = (action: string, resources: ReadonlyArray<string>) =>
