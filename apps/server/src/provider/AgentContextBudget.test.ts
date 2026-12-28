@@ -36,6 +36,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
+import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -322,6 +323,7 @@ const layerPeerForwarding = PeerForwarding.layer.pipe(Layer.provideMerge(layerPe
 const layerPeersAndHandoff = Layer.mergeAll(
   PeerLinkRequests.layer,
   RemoteDelegation.layer,
+  LaunchNotices.layer,
   ThreadHandoff.layer,
   HandoffImport.layer,
   ThreadIssueService.layer,
@@ -376,6 +378,9 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         expect(alwaysLoad).toEqual([
           ["t3_background_wait", { "anthropic/alwaysLoad": true }],
           ["request_secret", { "anthropic/alwaysLoad": true }],
+          ["ask_user_question", { "anthropic/alwaysLoad": true }],
+          ["record_question_assumption", { "anthropic/alwaysLoad": true }],
+          ["keep_question_open", { "anthropic/alwaysLoad": true }],
           ["send_to_user", { "anthropic/alwaysLoad": true }],
         ]);
       }),

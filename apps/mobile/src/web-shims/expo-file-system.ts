@@ -234,3 +234,18 @@ export const Paths = {
   document: new Directory("memory://document"),
   bundle: new Directory("memory://bundle"),
 };
+
+export const cacheDirectory = "memory://cache/";
+export const documentDirectory = "memory://document/";
+export const EncodingType = {
+  UTF8: "utf8",
+  Base64: "base64",
+} as const;
+
+export async function writeAsStringAsync(
+  fileUri: string,
+  contents: string,
+  _options?: { readonly encoding?: string },
+): Promise<void> {
+  new File(fileUri).write(contents);
+}

@@ -896,21 +896,21 @@ export function IssueDetailPanel({
           }
         >
           <div className="flex flex-col gap-2">
-            {editing === "body" ? (
-              <PullRequestMarkdownEditor
-                value={detail.body}
-                cwd={cwd}
-                environmentId={environmentId}
-                threadRef={threadRef}
-                label={gt`Description`}
-                completionScope={null}
-                saving={saving}
-                allowEmpty
-                onSave={(next) => void save({ body: next })}
-                onCancel={() => cancelEditing("body")}
-              />
-            ) : (
-              <PullRequestMarkdownContext value={markdownContext}>
+            <PullRequestMarkdownContext value={markdownContext}>
+              {editing === "body" ? (
+                <PullRequestMarkdownEditor
+                  value={detail.body}
+                  cwd={cwd}
+                  environmentId={environmentId}
+                  threadRef={threadRef}
+                  label={gt`Description`}
+                  completionScope={null}
+                  saving={saving}
+                  allowEmpty
+                  onSave={(next) => void save({ body: next })}
+                  onCancel={() => cancelEditing("body")}
+                />
+              ) : (
                 <PullRequestMarkdown
                   text={
                     detail.body.trim().length > 0 ? detail.body : gt`_No description provided._`
@@ -921,8 +921,8 @@ export function IssueDetailPanel({
                   quoteSourceLabel="description"
                   citeable={detail.body.trim().length > 0}
                 />
-              </PullRequestMarkdownContext>
-            )}
+              )}
+            </PullRequestMarkdownContext>
             {detail.reactions !== undefined ? (
               <IssueReactionBar
                 reactions={detail.reactions}

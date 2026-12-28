@@ -81,6 +81,7 @@ export type Step =
       readonly refused?: RegExp;
       readonly run: (story: CloudStory) => Effect.Effect<void, OrchestratorMcpFailure | StepFailed>;
     }
+  | { readonly _tag: "FailWrites"; readonly failing: boolean | "refused" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -311,6 +312,8 @@ export const cloudHears = (expected: Readonly<Record<string, unknown>> | null): 
           );
     }),
   );
+/** While `failing`, every event write fails with SQLITE_FULL, or with a constraint when "refused". */
+export const failWrites = (failing: boolean | "refused"): Step => ({ _tag: "FailWrites", failing });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 

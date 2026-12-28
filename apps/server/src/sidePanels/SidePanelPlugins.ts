@@ -148,7 +148,7 @@ const make = Effect.gen(function* () {
       Effect.mapError(unreadable),
     );
     const root = yield* checkoutOf(projectId);
-    const file = yield* projectFiles.load(root);
+    const file = yield* projectFiles.load(root).pipe(Effect.mapError(unreadable));
     const plugins = new Map<SidePanelPluginId, DeclaredPlugin>();
     const declare = (plugin: DeclaredPlugin) => {
       if (!plugins.has(plugin.config.id)) plugins.set(plugin.config.id, plugin);

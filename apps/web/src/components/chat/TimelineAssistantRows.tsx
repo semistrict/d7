@@ -19,7 +19,10 @@ import { use } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { LayoutGridIcon, ReplyIcon } from "lucide-react";
-import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
+import {
+  captureAssistantMessageOpening,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
 import { ForkButton, ForkFromMessageButton } from "./ForkButton";
@@ -429,7 +432,8 @@ export function HtmlRenderTimelineRow({
   const { threadRef } = ctx;
   const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
     threadRef && action
-      ? (text: string) => action(htmlRenderCitation(threadRef, row.id, text))
+      ? (text: string, sourceAnchor?: AssistantCitationSourceAnchor) =>
+          action(htmlRenderCitation(threadRef, row.id, text), sourceAnchor)
       : undefined;
 
   if (ctx.renderHtmlRender) {

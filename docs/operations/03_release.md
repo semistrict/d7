@@ -2,7 +2,7 @@
 
 **Dockyard 7 ships from `.github/workflows/desktop-nightly.yml`** (see [Dockyard 7 nightlies](#dockyard-7-nightlies)). The rest of this page describes upstream's pipeline, which only runs in `pingdotgg/t3code`.
 
-Unified release workflow: `.github/workflows/release.yml`. Beta is a product label, not a release channel—channels remain `stable` and `nightly` (plus `preview` for maintainer test builds).
+Unified release workflow: `.github/workflows/release.yml`. Beta is a product label, not a release channel—channels remain `stable` and `nightly` (plus `preview` for maintainer test builds). Changing the label strands macOS installs older than `keepMacAppName` in `DesktopUpdates.ts`: they are renamed and do not relaunch, so wait until few remain.
 
 ## Dockyard 7 nightlies
 

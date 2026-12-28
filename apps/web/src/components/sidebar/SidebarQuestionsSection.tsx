@@ -559,7 +559,7 @@ function UserQuestionDetailDialog({
                         >
                           <span className="flex h-5 shrink-0 items-center">
                             {activeQuestion.multiSelect ? (
-                              <CheckboxMark checked={isSelected} variant="contrast" />
+                              <CheckboxMark checked={isSelected} />
                             ) : (
                               <OptionRadioMark checked={isSelected} />
                             )}
