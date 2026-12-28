@@ -896,7 +896,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
       assert.instanceOf(failure.cause, ProviderSetupError);
       assert.equal(
         failure.cause.message,
-        "Codex 0.144.3 does not work with this T3 Code release. Update Codex to >=0.159.0, then retry.",
+        "Codex 0.144.3 does not work with this D7 release. Update Codex to >=0.159.0, then retry.",
       );
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
@@ -6324,7 +6324,7 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
       const item = harness.turnItems().findLast((entry) => entry.type === "dynamic_tool");
       assert.equal(item?.status, "failed");
       assert.deepEqual(item?.output, {
-        error: "The turn ended before T3 Code could deliver the audio.",
+        error: "The turn ended before D7 could deliver the audio.",
       });
       assert.isEmpty(harness.eventsOf("message.updated"));
       assert.isFalse(yield* hasPendingBackgroundWork);
@@ -6382,7 +6382,7 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
         .flatMap((item) =>
           item.type === "dynamic_tool" && item.status === "failed" ? [item.output] : [],
         );
-      const notice = { error: "T3 Code could not save the generated audio." };
+      const notice = { error: "D7 could not save the generated audio." };
       assert.deepEqual(failures, [[{ type: "text", text: "Quota exceeded" }], notice, notice]);
       assert.isEmpty(harness.eventsOf("message.updated"));
     }).pipe(

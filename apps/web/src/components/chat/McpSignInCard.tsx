@@ -72,9 +72,7 @@ export function McpSignInCard({
         label={
           <span className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
             <span className="truncate">
-              {signedIn
-                ? gt`Signed in to ${{ server }}`
-                : gt`${{ server }} needs a sign-in in T3 Code`}
+              {signedIn ? gt`Signed in to ${{ server }}` : gt`${{ server }} needs a sign-in in D7`}
             </span>
             {signedIn ? (
               <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />

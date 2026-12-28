@@ -1533,7 +1533,7 @@ export async function executeClientRealtimeTool(
           liveRef: findLiveRef("settings", "settings"),
           landmark: "settings",
           talkingPoints:
-            "Your desktop host can be controlled remotely from another browser, Tailscale, T3 Connect tunnels, or the iOS/Android mobile app, so you can monitor or steer running agents from your phone.",
+            "Your desktop host can be controlled remotely from another browser, Tailscale, D7 tunnels, or the iOS/Android mobile app, so you can monitor or steer running agents from your phone.",
           suggestedAction:
             "Offer to navigate to Settings → Connections (`navigate_ui({ destination: 'settings' })`) to show pairing/remote options.",
         },

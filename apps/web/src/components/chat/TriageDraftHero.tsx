@@ -34,8 +34,8 @@ export function TriageDraftHero(props: {
           label={
             <>
               <T>
-                The agent reads T3 Code's logs and source here, and asks before it applies a fix or
-                posts anything.
+                The agent reads D7's logs and source here, and asks before it applies a fix or posts
+                anything.
               </T>
             </>
           }

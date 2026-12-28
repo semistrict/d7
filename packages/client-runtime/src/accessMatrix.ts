@@ -48,9 +48,9 @@ import { formatRelativeTimeLabel } from "./relativeTime.ts";
 import { environmentRequestFailure } from "./rpc/http.ts";
 import type { AtomCommandResult } from "./state/runtime.ts";
 
-// The server's `MCP_CLIENT_SUBJECT` and `LINK_CLIENT_NAME_PREFIX`.
+// The server's `MCP_CLIENT_SUBJECT` and `LINK_CLIENT_NAME_PREFIX` (including legacy "T3 Code · ").
 const MCP_CLIENT_SUBJECT = "mcp-client";
-const LINKED_MACHINE_PREFIX = "T3 Code · ";
+const LINKED_MACHINE_PREFIXES = ["D7 · ", "T3 Code · "] as const;
 
 export interface AccessEnvironment extends MatrixEnvironment {
   /** "denied": this client may not see who has access. "pending" also while offline. */
@@ -596,9 +596,9 @@ function linkedMachineName(
   session: Pick<AccessClientSession, "subject" | "client">,
 ): string | null {
   const label = session.client.label;
-  return session.subject === MCP_CLIENT_SUBJECT && label?.startsWith(LINKED_MACHINE_PREFIX)
-    ? label.slice(LINKED_MACHINE_PREFIX.length).trim() || null
-    : null;
+  if (session.subject !== MCP_CLIENT_SUBJECT || !label) return null;
+  const prefix = LINKED_MACHINE_PREFIXES.find((candidate) => label.startsWith(candidate));
+  return prefix ? label.slice(prefix.length).trim() || null : null;
 }
 
 const linkedMachine = (kind: AccessClientRow["kind"], places: ReadonlyArray<AccessPlace>) =>
@@ -871,7 +871,7 @@ export function deviceRevocationCopy(
       ...(usesConnect && returns.length > 0
         ? [
             resolve(
-              msg`On ${{ environments: labels(returns) }} it can sign back in through T3 Connect, because approval is off.`,
+              msg`On ${{ environments: labels(returns) }} it can sign back in through D7, because approval is off.`,
             ),
           ]
         : []),
@@ -1092,7 +1092,7 @@ export function otherClientsRevocationCopy(
         ? []
         : [
             resolve(
-              msg`On ${{ environments: labels(returns) }} they can sign back in through T3 Connect, because approval is off.`,
+              msg`On ${{ environments: labels(returns) }} they can sign back in through D7, because approval is off.`,
             ),
           ]),
     ].join("\n\n"),

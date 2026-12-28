@@ -657,7 +657,7 @@ const SETTINGS_ROWS = [
     title: msg("Guest links"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
+    searchTerms: [msg("beta share guest invite link teammate watch d7 tunnel")],
   },
   {
     id: "shared-threads",
@@ -921,7 +921,7 @@ const SETTINGS_ROWS = [
   },
   {
     id: "host-request-notifications",
-    title: msg("T3 Connect join requests"),
+    title: msg("D7 join requests"),
     to: "/settings/general",
     cloudOnly: true,
     desktopOnly: true,
@@ -1270,7 +1270,7 @@ const SETTINGS_ROWS = [
     scope: "environment-defaults",
     agentFeedbackOnly: true,
     searchTerms: [
-      msg("report bug problem t3 team send feedback agents tools automatic when i ask"),
+      msg("report bug problem d7 team send feedback agents tools automatic when i ask"),
     ],
   },
   {
@@ -1505,7 +1505,7 @@ const SETTINGS_ROWS = [
   },
   {
     id: "pull-request-links-open-in-app",
-    title: msg("Open pull requests in T3 Code"),
+    title: msg("Open pull requests in D7"),
     to: "/settings/diffs",
     searchTerms: [
       `pr commit links ${SOURCE_CONTROL_HOST_LABELS} browser external click default pull request view panel`,
@@ -1723,7 +1723,7 @@ const SETTINGS_ROWS = [
   {
     id: "t3-connect",
     localEnvironmentOnly: true,
-    title: msg("T3 Connect"),
+    title: msg("D7"),
     to: "/settings/access",
     targetId: "access-settings",
     searchTerms: [msg("managed tunnel cloud other devices remote tunnels limit t3 chat")],
@@ -1743,9 +1743,7 @@ const SETTINGS_ROWS = [
     title: msg("Require approval for new devices"),
     to: "/settings/access",
     targetId: "access-settings",
-    searchTerms: [
-      msg("t3 connect devices approve deny trust revoke pairing code security account"),
-    ],
+    searchTerms: [msg("d7 devices approve deny trust revoke pairing code security account")],
     cloudOnly: true,
     managedTunnelOnly: true,
   },
@@ -1755,7 +1753,7 @@ const SETTINGS_ROWS = [
     title: msg("Hold webhooks while offline"),
     to: "/settings/access",
     targetId: "access-settings",
-    searchTerms: [msg("webhook automations offline queue mailbox t3 connect")],
+    searchTerms: [msg("webhook automations offline queue mailbox d7")],
     cloudOnly: true,
     managedTunnelOnly: true,
   },
@@ -1799,7 +1797,7 @@ const SETTINGS_ROWS = [
     id: "remote-environments",
     title: msg("Environments"),
     to: "/settings/connections",
-    searchTerms: [msg("add pair backend host code ssh config agent tunnel saved t3 connect")],
+    searchTerms: [msg("add pair backend host code ssh config agent tunnel saved d7")],
   },
   {
     id: "load-balancing",

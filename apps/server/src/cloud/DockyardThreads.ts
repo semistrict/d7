@@ -110,7 +110,7 @@ const failure = (code: OrchestratorMcpFailure["code"], message: string) =>
 
 const describe = (error: unknown) =>
   userFacingDispatchErrorMessage(error) ??
-  (error instanceof Error ? error.message : "T3 Code hit an unknown error.");
+  (error instanceof Error ? error.message : "D7 hit an unknown error.");
 
 const accepted = (sequence: number): DeliveryOutcome => ({ type: "accepted", sequence });
 const refused = (reason: string): DeliveryOutcome => ({ type: "refused", reason });

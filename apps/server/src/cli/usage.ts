@@ -168,7 +168,7 @@ const runUsage = Effect.fn("cli.usage")(
     const state = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
     if (Option.isNone(state)) {
       return yield* new UsageCommandError({
-        message: "Usage requires a running T3 Code server. Start t3 or select its --base-dir.",
+        message: "Usage requires a running D7 server. Start t3 or select its --base-dir.",
       });
     }
     const url = new URL("/ws", state.value.origin);
@@ -255,7 +255,7 @@ const runUsage = Effect.fn("cli.usage")(
                   : new UsageCommandError({
                       cause,
                       message:
-                        "Could not read usage from the running T3 Code server. Check that it is running and up to date.",
+                        "Could not read usage from the running D7 server. Check that it is running and up to date.",
                     }),
               ),
             );

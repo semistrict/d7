@@ -2047,7 +2047,7 @@ class LiveVoiceSessionController {
             ok = false;
             outputJson = JSON.stringify({
               // oxlint-disable-next-line t3code/no-untranslated-copy -- tool error payload sent to the Realtime model, not user-facing UI
-              error: "Desktop floating orb is only supported in the T3 Code desktop app.",
+              error: "Desktop floating orb is only supported in the D7 desktop app.",
             });
           } else {
             void updateClientSettings({ liveVoiceDesktopFloat: action === "float_desktop" });

@@ -45,7 +45,7 @@ function SidebarWebHeader(
 
   return (
     <AppBar
-      title="T3 Code"
+      title="D7"
       titleContent={
         <WorkspaceBrandTitle
           accessibilityLabel={props.accessibilityLabel}

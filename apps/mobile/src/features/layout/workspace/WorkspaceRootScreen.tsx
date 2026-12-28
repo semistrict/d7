@@ -81,7 +81,7 @@ function WorkspaceRootTitle(props: {
             <SharedSlotTitle tab={props.selectedTab} />
           ) : (
             <CompactBrandTitle
-              accessibilityLabel={gt`${{ product: "T3 Code" }}, ${{ title: tabTitle }}`}
+              accessibilityLabel={gt`${{ product: "D7" }}, ${{ title: tabTitle }}`}
               fit
             />
           )

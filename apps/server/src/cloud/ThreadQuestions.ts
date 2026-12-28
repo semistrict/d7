@@ -49,7 +49,7 @@ export class ThreadQuestions extends Context.Service<
 
 const unexpected = new OrchestratorMcpFailure({
   code: "orchestration_error",
-  message: "Dockyard 7 gave an answer this version does not understand. Update T3 Code.",
+  message: "Dockyard 7 gave an answer this version does not understand. Update D7.",
 });
 
 const make = Effect.gen(function* () {
