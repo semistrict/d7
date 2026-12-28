@@ -1495,12 +1495,12 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     if (inFlightItemIdsRef.current.has(itemId)) return;
     inFlightItemIdsRef.current.add(itemId);
     setInFlightItemIds(new Set(inFlightItemIdsRef.current));
-    try {
-      await fn();
-    } finally {
-      inFlightItemIdsRef.current.delete(itemId);
-      setInFlightItemIds(new Set(inFlightItemIdsRef.current));
-    }
+    await Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        inFlightItemIdsRef.current.delete(itemId);
+        setInFlightItemIds(new Set(inFlightItemIdsRef.current));
+      });
   };
   const [snoozingBannerTaskId, setSnoozingBannerTaskId] = useState<string | null>(null);
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
