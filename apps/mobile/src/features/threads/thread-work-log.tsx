@@ -1703,7 +1703,18 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           className={reasoning ? "ml-7 py-1" : "pb-1 pt-0.5"}
         >
           {history ? (
-            <QuestionAnswerHistory environmentId={props.environmentId} entries={history.entries} />
+            <QuestionAnswerHistory
+              environmentId={props.environmentId}
+              threadId={row.projectedItem.item.threadId}
+              requestId={
+                row.projectedItem.item.type === "user_input_request"
+                  ? row.projectedItem.item.requestId
+                  : undefined
+              }
+              answer={answer}
+              questions={userInputRequestQuestions(row.projectedItem.item)}
+              entries={history.entries}
+            />
           ) : null}
           {viewedImagePath ? (
             <View className="pb-1.5">

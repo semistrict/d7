@@ -117,6 +117,40 @@ const schema = defineSchema({
   })
     .index("byWorkstreamSeq", ["workstream_id", "seq"])
     .index("byWorkstreamTime", ["workstream_id", "created_at"]),
+  cloudProjects: defineTable({
+    title: v.string(),
+    description: v.string(),
+    repo_canonical_key: nullableText,
+    repo_full_name: nullableText,
+    default_branch: nullableText,
+    remote_url: nullableText,
+    project_icon_json: nullableText,
+    scripts_json: v.string(),
+    default_thread_env_mode: nullableText,
+    archived_at: nullableNumber,
+    created_by_user_id: v.string(),
+    created_at: v.number(),
+    updated_at: v.number(),
+  })
+    .commitOrdered()
+    .index("byRepo", ["repo_canonical_key"]),
+  cloudProjectCheckouts: defineTable({
+    cloud_project_id: v.string(),
+    environment_id: v.string(),
+    local_project_id: v.string(),
+    owner_user_id: v.string(),
+    owner_display_name: v.string(),
+    machine_label: nullableText,
+    workspace_root: nullableText,
+    repo_canonical_key: nullableText,
+    repo_full_name: nullableText,
+    default_branch: nullableText,
+    binding_source: v.string(),
+    updated_at: v.number(),
+  })
+    .index("byProject", ["cloud_project_id", "updated_at"])
+    .index("byEnvironment", ["environment_id", "local_project_id"])
+    .index("byOwner", ["owner_user_id", "updated_at"]),
 });
 
 type Tables = typeof schema.tables;
@@ -130,6 +164,8 @@ export type WorkstreamThreadRow = Projection<"workstreamThreads">;
 export type WorkstreamWatchRow = Projection<"workstreamWatches"> & { id: string };
 export type WorkstreamReportRow = Projection<"workstreamReports">;
 export type WorkstreamEventRow = Projection<"workstreamEvents"> & { id: string };
+export type CloudProjectRow = Projection<"cloudProjects"> & { id: string; sync_revision: number };
+export type CloudProjectCheckoutRow = Projection<"cloudProjectCheckouts"> & { id: string };
 
 // The engine accepts the server builder at runtime but its generic trigger context is narrower.
 const shardSchema = schema as unknown as SchemaLike;

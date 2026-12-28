@@ -16,9 +16,9 @@ export function getQuestionAnswerHistory(
   questions: ReturnType<typeof userInputRequestQuestions>,
   resolve: M = mSource,
 ) {
-  const entries = questionAnswerEntries(answer, questions).map(({ noneSelected, ...entry }) => ({
+  const entries = questionAnswerEntries(answer, questions).map((entry) => ({
     ...entry,
-    text: noneSelected ? noneSelectedLabel(resolve) : entry.text,
+    text: entry.noneSelected ? noneSelectedLabel(resolve) : entry.text,
   }));
   const preview =
     entries

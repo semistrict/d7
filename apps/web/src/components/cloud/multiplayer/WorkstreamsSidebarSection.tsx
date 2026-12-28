@@ -67,6 +67,7 @@ import {
 import {
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
+  useCloudProjects,
   useOnlineOrgPeers,
   useSharedThreads,
   useThreadPeers,
@@ -133,6 +134,7 @@ function WorkstreamProjectPicker({
 }) {
   const gt = useGT();
   const groups = useSidebarProjectGroups();
+  const cloudProjects = useCloudProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentMachineById = useEnvironmentMachines();
   const seen = new Set(selectedRepos.map((repo) => repo.toLowerCase()));
@@ -164,20 +166,45 @@ function WorkstreamProjectPicker({
     }
   }
 
-  if (options.length === 0) return null;
+  const cloudOnlyRepos = cloudProjects.filter((project) => {
+    if (project.archivedAt !== null || !project.repoFullName) return false;
+    return !seen.has(project.repoFullName.toLowerCase());
+  });
+
+  if (options.length === 0 && cloudOnlyRepos.length === 0) return null;
   return (
-    <ProjectPicker
-      scopeGroups={options}
-      primaryEnvironmentId={primaryEnvironmentId}
-      environmentMachineById={environmentMachineById}
-      showProjectEnvironments={projectGroupsSpanEnvironments(groups)}
-      onPick={(project) => onAdd(getPrimaryProjectRepoSlug(project))}
-    >
-      <ComboboxTrigger aria-label={gt`Add project`} render={<Button variant="outline" size="xs" />}>
-        <T>+ Add project</T>
-        <ChevronDownIcon />
-      </ComboboxTrigger>
-    </ProjectPicker>
+    <div className="flex flex-wrap items-center gap-1.5">
+      {options.length > 0 ? (
+        <ProjectPicker
+          scopeGroups={options}
+          primaryEnvironmentId={primaryEnvironmentId}
+          environmentMachineById={environmentMachineById}
+          showProjectEnvironments={projectGroupsSpanEnvironments(groups)}
+          onPick={(project) => onAdd(getPrimaryProjectRepoSlug(project))}
+        >
+          <ComboboxTrigger
+            aria-label={gt`Add project`}
+            render={<Button variant="outline" size="xs" />}
+          >
+            <T>+ Add project</T>
+            <ChevronDownIcon />
+          </ComboboxTrigger>
+        </ProjectPicker>
+      ) : null}
+      {cloudOnlyRepos.map((project) => (
+        <Button
+          key={project.id}
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={() => {
+            if (project.repoFullName) onAdd(project.repoFullName);
+          }}
+        >
+          + {project.repoFullName}
+        </Button>
+      ))}
+    </div>
   );
 }
 

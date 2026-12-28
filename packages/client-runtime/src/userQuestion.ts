@@ -1,8 +1,22 @@
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2TurnItem,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import type { UserInputAttachments } from "@t3tools/contracts/providerPolicy";
+import type {
+  UserQuestionAnswersRecord,
+  UserQuestionAnswerValue,
   UserQuestionRecord,
   UserQuestionsStreamEvent,
   UserQuestionStatus,
 } from "@t3tools/contracts/userQuestion";
+import {
+  parseAnsweredQuestionMessageId,
+  parseUserQuestionFollowUpMessage,
+  questionAnswerEntries,
+} from "@t3tools/shared/questionAnswers";
+import { mSource, msg, type M } from "gt-i18n";
 
 const STATUS_PRIORITY: Record<UserQuestionStatus, number> = {
   pending: 0,
@@ -53,6 +67,399 @@ export function formatUserQuestionSelectionSummary(
   if (value === undefined) return "";
   if (typeof value === "string") return value;
   return value.join(", ");
+}
+
+export function questionSelectionIncludes(
+  value: string | ReadonlyArray<string> | undefined,
+  optionValue: string,
+  optionLabel?: string,
+): boolean {
+  if (value === undefined) return false;
+  if (Array.isArray(value)) {
+    return (
+      value.includes(optionValue) || (optionLabel !== undefined && value.includes(optionLabel))
+    );
+  }
+  return value === optionValue || (optionLabel !== undefined && value === optionLabel);
+}
+
+export function normalizeRawQuestionAnswers(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  raw: Readonly<Record<string, unknown>> | undefined,
+): UserQuestionAnswersRecord {
+  if (!raw) return {};
+  const result: Record<string, UserQuestionAnswerValue> = {};
+  const byKey = new Map<string, string>();
+  for (const question of questions) {
+    byKey.set(question.id, question.id);
+    byKey.set(question.id.toLowerCase(), question.id);
+    byKey.set(question.header.toLowerCase(), question.id);
+    byKey.set(question.question.toLowerCase(), question.id);
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const canonical = byKey.get(key) ?? byKey.get(key.trim().toLowerCase()) ?? key;
+    if (typeof value === "string") {
+      result[canonical] = value;
+    } else if (Array.isArray(value)) {
+      result[canonical] = value.filter((item): item is string => typeof item === "string");
+    } else if (
+      typeof value === "object" &&
+      value !== null &&
+      Array.isArray(Reflect.get(value, "answers"))
+    ) {
+      const list = (Reflect.get(value, "answers") as ReadonlyArray<unknown>).filter(
+        (item): item is string => typeof item === "string",
+      );
+      result[canonical] = list.length === 1 ? (list[0] ?? "") : list;
+    }
+  }
+  return result;
+}
+
+function optionValueMatches(
+  question: OrchestrationV2UserInputQuestion,
+  candidate: string,
+): string | null {
+  const matched = question.options.find(
+    (option) =>
+      (option.value !== undefined && option.value === candidate) || option.label === candidate,
+  );
+  return matched ? (matched.value ?? matched.label) : null;
+}
+
+export function initialQuestionSelections(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  source: UserQuestionAnswersRecord | undefined,
+): Record<string, ReadonlyArray<string>> {
+  const result: Record<string, ReadonlyArray<string>> = {};
+  for (const question of questions) {
+    const raw = source?.[question.id];
+    if (Array.isArray(raw)) {
+      const matched = raw
+        .map((item) => optionValueMatches(question, item))
+        .filter((item): item is string => item !== null);
+      result[question.id] = matched;
+    } else if (typeof raw === "string") {
+      const matched = optionValueMatches(question, raw);
+      result[question.id] = matched !== null ? [matched] : [];
+    } else {
+      result[question.id] = [];
+    }
+  }
+  return result;
+}
+
+export function initialQuestionCustomText(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  source: UserQuestionAnswersRecord | undefined,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const question of questions) {
+    const raw = source?.[question.id];
+    if (typeof raw === "string") {
+      if (raw.trim().length > 0 && optionValueMatches(question, raw) === null) {
+        result[question.id] = raw;
+      }
+    } else if (Array.isArray(raw)) {
+      const extras = raw.filter(
+        (item) => item.trim().length > 0 && optionValueMatches(question, item) === null,
+      );
+      if (extras.length > 0) result[question.id] = extras.join(", ");
+    }
+  }
+  return result;
+}
+
+export function buildQuestionSubmissionAnswers(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  selectedByQuestionId: Record<string, ReadonlyArray<string>>,
+  customTextByQuestionId: Record<string, string>,
+): UserQuestionAnswersRecord | null {
+  const answers: Record<string, string | Array<string>> = {};
+  for (const question of questions) {
+    const selected = selectedByQuestionId[question.id] ?? [];
+    const custom = (customTextByQuestionId[question.id] ?? "").trim();
+    if (question.multiSelect) {
+      const combined = custom.length > 0 ? [...selected, custom] : [...selected];
+      if (combined.length > 0) answers[question.id] = combined;
+    } else if (custom.length > 0) {
+      answers[question.id] = custom;
+    } else if (selected[0] !== undefined) {
+      answers[question.id] = selected[0];
+    }
+  }
+  return Object.keys(answers).length > 0 ? answers : null;
+}
+
+function canonicalAnswerList(
+  question: OrchestrationV2UserInputQuestion,
+  value: UserQuestionAnswerValue | undefined,
+): ReadonlyArray<string> {
+  if (value === undefined) return [];
+  const items = Array.isArray(value) ? value : [value];
+  return items
+    .map((entry) => {
+      const trimmed = entry.trim();
+      if (!trimmed) return "";
+      return optionValueMatches(question, entry) ?? trimmed;
+    })
+    .filter(Boolean);
+}
+
+export function haveQuestionAnswersChanged(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  baseline: UserQuestionAnswersRecord | undefined,
+  next: UserQuestionAnswersRecord | null,
+): boolean {
+  if (next === null) return false;
+  if (!baseline) return true;
+  return questions.some((question) => {
+    const prevList = canonicalAnswerList(question, baseline[question.id]);
+    const nextList = canonicalAnswerList(question, next[question.id]);
+    if (prevList.length !== nextList.length) return true;
+    return prevList.some((entry, index) => entry !== nextList[index]);
+  });
+}
+
+export interface AnsweredQuestionEntry {
+  readonly id: string;
+  readonly header?: string | undefined;
+  readonly question: string;
+  readonly answerText: string;
+  readonly selectedOptionLabels: ReadonlyArray<string>;
+  readonly customAnswerText?: string | undefined;
+  readonly previousAnswerText?: string | undefined;
+  readonly previousAssumptionText?: string | undefined;
+  readonly noneSelected?: boolean | undefined;
+  readonly attachments: ReadonlyArray<UserInputAttachments[string][number]>;
+}
+
+export interface AnsweredQuestionPresentation {
+  readonly kind: "answered" | "updated" | "overturned";
+  readonly entries: ReadonlyArray<AnsweredQuestionEntry>;
+  readonly record: UserQuestionRecord | null;
+  readonly editableQuestions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  readonly currentAnswers: UserQuestionAnswersRecord;
+  readonly requestId: RuntimeRequestId | null;
+  readonly assumptionReasoning?: string | undefined;
+}
+
+type UserInputRequestTurnItem = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "user_input_request" }
+>;
+
+function splitTextAnswerAgainstQuestion(
+  answerText: string,
+  question: OrchestrationV2UserInputQuestion | undefined,
+): {
+  readonly selectedOptionLabels: ReadonlyArray<string>;
+  readonly customAnswerText: string | undefined;
+} {
+  const trimmed = answerText.trim();
+  if (!trimmed) return { selectedOptionLabels: [], customAnswerText: undefined };
+  if (!question) return { selectedOptionLabels: [], customAnswerText: trimmed };
+  if (question.multiSelect) {
+    const tokens = trimmed
+      .split(/,\s*/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const selectedOptionLabels: Array<string> = [];
+    const customParts: Array<string> = [];
+    for (const token of tokens) {
+      const option = question.options.find(
+        (candidate) => candidate.label === token || candidate.value === token,
+      );
+      if (option) selectedOptionLabels.push(option.label);
+      else customParts.push(token);
+    }
+    return {
+      selectedOptionLabels,
+      customAnswerText: customParts.length > 0 ? customParts.join(", ") : undefined,
+    };
+  }
+  const matched = question.options.find(
+    (candidate) => candidate.label === trimmed || candidate.value === trimmed,
+  );
+  return matched
+    ? { selectedOptionLabels: [matched.label], customAnswerText: undefined }
+    : { selectedOptionLabels: [], customAnswerText: trimmed };
+}
+
+function parseAsyncAnswerFallbackEntries(
+  text: string,
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  resolve: M,
+): ReadonlyArray<AnsweredQuestionEntry> {
+  const normalized = text.replaceAll("\r\n", "\n").trim();
+  if (!normalized) return [];
+  const blocks = normalized.split(/\n\n+/);
+  const noneSelectedText = resolve(msg("None selected"));
+  return blocks.map((block, index) => {
+    const newline = block.indexOf("\n");
+    const questionLine = (newline === -1 ? block : block.slice(0, newline)).trim();
+    const answerLine = (newline === -1 ? "" : block.slice(newline + 1)).trim();
+    const matchedQuestion =
+      questions.find((candidate) => candidate.question.trim() === questionLine) ??
+      (blocks.length === questions.length ? questions[index] : undefined);
+    const noneSelected = answerLine === "None selected" || answerLine === noneSelectedText;
+    const parts = noneSelected
+      ? { selectedOptionLabels: [], customAnswerText: undefined }
+      : splitTextAnswerAgainstQuestion(answerLine, matchedQuestion);
+    return {
+      id: matchedQuestion?.id ?? `q-${index}`,
+      header: matchedQuestion?.header,
+      question: questionLine || matchedQuestion?.question || "",
+      answerText: noneSelected ? noneSelectedText : answerLine,
+      selectedOptionLabels: parts.selectedOptionLabels,
+      customAnswerText: parts.customAnswerText,
+      noneSelected,
+      attachments: [],
+    };
+  });
+}
+
+function findMatchingRecordForFollowUp(
+  userQuestions: ReadonlyArray<UserQuestionRecord>,
+  parsed: NonNullable<ReturnType<typeof parseUserQuestionFollowUpMessage>>,
+): UserQuestionRecord | null {
+  return (
+    userQuestions.find((record) =>
+      parsed.entries.every((entry) =>
+        record.questions.some(
+          (question) =>
+            question.header.trim() === entry.header.trim() &&
+            question.question.trim() === entry.question.trim(),
+        ),
+      ),
+    ) ?? null
+  );
+}
+
+export function resolveAnsweredQuestionMessage(input: {
+  readonly message: {
+    readonly id: string;
+    readonly text: string;
+  };
+  readonly userQuestions: ReadonlyArray<UserQuestionRecord>;
+  readonly userInputItemsByRequestId: ReadonlyMap<RuntimeRequestId, UserInputRequestTurnItem>;
+  readonly resolve?: M | undefined;
+}): AnsweredQuestionPresentation | null {
+  const resolve = input.resolve ?? mSource;
+  const parsedId = parseAnsweredQuestionMessageId(input.message.id);
+  if (parsedId === null) return null;
+
+  if (parsedId.kind === "async-answer") {
+    const { requestId } = parsedId;
+    const record =
+      input.userQuestions.find((candidate) => candidate.requestId === requestId) ?? null;
+    const turnItem = input.userInputItemsByRequestId.get(requestId);
+    const questions = turnItem?.questions ?? record?.questions ?? [];
+
+    let entries: ReadonlyArray<AnsweredQuestionEntry>;
+    if (turnItem?.questionAnswer !== undefined) {
+      const noneSelectedText = resolve(msg("None selected"));
+      entries = questionAnswerEntries(turnItem.questionAnswer, questions).map((entry) => ({
+        id: entry.id,
+        header: entry.header,
+        question: entry.question ?? "",
+        answerText: entry.noneSelected ? noneSelectedText : entry.text,
+        selectedOptionLabels: entry.selectedOptionLabels,
+        customAnswerText: entry.customAnswerText,
+        noneSelected: entry.noneSelected,
+        attachments: entry.attachments,
+      }));
+    } else {
+      entries = parseAsyncAnswerFallbackEntries(input.message.text, questions, resolve);
+    }
+    if (entries.length === 0) return null;
+
+    const currentAnswers =
+      record?.answer?.answers ??
+      normalizeRawQuestionAnswers(questions, turnItem?.questionAnswer?.answers);
+    return {
+      kind: "answered",
+      entries,
+      record,
+      editableQuestions: questions,
+      currentAnswers,
+      requestId,
+    };
+  }
+
+  const parsedFollowUp = parseUserQuestionFollowUpMessage(input.message.text);
+  const record =
+    (parsedId.questionId !== undefined
+      ? input.userQuestions.find((candidate) => candidate.id === parsedId.questionId)
+      : undefined) ??
+    (parsedFollowUp ? findMatchingRecordForFollowUp(input.userQuestions, parsedFollowUp) : null) ??
+    null;
+
+  if (!parsedFollowUp) {
+    if (!record || !record.answer) return null;
+    const fallbackEntries = record.questions.map((question) => {
+      const raw = record.answer?.answers[question.id];
+      const text = formatUserQuestionSelectionSummary(raw);
+      const parts = splitTextAnswerAgainstQuestion(text, question);
+      return {
+        id: question.id,
+        header: question.header,
+        question: question.question,
+        answerText: text,
+        selectedOptionLabels: parts.selectedOptionLabels,
+        customAnswerText: parts.customAnswerText,
+        attachments: [],
+      };
+    });
+    return {
+      kind: record.answer.overturnedAssumption ? "overturned" : "answered",
+      entries: fallbackEntries,
+      record,
+      editableQuestions: record.questions,
+      currentAnswers: record.answer.answers,
+      requestId: record.requestId,
+    };
+  }
+
+  const questions = record?.questions ?? [];
+  const entries: ReadonlyArray<AnsweredQuestionEntry> = parsedFollowUp.entries.map(
+    (entry, index) => {
+      const matchedQuestion =
+        questions.find(
+          (candidate) =>
+            candidate.header.trim() === entry.header.trim() &&
+            candidate.question.trim() === entry.question.trim(),
+        ) ??
+        questions.find((candidate) => candidate.question.trim() === entry.question.trim()) ??
+        (questions.length === parsedFollowUp.entries.length ? questions[index] : undefined);
+      const noneSelected = entry.answerText === "(none selected)";
+      const parts = noneSelected
+        ? { selectedOptionLabels: [], customAnswerText: undefined }
+        : splitTextAnswerAgainstQuestion(entry.answerText, matchedQuestion);
+      return {
+        id: matchedQuestion?.id ?? `followup-${index}`,
+        header: entry.header || matchedQuestion?.header,
+        question: entry.question,
+        answerText: noneSelected ? resolve(msg("None selected")) : entry.answerText,
+        selectedOptionLabels: parts.selectedOptionLabels,
+        customAnswerText: parts.customAnswerText,
+        previousAnswerText: entry.previousAnswerText,
+        previousAssumptionText: entry.previousAssumptionText,
+        noneSelected,
+        attachments: [],
+      };
+    },
+  );
+
+  return {
+    kind: parsedFollowUp.kind,
+    entries,
+    record,
+    editableQuestions: questions,
+    currentAnswers: record?.answer?.answers ?? {},
+    requestId: record?.requestId ?? null,
+    assumptionReasoning: parsedFollowUp.assumptionReasoning,
+  };
 }
 
 const countdownListeners = new Set<() => void>();

@@ -1,3 +1,10 @@
+import {
+  cloudProjectRepoInfoFromIdentity,
+  type CloudProjectMachineCheckoutInput,
+} from "@t3tools/contracts/cloudProjects";
+import type { RepositoryIdentity, ThreadEnvMode } from "@t3tools/contracts/environment";
+import type { ProjectIconOverride, ProjectScript } from "@t3tools/contracts/project";
+
 interface SyncedThread {
   readonly id: string;
   readonly projectId: string;
@@ -6,17 +13,22 @@ interface SyncedThread {
   readonly handoff?: { state: string; environmentId: string; threadId?: string };
 }
 
+interface SyncedProject {
+  readonly id: string;
+  readonly title?: string;
+  readonly workspaceRoot?: string;
+  readonly repositoryIdentity?: RepositoryIdentity | null;
+  readonly projectIcon?: ProjectIconOverride | null;
+  readonly scripts?: ReadonlyArray<ProjectScript>;
+  readonly defaultThreadEnvMode?: ThreadEnvMode | null;
+  readonly archivedAt?: string | null;
+}
+
 /** The parts the cloud reads of the thread list that a machine keeps synced. */
 interface SyncedShell {
   readonly threads?: ReadonlyArray<SyncedThread>;
   readonly archivedThreads?: ReadonlyArray<SyncedThread>;
-  readonly projects?: ReadonlyArray<{
-    readonly id: string;
-    readonly repositoryIdentity?: {
-      readonly canonicalKey: string;
-      readonly origin?: { readonly canonicalKey: string };
-    } | null;
-  }>;
+  readonly projects?: ReadonlyArray<SyncedProject>;
 }
 
 function findThread(shell: ArrayBuffer, threadId: string) {
@@ -49,4 +61,30 @@ export function syncedThreadLocation(shell: ArrayBuffer, threadId: string) {
   return move?.state === "departed" && move.threadId
     ? { environmentId: move.environmentId, threadId: move.threadId }
     : { threadId, activeRunId: thread.activeRunId };
+}
+
+export function syncedShellProjects(
+  shell: ArrayBuffer,
+): ReadonlyArray<CloudProjectMachineCheckoutInput> {
+  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const projects = parsed.projects ?? [];
+  const checkouts: CloudProjectMachineCheckoutInput[] = [];
+  for (const project of projects) {
+    if (!project.id || !project.workspaceRoot) continue;
+    const repo = cloudProjectRepoInfoFromIdentity(project.repositoryIdentity);
+    checkouts.push({
+      localProjectId: project.id,
+      title: project.title?.trim() || project.id,
+      workspaceRoot: project.workspaceRoot,
+      repoCanonicalKey: repo.repoCanonicalKey,
+      repoFullName: repo.repoFullName,
+      remoteUrl: repo.remoteUrl,
+      defaultBranch: null,
+      projectIcon: project.projectIcon ?? null,
+      scripts: Array.isArray(project.scripts) ? project.scripts : [],
+      defaultThreadEnvMode: project.defaultThreadEnvMode ?? null,
+      archived: project.archivedAt != null,
+    });
+  }
+  return checkouts;
 }

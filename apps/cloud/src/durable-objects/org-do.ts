@@ -1,3 +1,11 @@
+import type {
+  CloudProject,
+  CloudProjectCheckoutBindInput,
+  CloudProjectCreateInput,
+  CloudProjectMachineCheckoutInput,
+  CloudProjectUpdatePatch,
+} from "@t3tools/contracts/cloudProjects";
+import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
 import { DurableObject } from "cloudflare:workers";
 import {
   WorkstreamShard,
@@ -894,6 +902,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   private readonly watches: WorkstreamWatches;
   private readonly workstreamEvents: WorkstreamEvents;
   private readonly workstreams: WorkstreamShard;
+  private readonly projects: CloudProjects;
   private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private readonly pendingCoordinatorStarts = new Set<string>();
@@ -904,6 +913,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     super(ctx, env);
     this.workstreams = new WorkstreamShard(ctx.storage);
     this.workstreamEvents = new WorkstreamEvents(ctx.storage.sql, this.workstreams);
+    this.projects = new CloudProjects(ctx.storage.sql, this.workstreams);
     this.threadReports = new ThreadReports(ctx.storage.sql);
     this.watches = new WorkstreamWatches(ctx.storage.sql, this.workstreams, {
       active: (owner) => {
@@ -1656,6 +1666,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const snapshot: MultiplayerLiveServerEvent = {
       type: "snapshot",
       workstreams: this.listWorkstreamsSync(),
+      projects: this.projects.listSync(this.getOrgId(), userId),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
       mentions: mentionSnapshot.mentions,
@@ -1773,6 +1784,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       } catch {
         this.liveSockets.delete(socket);
       }
+    }
+  }
+
+  private broadcastProject(project: CloudProject): void {
+    for (const [socket, peer] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      this.sendEvent(socket, {
+        type: "project.upserted",
+        project: maskCloudProjectForViewer(project, peer.userId),
+      });
     }
   }
 
@@ -8283,5 +8307,107 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       ...(updatedAccess ? { access: updatedAccess } : {}),
       ...(updatedWorkstream ? { workstream: updatedWorkstream } : {}),
     };
+  }
+
+  async listCloudProjects(
+    viewerUserId: string | null,
+    options?: { readonly includeArchived?: boolean; readonly sinceRevision?: number },
+  ): Promise<ReadonlyArray<CloudProject>> {
+    return this.projects.listSync(this.getOrgId(), viewerUserId, options);
+  }
+
+  async getCloudProject(
+    projectId: string,
+    viewerUserId: string | null,
+  ): Promise<CloudProject | null> {
+    return this.projects.getSync(this.getOrgId(), projectId, viewerUserId);
+  }
+
+  async getCloudProjectsBatch(
+    ids: ReadonlyArray<string>,
+    viewerUserId: string | null,
+  ): Promise<ReadonlyArray<CloudProject | null>> {
+    return this.projects.getBatchSync(this.getOrgId(), ids, viewerUserId);
+  }
+
+  async resolveCloudProjectRepoSlugs(
+    projectIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<string>> {
+    return this.projects.resolveRepoSlugsForProjectIdsSync(projectIds);
+  }
+
+  async createCloudProject(
+    input: CloudProjectCreateInput,
+    actor: { readonly userId: string },
+  ): Promise<{ readonly project: CloudProject; readonly created: boolean }> {
+    const result = await this.projects.create(this.getOrgId(), input, actor);
+    if (result.created) this.broadcastProject(result.project);
+    return result;
+  }
+
+  async updateCloudProject(
+    projectId: string,
+    patch: CloudProjectUpdatePatch,
+    viewerUserId: string,
+  ): Promise<CloudProject | null> {
+    const updated = await this.projects.update(this.getOrgId(), projectId, patch, viewerUserId);
+    if (updated) this.broadcastProject(updated);
+    return updated;
+  }
+
+  async deleteCloudProject(projectId: string): Promise<boolean> {
+    const deleted = await this.projects.delete(projectId);
+    if (deleted) {
+      await this.broadcastEvent({ type: "project.deleted", projectId });
+    }
+    return deleted;
+  }
+
+  async bindCloudProjectCheckout(
+    projectId: string,
+    input: CloudProjectCheckoutBindInput,
+    owner: { readonly userId: string; readonly displayName: string },
+  ): Promise<{
+    readonly project: CloudProject;
+    readonly previousProject: CloudProject | null;
+  } | null> {
+    const result = await this.projects.bindCheckout(this.getOrgId(), projectId, input, owner);
+    if (!result) return null;
+    this.broadcastProject(result.project);
+    if (result.previousProject) this.broadcastProject(result.previousProject);
+    return result;
+  }
+
+  async unbindCloudProjectCheckout(
+    projectId: string,
+    environmentId: string,
+    localProjectId: string,
+    actor: { readonly userId: string; readonly isAdmin: boolean },
+  ): Promise<CloudProject | null> {
+    const updated = await this.projects.unbindCheckout(
+      this.getOrgId(),
+      projectId,
+      environmentId,
+      localProjectId,
+      actor,
+    );
+    if (updated) this.broadcastProject(updated);
+    return updated;
+  }
+
+  async syncMachineCloudProjects(input: {
+    readonly environmentId: string;
+    readonly machineLabel: string | null;
+    readonly ownerUserId: string;
+    readonly ownerDisplayName: string;
+    readonly checkouts: ReadonlyArray<CloudProjectMachineCheckoutInput>;
+  }): Promise<number> {
+    const member = this.readActiveMemberAccessSync(input.ownerUserId);
+    if (!member) return 0;
+    const changed = await this.projects.syncMachineCheckouts(this.getOrgId(), input);
+    for (const project of changed) {
+      this.broadcastProject(project);
+    }
+    return changed.length;
   }
 }

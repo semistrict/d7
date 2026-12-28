@@ -1084,6 +1084,64 @@ describe("MessagesTimeline work rows", () => {
     await click(row);
     await vi.waitFor(() => expect(screen.text()).toContain("Which extras?None selected"));
   });
+
+  it("renders async-answer user messages as an interactive answered question card that opens the question dialog", async () => {
+    setup();
+    const requestId = "question-runtime";
+    const questionItem = v2Item("user_input_request", {
+      id: "turn-item-runtime",
+      runId: "run-1",
+      updatedAt: DateTime.makeUnsafe(CREATED_AT),
+      requestId,
+      questions: [
+        {
+          id: "runtime",
+          header: "Runtime",
+          question: "Which agent runtime should CloudMachineDO use?",
+          options: [
+            { label: "PiDurable", description: "Durable across hibernation", recommended: true },
+            { label: "Codex wasm64", description: "Runs inside Linux guest" },
+          ],
+        },
+      ],
+      questionAnswer: {
+        requestId,
+        answers: { runtime: "I dont think codex will load in DO limited memory" },
+        attachmentsByQuestionId: {},
+        questionTextById: { runtime: "Which agent runtime should CloudMachineDO use?" },
+      },
+    });
+    const answerMessage = v2Item("user_message", {
+      id: "turn-item-answer",
+      runId: "run-2",
+      updatedAt: DateTime.makeUnsafe(CREATED_AT),
+      messageId: `async-answer:${requestId}`,
+      text: "Which agent runtime should CloudMachineDO use?\nI dont think codex will load in DO limited memory",
+      attachments: [],
+    });
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [questionItem, answerMessage],
+        optimisticMessages: [],
+      }),
+    );
+
+    const card = screen.container.querySelector<HTMLElement>(
+      "[data-answered-question-card='true']",
+    );
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("Answered question");
+    expect(card?.textContent).toContain("Runtime");
+    expect(card?.textContent).toContain("Which agent runtime should CloudMachineDO use?");
+    expect(card?.textContent).toContain("I dont think codex will load in DO limited memory");
+
+    await click(card!);
+    await vi.waitFor(() => {
+      const dialog = document.querySelector("[role='dialog']");
+      expect(dialog?.textContent).toContain("PiDurable");
+      expect(dialog?.textContent).toContain("Codex wasm64");
+    });
+  });
 });
 
 describe("MessagesTimeline messages", () => {

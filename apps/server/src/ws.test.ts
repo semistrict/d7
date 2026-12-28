@@ -148,6 +148,7 @@ import * as Keybindings from "./keybindings.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as ServerSettings from "./serverSettings.ts";
@@ -443,6 +444,7 @@ const makeLayerConfigSources = () => {
     EnvironmentTheme.layer,
     ProviderInstanceRegistry.layerEmpty,
     ExternalLauncher.layer,
+    HotbedCommands.layerNoop,
     SessionStore.layer,
     PairingGrantStore.layer,
     Layer.succeed(

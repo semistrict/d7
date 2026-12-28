@@ -33,6 +33,7 @@ import {
   type MessageId,
   type RunAttemptId,
   type RunId,
+  type RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -189,6 +190,8 @@ import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from 
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
+import { useThreadUserQuestions } from "../../state/userQuestions";
+import { UserQuestionDetailDialog, type QuestionDialogTarget } from "./UserQuestionDetailDialog";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -617,6 +620,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
+  const threadUserQuestions = useThreadUserQuestions(
+    activeThreadEnvironmentId,
+    citationThreadRef?.threadId ?? null,
+  );
+  const [questionDialogTarget, setQuestionDialogTarget] = useState<QuestionDialogTarget | null>(
+    null,
+  );
+  const handleOpenQuestionDialog = useStableCallback((target: QuestionDialogTarget) => {
+    setQuestionDialogTarget(target);
+  });
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const visibleMinimapStrips = useRef(new Set<HTMLSpanElement>());
   const normalizedFindQuery = findQuery.trim();
@@ -1556,6 +1569,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const userInputItemsByRequestId = new Map<
+    RuntimeRequestId,
+    Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>
+  >();
+  for (const entry of timelineEntries) {
+    if (entry.kind === "work" && entry.entry.projectedItem?.item.type === "user_input_request") {
+      userInputItemsByRequestId.set(
+        entry.entry.projectedItem.item.requestId,
+        entry.entry.projectedItem.item,
+      );
+    }
+  }
   const isMultiParticipantThread = hasMultipleHumanParticipants(timelineEntries);
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
@@ -1608,6 +1633,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
     isMultiParticipantThread,
+    threadUserQuestions,
+    userInputItemsByRequestId,
+    onOpenQuestionDialog: citationThreadRef !== null ? handleOpenQuestionDialog : undefined,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -2061,6 +2089,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
           </TooltipScrollDismissArea>
         </TimelineRowActivityCtx>
       </MarkdownFindContext>
+      {questionDialogTarget !== null ? (
+        <UserQuestionDetailDialog
+          key={
+            questionDialogTarget.kind === "record"
+              ? `${questionDialogTarget.environmentId}:${questionDialogTarget.question.id}`
+              : `native:${questionDialogTarget.environmentId}:${questionDialogTarget.threadId}:${questionDialogTarget.questions.map((q) => q.id).join(",")}`
+          }
+          target={questionDialogTarget}
+          onClose={() => setQuestionDialogTarget(null)}
+        />
+      ) : null}
     </TooltipProvider>
   );
 });

@@ -16,7 +16,11 @@ import { DurableObject } from "cloudflare:workers";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
-import { syncedThreadLocation, syncedThreadTitle } from "../lib/synced-shell.ts";
+import {
+  syncedShellProjects,
+  syncedThreadLocation,
+  syncedThreadTitle,
+} from "../lib/synced-shell.ts";
 import { watchPrefix } from "../workstreams/workstreamWatches.ts";
 import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
@@ -575,6 +579,23 @@ export class MachineDO extends DurableObject<AppEnv> {
   save(environmentId: string, name: string, revision: string, body: ArrayBuffer, keep?: string[]) {
     if (this.machine?.environmentId !== environmentId) return false;
     const sql = this.ctx.storage.sql;
+    let changedProjects: ReturnType<typeof syncedShellProjects> | null = null;
+    if (name === "shell") {
+      try {
+        const extracted = syncedShellProjects(body);
+        const fingerprint = JSON.stringify(extracted);
+        const previous = sql
+          .exec<{ revision: string }>(
+            "SELECT revision FROM revisions WHERE name = '__projects_fingerprint'",
+          )
+          .toArray()[0]?.revision;
+        if (previous !== fingerprint) {
+          changedProjects = extracted;
+        }
+      } catch {
+        changedProjects = null;
+      }
+    }
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM history WHERE name=?", name);
       for (let start = 0; start < body.byteLength; start += 512 * 1024) {
@@ -589,7 +610,9 @@ export class MachineDO extends DurableObject<AppEnv> {
       if (keep && name === "shell") {
         const keys = new Set(keep);
         for (const row of sql
-          .exec<{ name: string }>("SELECT name FROM revisions WHERE name <> 'shell'")
+          .exec<{ name: string }>(
+            "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint'",
+          )
           .toArray()) {
           if (keys.has(row.name)) continue;
           sql.exec("DELETE FROM history WHERE name=?", row.name);
@@ -597,13 +620,51 @@ export class MachineDO extends DurableObject<AppEnv> {
         }
       }
     });
+    if (changedProjects !== null) {
+      this.ctx.waitUntil(this.syncCloudProjectsToOrgs(environmentId, changedProjects));
+    }
     return true;
+  }
+
+  private async syncCloudProjectsToOrgs(
+    environmentId: string,
+    checkouts: ReturnType<typeof syncedShellProjects>,
+  ): Promise<void> {
+    const machine = this.machine;
+    if (!machine || machine.environmentId !== environmentId) return;
+    const fingerprint = JSON.stringify(checkouts);
+    try {
+      const profile = userProfileStub(this.env, machine.owner);
+      const [user, orgs] = await Promise.all([profile.getProfile(), profile.listCachedOrgs()]);
+      const ownerDisplayName = user?.displayName?.trim() || user?.login?.trim() || machine.owner;
+      const results = await Promise.allSettled(
+        orgs.map((org) =>
+          orgStub(this.env, org.orgId).syncMachineCloudProjects({
+            environmentId,
+            machineLabel: machine.label,
+            ownerUserId: machine.owner,
+            ownerDisplayName,
+            checkouts,
+          }),
+        ),
+      );
+      if (results.every((result) => result.status === "fulfilled")) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO revisions VALUES('__projects_fingerprint', ?)",
+          fingerprint,
+        );
+      }
+    } catch {
+      // Next shell upload retries automatically because the fingerprint is not yet persisted.
+    }
   }
   revisions(environmentId: string) {
     if (this.machine?.environmentId !== environmentId) return null;
     return Object.fromEntries(
       this.ctx.storage.sql
-        .exec<{ name: string; revision: string }>("SELECT * FROM revisions")
+        .exec<{ name: string; revision: string }>(
+          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint'",
+        )
         .toArray()
         .map((r) => [r.name, r.revision]),
     );
