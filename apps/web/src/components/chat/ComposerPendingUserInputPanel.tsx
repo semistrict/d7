@@ -31,6 +31,7 @@ import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
+import { QuestionCountdown } from "./QuestionCountdown";
 import ChatMarkdown from "../ChatMarkdown";
 
 interface PendingUserInputPanelProps {
@@ -393,6 +394,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           )}
         </ComposerBanner.Content>
         <ComposerBanner.Actions className="gap-0">
+          <QuestionCountdown inactiveAt={prompt.inactiveAt} className="me-1" />
           {prompt.questions.length > 1 ? (
             <ComposerBanner.Count>
               {progress.questionIndex + 1}/{prompt.questions.length}

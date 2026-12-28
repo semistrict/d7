@@ -33,6 +33,7 @@ import { useAllUserQuestions, type ScopedUserQuestion } from "../../state/userQu
 import { cn } from "../../lib/utils";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
+import { QuestionCountdown } from "../chat/QuestionCountdown";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { CheckboxMark } from "../ui/checkbox";
@@ -391,6 +392,7 @@ function UserQuestionDetailDialog({
             <Badge variant={statusBadgeVariant(record.status)} size="sm">
               {statusLabel(record.status, gt)}
             </Badge>
+            <QuestionCountdown inactiveAt={record.inactiveAt} />
             <DialogTitle className="min-w-0 flex-1">
               <span className="block truncate">{activeQuestion?.header ?? gt`Question`}</span>
             </DialogTitle>
@@ -718,6 +720,7 @@ export function SidebarQuestionsSection() {
     isUserQuestionAttentionStatus(entry.question.status),
   );
   const visibleQuestions = showResolved ? allQuestions : attentionQuestions;
+  const shownQuestions = visibleQuestions.slice(0, 12);
   const selectedEntry =
     selectedQuestionKey === null
       ? null
@@ -741,13 +744,13 @@ export function SidebarQuestionsSection() {
             <span className="truncate">
               <T>Questions</T>
             </span>
-            {attentionQuestions.length > 0 ? (
+            {!showResolved && shownQuestions.length > 0 ? (
               <Badge variant="warning" size="sm">
-                {attentionQuestions.length}
+                {shownQuestions.length}
               </Badge>
             ) : (
               <span className="text-3xs tabular-nums text-muted-foreground">
-                {allQuestions.length}
+                {shownQuestions.length}
               </span>
             )}
           </button>
@@ -763,14 +766,14 @@ export function SidebarQuestionsSection() {
 
         {!collapsed ? (
           <SidebarMenu>
-            {visibleQuestions.length === 0 ? (
+            {shownQuestions.length === 0 ? (
               <SidebarMenuItem>
                 <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
                   <T>All questions reviewed.</T>
                 </p>
               </SidebarMenuItem>
             ) : (
-              visibleQuestions.slice(0, 12).map((entry) => {
+              shownQuestions.map((entry) => {
                 const { environmentId, question: record } = entry;
                 const firstQuestion = record.questions[0];
                 const key = `${environmentId}:${record.id}`;
@@ -798,6 +801,10 @@ export function SidebarQuestionsSection() {
                           >
                             {firstQuestion?.header ?? gt`Question`}
                           </span>
+                          <QuestionCountdown
+                            inactiveAt={record.status === "pending" ? record.inactiveAt : null}
+                            className="px-0 py-0 text-3xs"
+                          />
                           {record.questions.length > 1 ? (
                             <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
                               {record.questions.length}

@@ -56,6 +56,7 @@ export const UserQuestionRecord = Schema.Struct({
   status: UserQuestionStatus,
   questions: Schema.Array(OrchestrationV2UserInputQuestion),
   waitingReason: Schema.NullOr(Schema.String),
+  inactiveAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   assumption: Schema.NullOr(UserQuestionAssumption),
   answer: Schema.NullOr(UserQuestionAnswer),
   acceptedAt: Schema.NullOr(IsoDateTime),

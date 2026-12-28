@@ -4924,6 +4924,8 @@
   "cca1b18e73991009": ["Subagente ", ["model"], ": ", ["status"]],
   "ae51240f58f43cb1": "Roda por conta própria",
   "6e213186f9f6f071": "Abrir thread pai",
+  "1b7a60a18af08181": "Inactivity countdown (resets while you are active)",
+  "8dda6a28f8a5a8e0": ["Inactivity countdown: ", ["remaining"]],
   "660cc8dae49b790d": "Não foi possível enviar a mensagem na fila",
   "c2d2854c41d42826": [["count", "plural", { "one": [["count"], " mensagem na fila"], "other": [["count"], " mensagens na fila"] }]],
   "6b837ae5c11a4055": ["Mensagem ", ["position"], " de ", ["total"], " na fila, não enviada"],

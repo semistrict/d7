@@ -14412,7 +14412,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { type: "live", providerSessionId: null };
         const runtimeRequest: OrchestrationV2RuntimeRequest =
           existingRequest !== undefined
-            ? { ...existingRequest, responseCapability }
+            ? (() => {
+                const { inactiveAt: _prevInactiveAt, ...rest } = existingRequest;
+                return {
+                  ...rest,
+                  responseCapability,
+                  ...(command.action === "open" && command.inactiveAt !== undefined
+                    ? { inactiveAt: command.inactiveAt }
+                    : {}),
+                };
+              })()
             : {
                 id: command.requestId,
                 nodeId: effectiveNodeId,
@@ -14423,7 +14432,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 responseCapability,
                 createdAt: now,
                 resolvedAt: null,
+                ...(command.action === "open" && command.inactiveAt !== undefined
+                  ? { inactiveAt: command.inactiveAt }
+                  : {}),
               };
+        if (existingRequest !== undefined && command.action === "open") {
+          yield* emitEvent({
+            type: "runtime-request.updated",
+            threadId: command.threadId,
+            runId: command.runId,
+            nodeId: effectiveNodeId,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: runtimeRequest,
+          });
+          return;
+        }
         const turnItem: OrchestrationV2TurnItem =
           existingItem?.type === "user_input_request"
             ? {
@@ -14500,6 +14524,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       if (existingRequest !== undefined && existingRequest.status === "pending") {
+        const { inactiveAt: _prevInactiveAt, ...rest } = existingRequest;
         yield* emitEvent({
           type: "runtime-request.updated",
           threadId: command.threadId,
@@ -14508,7 +14533,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
           payload: {
-            ...existingRequest,
+            ...rest,
             status: "cancelled",
             resolvedAt: now,
           },
@@ -15196,8 +15221,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
+      const { inactiveAt: _prevInactiveAt, ...requestWithoutInactiveAt } = runtimeRequest;
       const resolvedRequest = {
-        ...runtimeRequest,
+        ...requestWithoutInactiveAt,
         status: "resolved" as const,
         resolvedAt: now,
         ...(command.decision === undefined ? {} : { decision: command.decision }),

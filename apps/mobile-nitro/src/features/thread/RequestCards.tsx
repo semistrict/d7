@@ -17,7 +17,12 @@ import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
 import { textDirection, withTextDirectionMark } from "@t3tools/shared/textDirection";
 import { msg, plural, part as gtPart } from "gt-i18n";
 import { isLiquidGlassSupported } from "nitro-ui-glass";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import {
+  formatUserQuestionCountdown,
+  getUserQuestionCountdownNowMs,
+  subscribeUserQuestionCountdownTick,
+} from "@t3tools/client-runtime/user-question";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
@@ -334,6 +339,30 @@ export function StopOverlay(props: { readonly onStop: () => void }) {
  * apps/mobile's PendingUserInputCard: the agent's questions with their options and a written
  * answer, collapsible to a bar so the thread stays readable while the user thinks.
  */
+function NitroQuestionCountdown({ inactiveAt }: { readonly inactiveAt: string }) {
+  const theme = useTheme();
+  const nowMs = useSyncExternalStore(
+    subscribeUserQuestionCountdownTick,
+    getUserQuestionCountdownNowMs,
+    getUserQuestionCountdownNowMs,
+  );
+  const formatted = formatUserQuestionCountdown(inactiveAt, nowMs);
+  if (formatted === null) return null;
+  const remainingMs = Date.parse(inactiveAt) - nowMs;
+  const urgent = Number.isFinite(remainingMs) && remainingMs <= 30_000;
+  const color = urgent ? theme.warning : theme.muted;
+  return (
+    <View
+      layout={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4 }}
+    >
+      <Icon name="clock" size={12} color={color} />
+      <Text fontSize={12} fontWeight="medium" color={color}>
+        {formatted}
+      </Text>
+    </View>
+  );
+}
+
 export function PendingUserInputCard(props: {
   readonly threadRef: ScopedThreadRef;
   readonly request: ThreadPendingUserInput;
@@ -412,6 +441,7 @@ export function PendingUserInputCard(props: {
 
   return (
     <ScreenBoundCard>
+      {request.inactiveAt ? <NitroQuestionCountdown inactiveAt={request.inactiveAt} /> : null}
       {canRespond ? null : (
         <Text fontSize={14} lineHeight={20} color={theme.muted}>
           {m(NO_LONGER_AVAILABLE)}

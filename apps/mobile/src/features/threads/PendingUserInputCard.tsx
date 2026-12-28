@@ -11,7 +11,12 @@ import {
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
-import { useRef } from "react";
+import { useRef, useSyncExternalStore } from "react";
+import {
+  formatUserQuestionCountdown,
+  getUserQuestionCountdownNowMs,
+  subscribeUserQuestionCountdownTick,
+} from "@t3tools/client-runtime/user-question";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -132,6 +137,33 @@ function QuestionText(props: {
   );
 }
 
+function MobileQuestionCountdown({ inactiveAt }: { readonly inactiveAt: string }) {
+  const nowMs = useSyncExternalStore(
+    subscribeUserQuestionCountdownTick,
+    getUserQuestionCountdownNowMs,
+    getUserQuestionCountdownNowMs,
+  );
+  const formatted = formatUserQuestionCountdown(inactiveAt, nowMs);
+  if (formatted === null) return null;
+  const remainingMs = Date.parse(inactiveAt) - nowMs;
+  const urgent = Number.isFinite(remainingMs) && remainingMs <= 30_000;
+  return (
+    <View className="flex-row items-center gap-1 self-end">
+      <SymbolView
+        name="clock"
+        size={12}
+        tintColorClassName={urgent ? "accent-warning" : "accent-foreground-muted"}
+      />
+      <Text
+        textRole="caption"
+        className={cn("font-mono tabular-nums", urgent ? "text-warning" : "text-foreground-muted")}
+      >
+        {formatted}
+      </Text>
+    </View>
+  );
+}
+
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const { colorScheme } = useControlTheme();
@@ -247,6 +279,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
+        {props.pendingUserInput.inactiveAt ? (
+          <MobileQuestionCountdown inactiveAt={props.pendingUserInput.inactiveAt} />
+        ) : null}
         {!canRespond ? (
           <Text className="font-sans text-sm leading-5 text-foreground-muted">
             <T>

@@ -22,7 +22,11 @@ export class ClientActivity extends Context.Service<
   ClientActivity,
   {
     readonly recordActivity: (clientId?: string) => Effect.Effect<void>;
-    readonly reportClientActivity: (clientId: string, active: boolean) => Effect.Effect<void>;
+    readonly reportClientActivity: (
+      clientId: string,
+      active: boolean,
+      idleMs?: number,
+    ) => Effect.Effect<void>;
     readonly onClientDisconnect: (clientId: string) => Effect.Effect<void>;
     readonly lastActivityAt: Effect.Effect<number | null>;
     readonly isUserActiveWithin: (windowMs: number) => Effect.Effect<boolean>;
@@ -47,13 +51,19 @@ const make = Effect.gen(function* () {
   const reportClientActivity = Effect.fn("ClientActivity.reportClientActivity")(function* (
     clientId: string,
     active: boolean,
+    idleMs = 0,
   ) {
     const now = yield* Clock.currentTimeMillis;
+    const effectiveActivityAt = now - Math.max(0, idleMs);
     yield* Ref.update(stateRef, (state) => {
       const activeClients = new Set(state.activeClients);
       if (active) {
         activeClients.add(clientId);
-        return { lastUserActivityAt: now, activeClients };
+        const nextLastActivityAt =
+          state.lastUserActivityAt === null
+            ? effectiveActivityAt
+            : Math.max(state.lastUserActivityAt, effectiveActivityAt);
+        return { lastUserActivityAt: nextLastActivityAt, activeClients };
       }
       activeClients.delete(clientId);
       return { ...state, activeClients };

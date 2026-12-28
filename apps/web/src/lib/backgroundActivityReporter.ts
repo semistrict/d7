@@ -34,6 +34,8 @@ const LEASE_TTL_MS = 120_000;
 // Unchanged re-sends within 15s skip. Worst-case renewal + retry dispatch (15s skip + 75s cadence
 // + 2s lookup + 15s RPC timeout + 2s retry delay + 2s retry lookup = 111s < 120s) fits the lease.
 const UNCHANGED_SKIP_WINDOW_NANOS = 15_000_000_000n;
+const ACTIVE_PRESENCE_THROTTLE_MS = 5_000;
+const ACTIVE_PRESENCE_SKIP_WINDOW_NANOS = 5_000_000_000n;
 const RECENT_INTERACTION_WINDOW_MS = LEASE_TTL_MS;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
 
@@ -74,6 +76,14 @@ interface RetainedScope {
 
 const retainedScopes = new Map<string, RetainedScope>();
 const retainedScopeListeners = new Set<() => void>();
+let activePresenceCount = 0;
+
+export function retainActiveUserPresence(): () => void {
+  activePresenceCount += 1;
+  return () => {
+    activePresenceCount = Math.max(0, activePresenceCount - 1);
+  };
+}
 
 function notifyRetainedScopesChanged(): void {
   for (const listener of retainedScopeListeners) {
@@ -151,6 +161,7 @@ function createActivityReport(
     scopes,
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(observedAtMs),
+    lastInteractionAt: DateTime.makeUnsafe(lastInteractionAtMs),
   };
 }
 
@@ -324,11 +335,19 @@ export const layer = Layer.effectDiscard(
       requestReport();
     };
     let lastInteractionAtMs = clock.currentTimeMillisUnsafe();
+    let lastPresenceRequestAtMs = 0;
     const recordInteraction = () => {
       const observedAtMs = clock.currentTimeMillisUnsafe();
       const wasRecent = wasRecentlyInteracted(lastInteractionAtMs, observedAtMs);
       lastInteractionAtMs = observedAtMs;
       if (!wasRecent) {
+        lastPresenceRequestAtMs = observedAtMs;
+        requestReport();
+      } else if (
+        activePresenceCount > 0 &&
+        observedAtMs - lastPresenceRequestAtMs >= ACTIVE_PRESENCE_THROTTLE_MS
+      ) {
+        lastPresenceRequestAtMs = observedAtMs;
         requestReport();
       }
     };
@@ -497,10 +516,14 @@ export const layer = Layer.effectDiscard(
             previous.generation === generation &&
             previous.reassertEpoch === attemptReassertEpoch &&
             previous.fingerprint === fingerprint;
+          const skipWindowNanos =
+            activePresenceCount > 0
+              ? ACTIVE_PRESENCE_SKIP_WINDOW_NANOS
+              : UNCHANGED_SKIP_WINDOW_NANOS;
           if (
             unchanged &&
             observedAtNanos >= previous.sentAtNanos &&
-            observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS
+            observedAtNanos - previous.sentAtNanos < skipWindowNanos
           ) {
             return;
           }
@@ -606,6 +629,7 @@ export const layer = Layer.effectDiscard(
         window.addEventListener("blur", requestReport);
         window.addEventListener("online", handleOnline);
         window.addEventListener("pointermove", recordInteraction);
+        window.addEventListener("pointerdown", recordInteraction, passiveListenerOptions);
         window.addEventListener("keydown", recordInteraction);
         window.addEventListener("wheel", recordInteraction, passiveListenerOptions);
         window.addEventListener("touchstart", recordInteraction, passiveListenerOptions);
@@ -623,6 +647,7 @@ export const layer = Layer.effectDiscard(
           window.removeEventListener("blur", requestReport);
           window.removeEventListener("online", handleOnline);
           window.removeEventListener("pointermove", recordInteraction);
+          window.removeEventListener("pointerdown", recordInteraction);
           window.removeEventListener("keydown", recordInteraction);
           window.removeEventListener("wheel", recordInteraction);
           window.removeEventListener("touchstart", recordInteraction);

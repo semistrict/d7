@@ -1764,6 +1764,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   ]),
   createdAt: Schema.DateTimeUtc,
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
+  inactiveAt: Schema.optional(Schema.DateTimeUtc),
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
@@ -3523,6 +3524,7 @@ export const OrchestrationV2RuntimeRequestJson = OrchestrationV2RuntimeRequest.m
     ...fields,
     createdAt: Schema.DateTimeUtcFromString,
     resolvedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    inactiveAt: Schema.optional(Schema.DateTimeUtcFromString),
   }),
 );
 export type OrchestrationV2RuntimeRequestJson = typeof OrchestrationV2RuntimeRequestJson.Type;
@@ -4816,6 +4818,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     turnItemId: TurnItemId,
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
     action: Schema.Literals(["open", "defer", "close"]),
+    inactiveAt: Schema.optional(Schema.DateTimeUtc),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

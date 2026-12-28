@@ -5480,6 +5480,8 @@
   "cca1b18e73991009": ["Subagent ", ["model"], ": ", ["status"]],
   "ae51240f58f43cb1": "Działa samodzielnie",
   "6e213186f9f6f071": "Otwórz element nadrzędny",
+  "1b7a60a18af08181": "Inactivity countdown (resets while you are active)",
+  "8dda6a28f8a5a8e0": ["Inactivity countdown: ", ["remaining"]],
   "660cc8dae49b790d": "Nie udało się wysłać wiadomości z kolejki",
   "c2d2854c41d42826": [["count", "plural", { "few": [["count"], " wiadomości w kolejce"], "many": [["count"], " wiadomości w kolejce"], "one": [["count"], " wiadomość w kolejce"], "other": [["count"], " wiadomości w kolejce"] }]],
   "6b837ae5c11a4055": ["Wiadomość w kolejce ", ["position"], " z ", ["total"], ", niewysłana"],

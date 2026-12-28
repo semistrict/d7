@@ -3000,6 +3000,13 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                 ? clientActivity.value.reportClientActivity(
                     String(currentSessionId),
                     input.visible && input.recentlyInteracted,
+                    input.lastInteractionAt === undefined
+                      ? 0
+                      : Math.max(
+                          0,
+                          DateTime.toEpochMillis(input.observedAt) -
+                            DateTime.toEpochMillis(input.lastInteractionAt),
+                        ),
                   )
                 : Effect.void,
             ),

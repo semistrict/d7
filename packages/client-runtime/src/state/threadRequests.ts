@@ -346,6 +346,7 @@ export interface ThreadUserInputQuestion extends Omit<
 export interface ThreadPendingUserInput {
   readonly requestId: RuntimeRequestId;
   readonly createdAt: string;
+  readonly inactiveAt?: string;
   readonly questions: ReadonlyArray<ThreadUserInputQuestion>;
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
@@ -562,6 +563,9 @@ export function derivePendingThreadRequests(
       userInputs.push({
         requestId: request.id,
         createdAt: DateTime.formatIso(request.createdAt),
+        ...(request.inactiveAt === undefined
+          ? {}
+          : { inactiveAt: DateTime.formatIso(request.inactiveAt) }),
         questions: item.questions.map((question) => ({
           ...question,
           multiSelect: question.multiSelect ?? false,

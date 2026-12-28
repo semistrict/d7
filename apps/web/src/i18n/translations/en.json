@@ -4466,6 +4466,8 @@
   "cca1b18e73991009": [["model"], " subagent: ", ["status"]],
   "ae51240f58f43cb1": "Runs on its own",
   "6e213186f9f6f071": "Open parent",
+  "1b7a60a18af08181": "Inactivity countdown (resets while you are active)",
+  "8dda6a28f8a5a8e0": ["Inactivity countdown: ", ["remaining"]],
   "660cc8dae49b790d": "Could not send queued message",
   "c2d2854c41d42826": [["count", "plural", { "one": [["count"], " queued message"], "other": [["count"], " queued messages"] }]],
   "6b837ae5c11a4055": ["Queued message ", ["position"], " of ", ["total"], ", not sent"],

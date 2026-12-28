@@ -59,6 +59,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 const USER_QUESTION_INACTIVE_WAIT_MS = 150_000;
 const USER_QUESTION_MAX_WAIT_MS = 60 * 60 * 1_000;
 const USER_QUESTION_POLL_INTERVAL_MS = 500;
+const USER_QUESTION_DEADLINE_SYNC_DEBOUNCE_MS = 5_000;
 const USER_QUESTION_STEER_DELIVERY_WAIT_MS = 1_500;
 
 const QuestionsJson = Schema.fromJsonString(Schema.Array(OrchestrationV2UserInputQuestion));
@@ -90,7 +91,10 @@ const StoredRow = Schema.Struct({
 
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(StoredRow));
 
-const toRecord = (row: typeof StoredRow.Type): UserQuestionRecord => ({
+const toRecord = (
+  row: typeof StoredRow.Type,
+  inactiveAt: string | null = null,
+): UserQuestionRecord => ({
   id: row.id,
   threadId: row.threadId,
   projectId: row.projectId,
@@ -101,6 +105,7 @@ const toRecord = (row: typeof StoredRow.Type): UserQuestionRecord => ({
   status: row.status,
   questions: row.questions,
   waitingReason: row.waitingReason,
+  ...(inactiveAt === null ? {} : { inactiveAt }),
   assumption: row.assumption,
   answer: row.answer,
   acceptedAt: row.acceptedAt,
@@ -279,7 +284,10 @@ const make = Effect.gen(function* () {
   const clientActivity = yield* ClientActivity.ClientActivity;
   const orchestratorOption = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const updates = yield* PubSub.unbounded<UserQuestionsStreamEvent>();
+  const activeDeadlines = new Map<UserQuestionId, string>();
   const nextUuid = () => random.uuidV4().pipe(Effect.orDie);
+  const rowToRecord = (row: typeof StoredRow.Type) =>
+    toRecord(row, activeDeadlines.get(row.id) ?? null);
 
   const storageError = (cause: unknown) =>
     new UserQuestionError({ reason: "storage_failed", cause });
@@ -309,7 +317,7 @@ const make = Effect.gen(function* () {
       WHERE q.id = ${questionId}
     `.pipe(Effect.flatMap(decodeRows), Effect.mapError(storageError));
     const row = rows[0];
-    return row === undefined ? undefined : toRecord(row);
+    return row === undefined ? undefined : rowToRecord(row);
   });
 
   const loadByRequestId = Effect.fn("UserQuestions.loadByRequestId")(function* (
@@ -340,7 +348,7 @@ const make = Effect.gen(function* () {
       LIMIT 1
     `.pipe(Effect.flatMap(decodeRows), Effect.mapError(storageError));
     const row = rows[0];
-    return row === undefined ? undefined : toRecord(row);
+    return row === undefined ? undefined : rowToRecord(row);
   });
 
   const list: UserQuestions["Service"]["list"] = Effect.fn("UserQuestions.list")(function* (
@@ -486,7 +494,7 @@ const make = Effect.gen(function* () {
               LIMIT 200
             `
     ).pipe(Effect.flatMap(decodeRows), Effect.mapError(storageError));
-    return { questions: rows.map(toRecord) };
+    return { questions: rows.map(rowToRecord) };
   });
 
   const publishUpsert = (questionId: UserQuestionId) =>
@@ -584,6 +592,7 @@ const make = Effect.gen(function* () {
     readonly turnItemId: TurnItemId;
     readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
     readonly action: "open" | "defer" | "close";
+    readonly inactiveAt?: DateTime.Utc | undefined;
   }) =>
     nextUuid().pipe(
       Effect.flatMap((suffix) =>
@@ -599,6 +608,7 @@ const make = Effect.gen(function* () {
           turnItemId: input.turnItemId,
           questions: input.questions,
           action: input.action,
+          ...(input.inactiveAt === undefined ? {} : { inactiveAt: input.inactiveAt }),
         }),
       ),
       Effect.mapError((cause) => new UserQuestionError({ reason: "dispatch_failed", cause })),
@@ -611,16 +621,21 @@ const make = Effect.gen(function* () {
       const askedAtMs = yield* Clock.currentTimeMillis;
       const waitInactiveMs = input.waitInactiveMs ?? USER_QUESTION_INACTIVE_WAIT_MS;
       const maxWaitMs = Math.max(input.maxWaitMs ?? USER_QUESTION_MAX_WAIT_MS, waitInactiveMs);
+      let deadlineMs = Math.min(askedAtMs + waitInactiveMs, askedAtMs + maxWaitMs);
+      let publishedDeadlineMs = deadlineMs;
+      let lastObservedActivityAt = yield* clientActivity.lastActivityAt;
 
       const stableKey = `${stablePart(input.threadId)}:${stablePart(input.runId)}:${stablePart(input.requestKey)}`;
       const questionId = UserQuestionId.make(`uq:${stableKey}`);
       const requestId = RuntimeRequestId.make(`req:user-question:${stableKey}`);
       const turnItemId = TurnItemId.make(`turn-item:user-question:${stableKey}`);
+      const initialInactiveAt = DateTime.makeUnsafe(deadlineMs);
 
       const questionsJson = yield* encodeQuestions(normalizedQuestions).pipe(
         Effect.mapError(storageError),
       );
 
+      activeDeadlines.set(questionId, DateTime.formatIso(initialInactiveAt));
       yield* sql`
         INSERT INTO user_questions (
           id, thread_id, project_id, run_id, node_id, request_id,
@@ -677,6 +692,7 @@ const make = Effect.gen(function* () {
           turnItemId,
           questions: normalizedQuestions,
           action: "open",
+          inactiveAt: initialInactiveAt,
         }),
         () =>
           Effect.gen(function* () {
@@ -737,23 +753,48 @@ const make = Effect.gen(function* () {
                 return { kind: "cancelled_in_run" as const };
               }
 
-              // Check 3-minute inactivity threshold (and 1-hour hard cap).
+              // Reset the countdown whenever fresh user presence is detected; cap at maxWaitMs.
               const nowMs = yield* Clock.currentTimeMillis;
-              const elapsedMs = nowMs - askedAtMs;
-              if (elapsedMs >= maxWaitMs) {
-                return { kind: "user_inactive" as const };
-              }
-              if (elapsedMs >= waitInactiveMs) {
-                const userActive = yield* clientActivity.isUserActiveWithin(waitInactiveMs);
-                if (!userActive) {
-                  return { kind: "user_inactive" as const };
+              const currentActivityAt = yield* clientActivity.lastActivityAt;
+              if (
+                currentActivityAt !== null &&
+                currentActivityAt > askedAtMs &&
+                (lastObservedActivityAt === null || currentActivityAt > lastObservedActivityAt)
+              ) {
+                lastObservedActivityAt = currentActivityAt;
+                const nextDeadlineMs = Math.min(
+                  currentActivityAt + waitInactiveMs,
+                  askedAtMs + maxWaitMs,
+                );
+                if (nextDeadlineMs > deadlineMs) {
+                  deadlineMs = nextDeadlineMs;
+                  if (deadlineMs - publishedDeadlineMs >= USER_QUESTION_DEADLINE_SYNC_DEBOUNCE_MS) {
+                    publishedDeadlineMs = deadlineMs;
+                    const nextInactiveAt = DateTime.makeUnsafe(deadlineMs);
+                    activeDeadlines.set(questionId, DateTime.formatIso(nextInactiveAt));
+                    yield* dispatchQuestionCard({
+                      threadId: input.threadId,
+                      runId: input.runId,
+                      nodeId: input.nodeId,
+                      requestId,
+                      turnItemId,
+                      questions: normalizedQuestions,
+                      action: "open",
+                      inactiveAt: nextInactiveAt,
+                    }).pipe(Effect.ignore);
+                    yield* publishUpsert(questionId).pipe(Effect.ignore);
+                  }
                 }
+              }
+              if (nowMs >= deadlineMs) {
+                return { kind: "user_inactive" as const };
               }
 
               yield* Effect.sleep(Duration.millis(USER_QUESTION_POLL_INTERVAL_MS));
             }
           }),
         (_, exit) => {
+          activeDeadlines.delete(questionId);
           if (Exit.isSuccess(exit)) {
             if (exit.value.kind === "answered" || exit.value.kind === "dismissed") {
               return Effect.void;

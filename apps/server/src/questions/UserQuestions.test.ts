@@ -43,7 +43,16 @@ const makeFakeThreadManagement = (stateRef: Ref.Ref<FakeThreadState>) =>
               );
               const request: OrchestrationV2RuntimeRequest =
                 existingRequest !== undefined
-                  ? { ...existingRequest, responseCapability }
+                  ? (() => {
+                      const { inactiveAt: _prev, ...rest } = existingRequest;
+                      return {
+                        ...rest,
+                        responseCapability,
+                        ...(command.action === "open" && command.inactiveAt !== undefined
+                          ? { inactiveAt: command.inactiveAt }
+                          : {}),
+                      };
+                    })()
                   : {
                       id: command.requestId,
                       nodeId: command.nodeId,
@@ -54,6 +63,9 @@ const makeFakeThreadManagement = (stateRef: Ref.Ref<FakeThreadState>) =>
                       responseCapability,
                       createdAt: now,
                       resolvedAt: null,
+                      ...(command.action === "open" && command.inactiveAt !== undefined
+                        ? { inactiveAt: command.inactiveAt }
+                        : {}),
                     };
               const item: OrchestrationV2TurnItem = {
                 id: command.turnItemId,
@@ -302,6 +314,11 @@ it.effect(
         assert.strictEqual(listed.questions[0]?.status, "pending");
         const questionId = listed.questions[0]!.id;
 
+        // Verify presence extended inactiveAt past the initial 150s deadline.
+        const extendedRequest = (yield* Ref.get(stateRef)).runtimeRequests[0];
+        assert.isDefined(extendedRequest?.inactiveAt);
+        assert.isDefined(listed.questions[0]?.inactiveAt);
+
         // User answers while live; should resolve directly without timing out.
         yield* questions.answer({
           questionId,
@@ -424,6 +441,70 @@ it.effect(
         const state = yield* Ref.get(stateRef);
         assert.strictEqual(state.runtimeRequests[0]?.status, "pending");
         assert.strictEqual(state.runtimeRequests[0]?.responseCapability.type, "message");
+        assert.isUndefined(state.runtimeRequests[0]?.inactiveAt);
+      }).pipe(Effect.provide(envLayer));
+    }),
+);
+
+it.effect(
+  "resets the countdown when fresh user presence arrives and ignores stale periodic heartbeats",
+  () =>
+    Effect.gen(function* () {
+      const stateRef = yield* Ref.make<FakeThreadState>({
+        dispatched: [],
+        runtimeRequests: [],
+        turnItems: [],
+      });
+      const envLayer = UserQuestions.layer.pipe(
+        Layer.provideMerge(ClientActivity.layer),
+        Layer.provide(makeFakeThreadManagement(stateRef)),
+        Layer.provide(Layer.merge(Sqlite.layerMemory, NodeCrypto.layerSecureRandom)),
+      );
+
+      yield* Effect.gen(function* () {
+        const questions = yield* UserQuestions.UserQuestions;
+        const activity = yield* ClientActivity.ClientActivity;
+
+        const fiber = yield* Effect.forkChild(
+          questions.askAndWait({
+            threadId: ThreadId.make("thread-5"),
+            projectId: ProjectId.make("project-1"),
+            runId: RunId.make("run-1"),
+            nodeId: NodeId.make("node-1"),
+            requestKey: "req-5",
+            questions: sampleQuestions,
+          }),
+        );
+
+        yield* TestClock.adjust("1 second");
+        const initialInactiveAt = (yield* Ref.get(stateRef)).runtimeRequests[0]?.inactiveAt;
+        assert.isDefined(initialInactiveAt);
+
+        // Fresh user interaction at t=31s resets the countdown by ~30s.
+        yield* TestClock.adjust("30 seconds");
+        yield* activity.reportClientActivity("client-1", true, 0);
+        yield* TestClock.adjust("1 second");
+        const resetInactiveAt = (yield* Ref.get(stateRef)).runtimeRequests[0]?.inactiveAt;
+        assert.isDefined(resetInactiveAt);
+        assert.isAbove(
+          DateTime.toEpochMillis(resetInactiveAt!),
+          DateTime.toEpochMillis(initialInactiveAt!),
+        );
+
+        // Periodic heartbeat 60s later reporting the same old interaction (idleMs=60s) must NOT reset it.
+        yield* TestClock.adjust("60 seconds");
+        yield* activity.reportClientActivity("client-1", true, 60_000);
+        yield* TestClock.adjust("1 second");
+        const afterStaleHeartbeat = (yield* Ref.get(stateRef)).runtimeRequests[0]?.inactiveAt;
+        assert.strictEqual(
+          DateTime.toEpochMillis(afterStaleHeartbeat!),
+          DateTime.toEpochMillis(resetInactiveAt!),
+        );
+
+        // Remaining ~90s elapses without new activity -> times out as user_inactive.
+        yield* TestClock.adjust("95 seconds");
+        const result = yield* Fiber.join(fiber);
+        assert.strictEqual(result.status, "user_inactive");
       }).pipe(Effect.provide(envLayer));
     }),
 );
