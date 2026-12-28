@@ -11,6 +11,7 @@ import {
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
+  PersistentThreadIdentity,
   OrchestrationV2Command,
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
@@ -467,6 +468,19 @@ export const Thread = {
         beforeRunId,
       };
     }),
+  }),
+
+  identify: (threadId: ThreadId, persistentIdentity: PersistentThreadIdentity): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.persistent-identity.set",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.persistent-identity.set",
+        commandId: ctx.nextCommandId("identify"),
+        threadId: tid,
+        persistentIdentity,
+      }),
   }),
 
   settle: (

@@ -10,6 +10,7 @@ import {
   DOCKYARD_THREADS_PONG,
   type MachineFrame,
   MachineFrameJson,
+  RetireCoordinator,
   ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -22,7 +23,7 @@ const SOCKET_TAG = "threads";
 
 const encodeFrame = Schema.encodeSync(CloudFrameJson);
 const decodeFrame = Schema.decodeUnknownOption(MachineFrameJson);
-const DeliveryJson = Schema.fromJsonString(DeliverySchema);
+const DeliveryJson = Schema.fromJsonString(Schema.Union([DeliverySchema, RetireCoordinator]));
 const encodeDelivery = Schema.encodeSync(DeliveryJson);
 const decodeDelivery = Schema.decodeUnknownSync(DeliveryJson);
 const ThreadStateJson = Schema.fromJsonString(ThreadState);
@@ -152,7 +153,7 @@ export class MachineLink {
           .toArray()[0];
         if (!row) return;
         const delivery = decodeDelivery(row.body);
-        if (delivery.policy) this.dispatch(socket, delivery, !frame.ready);
+        if ("policy" in delivery && delivery.policy) this.dispatch(socket, delivery, !frame.ready);
         return;
       }
       case "delivered": {
@@ -161,6 +162,10 @@ export class MachineLink {
           .toArray()[0];
         if (!row) return;
         const delivery = decodeDelivery(row.body);
+        if ("type" in delivery) {
+          this.remove(delivery.id);
+          return;
+        }
         const commit = () => {
           if (!this.remove(delivery.id)) return;
           this.user.delivered(delivery, frame.outcome);
@@ -204,6 +209,10 @@ export class MachineLink {
     const socket = this.ready;
     if (!row || !socket) return;
     const delivery = decodeDelivery(row.body);
+    if ("type" in delivery) {
+      this.send(delivery);
+      return;
+    }
     if (delivery.policy) {
       if ((this.protocol ?? 0) >= 2)
         this.send({
@@ -239,9 +248,10 @@ export class MachineLink {
       );
   }
 
-  deliver(delivery: Delivery): void {
-    // An older desktop cannot handle offers. Never block its normal messages behind one.
-    const lane = delivery.policy ? "conditional:" + delivery.id : delivery.threadId;
+  deliver(delivery: Delivery | RetireCoordinator): void {
+    // Older desktops ignore new frame types. Keep those out of the normal message queue.
+    const lane =
+      "type" in delivery || delivery.policy ? "conditional:" + delivery.id : delivery.threadId;
     const waiting = this.sql
       .exec("SELECT 1 FROM deliveries WHERE thread_id = ? LIMIT 1", lane)
       .toArray().length;

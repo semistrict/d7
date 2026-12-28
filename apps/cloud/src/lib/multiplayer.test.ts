@@ -2370,7 +2370,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
 
   it("assigns, transfers, and stops a workstream coordinator while preserving its avatar seed and watch lease", async () => {
     const { orgDo, orgEnv, env, alice, bob } = await createTestOrgHarness();
-    const recalled: Array<{ owner: string; threadId: string; workstreamId: string }> = [];
+    const retired: Array<{ owner: string; threadId: string; workstreamId: string }> = [];
     const machineDo = {
       getByName: (machineId: string) => ({
         describe: async (owner: string) =>
@@ -2378,8 +2378,12 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
             ? { environmentId: `env_${owner}`, label: owner, online: true }
             : null,
         workstreamsChanged: async () => undefined,
-        recallWorkstreamNotice: async (owner: string, threadId: string, workstreamId: string) => {
-          recalled.push({ owner, threadId, workstreamId });
+        retireWorkstreamCoordinator: async (
+          owner: string,
+          threadId: string,
+          workstreamId: string,
+        ) => {
+          retired.push({ owner, threadId, workstreamId });
         },
         queueWorkstreamNotice: () => true,
       }),
@@ -2454,7 +2458,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       environmentId: `env_${bob.userId}`,
       ownerUserId: bob.userId,
     });
-    expect(recalled).toContainEqual({
+    expect(retired).toContainEqual({
       owner: alice.userId,
       threadId: "coord-1",
       workstreamId: ws.id,
@@ -2475,6 +2479,11 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     };
     expect(stopped.previousThreadId).toBe("coord-2");
     expect(stopped.workstream.coordinator).toBeNull();
+
+    await assign(alice, { threadId: "coord-3", environmentId: `env_${alice.userId}` });
+    const archived = await orgDo.updateWorkstream(ws.id, { status: "archived" });
+    expect(archived?.coordinator).toBeNull();
+    expect(retired.map(({ threadId }) => threadId)).toEqual(["coord-1", "coord-2", "coord-3"]);
   });
 
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {

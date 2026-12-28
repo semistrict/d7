@@ -32,7 +32,6 @@ import {
   type SidebarListMarker,
   type SidebarSection,
   resolveSidebarDropVerb,
-  resolveSidebarThreadSection,
   groupSidebarThreadsByProject,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
@@ -1055,43 +1054,6 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),
     ).toBe(remote);
-  });
-});
-
-describe("resolveSidebarThreadSection with persistent identity threads", () => {
-  it("places persistent identity threads below pins regardless of settled or snoozed status", () => {
-    expect(
-      resolveSidebarThreadSection({
-        pinned: false,
-        persistent: true,
-        settled: false,
-        snoozed: false,
-      }),
-    ).toBe("persistent");
-    expect(
-      resolveSidebarThreadSection({
-        pinned: false,
-        persistent: true,
-        settled: true,
-        snoozed: false,
-      }),
-    ).toBe("persistent");
-    expect(
-      resolveSidebarThreadSection({
-        pinned: false,
-        persistent: true,
-        settled: false,
-        snoozed: true,
-      }),
-    ).toBe("persistent");
-    expect(
-      resolveSidebarThreadSection({
-        pinned: true,
-        persistent: true,
-        settled: true,
-        snoozed: true,
-      }),
-    ).toBe("pinned");
   });
 });
 

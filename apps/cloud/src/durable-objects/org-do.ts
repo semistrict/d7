@@ -2165,15 +2165,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       });
   }
 
-  private async releaseCoordinatorWatch(
+  private async releaseCoordinator(
     wsId: string,
     stored: StoredWorkstreamCoordinator | null,
   ): Promise<void> {
     const watcher = stored ? toWatcher(stored) : null;
     if (!watcher) return;
     await this.watches.stop(wsId, watcher);
-    await this.env.MACHINE_DO?.getByName(watcher.machine)
-      .recallWorkstreamNotice(watcher.owner, watcher.watcher, wsId)
+    const machine = this.env.MACHINE_DO.getByName(watcher.machine);
+    await machine
+      .retireWorkstreamCoordinator(watcher.owner, watcher.watcher, wsId)
       .catch(() => undefined);
   }
 
@@ -2204,13 +2205,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const now = Date.now();
 
     if (input === null) {
-      await this.releaseCoordinatorWatch(wsId, previous);
       await this.workstreams.write((db) =>
         db.patch("workstreams", wsId, {
           coordinator_json: null,
           updated_at: now,
         }),
       );
+      await this.releaseCoordinator(wsId, previous);
       const updated = this.getWorkstreamRowSync(wsId)!;
       const workstream = this.buildWorkstreamSummarySync(updated);
       const threads = this.listWorkstreamThreadsSync(wsId, viewer);
@@ -2239,13 +2240,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       machineId: cleanOptionalId(input.machineId),
       assignedAt: now,
     };
-
-    if (
-      previous &&
-      (previous.threadId !== next.threadId || previous.machineId !== next.machineId)
-    ) {
-      await this.releaseCoordinatorWatch(wsId, previous);
-    }
 
     const existingLink = this.threadLinksSync(threadId).find((link) => link.workstream_id === wsId);
     await this.workstreams.write(async (db) => {
@@ -2277,6 +2271,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         updated_at: now,
       });
     });
+
+    if (
+      previous &&
+      (previous.threadId !== next.threadId || previous.machineId !== next.machineId)
+    ) {
+      await this.releaseCoordinator(wsId, previous);
+    }
 
     const nextWatcher = toWatcher(next);
     if (nextWatcher) {
@@ -2579,9 +2580,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     const archivedNow = status === "archived" && existing.status !== "archived";
-    if (archivedNow) {
-      await this.releaseCoordinatorWatch(id, parseStoredCoordinator(existing.coordinator_json));
-    }
 
     await this.workstreams.write((db) =>
       db.patch("workstreams", id, {
@@ -2597,6 +2595,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }),
     );
 
+    if (archivedNow) {
+      await this.releaseCoordinator(id, parseStoredCoordinator(existing.coordinator_json));
+    }
     const updated = this.getWorkstreamRowSync(id);
     if (!updated) return null;
     const summary = this.buildWorkstreamSummarySync(updated);
@@ -2693,7 +2694,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   async deleteWorkstream(id: string): Promise<boolean> {
     const existing = this.getWorkstreamRowSync(id);
     if (!existing) return false;
-    await this.releaseCoordinatorWatch(id, parseStoredCoordinator(existing.coordinator_json));
     const affectedThreadIds = this.linkedThreadIdsSync(id);
     const owners = affectedThreadIds
       .flatMap((threadId) => this.threadLinksSync(threadId))
@@ -2705,6 +2705,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       await db.delete("workstreams", id);
       await this.threadReports.prune(db);
     });
+    await this.releaseCoordinator(id, parseStoredCoordinator(existing.coordinator_json));
     this.recomputeNextAlarmSync();
     this.tellMachinesOfLinks([], owners);
     await this.broadcastEvent({ type: "workstream.deleted", workstreamId: id });
@@ -2772,9 +2773,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     const now = Date.now();
-    for (const src of sources) {
-      await this.releaseCoordinatorWatch(src.id, parseStoredCoordinator(src.coordinator_json));
-    }
     const { sql } = this.ctx.storage;
     await this.workstreams.write(async (db) => {
       const linked = new Set(this.linkedThreadIdsSync(targetId));
@@ -2835,6 +2833,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         updated_at: now,
       });
     });
+    for (const src of sources) {
+      await this.releaseCoordinator(src.id, parseStoredCoordinator(src.coordinator_json));
+    }
     this.recomputeNextAlarmSync();
     this.tellMachinesOfLinks(this.linkedThreadIdsSync(targetId));
 
@@ -4897,9 +4898,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     let wasLinked = false;
     const coordinator = parseStoredCoordinator(existingWs.coordinator_json);
     const unlinkingCoordinator = coordinator?.threadId === threadId;
-    if (unlinkingCoordinator) {
-      await this.releaseCoordinatorWatch(wsId, coordinator);
-    }
     const owners = this.threadLinksSync(threadId).map(({ owner_user_id }) => owner_user_id);
     await this.workstreams.write(async (db) => {
       const existingLink = this.ctx.storage.sql
@@ -4918,6 +4916,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       });
     });
 
+    if (unlinkingCoordinator) {
+      await this.releaseCoordinator(wsId, coordinator);
+    }
     if (wasLinked) {
       await this.watches.unlinked(wsId, threadId, source);
       const accessRecord = this.readThreadAccessRowSync(threadId);

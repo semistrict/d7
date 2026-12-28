@@ -289,6 +289,17 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.owner === owner) this.link.recallMatching(threadId, watchPrefix(workstream));
   }
 
+  retireWorkstreamCoordinator(owner: string, threadId: string, workstreamId: string) {
+    if (this.machine?.owner !== owner) return;
+    this.recallWorkstreamNotice(owner, threadId, workstreamId);
+    this.link.deliver({
+      type: "retire-coordinator",
+      id: "retire-coordinator:" + randomToken(),
+      threadId: ThreadId.make(threadId),
+      workstreamId,
+    });
+  }
+
   /** Call when threads of the owner entered or left a workstream. */
   async workstreamsChanged(owner: string) {
     if (this.machine?.owner === owner) await this.workstreams.refresh();

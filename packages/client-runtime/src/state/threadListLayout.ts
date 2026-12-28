@@ -37,6 +37,7 @@ import {
   deriveThreadListShelves,
   filterVisibleThreadListThreads,
   partitionThreadList,
+  separatePersistentAgents,
   resolveThreadListSection,
   searchThreadList,
   type ThreadListMessageMatches,
@@ -1385,18 +1386,8 @@ export function buildThreadListItems(input: {
     };
   }
 
-  const persistent: EnvironmentThreadShell[] = [];
-  const takeNonPersistent = (threads: ReadonlyArray<EnvironmentThreadShell>) =>
-    threads.filter((thread) => {
-      if (thread.persistentIdentity == null || thread.pinnedAt != null) return true;
-      persistent.push(thread);
-      return false;
-    });
-  const activeThreads = takeNonPersistent(partition.activeThreads);
-  const workingThreads = takeNonPersistent(partition.workingThreads);
-  const snoozedThreads = takeNonPersistent(partition.snoozedThreads);
-  const settledThreads = takeNonPersistent(partition.settledThreads);
-
+  const { persistentThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
+    separatePersistentAgents(partition);
   // A pending reorder can split a group, so its members are put back together.
   const orderedPinned = adjacentGroupMembers(
     applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
@@ -1420,14 +1411,6 @@ export function buildThreadListItems(input: {
     unloadedSettledCount: input.unloadedSettledCount,
   });
 
-  const orderedPersistent = [...persistent].sort(
-    (left, right) =>
-      (left.persistentIdentity?.name ?? left.title).localeCompare(
-        right.persistentIdentity?.name ?? right.title,
-        undefined,
-        { sensitivity: "base" },
-      ) || left.id.localeCompare(right.id),
-  );
   const items: ThreadListItem[] = [];
   const groupHeadings: ThreadListGroupHeadingPlacement[] = [];
   const groupIcons = threadGroupIcons(input.threads);
@@ -1466,7 +1449,7 @@ export function buildThreadListItems(input: {
     }
   };
   push("pinned", orderedPinned, { variant: "card", snoozed: false, pinned: true });
-  for (const thread of orderedPersistent) {
+  for (const thread of persistentThreads) {
     items.push({
       thread,
       variant: "card",

@@ -29,6 +29,7 @@ export const Story = {
   withdrawQuestion: Step.withdrawQuestion,
   cloudDelivers: Step.cloudDelivers,
   cloudOffers: Step.cloudOffers,
+  cloudRetiresCoordinator: Step.cloudRetiresCoordinator,
   cloudDescribes: Step.cloudDescribes,
   cloudFollows: Step.cloudFollows,
   cloudReconnects: Step.cloudReconnects,

@@ -5,6 +5,7 @@ import {
   type CloudFrame,
   type Delivery,
   type DeliveryOutcome,
+  type RetireCoordinator,
   launchThreadId,
   type DescribedThread,
   DOCKYARD_PROTOCOL_VERSION,
@@ -18,6 +19,7 @@ import {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import { workstreamCoordinatorAvatarSeed } from "@t3tools/contracts/workstreams";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Clock from "effect/Clock";
@@ -269,6 +271,39 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
       messageIds: [deliveryMessageId(id)],
     });
     return messages.length > 0;
+  });
+
+  const retireCoordinator = Effect.fn("DockyardThreads.retireCoordinator")(function* ({
+    threadId,
+    workstreamId,
+    id,
+  }: RetireCoordinator) {
+    const thread = yield* projections.findThread(threadId);
+    // An existing agent can volunteer to coordinate without giving up its own identity.
+    if (
+      !thread ||
+      thread.deletedAt !== null ||
+      movedTo(thread) !== null ||
+      thread.persistentIdentity?.avatarSeed !== workstreamCoordinatorAvatarSeed(workstreamId)
+    )
+      return accepted(yield* events.latestApplicationSequence);
+
+    const { sequence } = yield* threads.dispatch({
+      type: "thread.persistent-identity.set",
+      commandId: CommandId.make(`server:${id}:clear`),
+      threadId,
+      persistentIdentity: null,
+    });
+    if (thread.archivedAt === null && thread.settledOverride !== "settled") {
+      // The coordinator may be archiving its own workstream mid-turn.
+      yield* threads.closeThread({
+        action: "settle",
+        commandId: CommandId.make(`server:${id}:settle`),
+        threadId,
+        byOwnAgent: true,
+      });
+    }
+    return accepted(sequence);
   });
 
   const accept = Effect.fn("DockyardThreads.accept")(function* (delivery: Delivery) {
@@ -649,8 +684,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
           );
           return;
         }
+        case "retire-coordinator":
         case "deliver": {
-          const { delivery } = frame;
+          const delivery = frame.type === "deliver" ? frame.delivery : frame;
           const { threadId } = delivery;
           yield* deliveries.run(
             threadId,
@@ -659,7 +695,10 @@ export const make = Effect.fn("DockyardThreads.make")(function* (launches: Launc
               "delivering a message",
               Effect.gen(function* () {
                 const outcome = yield* exchanges
-                  .withLock(threadId, accept(delivery))
+                  .withLock(
+                    threadId,
+                    "type" in delivery ? retireCoordinator(delivery) : accept(delivery),
+                  )
                   .pipe(
                     Effect.catch((error) =>
                       Effect.succeed(refused(`it could not be reached: ${describe(error)}`)),

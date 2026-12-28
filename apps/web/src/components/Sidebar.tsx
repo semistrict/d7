@@ -45,6 +45,7 @@ import {
   createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
   partitionThreadList,
+  separatePersistentAgents,
   PROJECT_FOLDER_PREVIEW_COUNT,
   resolveOlderSettledScopes,
   canLeadThreadList,
@@ -836,27 +837,8 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
-  const persistent: EnvironmentThreadShell[] = [];
-  const takeNonPersistent = (list: ReadonlyArray<EnvironmentThreadShell>) =>
-    list.filter((thread) => {
-      if (thread.persistentIdentity != null && thread.pinnedAt == null) {
-        persistent.push(thread);
-        return false;
-      }
-      return true;
-    });
-  const activeThreads = takeNonPersistent(partition.activeThreads);
-  const workingThreads = takeNonPersistent(partition.workingThreads);
-  const snoozedThreads = takeNonPersistent(partition.snoozedThreads);
-  const settledThreads = takeNonPersistent(partition.settledThreads);
-  const sortedPersistent = persistent.toSorted(
-    (left, right) =>
-      (left.persistentIdentity?.name ?? left.title).localeCompare(
-        right.persistentIdentity?.name ?? right.title,
-        undefined,
-        { sensitivity: "base" },
-      ) || left.id.localeCompare(right.id),
-  );
+  const { persistentThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
+    separatePersistentAgents(partition);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -866,7 +848,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
-    persistentThreads: sortedPersistent,
+    persistentThreads,
     draggableThreadKeys,
     activeThreads:
       optimisticDrop?.section !== "active" || optimisticDrop.order === null

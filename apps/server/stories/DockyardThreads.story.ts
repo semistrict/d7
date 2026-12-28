@@ -15,6 +15,31 @@ describe("Spec: Dockyard 7 And Threads", () => {
     Story.emit(Provider.turnCompleted(asker)),
   ].flat();
 
+  it.effect("retires only the archived workstream’s coordinator and lets it finish its turn", () =>
+    story(
+      Story.runningTurn(asker, "Close the workstream"),
+      Story.when(
+        Thread.identify(asker, {
+          name: "Rollout Coordinator",
+          description: "Coordinates the rollout",
+          avatarSeed: "workstream-coordinator:ws_rollout",
+        }),
+      ),
+      Story.cloudRetiresCoordinator(asker, "ws_other"),
+      Story.projection(asker, ({ thread }) => assert.isNotNull(thread.persistentIdentity)),
+      Story.cloudRetiresCoordinator(asker, "ws_rollout"),
+      Story.projection(asker, ({ thread }) => assert.isNull(thread.persistentIdentity)),
+      Story.runs(asker, ["running"]),
+      Story.emit(Provider.turnCompleted(asker)),
+      Story.projection(asker, ({ thread }) => assert.equal(thread.settledOverride, "settled")),
+      Story.call(Provider.unloadThread, { threadId: asker }),
+      Story.succeed(Provider.unloadThread),
+      Story.when(Thread.unsettle(asker)),
+      Story.cloudRetiresCoordinator(asker, "ws_rollout"),
+      Story.projection(asker, ({ thread }) => assert.equal(thread.settledOverride, "active")),
+    ),
+  );
+
   it.effect(
     "waits for idle, accepts an answer once and acknowledges its replay while running",
     () =>

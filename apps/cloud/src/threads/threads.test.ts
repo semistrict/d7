@@ -155,6 +155,8 @@ function createCloud() {
         socket?.close();
         socket = null;
       },
+      frames,
+      say,
       deliveries: () =>
         frames().flatMap((frame) => (frame.type === "deliver" ? [frame.delivery] : [])),
       welcome: () => frames().findLast((frame) => frame.type === "welcome")!,
@@ -488,6 +490,24 @@ describe("threads in workstreams", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("keeps coordinator retirement until acknowledged without sending a chat message", async () => {
+    const machine = await createCloud().link("a");
+    machine.disconnect();
+    machine.record.retireWorkstreamCoordinator(OWNER, "coord", "ws_rollout");
+    await machine.connect();
+    const retirement = machine.frames().find((frame) => frame.type === "retire-coordinator");
+    expect(retirement).toMatchObject({ threadId: "coord", workstreamId: "ws_rollout" });
+    expect(machine.deliveries()).toEqual([]);
+    machine.say({
+      type: "delivered",
+      deliveryId: retirement!.id,
+      outcome: { type: "accepted", sequence: 1 },
+    });
+    machine.disconnect();
+    await machine.connect();
+    expect(machine.frames().some((frame) => frame.type === "retire-coordinator")).toBe(false);
   });
 
   it("tells every organization of its threads, also one that was unreachable or came later", async () => {

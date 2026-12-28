@@ -233,7 +233,17 @@ export const MachineFrame = Schema.Union([
 ]);
 export type MachineFrame = typeof MachineFrame.Type;
 
+/** Delivered until acknowledged, separately from messages so older machines never start a turn. */
+export const RetireCoordinator = Schema.Struct({
+  type: Schema.Literal("retire-coordinator"),
+  id: DeliveryId,
+  threadId: ThreadId,
+  workstreamId: TrimmedNonEmptyString,
+});
+export type RetireCoordinator = typeof RetireCoordinator.Type;
+
 export const CloudFrame = Schema.Union([
+  RetireCoordinator,
   /** Everything the machine should do for the cloud now, so nothing missed while apart matters. */
   Schema.Struct({
     type: Schema.Literal("welcome"),
