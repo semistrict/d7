@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Reactivity from "effect/reactivity/Reactivity";
@@ -45,7 +46,7 @@ function normalizeParam(value: unknown): unknown {
  * Split a multi-statement SQL string into individual statements while respecting single/double
  * quotes, `--` line comments, and `/* ... *\/` block comments (needed for raw migration DDL).
  */
-export function splitSqlStatements(sql: string): string[] {
+function splitSqlStatements(sql: string): string[] {
   const out: string[] = [];
   let start = 0;
   let inSingle = false;
@@ -150,7 +151,7 @@ function wrapSqlError(operation: string, cause: unknown): SqlError.SqlError {
  * Plugs directly into `apps/server`'s `SqlitePersistence.SqliteClientLayer` to run the real
  * `statev2.sqlite` migrations and `OrchestrationV2` stores natively inside a SQLite DO.
  */
-export const make = Effect.fn("DoSqliteClient.make")(function* (config: DoSqliteClientConfig) {
+const make = Effect.fn("DoSqliteClient.make")(function* (config: DoSqliteClientConfig) {
   const compiler = Statement.makeCompilerSqlite();
 
   const runOne = (
@@ -227,7 +228,7 @@ export const make = Effect.fn("DoSqliteClient.make")(function* (config: DoSqlite
   const acquirer = Effect.succeed(connection);
   const borrower: SqlConnection.Borrower = (use) => use(connection);
 
-  return yield* Client.make({
+  const baseClient = yield* Client.make({
     driver: "cloudflare:do-sqlite",
     acquirer,
     borrower,
@@ -240,6 +241,67 @@ export const make = Effect.fn("DoSqliteClient.make")(function* (config: DoSqlite
       ["db.system.name", "sqlite"],
     ],
   });
+
+  if (!config.transactionSync) {
+    return baseClient;
+  }
+
+  const transactionSync = config.transactionSync;
+  const ROLLBACK_SENTINEL = Symbol("do-sqlite-rollback");
+  let txDepth = 0;
+
+  const atomicWithTransaction = <A, E, R>(
+    self: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | SqlError.SqlError, R> =>
+    Effect.context<R>().pipe(
+      Effect.flatMap((services) => {
+        if (txDepth > 0) {
+          return self;
+        }
+        const outcome: { value: Exit.Exit<A, E> | null } = { value: null };
+        let fellBackAsync = false;
+        const runFork = Effect.runForkWith(services);
+        try {
+          transactionSync(() => {
+            txDepth += 1;
+            try {
+              const fiber = runFork(self);
+              const exit = fiber.pollUnsafe();
+              if (exit === undefined) {
+                fiber.interruptUnsafe();
+                fellBackAsync = true;
+                throw ROLLBACK_SENTINEL;
+              }
+              outcome.value = exit;
+              if (Exit.isFailure(exit)) {
+                throw ROLLBACK_SENTINEL;
+              }
+            } finally {
+              txDepth -= 1;
+            }
+          });
+        } catch (err) {
+          if (err !== ROLLBACK_SENTINEL) {
+            return Effect.fail(wrapSqlError("withTransaction", err));
+          }
+          if (fellBackAsync) {
+            return baseClient.withTransaction(self);
+          }
+        }
+        if (outcome.value === null) {
+          return Effect.fail(
+            wrapSqlError("withTransaction", new Error("Missing transaction exit")),
+          );
+        }
+        return Exit.isSuccess(outcome.value)
+          ? Effect.succeed(outcome.value.value)
+          : Effect.failCause(outcome.value.cause);
+      }),
+    );
+
+  return Object.assign((...args: Parameters<Client.SqlClient>) => baseClient(...args), baseClient, {
+    withTransaction: atomicWithTransaction,
+  }) as Client.SqlClient;
 });
 
 export const layer = (

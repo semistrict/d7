@@ -5,8 +5,13 @@ import type { DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop
 export interface CloudPiBrowserHost {
   readonly getBrowserBinding: () => Fetcher | undefined;
   readonly getVm?: () => Promise<DoAgentToolExec>;
-  readonly onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
+  readonly onToolStart?: (call: {
+    readonly conversationId?: string;
+    readonly name: string;
+    readonly input: string;
+  }) => void;
   readonly onToolEnd?: (call: {
+    readonly conversationId?: string;
     readonly name: string;
     readonly input: string;
     readonly output: string;
@@ -24,6 +29,7 @@ interface BrowserTabState {
   readonly tabId: string;
   readonly sessionId: string;
   readonly targetId: string;
+  readonly cdpSessionId: string;
   readonly ws: WebSocket;
   readonly pending: Map<number, CdpPending>;
   nextCmdId: number;
@@ -62,9 +68,14 @@ class CloudBrowserSessionManager {
     tab: BrowserTabState,
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs = 20_000,
+    options?: { readonly timeoutMs?: number; readonly useRoot?: boolean },
   ): Promise<Record<string, unknown>> {
     const id = ++tab.nextCmdId;
+    const timeoutMs = options?.timeoutMs ?? 20_000;
+    const envelope: Record<string, unknown> = { id, method, params };
+    if (!options?.useRoot && tab.cdpSessionId) {
+      envelope.sessionId = tab.cdpSessionId;
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         tab.pending.delete(id);
@@ -72,7 +83,7 @@ class CloudBrowserSessionManager {
       }, timeoutMs);
       tab.pending.set(id, { resolve, reject, timer });
       try {
-        tab.ws.send(JSON.stringify({ id, method, params }));
+        tab.ws.send(JSON.stringify(envelope));
       } catch (err) {
         clearTimeout(timer);
         tab.pending.delete(id);
@@ -120,6 +131,7 @@ class CloudBrowserSessionManager {
       tabId,
       sessionId: acquired.sessionId,
       targetId: "",
+      cdpSessionId: "",
       ws,
       pending,
       nextCmdId: 0,
@@ -165,22 +177,46 @@ class CloudBrowserSessionManager {
       }
     });
 
-    this.#tabs.set(tabId, tab);
+    const createdTarget = await this.sendCdp(
+      tab,
+      "Target.createTarget",
+      { url: "about:blank" },
+      { useRoot: true },
+    );
+    const targetId = typeof createdTarget.targetId === "string" ? createdTarget.targetId : "";
+    if (!targetId) {
+      ws.close(1000, "No targetId");
+      throw new Error("Browser Rendering Target.createTarget returned no targetId.");
+    }
+    const attached = await this.sendCdp(
+      tab,
+      "Target.attachToTarget",
+      { targetId, flatten: true },
+      { useRoot: true },
+    );
+    const cdpSessionId = typeof attached.sessionId === "string" ? attached.sessionId : "";
+    if (!cdpSessionId) {
+      ws.close(1000, "No sessionId");
+      throw new Error("Browser Rendering Target.attachToTarget returned no sessionId.");
+    }
+    const boundTab: BrowserTabState = { ...tab, targetId, cdpSessionId };
+
+    this.#tabs.set(tabId, boundTab);
     this.#activeTabId = tabId;
 
-    await this.sendCdp(tab, "Page.enable").catch(() => ({}));
-    await this.sendCdp(tab, "Runtime.enable").catch(() => ({}));
-    await this.sendCdp(tab, "Emulation.setDeviceMetricsOverride", {
-      width: tab.viewport.width,
-      height: tab.viewport.height,
+    await this.sendCdp(boundTab, "Page.enable");
+    await this.sendCdp(boundTab, "Runtime.enable");
+    await this.sendCdp(boundTab, "Emulation.setDeviceMetricsOverride", {
+      width: boundTab.viewport.width,
+      height: boundTab.viewport.height,
       deviceScaleFactor: 1,
       mobile: false,
     }).catch(() => ({}));
 
     if (url) {
-      await this.navigate(tab, url);
+      await this.navigate(boundTab, url);
     }
-    return tab;
+    return boundTab;
   }
 
   async navigate(tab: BrowserTabState, url: string): Promise<void> {
@@ -281,6 +317,14 @@ class CloudBrowserSessionManager {
   async closeTab(tabId?: string): Promise<string | null> {
     const tab = this.getTab(tabId);
     if (!tab) return null;
+    if (tab.targetId) {
+      await this.sendCdp(
+        tab,
+        "Target.closeTarget",
+        { targetId: tab.targetId },
+        { useRoot: true, timeoutMs: 2_000 },
+      ).catch(() => {});
+    }
     try {
       tab.ws.close(1000, "Closed by preview_close");
     } catch {
@@ -316,17 +360,39 @@ function resolveLocatorJs(locator?: string): string {
 export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extension {
   const manager = new CloudBrowserSessionManager(host.getBrowserBinding);
 
-  const runTool = async <T>(name: string, args: unknown, fn: () => Promise<T>) => {
+  const runTool = async <T>(
+    name: string,
+    args: unknown,
+    fn: () => Promise<T>,
+    rawConversationId?: string | number,
+  ) => {
+    const conversationId = rawConversationId !== undefined ? String(rawConversationId) : undefined;
     const inputSummary = JSON.stringify(args);
-    host.onToolStart?.({ name, input: inputSummary });
+    host.onToolStart?.({
+      ...(conversationId ? { conversationId } : {}),
+      name,
+      input: inputSummary,
+    });
     try {
       const result = await fn();
       const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
-      host.onToolEnd?.({ name, input: inputSummary, output: text, isError: false });
+      host.onToolEnd?.({
+        ...(conversationId ? { conversationId } : {}),
+        name,
+        input: inputSummary,
+        output: text,
+        isError: false,
+      });
       return { output: [{ type: "text" as const, text }] };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      host.onToolEnd?.({ name, input: inputSummary, output: message, isError: true });
+      host.onToolEnd?.({
+        ...(conversationId ? { conversationId } : {}),
+        name,
+        input: inputSummary,
+        output: message,
+        isError: true,
+      });
       return { output: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
     }
   };
@@ -338,18 +404,23 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
     parameters: obj({
       tabId: opt(str()),
     }),
-    execute: (args) =>
-      runTool("preview_status", args, async () => {
-        const tab = manager.getTab(args.tabId);
-        return {
-          available: Boolean(host.getBrowserBinding()),
-          tabId: tab?.tabId ?? null,
-          url: tab?.url ?? null,
-          title: tab?.title ?? null,
-          viewport: tab?.viewport ?? null,
-          tabs: manager.listTabs(),
-        };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "preview_status",
+        args,
+        async () => {
+          const tab = manager.getTab(args.tabId);
+          return {
+            available: Boolean(host.getBrowserBinding()),
+            tabId: tab?.tabId ?? null,
+            url: tab?.url ?? null,
+            title: tab?.title ?? null,
+            viewport: tab?.viewport ?? null,
+            tabs: manager.listTabs(),
+          };
+        },
+        api?.conversationId,
+      ),
   });
 
   const previewOpen = defineTool({
@@ -360,17 +431,22 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       url: opt(str({ description: "URL to load." })),
       reuseExistingTab: opt(bool({ description: "Reuse the active tab (default true)." })),
     }),
-    execute: (args) =>
-      runTool("preview_open", args, async () => {
-        const tab = await manager.openTab(args.url, args.reuseExistingTab !== false);
-        return {
-          tabId: tab.tabId,
-          url: tab.url,
-          title: tab.title,
-          viewport: tab.viewport,
-          tabs: manager.listTabs(),
-        };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "preview_open",
+        args,
+        async () => {
+          const tab = await manager.openTab(args.url, args.reuseExistingTab !== false);
+          return {
+            tabId: tab.tabId,
+            url: tab.url,
+            title: tab.title,
+            viewport: tab.viewport,
+            tabs: manager.listTabs(),
+          };
+        },
+        api?.conversationId,
+      ),
   });
 
   const previewNavigate = defineTool({
@@ -381,17 +457,22 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       url: str({ description: "Destination URL." }),
       tabId: opt(str()),
     }),
-    execute: (args) =>
-      runTool("preview_navigate", args, async () => {
-        const tab = manager.getTab(args.tabId) ?? (await manager.openTab());
-        await manager.navigate(tab, args.url);
-        return {
-          tabId: tab.tabId,
-          url: tab.url,
-          title: tab.title,
-          viewport: tab.viewport,
-        };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "preview_navigate",
+        args,
+        async () => {
+          const tab = manager.getTab(args.tabId) ?? (await manager.openTab());
+          await manager.navigate(tab, args.url);
+          return {
+            tabId: tab.tabId,
+            url: tab.url,
+            title: tab.title,
+            viewport: tab.viewport,
+          };
+        },
+        api?.conversationId,
+      ),
   });
 
   const previewSnapshot = defineTool({
@@ -402,26 +483,39 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
     parameters: obj({
       tabId: opt(str()),
     }),
-    execute: (args) =>
-      runTool("preview_snapshot", args, async () => {
-        const tab = manager.getTab(args.tabId);
-        if (!tab) throw new Error("No open preview tab. Call preview_open first.");
-        return manager.snapshot(tab);
-      }),
+    execute: (args, api) =>
+      runTool(
+        "preview_snapshot",
+        args,
+        async () => {
+          const tab = manager.getTab(args.tabId);
+          if (!tab) throw new Error("No open preview tab. Call preview_open first.");
+          return manager.snapshot(tab);
+        },
+        api?.conversationId,
+      ),
   });
 
   const previewScreenshot = defineTool({
     name: "preview_screenshot",
     description:
-      "Capture a PNG screenshot of the preview tab. Optionally saves it to the Linux guest filesystem.",
+      "Capture a PNG screenshot of the preview tab and return it as image content. Optionally saves it to the Linux guest filesystem.",
     replay: "safe",
     parameters: obj({
       tabId: opt(str()),
       fullPage: opt(bool()),
       savePath: opt(str({ description: "Optional path in Linux guest (e.g. /tmp/shot.png)." })),
     }),
-    execute: (args) =>
-      runTool("preview_screenshot", args, async () => {
+    execute: async (args, api) => {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      const inputSummary = JSON.stringify(args);
+      host.onToolStart?.({
+        ...(conversationId ? { conversationId } : {}),
+        name: "preview_screenshot",
+        input: inputSummary,
+      });
+      try {
         const tab = manager.getTab(args.tabId);
         if (!tab) throw new Error("No open preview tab. Call preview_open first.");
         const base64 = await manager.screenshot(tab, Boolean(args.fullPage));
@@ -436,15 +530,39 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
           ]);
           if ((res.exitCode ?? 1) === 0) savedPath = args.savePath;
         }
-        return {
+        const meta = {
           tabId: tab.tabId,
           url: tab.url,
           mimeType: "image/png",
           byteLength: Math.floor((base64.length * 3) / 4),
           ...(savedPath ? { savedPath } : {}),
-          base64Preview: base64.slice(0, 128),
         };
-      }),
+        const metaText = JSON.stringify(meta, null, 2);
+        host.onToolEnd?.({
+          ...(conversationId ? { conversationId } : {}),
+          name: "preview_screenshot",
+          input: inputSummary,
+          output: metaText,
+          isError: false,
+        });
+        return {
+          output: [
+            { type: "text" as const, text: metaText },
+            { type: "image" as const, data: base64, mimeType: "image/png" },
+          ],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        host.onToolEnd?.({
+          ...(conversationId ? { conversationId } : {}),
+          name: "preview_screenshot",
+          input: inputSummary,
+          output: message,
+          isError: true,
+        });
+        return { output: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
+      }
+    },
   });
 
   const previewAct = defineTool({
@@ -472,72 +590,75 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       deltaX: opt(num()),
       deltaY: opt(num()),
     }),
-    execute: (args) =>
-      runTool("preview_act", args, async () => {
-        const tab = manager.getTab(args.tabId);
-        if (!tab) throw new Error("No open preview tab. Call preview_open first.");
+    execute: (args, api) =>
+      runTool(
+        "preview_act",
+        args,
+        async () => {
+          const tab = manager.getTab(args.tabId);
+          if (!tab) throw new Error("No open preview tab. Call preview_open first.");
 
-        if (args.action === "press") {
-          const key = args.key ?? "Enter";
-          await manager.sendCdp(tab, "Input.dispatchKeyEvent", { type: "keyDown", key });
-          await manager.sendCdp(tab, "Input.dispatchKeyEvent", { type: "keyUp", key });
-          return { ok: true, action: "press", key };
-        }
+          if (args.action === "press") {
+            const key = args.key ?? "Enter";
+            await manager.sendCdp(tab, "Input.dispatchKeyEvent", { type: "keyDown", key });
+            await manager.sendCdp(tab, "Input.dispatchKeyEvent", { type: "keyUp", key });
+            return { ok: true, action: "press", key };
+          }
 
-        if (args.action === "scroll") {
-          const dx = args.deltaX ?? 0;
-          const dy = args.deltaY ?? 400;
-          await manager.evaluate(tab, `window.scrollBy(${dx}, ${dy}); true`);
-          return { ok: true, action: "scroll", deltaX: dx, deltaY: dy };
-        }
+          if (args.action === "scroll") {
+            const dx = args.deltaX ?? 0;
+            const dy = args.deltaY ?? 400;
+            await manager.evaluate(tab, `window.scrollBy(${dx}, ${dy}); true`);
+            return { ok: true, action: "scroll", deltaX: dx, deltaY: dy };
+          }
 
-        if (
-          args.action === "click" &&
-          args.x !== undefined &&
-          args.y !== undefined &&
-          !args.locator
-        ) {
-          await manager.sendCdp(tab, "Input.dispatchMouseEvent", {
-            type: "mousePressed",
-            x: args.x,
-            y: args.y,
-            button: "left",
-            clickCount: 1,
-          });
-          await manager.sendCdp(tab, "Input.dispatchMouseEvent", {
-            type: "mouseReleased",
-            x: args.x,
-            y: args.y,
-            button: "left",
-            clickCount: 1,
-          });
-          return { ok: true, action: "click", x: args.x, y: args.y };
-        }
+          if (
+            args.action === "click" &&
+            args.x !== undefined &&
+            args.y !== undefined &&
+            !args.locator
+          ) {
+            await manager.sendCdp(tab, "Input.dispatchMouseEvent", {
+              type: "mousePressed",
+              x: args.x,
+              y: args.y,
+              button: "left",
+              clickCount: 1,
+            });
+            await manager.sendCdp(tab, "Input.dispatchMouseEvent", {
+              type: "mouseReleased",
+              x: args.x,
+              y: args.y,
+              button: "left",
+              clickCount: 1,
+            });
+            return { ok: true, action: "click", x: args.x, y: args.y };
+          }
 
-        const lookup = resolveLocatorJs(args.locator);
-        if (args.action === "click") {
-          const clicked = await manager.evaluate(
-            tab,
-            `(() => { const el = ${lookup}; if (!el) return false; el.scrollIntoView({ block: 'center' }); el.click(); return true; })()`,
-          );
-          if (!clicked) throw new Error(`Element not found for locator: ${args.locator}`);
-          return { ok: true, action: "click", locator: args.locator };
-        }
+          const lookup = resolveLocatorJs(args.locator);
+          if (args.action === "click") {
+            const clicked = await manager.evaluate(
+              tab,
+              `(() => { const el = ${lookup}; if (!el) return false; el.scrollIntoView({ block: 'center' }); el.click(); return true; })()`,
+            );
+            if (!clicked) throw new Error(`Element not found for locator: ${args.locator}`);
+            return { ok: true, action: "click", locator: args.locator };
+          }
 
-        if (args.action === "hover") {
-          const hovered = await manager.evaluate(
-            tab,
-            `(() => { const el = ${lookup}; if (!el) return false; el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); return true; })()`,
-          );
-          if (!hovered) throw new Error(`Element not found for locator: ${args.locator}`);
-          return { ok: true, action: "hover", locator: args.locator };
-        }
+          if (args.action === "hover") {
+            const hovered = await manager.evaluate(
+              tab,
+              `(() => { const el = ${lookup}; if (!el) return false; el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); return true; })()`,
+            );
+            if (!hovered) throw new Error(`Element not found for locator: ${args.locator}`);
+            return { ok: true, action: "hover", locator: args.locator };
+          }
 
-        if (args.action === "type") {
-          const text = args.text ?? "";
-          const typed = await manager.evaluate(
-            tab,
-            `(() => {
+          if (args.action === "type") {
+            const text = args.text ?? "";
+            const typed = await manager.evaluate(
+              tab,
+              `(() => {
               const el = ${args.locator ? lookup : "document.activeElement"};
               if (!el) return false;
               el.focus();
@@ -549,16 +670,16 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
               }
               return false;
             })()`,
-          );
-          if (!typed)
-            throw new Error(`Could not type into locator: ${args.locator ?? "activeElement"}`);
-          return { ok: true, action: "type", length: text.length };
-        }
+            );
+            if (!typed)
+              throw new Error(`Could not type into locator: ${args.locator ?? "activeElement"}`);
+            return { ok: true, action: "type", length: text.length };
+          }
 
-        const values = args.values ?? [];
-        const selected = await manager.evaluate(
-          tab,
-          `(() => {
+          const values = args.values ?? [];
+          const selected = await manager.evaluate(
+            tab,
+            `(() => {
             const el = ${lookup};
             if (!el || el.tagName !== 'SELECT') return null;
             const want = new Set(${JSON.stringify(values)});
@@ -570,10 +691,12 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
             el.dispatchEvent(new Event('change', { bubbles: true }));
             return chosen;
           })()`,
-        );
-        if (!selected) throw new Error(`Select element not found for locator: ${args.locator}`);
-        return { ok: true, action: "select", values: selected };
-      }),
+          );
+          if (!selected) throw new Error(`Select element not found for locator: ${args.locator}`);
+          return { ok: true, action: "select", values: selected };
+        },
+        api?.conversationId,
+      ),
   });
 
   const previewEvaluate = defineTool({
@@ -584,13 +707,18 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       expression: str({ description: "JavaScript expression to evaluate." }),
       tabId: opt(str()),
     }),
-    execute: (args) =>
-      runTool("preview_evaluate", args, async () => {
-        const tab = manager.getTab(args.tabId);
-        if (!tab) throw new Error("No open preview tab. Call preview_open first.");
-        const value = await manager.evaluate(tab, args.expression);
-        return { value };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "preview_evaluate",
+        args,
+        async () => {
+          const tab = manager.getTab(args.tabId);
+          if (!tab) throw new Error("No open preview tab. Call preview_open first.");
+          const value = await manager.evaluate(tab, args.expression);
+          return { value };
+        },
+        api?.conversationId,
+      ),
   });
 
   const previewClose = defineTool({
@@ -600,11 +728,16 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
     parameters: obj({
       tabId: opt(str()),
     }),
-    execute: (args) =>
-      runTool("preview_close", args, async () => {
-        const closedTabId = await manager.closeTab(args.tabId);
-        return { closed: closedTabId !== null, tabId: closedTabId, tabs: manager.listTabs() };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "preview_close",
+        args,
+        async () => {
+          const closedTabId = await manager.closeTab(args.tabId);
+          return { closed: closedTabId !== null, tabId: closedTabId, tabs: manager.listTabs() };
+        },
+        api?.conversationId,
+      ),
   });
 
   return defineExtension({

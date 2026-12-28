@@ -6,9 +6,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as DoSqliteClient from "./doSqliteClient.ts";
 
 /** Simulates Cloudflare DO `ctx.storage.sql` (including rejecting BEGIN/COMMIT and WAL PRAGMA). */
-function makeSimulatedDoSql(): DoSqliteClient.DoSqlStorage {
+function makeSimulatedDoSql() {
   const db = new NodeSqlite.DatabaseSync(":memory:");
-  return {
+  let inTx = false;
+  const sql: DoSqliteClient.DoSqlStorage = {
     exec(query: string, ...bindings: ReadonlyArray<unknown>) {
       if (/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(query)) {
         throw new Error(`Cloudflare DO SQLite forbids explicit transaction SQL: ${query}`);
@@ -30,13 +31,29 @@ function makeSimulatedDoSql(): DoSqliteClient.DoSqlStorage {
       };
     },
   };
+  const transactionSync = <A>(fn: () => A): A => {
+    if (inTx) return fn();
+    inTx = true;
+    db.exec("BEGIN");
+    try {
+      const res = fn();
+      db.exec("COMMIT");
+      return res;
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    } finally {
+      inTx = false;
+    }
+  };
+  return { sql, transactionSync };
 }
 
 describe("DoSqliteClient", () => {
   it.effect(
-    "runs queries, transactions, multi-statement trigger DDL, and ignores DO-forbidden PRAGMAs",
+    "runs queries, atomic rollback transactions, multi-statement trigger DDL, and ignores DO-forbidden PRAGMAs",
     () => {
-      const sql = makeSimulatedDoSql();
+      const { sql, transactionSync } = makeSimulatedDoSql();
       return Effect.gen(function* () {
         const client = yield* SqlClient.SqlClient;
         yield* client`PRAGMA journal_mode = WAL;`;
@@ -56,6 +73,17 @@ describe("DoSqliteClient", () => {
           }),
         );
 
+        // Failing midway inside withTransaction must atomically roll back earlier writes.
+        const failed = yield* Effect.exit(
+          client.withTransaction(
+            Effect.gen(function* () {
+              yield* client`INSERT INTO items (name, flag) VALUES (${"rolled_back"}, ${true})`;
+              return yield* Effect.fail("boom");
+            }),
+          ),
+        );
+        NodeAssert.equal(failed._tag, "Failure");
+
         const items = yield* client<{ id: number; name: string; flag: number }>`
         SELECT id, name, flag FROM items ORDER BY id ASC
       `;
@@ -65,7 +93,7 @@ describe("DoSqliteClient", () => {
           { id: 2, name: "beta", flag: 0 },
         ]);
         NodeAssert.deepEqual(audit, [{ msg: "alpha" }, { msg: "beta" }]);
-      }).pipe(Effect.provide(DoSqliteClient.layer({ sql })));
+      }).pipe(Effect.provide(DoSqliteClient.layer({ sql, transactionSync })));
     },
   );
 });

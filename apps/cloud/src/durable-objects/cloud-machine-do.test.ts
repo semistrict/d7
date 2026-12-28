@@ -1,5 +1,8 @@
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
+import { OrchestrationV2ThreadProjectionJson } from "@t3tools/contracts/orchestrationV2";
+import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import {
   computeDpopAccessTokenHash,
   computeDpopJwkThumbprint,
@@ -18,7 +21,11 @@ import {
   CLOUD_THREAD_TOOLS_MIGRATIONS,
   computeNextCronRunAt,
   createCloudPiThreadExtension,
+  listCloudScheduledTasks,
+  runDueCloudScheduledTasks,
+  toContractScheduledTask,
 } from "../lib/cloud-pi-thread-tools.ts";
+import { createCloudPiLinuxExtension } from "../lib/cloud-pi-tools.ts";
 import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-tools.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import {
@@ -28,6 +35,11 @@ import {
   machineTransport,
 } from "../http/machines.ts";
 import { createDurableObjectState, upgradeSocket } from "../testing/durableObject.ts";
+
+const decodeThreadProjection = Schema.decodeUnknownSync(
+  Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
+);
+const decodeScheduledTask = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTask));
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
 vi.mock("cloudflare:workers", () => ({
@@ -390,9 +402,13 @@ describe("CloudMachineDO", () => {
     expect(executed).toContain("/bin/bash -c hotbed ps");
   });
 
-  it("creates and routes c0d0 cloud machines through machineAccount and machineTransport", async () => {
+  it("creates, routes, and unlinks disjoint cloud- machines without overlapping 48-hex desktop IDs", async () => {
+    expect(isCloudMachineId(`c0d0${"1".repeat(44)}`)).toBe(false);
+    expect(isCloudMachineId(`cloud-${"1".repeat(42)}`)).toBe(true);
+
     const cloudDos = new Map<string, InstanceType<typeof CloudMachineDO>>();
     const machineRows: Array<{ id: string; linked_at: number }> = [];
+    const prefs: Record<string, unknown> = {};
     const env = makeTestEnv({
       BASE_DOMAIN: "d7.semistrict.com",
       USER_PROFILE_DO: {
@@ -405,6 +421,10 @@ describe("CloudMachineDO", () => {
           removeMachine: async (id: string) => {
             const idx = machineRows.findIndex((r) => r.id === id);
             if (idx >= 0) machineRows.splice(idx, 1);
+          },
+          clientPreferences: async (patch?: Record<string, unknown>) => {
+            if (patch) Object.assign(prefs, patch);
+            return { ...prefs };
           },
         }),
       } as unknown as AppEnv["USER_PROFILE_DO"],
@@ -440,11 +460,12 @@ describe("CloudMachineDO", () => {
       machines: Array<{ id: string; online: boolean; label: string }>;
     };
     expect(isCloudMachineId(created.id)).toBe(true);
+    expect(created.id.startsWith("cloud-")).toBe(true);
     expect(created.machines).toHaveLength(1);
     expect(created.machines[0]?.online).toBe(true);
     expect(created.machines[0]?.label).toBe("My Cloud Linux");
 
-    // machineTransport routes m-c0d0... directly to CLOUD_MACHINE_DO.
+    // machineTransport routes m-cloud-... directly to CLOUD_MACHINE_DO.
     const transportUrl = new URL(
       `https://m-${created.id}.d7.semistrict.com/.well-known/t3/environment`,
     );
@@ -452,13 +473,33 @@ describe("CloudMachineDO", () => {
     expect(routed?.status).toBe(200);
     const routedDesc = (await routed!.json()) as { label: string };
     expect(routedDesc.label).toBe("My Cloud Linux");
+
+    // Unlinking the last cloud machine persists opt-out and does not immediately re-enroll it.
+    const unlinkRes = await machineAccount(
+      new Request(
+        `https://d7.semistrict.com/api/dockyard/machines?action=unlink&id=${encodeURIComponent(created.id)}`,
+        {
+          method: "POST",
+          headers: {
+            Origin: "https://d7.semistrict.com",
+            "X-D7-Account": "gh:alice",
+          },
+        },
+      ),
+      env,
+      "gh:alice",
+    );
+    expect(unlinkRes?.status).toBe(200);
+    const afterUnlink = (await unlinkRes!.json()) as Array<{ id: string }>;
+    expect(afterUnlink).toHaveLength(0);
+    expect(prefs.cloud_machine_opt_out).toBe(true);
   });
 
   it("serves /api/auth/session, single-use /api/auth/websocket-ticket/rpc, and /ws Effect RPC (probe, getConfig, subscribeShell)", async () => {
     const ctx = createDurableObjectState();
     const env = makeTestEnv();
     const machine = new CloudMachineDO(ctx, env);
-    const baseUrl = "https://m-c0d000000000000000000000000000000000000000000003.d7.example";
+    const baseUrl = `https://m-cloud-${"3".repeat(42)}.d7.example`;
     machine.enroll("gh:alice", "WS Cloud DO", "env-cloud-3");
 
     const key = await makeDpopKeyPair();
@@ -905,7 +946,7 @@ describe("CloudMachineDO", () => {
     }));
 
     const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
-    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_ws", `c0d0${"1".repeat(44)}`);
+    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_ws", `cloud-${"1".repeat(42)}`);
 
     const desc = machine.describe("usr_alice");
     expect(desc).toMatchObject({
@@ -937,21 +978,35 @@ describe("CloudMachineDO", () => {
     expect(delivered).toBe(true);
     expect(ackedSeqs).toEqual([{ wsId: "ws_123", threadId: "thr_coord_1", seq: 7 }]);
 
+    // Retrying the same workstream delivery does not dispatch a duplicate user message.
+    await machine.queueWorkstreamNotice("usr_alice", "ws_123", {
+      id: "workstream:ws_123:update:seq:7",
+      threadId: "thr_coord_1" as never,
+      mode: "queue",
+      text: "! echo wake",
+    });
+
     const histBuf = await machine.history("usr_alice", "thread:thr_coord_1");
     expect(histBuf).not.toBeNull();
-    const histJson = JSON.parse(new TextDecoder().decode(histBuf!)) as {
-      thread: { id: string; persistentIdentity?: { name?: string } | null };
+    const histEnvelope = JSON.parse(new TextDecoder().decode(histBuf!)) as {
+      snapshotSequence: number;
+      projection: unknown;
     };
-    expect(histJson.thread.id).toBe("thr_coord_1");
-    expect(histJson.thread.persistentIdentity?.name).toBe("Launch Coordinator");
+    expect(Number.isInteger(histEnvelope.snapshotSequence)).toBe(true);
+    const decodedHist = decodeThreadProjection(histEnvelope.projection);
+    expect(decodedHist.thread.id).toBe("thr_coord_1");
+    expect(decodedHist.thread.persistentIdentity?.name).toBe("Launch Coordinator");
+    expect(decodedHist.messages.filter((m) => m.text === "! echo wake")).toHaveLength(1);
 
     await machine.retireWorkstreamCoordinator("usr_alice", "thr_coord_1", "ws_123");
     const retiredBuf = await machine.history("usr_alice", "thread:thr_coord_1");
-    const retiredJson = JSON.parse(new TextDecoder().decode(retiredBuf!)) as {
-      thread: { settledAt: string | null; persistentIdentity?: unknown };
+    const retiredEnvelope = JSON.parse(new TextDecoder().decode(retiredBuf!)) as {
+      snapshotSequence: number;
+      projection: unknown;
     };
-    expect(retiredJson.thread.settledAt).not.toBeNull();
-    expect(retiredJson.thread.persistentIdentity ?? null).toBeNull();
+    const decodedRetired = decodeThreadProjection(retiredEnvelope.projection);
+    expect(decodedRetired.thread.settledAt).not.toBeNull();
+    expect(decodedRetired.thread.persistentIdentity ?? null).toBeNull();
     expect(recordedReports.some((r) => r.threadId === "thr_coord_1")).toBe(true);
   });
 
@@ -962,7 +1017,7 @@ describe("CloudMachineDO", () => {
       exec: async () => ({ exitCode: 0, stdout: "collab-ok\n", stderr: "" }),
     }));
     const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
-    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_mp", `c0d0${"2".repeat(44)}`);
+    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_mp", `cloud-${"2".repeat(42)}`);
 
     await machine.startWorkstreamCoordinator("usr_alice", {
       threadId: "thr_mp_1",
@@ -1001,7 +1056,7 @@ describe("CloudMachineDO", () => {
     expect(sent).toEqual({ ok: true, waiting: false });
     expect(machine.cancelPrompt("usr_alice", "thr_mp_1", "p-1")).toBe(false);
 
-    // Collaborator connects to collab.internal/ws and receives meta + cached-snapshot + ping/pong + revocation.
+    // Collaborator connects to collab.internal/ws and receives meta + valid SyncedThreadSnapshot + ping/pong + revocation.
     const collabWs = await upgradeSocket(() =>
       machine.fetch(
         new Request("https://collab.internal/ws", {
@@ -1017,9 +1072,15 @@ describe("CloudMachineDO", () => {
         }),
       ),
     );
-    const frames = collabWs.sent.map((raw) => JSON.parse(raw) as { type: string; live?: boolean });
+    const frames = collabWs.sent.map(
+      (raw) => JSON.parse(raw) as { type: string; live?: boolean; snapshot?: unknown },
+    );
     expect(frames.some((f) => f.type === "meta" && f.live === true)).toBe(true);
-    expect(frames.some((f) => f.type === "cached-snapshot")).toBe(true);
+    const snapFrame = frames.find((f) => f.type === "cached-snapshot");
+    expect(snapFrame).toBeDefined();
+    const synced = snapFrame!.snapshot as { snapshotSequence: number; projection: unknown };
+    expect(Number.isInteger(synced.snapshotSequence)).toBe(true);
+    expect(decodeThreadProjection(synced.projection).thread.id).toBe("thr_mp_1");
 
     // Ping/pong works on collab socket.
     const serverSockets = state.getWebSockets("collab-thread:thr_mp_1");
@@ -1040,10 +1101,15 @@ describe("CloudMachineDO", () => {
     const state = createDurableObjectState();
     runSqlMigrations(state.storage.sql, [...CLOUD_THREAD_TOOLS_MIGRATIONS]);
 
-    // 1. Workstream extension registers all 20 d7_* tools with valid pi-durable output & sections.
+    // 1. Workstream extension registers all d7_* tools (including coordinator checkpoint & events) with role enforcement.
     const createdItems: Array<string> = [];
     const orgMock = {
-      getActiveMemberAccess: async () => ({ isAdmin: true }),
+      getActiveMemberAccess: async () => ({
+        role: "admin",
+        roles: ["admin"],
+        permissions: ["org:manage", "threads:read", "threads:write"],
+        isAdmin: true,
+      }),
       listWorkstreams: async () => [{ id: "ws_1", title: "Alpha" }],
       listWorkstreamsWithThreads: async () => [{ id: "ws_1", title: "Alpha", threads: [] }],
       createWorkstream: async (input: { title: string }) => ({ id: "ws_new", title: input.title }),
@@ -1074,6 +1140,8 @@ describe("CloudMachineDO", () => {
         workstream: { id: "ws_1" },
         task: {},
       }),
+      listWorkstreamEvents: async () => ({ events: [], latestSeq: 0 }),
+      saveCoordinatorCheckpoint: async () => ({ ok: true, checkpoint: { summary: "ok" } }),
     };
     const env = makeTestEnv({
       USER_PROFILE_DO: {
@@ -1089,7 +1157,7 @@ describe("CloudMachineDO", () => {
             scope: "repo",
           }),
           machineList: async () => [
-            { id: `c0d0${"3".repeat(44)}`, linked_at: "2026-01-01T00:00:00Z" },
+            { id: `cloud-${"3".repeat(42)}`, linked_at: "2026-01-01T00:00:00Z" },
           ],
         }),
       } as unknown as AppEnv["USER_PROFILE_DO"],
@@ -1103,7 +1171,7 @@ describe("CloudMachineDO", () => {
       getMachineInfo: () => ({
         owner: "usr_alice",
         environmentId: "env_cloud_1",
-        machineId: `c0d0${"3".repeat(44)}`,
+        machineId: `cloud-${"3".repeat(42)}`,
       }),
       getActiveThreadId: () => "thr_active",
     });
@@ -1122,6 +1190,13 @@ describe("CloudMachineDO", () => {
       "d7_merge_workstreams",
       "d7_update_workstream_participants",
       "d7_schedule_rollout",
+      "d7_set_workstream_coordinator",
+      "d7_list_workstream_events",
+      "d7_save_coordinator_state",
+      "d7_list_projects",
+      "d7_get_project",
+      "d7_create_project",
+      "d7_update_project",
     ]) {
       expect(wsToolNames.has(required)).toBe(true);
     }
@@ -1151,6 +1226,7 @@ describe("CloudMachineDO", () => {
 
     // 3. Thread extension registers cross-thread, questions, delegation, and cron tools.
     const alarms: number[] = [];
+    let scheduledBroadcasts = 0;
     const threadExt = createCloudPiThreadExtension({
       env,
       sql: state.storage.sql as never,
@@ -1158,7 +1234,7 @@ describe("CloudMachineDO", () => {
         owner: "usr_alice",
         environmentId: "env_cloud_1",
         label: "Dockyard Cloud",
-        machineId: `c0d0${"3".repeat(44)}`,
+        machineId: `cloud-${"3".repeat(42)}`,
       }),
       getActiveThreadId: () => "thr_active",
       getServerRuntime: () => {
@@ -1167,6 +1243,9 @@ describe("CloudMachineDO", () => {
       getRpcContext: () => null,
       scheduleAlarm: async (atMs) => {
         alarms.push(atMs);
+      },
+      onScheduledTasksChanged: () => {
+        scheduledBroadcasts += 1;
       },
     });
     const threadToolNames = new Set((threadExt.tools ?? []).map((t) => t.name));
@@ -1202,6 +1281,58 @@ describe("CloudMachineDO", () => {
     );
     expect(schedRes.isError).toBeUndefined();
     expect(alarms.length).toBe(1);
+    expect(scheduledBroadcasts).toBe(1);
+
+    // Pause then re-enable scheduled task recomputes nextRunAt and produces a contract-valid ScheduledTask.
+    const schedCreated = JSON.parse(firstOutputText(schedRes as never)) as {
+      scheduledTaskId: string;
+    };
+    await schedTool.execute(
+      { scheduledTaskId: schedCreated.scheduledTaskId, enabled: false } as never,
+      {} as never,
+      {} as never,
+    );
+    const reEnabledRes = await schedTool.execute(
+      { scheduledTaskId: schedCreated.scheduledTaskId, enabled: true } as never,
+      {} as never,
+      {} as never,
+    );
+    const reEnabled = JSON.parse(firstOutputText(reEnabledRes as never)) as {
+      nextRunAt: string | null;
+    };
+    expect(reEnabled.nextRunAt).not.toBeNull();
+    const contractTasks = listCloudScheduledTasks(state.storage.sql as never).map((row) =>
+      decodeScheduledTask(
+        toContractScheduledTask(row, {
+          defaultProjectId: "cloud-do-workspace",
+          defaultModelSelection: {
+            instanceId: "pi",
+            model: "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+          },
+        }),
+      ),
+    );
+    expect(contractTasks).toHaveLength(1);
+
+    // Failed due task advances nextRunAt rather than repeating immediately in the past.
+    const pastTs = Date.UTC(2026, 0, 1, 10, 0, 0);
+    state.storage.sql.exec(
+      "UPDATE d7_cloud_do_scheduled_tasks SET next_run_at = ? WHERE id = ?",
+      pastTs - 1_000,
+      schedCreated.scheduledTaskId,
+    );
+    const nextAfterFailure = await runDueCloudScheduledTasks({
+      sql: state.storage.sql as never,
+      runtime: {
+        runPromise: async () => {
+          throw new Error("simulated dispatch failure");
+        },
+      } as never,
+      rpcCtx: {} as never,
+      nowMs: pastTs,
+    });
+    expect(nextAfterFailure).not.toBeNull();
+    expect(nextAfterFailure!).toBeGreaterThan(pastTs);
 
     const askTool = threadExt.tools!.find((t) => t.name === "ask_user_question")!;
     const askRes = await askTool.execute(
@@ -1237,7 +1368,7 @@ describe("CloudMachineDO", () => {
     );
     expect(assumeRes.isError).toBeUndefined();
 
-    // 4. Forge extension calls GitHub REST API with getFreshForgeToken().
+    // 4. Forge extension calls GitHub REST API with getFreshForgeToken(), and refuses non-GitHub tokens.
     const forgeCalls: string[] = [];
     const forgeExt = createCloudPiForgeExtension({
       env,
@@ -1267,8 +1398,62 @@ describe("CloudMachineDO", () => {
     expect(forgeCalls[0]).toContain("/repos/semistrict/d7/pulls");
     expect(firstOutputText(prRes as never)).toContain("Ship Cloud DO");
 
-    // 5. Browser Rendering extension drives env.BROWSER CDP acquire + snapshot + screenshot + close.
+    const giteaEnv = makeTestEnv({
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getFreshForgeToken: async () => ({
+            provider: "gitea",
+            login: "alice",
+            accessToken: "gitea_secret",
+            expiresAt: 1_900_000_000_000,
+            scope: "repo",
+          }),
+        }),
+      } as unknown as AppEnv["USER_PROFILE_DO"],
+    });
+    const giteaForgeExt = createCloudPiForgeExtension({
+      env: giteaEnv,
+      getOwner: () => "usr_alice",
+    });
+    const giteaRes = await giteaForgeExt
+      .tools!.find((t) => t.name === "pull_request_list")!
+      .execute({ repository: "semistrict/d7" } as never, {} as never, {} as never);
+    expect(giteaRes.isError).toBe(true);
+    expect(firstOutputText(giteaRes as never)).toContain("only support GitHub credentials");
+
+    // 5. Linux edit tool preserves literal `$&` replacement patterns without JS expansion.
+    let writtenFile = "";
+    const linuxExt = createCloudPiLinuxExtension({
+      getVm: async () => ({
+        exec: async (_cmd, args) => {
+          const script = args[1] ?? "";
+          if (script.startsWith("base64 ")) {
+            return {
+              exitCode: 0,
+              stdout: Buffer.from("const x = FOO;\n", "utf8").toString("base64"),
+              stderr: "",
+            };
+          }
+          const b64Match = /printf '%s' '([^']+)'/.exec(script);
+          if (b64Match?.[1]) {
+            writtenFile = Buffer.from(b64Match[1], "base64").toString("utf8");
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      }),
+    });
+    const editTool = linuxExt.tools!.find((t) => t.name === "edit")!;
+    const editRes = await editTool.execute(
+      { path: "a.ts", oldText: "FOO", newText: "$&_BAR" } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(editRes.isError).toBeUndefined();
+    expect(writtenFile).toBe("const x = $&_BAR;\n");
+
+    // 6. Browser Rendering extension attaches a page target session and returns image content blocks.
     const listeners = new Map<string, Array<(ev: { data?: string }) => void>>();
+    const cdpCalls: Array<{ method: string; sessionId?: string }> = [];
     const mockWs = {
       accept: () => {},
       close: () => {},
@@ -1278,9 +1463,17 @@ describe("CloudMachineDO", () => {
         listeners.set(type, list);
       },
       send: (raw: string) => {
-        const msg = JSON.parse(raw) as { id: number; method: string };
+        const msg = JSON.parse(raw) as { id: number; method: string; sessionId?: string };
+        cdpCalls.push({
+          method: msg.method,
+          ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+        });
         let result: Record<string, unknown> = {};
-        if (msg.method === "Runtime.evaluate") {
+        if (msg.method === "Target.createTarget") {
+          result = { targetId: "tgt_1" };
+        } else if (msg.method === "Target.attachToTarget") {
+          result = { sessionId: "page_sess_1" };
+        } else if (msg.method === "Runtime.evaluate") {
           result = {
             result: {
               value: {
@@ -1320,12 +1513,27 @@ describe("CloudMachineDO", () => {
       {} as never,
     );
     expect(openRes.isError).toBeUndefined();
+    expect(cdpCalls.some((c) => c.method === "Target.createTarget")).toBe(true);
+    expect(cdpCalls.some((c) => c.method === "Target.attachToTarget")).toBe(true);
+    expect(
+      cdpCalls.some((c) => c.method === "Page.navigate" && c.sessionId === "page_sess_1"),
+    ).toBe(true);
+
     const snapTool = browserExt.tools!.find((t) => t.name === "preview_snapshot")!;
     const snapRes = await snapTool.execute({} as never, {} as never, {} as never);
     expect(firstOutputText(snapRes as never)).toContain("Example Domain");
+
     const shotTool = browserExt.tools!.find((t) => t.name === "preview_screenshot")!;
-    const shotRes = await shotTool.execute({} as never, {} as never, {} as never);
-    expect(firstOutputText(shotRes as never)).toContain("image/png");
+    const shotRes = (await shotTool.execute({} as never, {} as never, {} as never)) as {
+      output: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+    };
+    expect(shotRes.output[0]?.text).toContain("image/png");
+    expect(shotRes.output[1]).toEqual({
+      type: "image",
+      data: "iVBORw0KGgo=",
+      mimeType: "image/png",
+    });
+
     const closeTool = browserExt.tools!.find((t) => t.name === "preview_close")!;
     const closeRes = await closeTool.execute({} as never, {} as never, {} as never);
     expect(firstOutputText(closeRes as never)).toContain('"closed": true');

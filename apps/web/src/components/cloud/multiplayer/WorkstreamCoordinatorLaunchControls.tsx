@@ -119,10 +119,15 @@ export function useCoordinatorLaunchSelection(options?: {
   const selectedEnvironment =
     connectedChoices.find((env) => env.environmentId === selectedEnvironmentId) ?? null;
 
-  const modelSelection: ModelSelection | null = activeModel
+  // Only pass an explicit model override when the user chose one; otherwise let useLaunchOnTarget
+  // preserve project/environment defaults and configured reasoning options.
+  const explicitModelChoice = storedModelKey
+    ? (modelChoices.find((choice) => choice.key === storedModelKey) ?? null)
+    : null;
+  const modelSelection: ModelSelection | null = explicitModelChoice
     ? {
-        instanceId: activeModel.instanceId,
-        model: activeModel.model,
+        instanceId: explicitModelChoice.instanceId,
+        model: explicitModelChoice.model,
       }
     : null;
 

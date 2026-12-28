@@ -32,15 +32,16 @@ const MACHINE_PROXY_BLOCKED_PATHS = new Set([
 
 const decodeCloudCall = Schema.decodeUnknownOption(Schema.fromJsonString(CloudCall));
 
-const CLOUD_MACHINE_ID_PREFIX = "c0d0";
+const CLOUD_MACHINE_ID_PREFIX = "cloud-";
+const CLOUD_MACHINE_ID_PATTERN = /^cloud-[a-f0-9]{42}$/;
 export const DEFAULT_CLOUD_MACHINE_LABEL = "Dockyard Cloud";
 
 export function isCloudMachineId(id: string): boolean {
-  return id.length === 48 && id.startsWith(CLOUD_MACHINE_ID_PREFIX);
+  return CLOUD_MACHINE_ID_PATTERN.test(id);
 }
 
 export function randomCloudMachineId(): string {
-  const bytes = new Uint8Array(22);
+  const bytes = new Uint8Array(21);
   crypto.getRandomValues(bytes);
   let hex = CLOUD_MACHINE_ID_PREFIX;
   for (const b of bytes) hex += b.toString(16).padStart(2, "0");
@@ -48,7 +49,7 @@ export function randomCloudMachineId(): string {
 }
 
 export async function defaultCloudMachineId(owner: string): Promise<string> {
-  return `${CLOUD_MACHINE_ID_PREFIX}${(await sha256Hex(`cloud-do:${owner}`)).slice(0, 44)}`;
+  return `${CLOUD_MACHINE_ID_PREFIX}${(await sha256Hex(`cloud-do:${owner}`)).slice(0, 42)}`;
 }
 
 export function machineStub(env: AppEnv, id: string) {
@@ -70,6 +71,14 @@ export async function ensureDefaultCloudMachine(
   const existing = await profile.machineList().catch(() => []);
   const existingCloud = existing.find((row) => isCloudMachineId(row.id));
   if (existingCloud) return existingCloud.id;
+
+  const prefs =
+    typeof profile.clientPreferences === "function"
+      ? await Promise.resolve(profile.clientPreferences({})).catch(() => null)
+      : null;
+  if (prefs && (prefs as Record<string, unknown>).cloud_machine_opt_out === true) {
+    return null;
+  }
 
   const id = await defaultCloudMachineId(owner);
   const stub = env.CLOUD_MACHINE_DO.getByName(id);
@@ -358,17 +367,26 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
         { status: 409 },
       );
     }
+    if (typeof profile.clientPreferences === "function") {
+      await Promise.resolve(profile.clientPreferences({ cloud_machine_opt_out: false })).catch(
+        () => {},
+      );
+    }
     return json({ id, label, machines: await machines(env, owner, url) });
   }
   if (action && action !== "unlink") return denied();
   if (action === "unlink") {
     const id = url.searchParams.get("id");
     if (!id || !(await profile.machineList()).some((row) => row.id === id)) return missing();
-    const stub = isCloudMachineId(id)
-      ? env.CLOUD_MACHINE_DO.getByName(id)
-      : env.MACHINE_DO.getByName(id);
+    const isCloud = isCloudMachineId(id);
+    const stub = isCloud ? env.CLOUD_MACHINE_DO.getByName(id) : env.MACHINE_DO.getByName(id);
     await stub.revoke(owner);
     await profile.removeMachine(id);
+    if (isCloud && typeof profile.clientPreferences === "function") {
+      await Promise.resolve(profile.clientPreferences({ cloud_machine_opt_out: true })).catch(
+        () => {},
+      );
+    }
   }
   return json(await machines(env, owner, url));
 }
@@ -730,7 +748,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
   const base = url.hostname.endsWith(".localhost")
     ? "localhost"
     : parseRequestOrgHost(url, env).baseDomain;
-  const id = /^m-([a-f0-9]{48})\./.exec(url.hostname)?.[1];
+  const id = /^m-(cloud-[a-f0-9]{42}|[a-f0-9]{48})\./.exec(url.hostname)?.[1];
   if (id && url.hostname === `m-${id}.${base}`) {
     if (url.pathname.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)) {
       return sidePanelPage(request, env, id);

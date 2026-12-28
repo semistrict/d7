@@ -191,6 +191,13 @@ export class DoAgentLoop {
     );
   }
 
+  hasPendingRuns(): boolean {
+    const rows = this.#cfg.sql
+      .exec(`SELECT 1 FROM d7_do_agent_runs WHERE status IN ('queued', 'running') LIMIT 1`)
+      .toArray();
+    return rows.length > 0;
+  }
+
   /** Called from the Durable Object `alarm()` handler (or directly in tests) to advance one step. */
   async stepNext(): Promise<boolean> {
     const active = this.#cfg.sql
@@ -201,6 +208,12 @@ export class DoAgentLoop {
     const run = active[0];
     if (!run) return false;
 
+    const scheduleIfMorePending = async (): Promise<boolean> => {
+      if (!this.hasPendingRuns()) return false;
+      await this.#cfg.scheduleAlarm(nowMs() + 25);
+      return true;
+    };
+
     const nextStep = run.step_count + 1;
     if (nextStep > run.max_steps) {
       this.#finish(run.id, "failed", run.messages_json, run.step_count, "max_steps exceeded");
@@ -210,7 +223,7 @@ export class DoAgentLoop {
         threadId: run.thread_id,
         error: "max_steps exceeded",
       });
-      return false;
+      return scheduleIfMorePending();
     }
 
     this.#cfg.sql.exec(
@@ -231,7 +244,7 @@ export class DoAgentLoop {
       const msg = "missing OPENAI_API_KEY for DO agent loop";
       this.#finish(run.id, "failed", run.messages_json, nextStep, msg);
       this.#cfg.onEvent?.({ type: "failed", runId: run.id, threadId: run.thread_id, error: msg });
-      return false;
+      return scheduleIfMorePending();
     }
 
     const messages = JSON.parse(run.messages_json) as OpenAiMessage[];
@@ -280,7 +293,7 @@ export class DoAgentLoop {
           threadId: run.thread_id,
           finalText: assistant.content ?? "",
         });
-        return false;
+        return scheduleIfMorePending();
       }
 
       const vm = await this.#cfg.getVm();
@@ -332,8 +345,7 @@ export class DoAgentLoop {
         nowMs(),
         run.id,
       );
-      await this.#cfg.scheduleAlarm(nowMs() + 25);
-      return true;
+      return scheduleIfMorePending();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.#finish(run.id, "failed", JSON.stringify(messages), nextStep, message);
@@ -343,7 +355,7 @@ export class DoAgentLoop {
         threadId: run.thread_id,
         error: message,
       });
-      return false;
+      return scheduleIfMorePending();
     }
   }
 

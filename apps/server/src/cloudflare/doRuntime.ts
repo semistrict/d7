@@ -24,7 +24,7 @@ export interface DoServerCoreConfig {
 }
 
 /** Subsetted `apps/server` persistence & Orchestration V2 core running on DO SQLite with zero Node-only deps. */
-export function makeDoServerCoreLayer(config: DoServerCoreConfig) {
+function makeDoServerCoreLayer(config: DoServerCoreConfig) {
   const layerSql = DoSqliteClient.layer({
     sql: config.sql,
     ...(config.transactionSync ? { transactionSync: config.transactionSync } : {}),

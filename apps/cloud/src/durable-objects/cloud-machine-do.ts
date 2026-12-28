@@ -3,21 +3,35 @@ import type { PiHarness } from "agents/harness/pi";
 import type { Lifecycle } from "agents/lifecycle";
 import {
   AuthAccessTokenType,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
   AuthStandardClientScopes,
+  AuthTerminalOperateScope,
   authScopeResponse,
+  type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
-import { ThreadId, TrimmedNonEmptyString, type IsoDateTime } from "@t3tools/contracts/baseSchemas";
+import {
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+  type IsoDateTime,
+} from "@t3tools/contracts/baseSchemas";
 import {
   DOCKYARD_PROTOCOL_VERSION,
   WORKSTREAM_WATCH_PREFIX,
   type Delivery,
 } from "@t3tools/contracts/dockyardProtocol";
 import {
+  ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import type { ProviderAuthMethod, ProviderAuthState } from "@t3tools/contracts/providerSetup";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import { DurableObject } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
@@ -32,6 +46,7 @@ import {
   handleDoWsRpcMessage,
   makeCloudDoEnvironmentDescriptor,
   makeCloudDoServerConfig,
+  reconcileCloudDoRunCompletion,
   type DoWsRpcContext,
   type DoWsRpcProviderAuthHandler,
   type DoWsRpcThreadLifecycleEvent,
@@ -69,7 +84,9 @@ import {
   CLOUD_THREAD_TOOLS_MIGRATIONS,
   createCloudPiThreadExtension,
   listCloudScheduledTasks,
+  nextCloudScheduledTaskWake,
   runDueCloudScheduledTasks,
+  toContractScheduledTask,
 } from "../lib/cloud-pi-thread-tools.ts";
 import { createCloudPiLinuxExtension } from "../lib/cloud-pi-tools.ts";
 import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-tools.ts";
@@ -112,8 +129,24 @@ interface WsTicketPayload {
   readonly owner: string;
   readonly environmentId: string;
   readonly thumbprint: string;
+  readonly scope: string;
   readonly use: "rpc" | "media" | "any";
   readonly expiresAt: number;
+}
+
+interface ActiveTurnContext {
+  readonly threadId: string;
+  readonly runId: string;
+  readonly piSessionId: string;
+  readonly canMutate: boolean;
+  readonly onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
+  readonly onToolEnd?: (call: {
+    readonly name: string;
+    readonly input: string;
+    readonly output: string;
+    readonly exitCode?: number;
+    readonly isError?: boolean;
+  }) => void;
 }
 
 const BOOTSTRAP_TTL_MS = 120_000;
@@ -121,7 +154,52 @@ const ACCESS_TOKEN_TTL_MS = 3_600_000;
 const WS_TICKET_TTL_MS = 60_000;
 const DPOP_JTI_TTL_MS = 5 * 60_000;
 const DEFAULT_SCOPE = AuthStandardClientScopes.join(" ");
+const ALLOWED_SCOPES = new Set<string>(AuthStandardClientScopes);
 const MAX_COLLAB_SOCKETS = 64;
+const USER_QUESTION_WAIT_MS = 20_000;
+
+function parseValidatedScopes(
+  rawScope: string,
+  allowedSet: ReadonlySet<string> = ALLOWED_SCOPES,
+): ReadonlyArray<AuthEnvironmentScope> | null {
+  const trimmed = rawScope.trim();
+  if (!trimmed) return [...AuthStandardClientScopes];
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [...AuthStandardClientScopes];
+  const unique: Array<AuthEnvironmentScope> = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (!allowedSet.has(token)) return null;
+    if (!seen.has(token)) {
+      seen.add(token);
+      unique.push(token as AuthEnvironmentScope);
+    }
+  }
+  return unique;
+}
+
+function requiredScopeForRpcTag(tag: string): AuthEnvironmentScope {
+  if (
+    tag === WS_METHODS.providerAuthStart ||
+    tag === WS_METHODS.providerAuthComplete ||
+    tag === WS_METHODS.providerAuthCancel ||
+    tag === WS_METHODS.providerAuthLogout ||
+    tag === WS_METHODS.serverRefreshProviders
+  ) {
+    return AuthProvidersManageScope;
+  }
+  if (tag === WS_METHODS.serverUpdateSettings) {
+    return AuthSettingsWriteScope;
+  }
+  if (
+    tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
+    tag === ORCHESTRATION_V2_WS_METHODS.launchThread ||
+    tag === WS_METHODS.projectsEnsureScratch
+  ) {
+    return AuthOrchestrationOperateScope;
+  }
+  return AuthOrchestrationReadScope;
+}
 
 type CollabRole = "owner" | "collaborate" | "view";
 interface CollabSocketAttachment {
@@ -202,17 +280,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     cancelled: boolean;
   } | null = null;
   #authState: ProviderAuthState | null = null;
-  #activeThreadId: string | null = null;
-  #activeToolCallbacks: {
-    onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
-    onToolEnd?: (call: {
-      readonly name: string;
-      readonly input: string;
-      readonly output: string;
-      readonly exitCode?: number;
-      readonly isError?: boolean;
-    }) => void;
-  } | null = null;
+  readonly #activeTurns = new Map<string, ActiveTurnContext>();
+  readonly #activeSessionByThread = new Map<
+    string,
+    { readonly piSessionId: string; readonly runId: string }
+  >();
+  readonly #pendingUserQuestions = new Map<string, (answers: ProviderUserInputAnswers) => void>();
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
@@ -286,11 +359,34 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         ],
       },
       ...CLOUD_THREAD_TOOLS_MIGRATIONS,
+      {
+        id: "009_cloud_machine_durability",
+        statements: [
+          `CREATE TABLE IF NOT EXISTS d7_cloud_do_active_pi_runs (
+            run_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            pi_session_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+          )`,
+          `CREATE TABLE IF NOT EXISTS d7_cloud_do_seen_deliveries (
+            delivery_id TEXT PRIMARY KEY,
+            seen_at INTEGER NOT NULL
+          )`,
+          `CREATE TABLE IF NOT EXISTS d7_cloud_do_alarm_sources (
+            source TEXT PRIMARY KEY,
+            due_at INTEGER NOT NULL
+          )`,
+        ],
+      },
     ]);
+
+    if (typeof ctx.getWebSockets === "function") {
+      this.#wsHub.hydrateFromSockets(ctx.getWebSockets("rpc"));
+    }
 
     this.#agentLoop = new DoAgentLoop({
       sql: this.#sql,
-      scheduleAlarm: (atMs) => this.ctx.storage.setAlarm(atMs),
+      scheduleAlarm: (atMs) => this.#setAlarmSource("agent_loop", atMs),
       getApiKey: () => this.env.OPENAI_API_KEY,
       ...(this.env.OPENAI_BASE_URL ? { getBaseUrl: () => this.env.OPENAI_BASE_URL! } : {}),
       getVm: () => this.#getVm(),
@@ -299,6 +395,84 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
       }),
     });
+  }
+
+  async #setAlarmSource(
+    source: "pi" | "agent_loop" | "scheduled_tasks",
+    atMs: number | null,
+  ): Promise<void> {
+    if (atMs === null || !Number.isFinite(atMs)) {
+      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = ?", source);
+    } else {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO d7_cloud_do_alarm_sources (source, due_at) VALUES (?, ?)",
+        source,
+        Math.floor(atMs),
+      );
+    }
+    await this.#syncNextAlarm();
+  }
+
+  async #syncNextAlarm(): Promise<void> {
+    const scheduledWake = nextCloudScheduledTaskWake(this.#sql);
+    if (scheduledWake !== null) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO d7_cloud_do_alarm_sources (source, due_at) VALUES ('scheduled_tasks', ?)",
+        Math.floor(scheduledWake),
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'scheduled_tasks'",
+      );
+    }
+    const row = this.ctx.storage.sql
+      .exec<{ next_due: number | null }>(
+        "SELECT MIN(due_at) AS next_due FROM d7_cloud_do_alarm_sources",
+      )
+      .toArray()[0];
+    const nextDue = row?.next_due;
+    if (typeof nextDue === "number" && Number.isFinite(nextDue)) {
+      await this.ctx.storage.setAlarm(nextDue);
+    } else if (typeof this.ctx.storage.deleteAlarm === "function") {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  #resolveTurnContext(conversationId?: string): ActiveTurnContext | null {
+    if (conversationId) {
+      return this.#activeTurns.get(conversationId) ?? null;
+    }
+    if (this.#activeTurns.size === 1) {
+      return this.#activeTurns.values().next().value ?? null;
+    }
+    return null;
+  }
+
+  #canMutateSession(conversationId?: string): boolean {
+    const turn = this.#resolveTurnContext(conversationId);
+    return turn ? turn.canMutate : true;
+  }
+
+  #defaultModelSelection(): { readonly instanceId: string; readonly model: string } {
+    const parsed = parseCloudPiModelSlug(undefined, {
+      env: this.env,
+      hasCodexOAuth: readCodexAccountLabel(this.#sql) !== null,
+    });
+    return { instanceId: CLOUD_PI_PROVIDER_INSTANCE_ID, model: parsed.slug };
+  }
+
+  #listContractScheduledTasks(): Array<Record<string, unknown>> {
+    const defaultModelSelection = this.#defaultModelSelection();
+    return listCloudScheduledTasks(this.#sql).map((row) =>
+      toContractScheduledTask(row, {
+        defaultProjectId: "cloud-do-workspace",
+        defaultModelSelection,
+      }),
+    );
+  }
+
+  #broadcastScheduledTasks(): void {
+    this.#wsHub.broadcastScheduledTasks(this.#listContractScheduledTasks());
   }
 
   get #machine(): CloudMachineRow | undefined {
@@ -464,15 +638,21 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (name.startsWith("thread:")) {
       const rawId = name.slice("thread:".length).trim();
       if (!rawId) return null;
-      const projection = await runtime.runPromise(
+      const result = await runtime.runPromise(
         Effect.gen(function* () {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
-          return yield* projections.getThreadProjection(ThreadId.make(rawId));
+          const eventStore = yield* EventStore.EventStoreV2;
+          const projection = yield* projections.getThreadProjection(ThreadId.make(rawId));
+          const seq = yield* eventStore.latestSequence();
+          return { projection, seq };
         }),
       );
-      if (!projection) return null;
+      if (!result.projection) return null;
       const bytes = new TextEncoder().encode(
-        JSON.stringify(encodeThreadProjectionJson(projection)),
+        JSON.stringify({
+          snapshotSequence: result.seq,
+          projection: encodeThreadProjectionJson(result.projection),
+        }),
       );
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     }
@@ -665,7 +845,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const rpcCtx = this.#makeRpcContext(machine);
     await dispatchCloudDoCommand(rpcCtx, {
       type: "message.dispatch",
-      commandId: `cmd-ws-${crypto.randomUUID().slice(0, 12)}`,
+      commandId: `cmd-ws-${delivery.id}`,
       threadId,
       text: delivery.text,
       deliveryId: delivery.id,
@@ -703,6 +883,80 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   recallWorkstreamNotice(_owner: string, _threadId: string, _workstream: string): void {
     // CloudMachineDO dispatches deliveries immediately inside the DO with no buffered queue.
+  }
+
+  /** Receives a cross-cloud `t3_thread_ask` with return routing metadata so `t3_thread_answer` replies back. */
+  async receiveThreadQuestion(input: {
+    readonly owner: string;
+    readonly questionId: string;
+    readonly fromMachineId: string;
+    readonly fromEnvironmentId: string;
+    readonly fromThreadId: string;
+    readonly toThreadId: string;
+    readonly question: string;
+  }): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+    const machine = this.#machine;
+    if (!machine || machine.owner !== input.owner) {
+      return { ok: false, error: "Cloud environment not found or unauthorized." };
+    }
+    const located = await this.locate(input.owner, input.toThreadId);
+    if (!located) {
+      return { ok: false, error: `Thread ${input.toThreadId} not found on cloud environment.` };
+    }
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO d7_cloud_do_thread_questions
+       (question_id, from_machine_id, from_environment_id, from_thread_id, to_thread_id, to_environment_id, question, status, answer, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)`,
+      input.questionId,
+      input.fromMachineId,
+      input.fromEnvironmentId,
+      input.fromThreadId,
+      input.toThreadId,
+      machine.environment_id,
+      input.question,
+      now,
+      now,
+    );
+    const rpcCtx = this.#makeRpcContext(machine);
+    const promptText = `[Question ${input.questionId} from thread ${input.fromThreadId} on ${input.fromEnvironmentId}]\n${input.question}\n\nReply using \`t3_thread_answer\` with questionId "${input.questionId}".`;
+    await dispatchCloudDoCommand(rpcCtx, {
+      type: "message.dispatch",
+      commandId: `cmd-ask-in-${input.questionId}`,
+      threadId: input.toThreadId,
+      text: promptText,
+    });
+    return { ok: true };
+  }
+
+  /** Delivers a cross-cloud `t3_thread_answer` back to the originating thread. */
+  async deliverThreadAnswer(input: {
+    readonly owner: string;
+    readonly questionId: string;
+    readonly fromThreadId: string;
+    readonly toThreadId: string;
+    readonly status: "answered" | "dismissed";
+    readonly answer: string;
+  }): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+    const machine = this.#machine;
+    if (!machine || machine.owner !== input.owner) {
+      return { ok: false, error: "Cloud environment not found or unauthorized." };
+    }
+    this.ctx.storage.sql.exec(
+      "UPDATE d7_cloud_do_thread_questions SET status = ?, answer = ?, updated_at = ? WHERE question_id = ?",
+      input.status,
+      input.answer,
+      Date.now(),
+      input.questionId,
+    );
+    const rpcCtx = this.#makeRpcContext(machine);
+    await dispatchCloudDoCommand(rpcCtx, {
+      type: "message.dispatch",
+      commandId: `cmd-ans-in-${input.questionId}`,
+      threadId: input.fromThreadId,
+      text: `[Answer to ${input.questionId} from ${input.toThreadId} (${input.status})]\n${input.answer}`,
+    });
+    return { ok: true };
   }
 
   async retireWorkstreamCoordinator(
@@ -1202,6 +1456,38 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     };
   }
 
+  #createLifecycleHost(): DurableObject<AppEnv> {
+    const baseCtx = this.ctx;
+    const baseStorage = baseCtx.storage;
+    const setPiAlarm = (atMs: number | Date) => {
+      const ms = typeof atMs === "number" ? atMs : atMs.getTime();
+      return this.#setAlarmSource("pi", ms);
+    };
+    const deletePiAlarm = () => this.#setAlarmSource("pi", null);
+    const wrappedStorage = new Proxy(baseStorage, {
+      get(target, prop, receiver) {
+        if (prop === "setAlarm") return setPiAlarm;
+        if (prop === "deleteAlarm") return deletePiAlarm;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+    const wrappedCtx = new Proxy(baseCtx, {
+      get(target, prop, receiver) {
+        if (prop === "storage") return wrappedStorage;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+    return new Proxy(this, {
+      get(target, prop, receiver) {
+        if (prop === "ctx") return wrappedCtx;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+  }
+
   async #ensurePiHarness(): Promise<PiHarness> {
     if (!this.#piHarness || !this.#lifecycle) {
       const [{ PiHarness: PiHarnessCtor }, { Lifecycle: LifecycleCtor }] = await Promise.all([
@@ -1212,6 +1498,27 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         env: this.env,
         hasCodexOAuth: readCodexAccountLabel(this.#sql) !== null,
       });
+      const onToolStart = (call: {
+        readonly conversationId?: string;
+        readonly name: string;
+        readonly input: string;
+      }) => {
+        this.#resolveTurnContext(call.conversationId)?.onToolStart?.(call);
+      };
+      const onToolEnd = (call: {
+        readonly conversationId?: string;
+        readonly name: string;
+        readonly input: string;
+        readonly output: string;
+        readonly exitCode?: number;
+        readonly isError?: boolean;
+      }) => {
+        this.#resolveTurnContext(call.conversationId)?.onToolEnd?.(call);
+      };
+      const getActiveThreadId = (conversationId?: string) =>
+        this.#resolveTurnContext(conversationId)?.threadId ?? null;
+      const canMutate = (conversationId?: string) => this.#canMutateSession(conversationId);
+
       this.#piHarness = new PiHarnessCtor({
         agentName: "d7-cloud-do-pi",
         defaults: {
@@ -1220,17 +1527,20 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         harness: async ({ storage, context, instrument }) => {
           const models = createCloudPiModels(this.env, this.#sql);
           const registry = createRegistry();
-          registry.install(
-            createCloudPiLinuxExtension({
-              getVm: () => this.#getVm(),
-              getExtraEnv: () => ({
-                ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
-                ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
+          if (registeredVmFactory) {
+            registry.install(
+              createCloudPiLinuxExtension({
+                getVm: () => this.#getVm(),
+                getExtraEnv: () => ({
+                  ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
+                  ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
+                }),
+                canMutate,
+                onToolStart,
+                onToolEnd,
               }),
-              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
-              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
-            }),
-          );
+            );
+          }
           registry.install(
             createCloudPiWorkstreamExtension({
               env: this.env,
@@ -1243,9 +1553,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
                   machineId: this.#readMeta("machine_id") ?? m.environment_id,
                 };
               },
-              getActiveThreadId: () => this.#activeThreadId,
-              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
-              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
+              getActiveThreadId,
+              canMutate,
+              onToolStart,
+              onToolEnd,
             }),
           );
           registry.install(
@@ -1262,40 +1573,60 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
                   machineId: this.#readMeta("machine_id") ?? m.environment_id,
                 };
               },
-              getActiveThreadId: () => this.#activeThreadId,
+              getActiveThreadId,
+              canMutate,
+              getDefaultModelSelection: () => this.#defaultModelSelection(),
               getServerRuntime: () => this.#ensureServerRuntime(),
               getRpcContext: () => {
                 const m = this.#machine;
                 return m ? this.#makeRpcContext(m) : null;
               },
-              scheduleAlarm: (atMs) => this.ctx.storage.setAlarm(atMs),
+              scheduleAlarm: (atMs) => this.#setAlarmSource("scheduled_tasks", atMs),
+              onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
+              waitForUserInputAnswer: (threadId, requestId) => {
+                if (!this.#wsHub.hasThreadSubscriber(threadId)) {
+                  return Promise.resolve(null);
+                }
+                return new Promise<ProviderUserInputAnswers | null>((resolve) => {
+                  const timer = setTimeout(() => {
+                    this.#pendingUserQuestions.delete(requestId);
+                    resolve(null);
+                  }, USER_QUESTION_WAIT_MS);
+                  this.#pendingUserQuestions.set(requestId, (answers) => {
+                    clearTimeout(timer);
+                    this.#pendingUserQuestions.delete(requestId);
+                    resolve(answers);
+                  });
+                });
+              },
               ...(typeof this.ctx.waitUntil === "function"
                 ? { waitUntil: (promise: Promise<unknown>) => this.ctx.waitUntil(promise) }
                 : {}),
-              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
-              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
+              onToolStart,
+              onToolEnd,
             }),
           );
           registry.install(
             createCloudPiForgeExtension({
               env: this.env,
               getOwner: () => this.#machine?.owner ?? null,
-              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
-              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
+              canMutate,
+              onToolStart,
+              onToolEnd,
             }),
           );
           registry.install(
             createCloudPiBrowserExtension({
               getBrowserBinding: () => this.env.BROWSER,
-              getVm: () => this.#getVm(),
-              onToolStart: (call) => this.#activeToolCallbacks?.onToolStart?.(call),
-              onToolEnd: (call) => this.#activeToolCallbacks?.onToolEnd?.(call),
+              ...(registeredVmFactory ? { getVm: () => this.#getVm() } : {}),
+              onToolStart,
+              onToolEnd,
             }),
           );
           return Harness.open(storage, instrument({ models, registry }), context);
         },
       });
-      this.#lifecycle = new LifecycleCtor<AppEnv>(this).use(this.#piHarness);
+      this.#lifecycle = new LifecycleCtor<AppEnv>(this.#createLifecycleHost()).use(this.#piHarness);
     }
     if (!this.#lifecycleStarted) {
       await this.#lifecycle.start();
@@ -1306,20 +1637,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   async #runPiDurableTurn(input: DoWsRpcTurnInput): Promise<DoWsRpcTurnResult> {
     const trimmed = input.text.trim();
-    const hasCodexOAuth = readCodexAccountLabel(this.#sql) !== null;
-    const target = parseCloudPiModelSlug(input.modelSelection.model, {
-      env: this.env,
-      hasCodexOAuth,
-    });
-    const hasCredentialForTarget =
-      target.provider === "cloudflare"
-        ? Boolean(this.env.AI)
-        : target.provider === "openai-codex"
-          ? hasCodexOAuth
-          : resolveEnvApiKeyForPiProvider(this.env, target.provider) !== undefined;
+    const canMutate = input.interactionMode !== "plan" && input.runtimeMode !== "approval-required";
 
-    // Explicit `! <cmd>` shortcut or direct Linux 7.4 fallback when no provider credential is set yet.
-    if (trimmed.startsWith("!") || !hasCredentialForTarget) {
+    // Explicit `! <cmd>` shortcut runs directly in Linux 7.4 bash when mutations are permitted.
+    if (trimmed.startsWith("!")) {
+      if (!canMutate) {
+        return {
+          text: "Shell commands (`! <cmd>`) are disabled in plan / read-only mode.",
+          failed: true,
+        };
+      }
       const vm = await this.#getVm();
       const command = trimmed.replace(/^!\s*/, "");
       const t0 = performance.now();
@@ -1335,12 +1662,26 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       if (res.stdout) parts.push("```\n" + res.stdout.trimEnd() + "\n```");
       if (res.stderr) parts.push("**stderr:**\n```\n" + res.stderr.trimEnd() + "\n```");
       if (!res.stdout && !res.stderr) parts.push("_(no output)_");
-      if (!trimmed.startsWith("!")) {
-        parts.push(
-          `_PiDurable (${target.slug}) needs ${envVarNameForPiProvider(target.provider)} to run LLM agent turns; until then, messages run directly in Linux 7.4 bash._`,
-        );
-      }
       return { text: parts.join("\n\n") };
+    }
+
+    const hasCodexOAuth = readCodexAccountLabel(this.#sql) !== null;
+    const target = parseCloudPiModelSlug(input.modelSelection.model, {
+      env: this.env,
+      hasCodexOAuth,
+    });
+    const hasCredentialForTarget =
+      target.provider === "cloudflare"
+        ? Boolean(this.env.AI)
+        : target.provider === "openai-codex"
+          ? hasCodexOAuth
+          : resolveEnvApiKeyForPiProvider(this.env, target.provider) !== undefined;
+
+    if (!hasCredentialForTarget) {
+      return {
+        text: `Model ${target.slug} requires ${envVarNameForPiProvider(target.provider)} (or Cloudflare Workers AI binding) to run agent turns. Sign in or configure provider credentials first.`,
+        failed: true,
+      };
     }
 
     const harness = await this.#ensurePiHarness();
@@ -1368,8 +1709,11 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     let toolSeq = 0;
     const activeToolIds = new Map<string, string>();
-    this.#activeThreadId = String(input.threadId);
-    this.#activeToolCallbacks = {
+    const turnCtx: ActiveTurnContext = {
+      threadId: String(input.threadId),
+      runId: String(input.runId),
+      piSessionId: session.id,
+      canMutate,
       onToolStart: (call) => {
         const id = `${input.runId}-t${++toolSeq}`;
         activeToolIds.set(call.input, id);
@@ -1392,6 +1736,18 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         });
       },
     };
+    this.#activeTurns.set(session.id, turnCtx);
+    this.#activeSessionByThread.set(String(input.threadId), {
+      piSessionId: session.id,
+      runId: String(input.runId),
+    });
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO d7_cloud_do_active_pi_runs (run_id, thread_id, pi_session_id, created_at) VALUES (?, ?, ?, ?)",
+      String(input.runId),
+      String(input.threadId),
+      session.id,
+      Date.now(),
+    );
 
     let lastStreamed = "";
     let lastFailureDetail = "";
@@ -1420,7 +1776,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
       const response = await session.prompt(input.text, { operationId: input.runId });
       if (response.status !== "done") {
-        // Inspect the last entry or live.runFailure for the exact provider error message.
         let detail = lastFailureDetail;
         if (!detail) {
           const msgs = response.messages ?? [];
@@ -1432,46 +1787,137 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             }
           }
         }
-        console.error("[CloudMachineDO] PiDurable turn failed:", {
-          model: target.slug,
-          status: response.status,
-          reason: response.reason,
-          detail,
-        });
+        const isAborted = response.reason === "aborted" || response.reason === "cancelled";
+        if (!isAborted) {
+          console.error("[CloudMachineDO] PiDurable turn failed:", {
+            model: target.slug,
+            status: response.status,
+            reason: response.reason,
+            detail,
+          });
+        }
         return {
           text:
             response.text ||
-            `PiDurable turn ended (${response.reason ?? response.status})${detail ? `: ${detail}` : "."}`,
-          failed: true,
+            (isAborted
+              ? ""
+              : `PiDurable turn ended (${response.reason ?? response.status})${detail ? `: ${detail}` : "."}`),
+          failed: !isAborted,
+          aborted: isAborted,
         };
       }
       return { text: response.text || lastStreamed || "(completed)" };
     } finally {
-      this.#activeThreadId = null;
-      this.#activeToolCallbacks = null;
+      this.#activeTurns.delete(session.id);
+      const currentForThread = this.#activeSessionByThread.get(String(input.threadId));
+      if (currentForThread?.runId === String(input.runId)) {
+        this.#activeSessionByThread.delete(String(input.threadId));
+      }
+      this.ctx.storage.sql.exec(
+        "DELETE FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
+        String(input.runId),
+      );
       await watchHandle?.stop().catch(() => {});
     }
   }
 
-  override async alarm(): Promise<void> {
-    if (this.#lifecycle) {
-      await this.#lifecycle.alarm();
+  async #reconcileOrphanedPiRuns(machine: CloudMachineRow): Promise<void> {
+    const rows = this.ctx.storage.sql
+      .exec<{ run_id: string; thread_id: string; pi_session_id: string }>(
+        "SELECT run_id, thread_id, pi_session_id FROM d7_cloud_do_active_pi_runs",
+      )
+      .toArray();
+    if (rows.length === 0) return;
+    const rpcCtx = this.#makeRpcContext(machine);
+    const harness = await this.#ensurePiHarness();
+    for (const row of rows) {
+      if (this.#activeTurns.has(row.pi_session_id)) continue;
+      try {
+        const session = harness.session(row.pi_session_id) as unknown as {
+          getLive?: () => Promise<LiveState | undefined>;
+          getMessages?: () => Promise<Array<{ role?: string; content?: unknown }>>;
+        };
+        const live =
+          typeof session.getLive === "function"
+            ? await session.getLive().catch(() => undefined)
+            : undefined;
+        if (live?.run) {
+          // Still actively running inside PiDurable; keep tracking until a later alarm.
+          continue;
+        }
+        const failure = live?.runFailure as
+          | { detail?: string; error?: string; reason?: string }
+          | undefined;
+        let finalText = "";
+        if (typeof session.getMessages === "function") {
+          const msgs = await session.getMessages().catch(() => []);
+          const lastAsst = [...msgs].reverse().find((m) => m.role === "assistant");
+          if (typeof lastAsst?.content === "string") {
+            finalText = lastAsst.content;
+          } else if (Array.isArray(lastAsst?.content)) {
+            finalText = (lastAsst.content as Array<{ type?: string; text?: string }>)
+              .filter((p) => p.type === "text" && typeof p.text === "string")
+              .map((p) => p.text!)
+              .join("\n");
+          }
+        }
+        const status = failure ? "failed" : "completed";
+        if (!finalText && failure) {
+          finalText = `PiDurable turn ended (${failure.reason ?? "failed"}): ${failure.detail ?? failure.error ?? ""}`;
+        }
+        await reconcileCloudDoRunCompletion(rpcCtx, {
+          threadId: ThreadId.make(row.thread_id),
+          runId: RunId.make(row.run_id),
+          text: finalText || "(completed)",
+          status,
+        });
+        this.ctx.storage.sql.exec(
+          "DELETE FROM d7_cloud_do_active_pi_runs WHERE run_id = ?",
+          row.run_id,
+        );
+      } catch {
+        // Retry reconciliation on next alarm if session inspection transiently fails.
+      }
     }
+  }
+
+  override async alarm(): Promise<void> {
+    const now = Date.now();
+    const hasPiAlarm =
+      this.ctx.storage.sql
+        .exec<{ source: string }>(
+          "SELECT source FROM d7_cloud_do_alarm_sources WHERE source = 'pi' AND due_at <= ?",
+          now,
+        )
+        .toArray().length > 0;
+    const hasActivePiRuns =
+      this.ctx.storage.sql
+        .exec<{ run_id: string }>("SELECT run_id FROM d7_cloud_do_active_pi_runs LIMIT 1")
+        .toArray().length > 0;
+
+    if (this.#lifecycle || hasPiAlarm || hasActivePiRuns) {
+      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'pi'");
+      await this.#ensurePiHarness();
+      await this.#lifecycle!.alarm();
+    }
+
+    this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'agent_loop'");
     await this.#agentLoop.stepNext();
+
     const machine = this.#machine;
     if (machine) {
-      const nextWake = await runDueCloudScheduledTasks({
+      if (hasActivePiRuns) {
+        await this.#reconcileOrphanedPiRuns(machine);
+      }
+      await runDueCloudScheduledTasks({
         sql: this.#sql,
         runtime: this.#ensureServerRuntime(),
         rpcCtx: this.#makeRpcContext(machine),
+        onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
       }).catch(() => null);
-      if (nextWake !== null) {
-        const currentAlarm = await this.ctx.storage.getAlarm().catch(() => null);
-        if (currentAlarm === null || nextWake < currentAlarm) {
-          await this.ctx.storage.setAlarm(nextWake);
-        }
-      }
     }
+
+    await this.#syncNextAlarm();
   }
 
   async #notifyDelegatedTaskLifecycle(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
@@ -1626,9 +2072,31 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       getVm: () => this.#getVm(),
       getApiKey: () => this.env.OPENAI_API_KEY,
       getProviders: () => [buildCloudPiServerProvider(this.env, { sql: this.#sql })],
+      getDefaultModelSelection: () => this.#defaultModelSelection(),
       getSettings: () => buildCloudPiServerSettings(),
       providerAuth: this.#providerAuthHandler(),
       runTurn: (turnInput) => this.#runPiDurableTurn(turnInput),
+      abortRun: async (threadId, runId) => {
+        const active = this.#activeSessionByThread.get(String(threadId));
+        if (runId && active && active.runId !== String(runId)) return false;
+        const sessionId =
+          active?.piSessionId ??
+          this.ctx.storage.sql
+            .exec<{ pi_session_id: string }>(
+              "SELECT pi_session_id FROM d7_cloud_do_pi_sessions WHERE thread_id = ?",
+              String(threadId),
+            )
+            .toArray()[0]?.pi_session_id;
+        if (!sessionId || !this.#piHarness) return false;
+        const session = this.#piHarness.session(sessionId) as unknown as {
+          abort?: () => Promise<void>;
+        };
+        if (typeof session.abort === "function") {
+          await session.abort().catch(() => {});
+          return true;
+        }
+        return false;
+      },
       onThreadLifecycle: (event) => {
         const work = Promise.allSettled([
           this.#reportThreadToWorkstreamOrgs(event),
@@ -1638,22 +2106,47 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           this.ctx.waitUntil(work);
         }
       },
-      onThreadProjectionUpdated: (threadId, projectionJson) => {
-        this.#broadcastCollabSnapshot(String(threadId), projectionJson);
+      onThreadProjectionUpdated: (threadId, snapshot) => {
+        this.#broadcastCollabSnapshot(String(threadId), snapshot);
       },
-      getScheduledTasks: () =>
-        listCloudScheduledTasks(this.#sql).map((row) => ({
-          id: row.id,
-          title: row.title,
-          prompt: row.prompt,
-          threadId: row.thread_id,
-          enabled: row.enabled === 1,
-          nextRunAt: row.next_run_at ? new Date(row.next_run_at).toISOString() : null,
-          lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
-          lastRunStatus: row.last_run_status,
-          lastRunError: row.last_run_error,
-          runCount: row.run_count,
-        })),
+      onRuntimeRequestResponded: (_threadId, requestId, answers) => {
+        this.ctx.storage.sql.exec(
+          "UPDATE d7_cloud_do_user_questions SET status = 'answered', answers_json = ?, updated_at = ? WHERE question_id = ?",
+          JSON.stringify(answers),
+          Date.now(),
+          requestId,
+        );
+        const waiter = this.#pendingUserQuestions.get(requestId);
+        if (waiter) {
+          waiter(answers);
+          return true;
+        }
+        return false;
+      },
+      isDeliverySeen: (deliveryId) => {
+        return (
+          this.ctx.storage.sql
+            .exec<{ delivery_id: string }>(
+              "SELECT delivery_id FROM d7_cloud_do_seen_deliveries WHERE delivery_id = ?",
+              deliveryId,
+            )
+            .toArray().length > 0
+        );
+      },
+      markDeliverySeen: (deliveryId) => {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO d7_cloud_do_seen_deliveries (delivery_id, seen_at) VALUES (?, ?)",
+          deliveryId,
+          Date.now(),
+        );
+      },
+      checkRpcAccess: (ws, tag) => {
+        if (typeof ws.deserializeAttachment !== "function") return true;
+        const att = ws.deserializeAttachment() as { grantedScopes?: ReadonlyArray<string> } | null;
+        if (!att || !Array.isArray(att.grantedScopes)) return true;
+        return att.grantedScopes.includes(requiredScopeForRpcTag(tag));
+      },
+      getScheduledTasks: () => this.#listContractScheduledTasks(),
       hub: this.#wsHub,
     };
   }
@@ -1719,7 +2212,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (!subjectToken) return unauthorized("missing_subject_token");
 
     const now = Date.now();
-    let grantedScope = requestedScope.trim() || DEFAULT_SCOPE;
+    let grantedScope = DEFAULT_SCOPE;
 
     if (subjectTokenType === AuthAccessTokenType) {
       const existing = await decryptJson<AccessTokenPayload>(
@@ -1736,8 +2229,32 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       ) {
         return unauthorized("invalid_access_token");
       }
-      grantedScope = existing.scope;
+      const existingScopes = parseValidatedScopes(existing.scope);
+      if (!existingScopes) return unauthorized("invalid_access_token");
+      if (requestedScope.trim()) {
+        const narrowed = parseValidatedScopes(requestedScope, new Set(existingScopes));
+        if (!narrowed) {
+          return Response.json(
+            {
+              error: "invalid_scope",
+              error_description: "Requested scope exceeds existing grant.",
+            },
+            { status: 400, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+        grantedScope = narrowed.join(" ");
+      } else {
+        grantedScope = existingScopes.join(" ");
+      }
     } else {
+      const validated = parseValidatedScopes(requestedScope);
+      if (!validated) {
+        return Response.json(
+          { error: "invalid_scope", error_description: "Unsupported scope requested." },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      grantedScope = validated.join(" ");
       const bootstrap = await decryptJson<BootstrapCredentialPayload>(
         this.env.SESSION_SECRET,
         "d7-cloud-do-bootstrap",
@@ -1839,6 +2356,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], ["rpc"]);
+    const grantedScopes = parseValidatedScopes(ticket.scope ?? DEFAULT_SCOPE) ?? [
+      ...AuthStandardClientScopes,
+    ];
+    if (typeof pair[1].serializeAttachment === "function") {
+      pair[1].serializeAttachment({ kind: "rpc", grantedScopes });
+    }
     // Speculatively pre-warm the Linux guest + CladeFS handle in the background while the user
     // types their prompt, without blocking the WebSocket handshake.
     if (registeredVmFactory) {
@@ -1934,12 +2457,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     const auth = await this.#authenticateApiRequest(request, machine);
     if (!auth) return unauthorized();
+    const grantedScopes = parseValidatedScopes(auth.scope) ?? [];
+    const hasScope = (scope: AuthEnvironmentScope) => grantedScopes.includes(scope);
 
     if (url.pathname === "/api/auth/session" && request.method === "GET") {
       return Response.json({
         authenticated: true,
         auth: CLOUD_DO_AUTH_DESCRIPTOR,
-        ...authScopeResponse(AuthStandardClientScopes),
+        ...authScopeResponse(grantedScopes),
         sessionMethod: "dpop-access-token",
         expiresAt: new Date(auth.expiresAt).toISOString(),
       });
@@ -1964,6 +2489,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         owner: machine.owner,
         environmentId: machine.environment_id,
         thumbprint: auth.thumbprint,
+        scope: grantedScopes.join(" "),
         use,
         expiresAt,
       } satisfies WsTicketPayload);
@@ -1974,6 +2500,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
 
     if (url.pathname === "/api/do/status" && request.method === "GET") {
+      if (!hasScope(AuthOrchestrationReadScope)) {
+        return Response.json({ error: "insufficient_scope" }, { status: 403 });
+      }
       const runtime = this.#ensureServerRuntime();
       const status = await runtime.runPromise(
         Effect.gen(function* () {
@@ -2005,6 +2534,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
 
     if (url.pathname === "/api/do/exec" && request.method === "POST") {
+      if (!hasScope(AuthTerminalOperateScope) && !hasScope(AuthOrchestrationOperateScope)) {
+        return Response.json({ error: "insufficient_scope" }, { status: 403 });
+      }
       const body = (await request.json().catch(() => null)) as {
         cmd?: string;
         args?: string[];
@@ -2023,11 +2555,17 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
 
     if (url.pathname === "/api/do/runs" && request.method === "GET") {
+      if (!hasScope(AuthOrchestrationReadScope)) {
+        return Response.json({ error: "insufficient_scope" }, { status: 403 });
+      }
       const threadId = url.searchParams.get("threadId") ?? undefined;
       return Response.json({ runs: this.#agentLoop.listRuns(threadId) });
     }
 
     if (url.pathname === "/api/do/runs" && request.method === "POST") {
+      if (!hasScope(AuthOrchestrationOperateScope)) {
+        return Response.json({ error: "insufficient_scope" }, { status: 403 });
+      }
       const body = (await request.json().catch(() => null)) as {
         id?: string;
         threadId?: string;
@@ -2048,6 +2586,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     const stopMatch = /^\/api\/do\/runs\/([^/]+)\/stop$/.exec(url.pathname);
     if (stopMatch && request.method === "POST") {
+      if (!hasScope(AuthOrchestrationOperateScope)) {
+        return Response.json({ error: "insufficient_scope" }, { status: 403 });
+      }
       this.#agentLoop.stopRun(stopMatch[1]!);
       return Response.json({ ok: true });
     }

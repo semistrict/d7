@@ -31,8 +31,14 @@ export interface CloudPiLinuxHost {
   readonly getVm: () => Promise<DoAgentToolExec>;
   readonly getWorkspaceRoot?: () => string;
   readonly getExtraEnv?: () => Record<string, string>;
-  readonly onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
+  readonly canMutate?: (conversationId?: string) => boolean;
+  readonly onToolStart?: (call: {
+    readonly conversationId?: string;
+    readonly name: string;
+    readonly input: string;
+  }) => void;
   readonly onToolEnd?: (call: {
+    readonly conversationId?: string;
     readonly name: string;
     readonly input: string;
     readonly output: string;
@@ -70,8 +76,25 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
         int({ description: "Timeout in milliseconds (default 60000).", minimum: 1000 }),
       ),
     }),
-    async execute(args) {
-      host.onToolStart?.({ name: "bash", input: args.command });
+    async execute(args, api) {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      if (host.canMutate && !host.canMutate(conversationId)) {
+        return {
+          output: [
+            {
+              type: "text",
+              text: "Error: Mutating tools are disabled in plan / read-only mode.",
+            },
+          ],
+          isError: true,
+        };
+      }
+      host.onToolStart?.({
+        ...(conversationId ? { conversationId } : {}),
+        name: "bash",
+        input: args.command,
+      });
       const res = await execBash(args.command, args.cwd, args.timeoutMs);
       const chunks: Array<string> = [];
       if (res.stdout) chunks.push(res.stdout.trimEnd());
@@ -80,6 +103,7 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       const output = truncateOutput(chunks.join("\n"));
       const exitCode = res.exitCode ?? 0;
       host.onToolEnd?.({
+        ...(conversationId ? { conversationId } : {}),
         name: "bash",
         input: args.command,
         output,
@@ -131,7 +155,20 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       path: str({ description: "File path relative to workspace root or absolute." }),
       content: str({ description: "Complete UTF-8 file contents." }),
     }),
-    async execute(args) {
+    async execute(args, api) {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      if (host.canMutate && !host.canMutate(conversationId)) {
+        return {
+          output: [
+            {
+              type: "text",
+              text: "Error: Mutating tools are disabled in plan / read-only mode.",
+            },
+          ],
+          isError: true,
+        };
+      }
       const absPath = resolvePath(root(), args.path);
       const b64 = btoa(unescape(encodeURIComponent(args.content)));
       const parent = absPath.slice(0, absPath.lastIndexOf("/")) || "/";
@@ -171,7 +208,20 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
         }),
       ),
     }),
-    async execute(args) {
+    async execute(args, api) {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      if (host.canMutate && !host.canMutate(conversationId)) {
+        return {
+          output: [
+            {
+              type: "text",
+              text: "Error: Mutating tools are disabled in plan / read-only mode.",
+            },
+          ],
+          isError: true,
+        };
+      }
       const absPath = resolvePath(root(), args.path);
       const readRes = await execBash(`base64 ${shellQuote(absPath)}`);
       if ((readRes.exitCode ?? 0) !== 0) {
@@ -200,8 +250,8 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
         };
       }
       const next = args.replaceAll
-        ? existing.replaceAll(args.oldText, args.newText)
-        : existing.replace(args.oldText, args.newText);
+        ? existing.replaceAll(args.oldText, () => args.newText)
+        : existing.replace(args.oldText, () => args.newText);
       const b64 = btoa(unescape(encodeURIComponent(next)));
       const writeRes = await execBash(
         `printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,

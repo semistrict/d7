@@ -573,7 +573,7 @@ export function buildCloudPiServerProvider(
     badgeLabel: "Linux 7.4 + CladeFS",
     showInteractionModeToggle: true,
     reportsContextWindow: true,
-    supportedRuntimeModes: ["auto-accept-edits", "auto", "full-access"],
+    supportedRuntimeModes: ["full-access"],
     supportsConversationRollback: false,
     supportsTextGeneration: true,
     enabled: true,

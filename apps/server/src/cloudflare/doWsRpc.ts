@@ -4,9 +4,12 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
+  TrimmedNonEmptyString,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
@@ -16,12 +19,19 @@ import {
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2AppThread,
+  OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2DomainEvent,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  ProviderInteractionMode,
+  ProviderUserInputAnswers,
+  RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import type { ProviderAuthState } from "@t3tools/contracts/providerSetup";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ServerConfig, type ServerProvider } from "@t3tools/contracts/server";
@@ -40,6 +50,9 @@ import type { makeDoServerCoreRuntime } from "./doRuntime.ts";
 
 const encodeServerConfig = Schema.encodeSync(Schema.toCodecJson(ServerConfig));
 const encodeShellStreamItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellStreamItem));
+const encodeArchivedShellSnapshot = Schema.encodeSync(
+  Schema.toCodecJson(OrchestrationV2ArchivedShellSnapshot),
+);
 const encodeThreadStreamItem = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadStreamItem),
 );
@@ -77,6 +90,8 @@ export interface DoWsRpcTurnInput {
     readonly model: string;
     readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
   };
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
   readonly onAssistantDelta?: (text: string) => Promise<void>;
   readonly onToolExecution?: (tool: {
     readonly id: string;
@@ -91,6 +106,7 @@ export interface DoWsRpcTurnInput {
 export interface DoWsRpcTurnResult {
   readonly text: string;
   readonly failed?: boolean;
+  readonly aborted?: boolean;
 }
 
 export interface DoWsRpcProviderAuthHandler {
@@ -119,13 +135,54 @@ export interface DoWsRpcContext {
   readonly getVm?: () => Promise<DoAgentToolExec>;
   readonly getApiKey?: () => string | undefined;
   readonly getProviders?: () => ReadonlyArray<ServerProvider>;
+  readonly getDefaultModelSelection?: () => { readonly instanceId: string; readonly model: string };
   readonly getSettings?: () => ServerSettings;
   readonly providerAuth?: DoWsRpcProviderAuthHandler;
   readonly runTurn?: (input: DoWsRpcTurnInput) => Promise<DoWsRpcTurnResult>;
+  readonly abortRun?: (threadId: ThreadId, runId?: RunId) => Promise<boolean>;
   readonly onThreadLifecycle?: (event: DoWsRpcThreadLifecycleEvent) => void;
-  readonly onThreadProjectionUpdated?: (threadId: ThreadId, projectionJson: unknown) => void;
+  readonly onThreadProjectionUpdated?: (
+    threadId: ThreadId,
+    snapshot: { readonly snapshotSequence: number; readonly projection: unknown },
+  ) => void;
+  readonly onRuntimeRequestResponded?: (
+    threadId: ThreadId,
+    requestId: string,
+    answers: ProviderUserInputAnswers,
+  ) => boolean;
+  readonly isDeliverySeen?: (deliveryId: string) => boolean;
+  readonly markDeliverySeen?: (deliveryId: string) => void;
+  readonly checkRpcAccess?: (
+    ws: WebSocket,
+    tag: string,
+    payload?: Record<string, unknown>,
+  ) => boolean;
   readonly getScheduledTasks?: () => ReadonlyArray<unknown>;
   readonly hub?: DoWsRpcHub;
+}
+
+interface PersistedRpcSubs {
+  readonly shellSubs?: ReadonlyArray<string | number>;
+  readonly threadSubs?: ReadonlyArray<readonly [string | number, string]>;
+  readonly configSubs?: ReadonlyArray<string | number>;
+  readonly authSubs?: ReadonlyArray<readonly [string | number, string]>;
+  readonly scheduledTasksSubs?: ReadonlyArray<string | number>;
+}
+
+interface HibernatableWebSocket extends WebSocket {
+  serializeAttachment?: (attachment: unknown) => void;
+  deserializeAttachment?: () => unknown;
+}
+
+function readSocketAttachment(ws: WebSocket): Record<string, unknown> {
+  const hws = ws as HibernatableWebSocket;
+  if (typeof hws.deserializeAttachment !== "function") return {};
+  try {
+    const raw: unknown = hws.deserializeAttachment();
+    return raw && typeof raw === "object" ? { ...(raw as Record<string, unknown>) } : {};
+  } catch {
+    return {};
+  }
 }
 
 export class DoWsRpcHub {
@@ -133,6 +190,48 @@ export class DoWsRpcHub {
   readonly #threadSubs = new Map<WebSocket, Map<string | number, string>>();
   readonly #configSubs = new Map<WebSocket, Set<string | number>>();
   readonly #authSubs = new Map<WebSocket, Map<string | number, string>>();
+  readonly #scheduledTasksSubs = new Map<WebSocket, Set<string | number>>();
+
+  #persistSocket(ws: WebSocket): void {
+    const hws = ws as HibernatableWebSocket;
+    if (typeof hws.serializeAttachment !== "function") return;
+    try {
+      const existing = readSocketAttachment(ws);
+      const rpcSubs: PersistedRpcSubs = {
+        shellSubs: [...(this.#shellSubs.get(ws) ?? [])],
+        threadSubs: [...(this.#threadSubs.get(ws)?.entries() ?? [])],
+        configSubs: [...(this.#configSubs.get(ws) ?? [])],
+        authSubs: [...(this.#authSubs.get(ws)?.entries() ?? [])],
+        scheduledTasksSubs: [...(this.#scheduledTasksSubs.get(ws) ?? [])],
+      };
+      hws.serializeAttachment({ ...existing, rpcSubs });
+    } catch {
+      // Ignore closed/test sockets without attachment support.
+    }
+  }
+
+  hydrateFromSockets(sockets: ReadonlyArray<WebSocket>): void {
+    for (const ws of sockets) {
+      const att = readSocketAttachment(ws);
+      const rpcSubs = att.rpcSubs as PersistedRpcSubs | undefined;
+      if (!rpcSubs || typeof rpcSubs !== "object") continue;
+      if (Array.isArray(rpcSubs.shellSubs) && rpcSubs.shellSubs.length > 0) {
+        this.#shellSubs.set(ws, new Set(rpcSubs.shellSubs));
+      }
+      if (Array.isArray(rpcSubs.threadSubs) && rpcSubs.threadSubs.length > 0) {
+        this.#threadSubs.set(ws, new Map(rpcSubs.threadSubs));
+      }
+      if (Array.isArray(rpcSubs.configSubs) && rpcSubs.configSubs.length > 0) {
+        this.#configSubs.set(ws, new Set(rpcSubs.configSubs));
+      }
+      if (Array.isArray(rpcSubs.authSubs) && rpcSubs.authSubs.length > 0) {
+        this.#authSubs.set(ws, new Map(rpcSubs.authSubs));
+      }
+      if (Array.isArray(rpcSubs.scheduledTasksSubs) && rpcSubs.scheduledTasksSubs.length > 0) {
+        this.#scheduledTasksSubs.set(ws, new Set(rpcSubs.scheduledTasksSubs));
+      }
+    }
+  }
 
   addShellSub(ws: WebSocket, requestId: string | number): void {
     let set = this.#shellSubs.get(ws);
@@ -141,6 +240,7 @@ export class DoWsRpcHub {
       this.#shellSubs.set(ws, set);
     }
     set.add(requestId);
+    this.#persistSocket(ws);
   }
 
   addThreadSub(ws: WebSocket, requestId: string | number, threadId: string): void {
@@ -150,6 +250,7 @@ export class DoWsRpcHub {
       this.#threadSubs.set(ws, map);
     }
     map.set(requestId, threadId);
+    this.#persistSocket(ws);
   }
 
   addConfigSub(ws: WebSocket, requestId: string | number): void {
@@ -159,6 +260,7 @@ export class DoWsRpcHub {
       this.#configSubs.set(ws, set);
     }
     set.add(requestId);
+    this.#persistSocket(ws);
   }
 
   addProviderAuthSub(ws: WebSocket, requestId: string | number, instanceId: string): void {
@@ -168,6 +270,17 @@ export class DoWsRpcHub {
       this.#authSubs.set(ws, map);
     }
     map.set(requestId, instanceId);
+    this.#persistSocket(ws);
+  }
+
+  addScheduledTasksSub(ws: WebSocket, requestId: string | number): void {
+    let set = this.#scheduledTasksSubs.get(ws);
+    if (!set) {
+      set = new Set();
+      this.#scheduledTasksSubs.set(ws, set);
+    }
+    set.add(requestId);
+    this.#persistSocket(ws);
   }
 
   removeSocket(ws: WebSocket): void {
@@ -175,6 +288,7 @@ export class DoWsRpcHub {
     this.#threadSubs.delete(ws);
     this.#configSubs.delete(ws);
     this.#authSubs.delete(ws);
+    this.#scheduledTasksSubs.delete(ws);
   }
 
   removeRequest(ws: WebSocket, requestId: string | number): void {
@@ -182,6 +296,17 @@ export class DoWsRpcHub {
     this.#threadSubs.get(ws)?.delete(requestId);
     this.#configSubs.get(ws)?.delete(requestId);
     this.#authSubs.get(ws)?.delete(requestId);
+    this.#scheduledTasksSubs.get(ws)?.delete(requestId);
+    this.#persistSocket(ws);
+  }
+
+  hasThreadSubscriber(threadId: string): boolean {
+    for (const map of this.#threadSubs.values()) {
+      for (const tid of map.values()) {
+        if (tid === threadId) return true;
+      }
+    }
+    return false;
   }
 
   shellSubscribers(): Array<{ ws: WebSocket; requestId: string | number }> {
@@ -216,6 +341,14 @@ export class DoWsRpcHub {
         if (subscribedId === instanceId) {
           sendChunk(ws, requestId, [state]);
         }
+      }
+    }
+  }
+
+  broadcastScheduledTasks(tasks: ReadonlyArray<unknown>): void {
+    for (const [ws, ids] of this.#scheduledTasksSubs) {
+      for (const requestId of ids) {
+        sendChunk(ws, requestId, [{ tasks }]);
       }
     }
   }
@@ -375,12 +508,14 @@ function sendChunk(
 }
 
 /** Ensures a default `/home/agent/workspace` project exists in DO SQLite so the D7 sidebar is immediately usable. */
-export async function ensureDefaultWorkspaceProject(
+async function ensureDefaultWorkspaceProject(
   runtime: ReturnType<typeof makeDoServerCoreRuntime>,
+  defaultModel?: { readonly instanceId: string; readonly model: string },
 ): Promise<void> {
   await runtime.runPromise(
     Effect.gen(function* () {
       const projectStore = yield* ProjectStore.ProjectStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
       const existing = yield* projectStore.list();
       if (existing.length > 0) return;
       const now = yield* DateTime.now;
@@ -393,8 +528,10 @@ export async function ensureDefaultWorkspaceProject(
           title: "workspace",
           workspaceRoot: "/home/agent/workspace",
           defaultModelSelection: {
-            instanceId: DEFAULT_PROVIDER_INSTANCE,
-            model: "gpt-4.1",
+            instanceId: ProviderInstanceId.make(
+              defaultModel?.instanceId ?? DEFAULT_PROVIDER_INSTANCE,
+            ),
+            model: defaultModel?.model ?? DEFAULT_MODEL_SLUG,
           },
         },
         state: { project: undefined, workspaceOwner: undefined },
@@ -402,14 +539,20 @@ export async function ensureDefaultWorkspaceProject(
         now,
       });
       if (planned._tag === "Success") {
-        yield* projectStore.apply({ ...planned.success, sequence: 1 });
+        yield* sink.commitProjectCommand({
+          commandId: CommandId.make("seed-workspace-project"),
+          projectId,
+          commandType: "project.create",
+          acceptedAt: now,
+          event: planned.success,
+        });
       }
     }),
   );
 }
 
 async function buildShellSnapshotItems(ctx: DoWsRpcContext) {
-  await ensureDefaultWorkspaceProject(ctx.runtime);
+  await ensureDefaultWorkspaceProject(ctx.runtime, ctx.getDefaultModelSelection?.());
   const eventLogId = `cloud-do-${ctx.environmentId}`;
   const result = await ctx.runtime.runPromise(
     Effect.gen(function* () {
@@ -492,7 +635,10 @@ async function broadcastThreadUpdate(ctx: DoWsRpcContext, threadId: ThreadId): P
   );
   if (!result.projection) return;
   if (ctx.onThreadProjectionUpdated) {
-    ctx.onThreadProjectionUpdated(threadId, encodeThreadProjection(result.projection));
+    ctx.onThreadProjectionUpdated(threadId, {
+      snapshotSequence: result.seq,
+      projection: encodeThreadProjection(result.projection),
+    });
   }
   if (subs.length === 0) return;
   const item = encodeThreadStreamItem({
@@ -519,6 +665,8 @@ async function executeCloudDoTurn(
       readonly model: string;
       readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
     };
+    readonly runtimeMode: RuntimeMode;
+    readonly interactionMode: ProviderInteractionMode;
     readonly deliveryId?: string | null;
   },
 ): Promise<void> {
@@ -527,6 +675,7 @@ async function executeCloudDoTurn(
   const startedAt = DateTime.nowUnsafe();
   let replyText = "";
   let failed = false;
+  let aborted = false;
   let nextToolOrdinal = input.assistantItemOrdinal;
   const toolOrdinals = new Map<string, number>();
 
@@ -654,11 +803,14 @@ async function executeCloudDoTurn(
         runId: input.runId,
         text: input.text,
         modelSelection: input.modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
         onAssistantDelta: persistStreamingAssistant,
         onToolExecution: persistToolExecution,
       });
       replyText = result.text;
       failed = result.failed === true;
+      aborted = result.aborted === true;
     } else if (ctx.getVm) {
       const vm = await ctx.getVm();
       const command = input.text.trim().replace(/^!\s*/, "");
@@ -686,87 +838,96 @@ async function executeCloudDoTurn(
 
   const finalAssistantOrdinal = Math.max(input.assistantItemOrdinal, nextToolOrdinal + 100);
   const finishedAt = DateTime.nowUnsafe();
-  await ctx.runtime.runPromise(
+  const wasInterrupted = await ctx.runtime.runPromise(
     Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const proj = yield* projections.getThreadProjection(input.threadId);
+      const existingRun = proj?.runs.find((r) => r.id === input.runId);
+      const alreadyInterrupted = existingRun?.status === "interrupted" || aborted;
+      const finalRunStatus = alreadyInterrupted ? "interrupted" : failed ? "failed" : "completed";
       const sink = yield* EventSink.EventSinkV2;
-      const events: Array<OrchestrationV2DomainEvent> = [
-        {
-          id: EventId.make(`evt-msg-${shortRandomId()}`),
-          type: "message.updated",
-          threadId: input.threadId,
-          providerInstanceId: input.modelSelection.instanceId,
-          occurredAt: finishedAt,
-          payload: {
-            id: assistantMsgId,
+      const events: Array<OrchestrationV2DomainEvent> = [];
+      if (replyText.trim().length > 0 || !alreadyInterrupted) {
+        events.push(
+          {
+            id: EventId.make(`evt-msg-${shortRandomId()}`),
+            type: "message.updated",
             threadId: input.threadId,
-            runId: input.runId,
-            nodeId: null,
-            createdBy: "agent",
-            creationSource: "provider",
-            role: "assistant",
-            text: replyText,
-            streaming: false,
-            attachments: [],
-            createdAt: startedAt,
-            updatedAt: finishedAt,
-          },
-        },
-        {
-          id: EventId.make(`evt-titem-asst-${shortRandomId()}`),
-          type: "turn-item.updated",
-          threadId: input.threadId,
-          runId: input.runId,
-          providerInstanceId: input.modelSelection.instanceId,
-          occurredAt: finishedAt,
-          payload: {
-            id: assistantItemId,
-            threadId: input.threadId,
-            runId: input.runId,
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: finalAssistantOrdinal,
-            status: failed ? "failed" : "completed",
-            title: null,
-            startedAt,
-            completedAt: finishedAt,
-            updatedAt: finishedAt,
-            type: "assistant_message",
-            messageId: assistantMsgId,
-            text: replyText,
-            streaming: false,
-          },
-        },
-        {
-          id: EventId.make(`evt-run-done-${shortRandomId()}`),
-          type: "run.updated",
-          threadId: input.threadId,
-          runId: input.runId,
-          providerInstanceId: input.modelSelection.instanceId,
-          occurredAt: finishedAt,
-          payload: {
-            id: input.runId,
-            threadId: input.threadId,
-            ordinal: input.runOrdinal,
             providerInstanceId: input.modelSelection.instanceId,
-            modelSelection: input.modelSelection,
-            providerThreadId: null,
-            userMessageId: input.userMessageId,
-            rootNodeId: null,
-            activeAttemptId: null,
-            status: failed ? "failed" : "completed",
-            queuePosition: null,
-            requestedAt: startedAt,
-            startedAt,
-            completedAt: finishedAt,
-            checkpointId: null,
-            contextHandoffId: null,
+            occurredAt: finishedAt,
+            payload: {
+              id: assistantMsgId,
+              threadId: input.threadId,
+              runId: input.runId,
+              nodeId: null,
+              createdBy: "agent",
+              creationSource: "provider",
+              role: "assistant",
+              text: replyText,
+              streaming: false,
+              attachments: [],
+              createdAt: startedAt,
+              updatedAt: finishedAt,
+            },
           },
+          {
+            id: EventId.make(`evt-titem-asst-${shortRandomId()}`),
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            runId: input.runId,
+            providerInstanceId: input.modelSelection.instanceId,
+            occurredAt: finishedAt,
+            payload: {
+              id: assistantItemId,
+              threadId: input.threadId,
+              runId: input.runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: finalAssistantOrdinal,
+              status: alreadyInterrupted ? "cancelled" : failed ? "failed" : "completed",
+              title: null,
+              startedAt,
+              completedAt: finishedAt,
+              updatedAt: finishedAt,
+              type: "assistant_message",
+              messageId: assistantMsgId,
+              text: replyText,
+              streaming: false,
+            },
+          },
+        );
+      }
+      events.push({
+        id: EventId.make(`evt-run-done-${shortRandomId()}`),
+        type: "run.updated",
+        threadId: input.threadId,
+        runId: input.runId,
+        providerInstanceId: input.modelSelection.instanceId,
+        occurredAt: finishedAt,
+        payload: {
+          id: input.runId,
+          threadId: input.threadId,
+          ordinal: input.runOrdinal,
+          providerInstanceId: input.modelSelection.instanceId,
+          modelSelection: input.modelSelection,
+          providerThreadId: null,
+          userMessageId: input.userMessageId,
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: finalRunStatus,
+          queuePosition: null,
+          requestedAt: startedAt,
+          startedAt,
+          completedAt: finishedAt,
+          checkpointId: null,
+          contextHandoffId: null,
         },
-      ];
+      });
       yield* sink.write({ events });
+      return alreadyInterrupted;
     }),
   );
 
@@ -774,10 +935,339 @@ async function executeCloudDoTurn(
   await broadcastShellUpdate(ctx);
   ctx.onThreadLifecycle?.({
     threadId: input.threadId,
-    status: failed ? "failed" : "idle",
+    status: !wasInterrupted && failed ? "failed" : "idle",
     deliveryId: input.deliveryId ?? null,
     finishedAt: finishedAt.epochMilliseconds,
   });
+}
+
+/** Finalizes an in-flight Orchestration V2 run recovered after a Durable Object cold eviction. */
+export async function reconcileCloudDoRunCompletion(
+  ctx: DoWsRpcContext,
+  input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly text: string;
+    readonly status: "completed" | "failed" | "interrupted";
+  },
+): Promise<boolean> {
+  const finishedAt = DateTime.nowUnsafe();
+  const updated = await ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const proj = yield* projections.getThreadProjection(input.threadId);
+      const run = proj?.runs.find((r) => r.id === input.runId);
+      if (!run || (run.status !== "running" && run.status !== "queued")) return false;
+      const sink = yield* EventSink.EventSinkV2;
+      const assistantMsgId = MessageId.make(`msg-asst-${shortRandomId()}`);
+      const assistantItemId = TurnItemId.make(`item-asst-${shortRandomId()}`);
+      const ordinal = (proj?.turnItems.length ?? 0) + 1;
+      const events: Array<OrchestrationV2DomainEvent> = [];
+      if (input.text.trim().length > 0) {
+        events.push(
+          {
+            id: EventId.make(`evt-rec-msg-${shortRandomId()}`),
+            type: "message.updated",
+            threadId: input.threadId,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: finishedAt,
+            payload: {
+              id: assistantMsgId,
+              threadId: input.threadId,
+              runId: input.runId,
+              nodeId: null,
+              createdBy: "agent",
+              creationSource: "provider",
+              role: "assistant",
+              text: input.text,
+              streaming: false,
+              attachments: [],
+              createdAt: run.startedAt ?? finishedAt,
+              updatedAt: finishedAt,
+            },
+          },
+          {
+            id: EventId.make(`evt-rec-item-${shortRandomId()}`),
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            runId: input.runId,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: finishedAt,
+            payload: {
+              id: assistantItemId,
+              threadId: input.threadId,
+              runId: input.runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              status:
+                input.status === "interrupted"
+                  ? "cancelled"
+                  : input.status === "failed"
+                    ? "failed"
+                    : "completed",
+              title: null,
+              startedAt: run.startedAt ?? finishedAt,
+              completedAt: finishedAt,
+              updatedAt: finishedAt,
+              type: "assistant_message",
+              messageId: assistantMsgId,
+              text: input.text,
+              streaming: false,
+            },
+          },
+        );
+      }
+      events.push({
+        id: EventId.make(`evt-rec-run-${shortRandomId()}`),
+        type: "run.updated",
+        threadId: input.threadId,
+        runId: input.runId,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: finishedAt,
+        payload: {
+          ...run,
+          status: input.status,
+          completedAt: finishedAt,
+        },
+      });
+      yield* sink.write({ events });
+      return true;
+    }),
+  );
+  if (!updated) return false;
+  await broadcastThreadUpdate(ctx, input.threadId);
+  await broadcastShellUpdate(ctx);
+  ctx.onThreadLifecycle?.({
+    threadId: input.threadId,
+    status: input.status === "failed" ? "failed" : "idle",
+    finishedAt: finishedAt.epochMilliseconds,
+  });
+  return true;
+}
+
+/** Emits a real Orchestration V2 `user_input_request` turn item & pending runtime request. */
+export async function emitCloudUserInputQuestion(
+  ctx: DoWsRpcContext,
+  input: {
+    readonly threadId: ThreadId;
+    readonly requestId: string;
+    readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  },
+): Promise<void> {
+  const now = DateTime.nowUnsafe();
+  const runtimeRequestId = RuntimeRequestId.make(input.requestId);
+  const requestNodeId = NodeId.make(`node-req-${shortRandomId()}`);
+  const turnItemId = TurnItemId.make(`item-req-${shortRandomId()}`);
+  await ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const proj = yield* projections.getThreadProjection(input.threadId);
+      if (!proj) return;
+      const latestRun = proj.runs.at(-1) ?? null;
+      const runId = latestRun?.id ?? null;
+      const providerInstanceId = proj.thread.providerInstanceId;
+      const ordinal = proj.turnItems.length + 1;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`evt-req-node-${shortRandomId()}`),
+            type: "node.updated",
+            threadId: input.threadId,
+            ...(runId ? { runId } : {}),
+            nodeId: requestNodeId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: requestNodeId,
+              threadId: input.threadId,
+              runId,
+              parentNodeId: null,
+              rootNodeId: requestNodeId,
+              kind: "user_input_request",
+              status: "waiting",
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId,
+              checkpointScopeId: null,
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+          {
+            id: EventId.make(`evt-req-state-${shortRandomId()}`),
+            type: "runtime-request.updated",
+            threadId: input.threadId,
+            ...(runId ? { runId } : {}),
+            nodeId: requestNodeId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: runtimeRequestId,
+              nodeId: requestNodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+          {
+            id: EventId.make(`evt-req-item-${shortRandomId()}`),
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            ...(runId ? { runId } : {}),
+            nodeId: requestNodeId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: turnItemId,
+              threadId: input.threadId,
+              runId,
+              nodeId: requestNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              status: "waiting",
+              title: input.questions[0]?.header ?? "Question",
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "user_input_request",
+              requestId: runtimeRequestId,
+              questions: [...input.questions],
+              responseMode: "message",
+            },
+          },
+        ],
+      });
+    }),
+  );
+  await broadcastThreadUpdate(ctx, input.threadId);
+  await broadcastShellUpdate(ctx);
+}
+
+/** Resolves or marks inactive a pending Orchestration V2 `user_input` request on a cloud thread. */
+export async function updateCloudUserInputQuestion(
+  ctx: DoWsRpcContext,
+  input: {
+    readonly threadId: ThreadId;
+    readonly requestId: string;
+    readonly action: "resolve" | "keep_open";
+    readonly answers?: ProviderUserInputAnswers;
+  },
+): Promise<boolean> {
+  const now = DateTime.nowUnsafe();
+  const runtimeRequestId = RuntimeRequestId.make(input.requestId);
+  const changed = await ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const proj = yield* projections.getThreadProjection(input.threadId);
+      if (!proj) return false;
+      const existingReq = proj.runtimeRequests.find((r) => r.id === runtimeRequestId);
+      if (!existingReq) return false;
+      const existingItem = proj.turnItems.find(
+        (item) => item.type === "user_input_request" && item.requestId === runtimeRequestId,
+      );
+      const existingNode = proj.nodes.find((n) => n.id === existingReq.nodeId);
+      const providerInstanceId = proj.thread.providerInstanceId;
+      const runId = existingNode?.runId ?? null;
+      const events: Array<OrchestrationV2DomainEvent> = [];
+      if (input.action === "keep_open") {
+        events.push({
+          id: EventId.make(`evt-req-keep-${shortRandomId()}`),
+          type: "runtime-request.updated",
+          threadId: input.threadId,
+          ...(runId ? { runId } : {}),
+          nodeId: existingReq.nodeId,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...existingReq,
+            inactiveAt: now,
+          },
+        });
+      } else {
+        const answers = input.answers ?? {};
+        events.push({
+          id: EventId.make(`evt-req-res-${shortRandomId()}`),
+          type: "runtime-request.updated",
+          threadId: input.threadId,
+          ...(runId ? { runId } : {}),
+          nodeId: existingReq.nodeId,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...existingReq,
+            status: "resolved",
+            resolvedAt: now,
+            answers,
+          },
+        });
+        if (existingNode) {
+          events.push({
+            id: EventId.make(`evt-req-nres-${shortRandomId()}`),
+            type: "node.updated",
+            threadId: input.threadId,
+            ...(runId ? { runId } : {}),
+            nodeId: existingNode.id,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...existingNode,
+              status: "completed",
+              completedAt: now,
+            },
+          });
+        }
+        if (existingItem && existingItem.type === "user_input_request") {
+          const questionTextById: Record<string, string> = {};
+          for (const q of existingItem.questions) {
+            questionTextById[q.id] = q.question;
+          }
+          events.push({
+            id: EventId.make(`evt-req-ires-${shortRandomId()}`),
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            ...(runId ? { runId } : {}),
+            nodeId: existingReq.nodeId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...existingItem,
+              status: "completed",
+              completedAt: now,
+              updatedAt: now,
+              questionAnswer: {
+                requestId: TrimmedNonEmptyString.make(input.requestId),
+                questionTextById,
+                answers,
+                attachmentsByQuestionId: {},
+              },
+            },
+          });
+        }
+      }
+      yield* sink.write({ events });
+      return true;
+    }),
+  );
+  if (changed) {
+    await broadcastThreadUpdate(ctx, input.threadId);
+    await broadcastShellUpdate(ctx);
+  }
+  return changed;
 }
 
 export async function dispatchCloudDoCommand(
@@ -823,7 +1313,7 @@ async function handleDispatchCommand(
     const seq = await ctx.runtime.runPromise(
       Effect.gen(function* () {
         const projectStore = yield* ProjectStore.ProjectStoreV2;
-        const eventStore = yield* EventStore.EventStoreV2;
+        const sink = yield* EventSink.EventSinkV2;
         const projectId = ProjectId.make(String(cmd.projectId));
         const existingOpt = yield* projectStore.get(projectId, { includeDeleted: true });
         const workspaceRoot =
@@ -841,10 +1331,14 @@ async function handleDispatchCommand(
         if (planned._tag === "Failure") {
           return yield* planned.failure;
         }
-        const curSeq = yield* eventStore.latestSequence();
-        const nextSeq = curSeq + 1;
-        yield* projectStore.apply({ ...planned.success, sequence: nextSeq });
-        return nextSeq;
+        const { receipt } = yield* sink.commitProjectCommand({
+          commandId,
+          projectId,
+          commandType: type,
+          acceptedAt: now,
+          event: planned.success,
+        });
+        return receipt.resultSequence;
       }),
     );
     await broadcastShellUpdate(ctx);
@@ -854,9 +1348,12 @@ async function handleDispatchCommand(
   if (type === "thread.create") {
     const threadId = ThreadId.make(String(cmd.threadId));
     const projectId = ProjectId.make(String(cmd.projectId));
+    const defaultSel = ctx.getDefaultModelSelection?.();
     const rawSelection = (cmd.modelSelection as { instanceId?: string; model?: string }) ?? {};
-    const instanceId = ProviderInstanceId.make(rawSelection.instanceId || "pi");
-    const model = rawSelection.model || DEFAULT_MODEL_SLUG;
+    const instanceId = ProviderInstanceId.make(
+      rawSelection.instanceId || defaultSel?.instanceId || "pi",
+    );
+    const model = rawSelection.model || defaultSel?.model || DEFAULT_MODEL_SLUG;
     const thread: OrchestrationV2AppThread = {
       createdBy: "user",
       creationSource: "web",
@@ -890,11 +1387,14 @@ async function handleDispatchCommand(
       lastVisitedAt: now,
       deletedAt: null,
     };
-    const stored = await ctx.runtime.runPromise(
+    const { receipt, committed } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
         const sink = yield* EventSink.EventSinkV2;
-        return yield* sink.write({
+        return yield* sink.commitCommand({
           commandId,
+          threadId,
+          commandType: type,
+          acceptedAt: now,
           events: [
             {
               id: EventId.make(`evt-thr-${shortRandomId()}`),
@@ -905,22 +1405,44 @@ async function handleDispatchCommand(
               payload: thread,
             },
           ],
+          effects: [],
         });
       }),
     );
-    await broadcastShellUpdate(ctx);
-    return { sequence: stored.at(-1)?.sequence ?? 1 };
+    if (committed) {
+      await broadcastShellUpdate(ctx);
+    }
+    return { sequence: receipt.resultSequence };
   }
 
   if (type === "message.dispatch") {
     const threadId = ThreadId.make(String(cmd.threadId));
+    const deliveryId = typeof cmd.deliveryId === "string" ? cmd.deliveryId : null;
+    if (deliveryId && ctx.isDeliverySeen?.(deliveryId)) {
+      const latest = await ctx.runtime.runPromise(
+        Effect.gen(function* () {
+          const eventStore = yield* EventStore.EventStoreV2;
+          return yield* eventStore.latestSequence();
+        }),
+      );
+      return { sequence: latest };
+    }
     const messageId = MessageId.make(
       typeof cmd.messageId === "string" ? cmd.messageId : `msg-usr-${shortRandomId()}`,
     );
     const text = typeof cmd.text === "string" ? cmd.text : "";
     const runId = RunId.make(`run-${shortRandomId()}`);
+    const defaultSel = ctx.getDefaultModelSelection?.();
 
-    const { seq, runOrdinal, assistantItemOrdinal, modelSelection } = await ctx.runtime.runPromise(
+    const {
+      seq,
+      committed,
+      runOrdinal,
+      assistantItemOrdinal,
+      modelSelection,
+      runtimeMode,
+      interactionMode,
+    } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
         const sink = yield* EventSink.EventSinkV2;
@@ -934,14 +1456,32 @@ async function handleDispatchCommand(
             }
           | undefined;
         const instanceId = ProviderInstanceId.make(
-          rawSel?.instanceId ?? existingThread?.modelSelection.instanceId ?? "pi",
+          rawSel?.instanceId ??
+            existingThread?.modelSelection.instanceId ??
+            defaultSel?.instanceId ??
+            "pi",
         );
-        const model = rawSel?.model ?? existingThread?.modelSelection.model ?? DEFAULT_MODEL_SLUG;
+        const model =
+          rawSel?.model ??
+          existingThread?.modelSelection.model ??
+          defaultSel?.model ??
+          DEFAULT_MODEL_SLUG;
         const selection = {
           instanceId,
           model,
           ...(Array.isArray(rawSel?.options) ? { options: rawSel.options } : {}),
         };
+        const resolvedRuntimeMode: RuntimeMode =
+          cmd.runtimeMode === "approval-required" ||
+          cmd.runtimeMode === "auto-accept-edits" ||
+          cmd.runtimeMode === "auto" ||
+          cmd.runtimeMode === "full-access"
+            ? cmd.runtimeMode
+            : (existingThread?.runtimeMode ?? "full-access");
+        const resolvedInteractionMode: ProviderInteractionMode =
+          cmd.interactionMode === "plan" || cmd.interactionMode === "default"
+            ? cmd.interactionMode
+            : (existingThread?.interactionMode ?? "default");
         const nextOrdinal = (proj?.runs.length ?? 0) + 1;
         const nextItemOrdinal = (proj?.turnItems.length ?? 0) + 1;
         const userItemId = TurnItemId.make(`item-usr-${shortRandomId()}`);
@@ -1048,19 +1588,35 @@ async function handleDispatchCommand(
           },
         );
 
-        const stored = yield* sink.write({ commandId, events });
+        const res = yield* sink.commitCommand({
+          commandId,
+          threadId,
+          commandType: type,
+          acceptedAt: now,
+          events,
+          effects: [],
+        });
         return {
-          seq: stored.at(-1)?.sequence ?? 1,
+          seq: res.receipt.resultSequence,
+          committed: res.committed,
           runOrdinal: nextOrdinal,
           assistantItemOrdinal: nextItemOrdinal + 1,
           modelSelection: selection,
+          runtimeMode: resolvedRuntimeMode,
+          interactionMode: resolvedInteractionMode,
         };
       }),
     );
 
+    if (!committed) {
+      return { sequence: seq };
+    }
+    if (deliveryId) {
+      ctx.markDeliverySeen?.(deliveryId);
+    }
+
     await broadcastThreadUpdate(ctx, threadId);
     await broadcastShellUpdate(ctx);
-    const deliveryId = typeof cmd.deliveryId === "string" ? cmd.deliveryId : null;
     ctx.onThreadLifecycle?.({
       threadId,
       status: "working",
@@ -1076,9 +1632,165 @@ async function handleDispatchCommand(
       userMessageId: messageId,
       text,
       modelSelection,
+      runtimeMode,
+      interactionMode,
       deliveryId,
     });
 
+    return { sequence: seq };
+  }
+
+  if (type === "run.interrupt" && typeof cmd.threadId === "string") {
+    const threadId = ThreadId.make(cmd.threadId);
+    const requestedRunId = typeof cmd.runId === "string" ? RunId.make(cmd.runId) : undefined;
+    await ctx.abortRun?.(threadId, requestedRunId).catch(() => false);
+    const seq = await ctx.runtime.runPromise(
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const eventStore = yield* EventStore.EventStoreV2;
+        const proj = yield* projections.getThreadProjection(threadId);
+        if (!proj) return yield* eventStore.latestSequence();
+        const activeRun = requestedRunId
+          ? proj.runs.find((r) => r.id === requestedRunId)
+          : [...proj.runs].reverse().find((r) => r.status === "running" || r.status === "queued");
+        if (!activeRun || (activeRun.status !== "running" && activeRun.status !== "queued")) {
+          return yield* eventStore.latestSequence();
+        }
+        const { receipt } = yield* sink.commitCommand({
+          commandId,
+          threadId,
+          commandType: type,
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make(`evt-int-${shortRandomId()}`),
+              type: "run.updated",
+              threadId,
+              runId: activeRun.id,
+              providerInstanceId: activeRun.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                ...activeRun,
+                status: "interrupted",
+                completedAt: now,
+              },
+            },
+          ],
+          effects: [],
+        });
+        return receipt.resultSequence;
+      }),
+    );
+    await broadcastThreadUpdate(ctx, threadId);
+    await broadcastShellUpdate(ctx);
+    ctx.onThreadLifecycle?.({
+      threadId,
+      status: "idle",
+      finishedAt: now.epochMilliseconds,
+    });
+    return { sequence: seq };
+  }
+
+  if (type === "runtime-request.respond" && typeof cmd.threadId === "string") {
+    const threadId = ThreadId.make(cmd.threadId);
+    const requestId = typeof cmd.requestId === "string" ? cmd.requestId : "";
+    if (!requestId) {
+      throw new Error("runtime-request.respond requires requestId.");
+    }
+    const answers =
+      cmd.answers && typeof cmd.answers === "object"
+        ? (cmd.answers as ProviderUserInputAnswers)
+        : {};
+    await updateCloudUserInputQuestion(ctx, {
+      threadId,
+      requestId,
+      action: "resolve",
+      answers,
+    });
+    const consumedByLiveWaiter =
+      ctx.onRuntimeRequestResponded?.(threadId, requestId, answers) ?? false;
+    if (!consumedByLiveWaiter) {
+      const summary = Object.entries(answers)
+        .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`)
+        .join("\n");
+      if (summary) {
+        await handleDispatchCommand(ctx, {
+          type: "message.dispatch",
+          commandId: `${commandId}:answer`,
+          threadId,
+          text: `[Answer to question ${requestId}]\n${summary}`,
+        });
+      }
+    }
+    const latest = await ctx.runtime.runPromise(
+      Effect.gen(function* () {
+        const eventStore = yield* EventStore.EventStoreV2;
+        return yield* eventStore.latestSequence();
+      }),
+    );
+    return { sequence: latest };
+  }
+
+  if (type === "thread.persistent-identity.assume" && typeof cmd.threadId === "string") {
+    const threadId = ThreadId.make(cmd.threadId);
+    const sourceThreadId =
+      typeof cmd.sourceThreadId === "string" ? ThreadId.make(cmd.sourceThreadId) : null;
+    if (!sourceThreadId || sourceThreadId === threadId) {
+      throw new Error("thread.persistent-identity.assume requires a distinct sourceThreadId.");
+    }
+    const seq = await ctx.runtime.runPromise(
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const targetProj = yield* projections.getThreadProjection(threadId);
+        const sourceProj = yield* projections.getThreadProjection(sourceThreadId);
+        if (!targetProj) {
+          throw new Error(`Target thread ${threadId} not found.`);
+        }
+        if (!sourceProj?.thread.persistentIdentity) {
+          throw new Error(`Source thread ${sourceThreadId} does not have a persistent identity.`);
+        }
+        const identity = sourceProj.thread.persistentIdentity;
+        const { receipt } = yield* sink.commitCommand({
+          commandId,
+          threadId,
+          commandType: type,
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make(`evt-id-clear-${shortRandomId()}`),
+              type: "thread.metadata-updated",
+              threadId: sourceThreadId,
+              providerInstanceId: sourceProj.thread.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                ...sourceProj.thread,
+                persistentIdentity: null,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make(`evt-id-move-${shortRandomId()}`),
+              type: "thread.metadata-updated",
+              threadId,
+              providerInstanceId: targetProj.thread.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                ...targetProj.thread,
+                persistentIdentity: identity,
+                updatedAt: now,
+              },
+            },
+          ],
+          effects: [],
+        });
+        return receipt.resultSequence;
+      }),
+    );
+    await broadcastThreadUpdate(ctx, sourceThreadId);
+    await broadcastThreadUpdate(ctx, threadId);
+    await broadcastShellUpdate(ctx);
     return { sequence: seq };
   }
 
@@ -1114,10 +1826,37 @@ async function handleDispatchCommand(
         } else if (type === "thread.unsettle") {
           eventType = "thread.unsettled";
           nextThread = { ...nextThread, settledAt: null, settledOverride: "active" };
+        } else if (type === "thread.pin") {
+          eventType = "thread.metadata-updated";
+          nextThread = { ...nextThread, pinnedAt: now };
+        } else if (type === "thread.unpin") {
+          eventType = "thread.metadata-updated";
+          nextThread = { ...nextThread, pinnedAt: null };
+        } else if (type === "thread.snooze") {
+          eventType = "thread.metadata-updated";
+          const until =
+            typeof cmd.snoozedUntil === "string"
+              ? DateTime.makeUnsafe(cmd.snoozedUntil)
+              : DateTime.add(now, { hours: 1 });
+          nextThread = { ...nextThread, snoozedUntil: until };
+        } else if (type === "thread.unsnooze") {
+          eventType = "thread.metadata-updated";
+          nextThread = { ...nextThread, snoozedUntil: null };
         } else if (type === "thread.metadata.update") {
           eventType = "thread.metadata-updated";
           if (typeof cmd.title === "string" && cmd.title.trim()) {
             nextThread = { ...nextThread, title: cmd.title.trim() };
+          }
+          if (
+            cmd.runtimeMode === "approval-required" ||
+            cmd.runtimeMode === "auto-accept-edits" ||
+            cmd.runtimeMode === "auto" ||
+            cmd.runtimeMode === "full-access"
+          ) {
+            nextThread = { ...nextThread, runtimeMode: cmd.runtimeMode };
+          }
+          if (cmd.interactionMode === "plan" || cmd.interactionMode === "default") {
+            nextThread = { ...nextThread, interactionMode: cmd.interactionMode };
           }
         } else if (type === "thread.persistent-identity.set") {
           eventType = "thread.metadata-updated";
@@ -1138,24 +1877,16 @@ async function handleDispatchCommand(
               } as OrchestrationV2AppThread["persistentIdentity"],
             };
           }
-        } else if (type === "thread.persistent-identity.assume") {
-          const sourceThreadId =
-            typeof cmd.sourceThreadId === "string" ? ThreadId.make(cmd.sourceThreadId) : null;
-          if (sourceThreadId) {
-            const sourceProj = yield* projections.getThreadProjection(sourceThreadId);
-            if (sourceProj?.thread.persistentIdentity) {
-              eventType = "thread.metadata-updated";
-              nextThread = {
-                ...nextThread,
-                persistentIdentity: sourceProj.thread.persistentIdentity,
-              };
-            }
-          }
         }
 
-        if (!eventType) return yield* eventStore.latestSequence();
-        const stored = yield* sink.write({
+        if (!eventType) {
+          throw new Error(`Unsupported command type on CloudMachineDO: ${type}`);
+        }
+        const { receipt } = yield* sink.commitCommand({
           commandId,
+          threadId,
+          commandType: type,
+          acceptedAt: now,
           events: [
             {
               id: EventId.make(`evt-mut-${shortRandomId()}`),
@@ -1166,8 +1897,9 @@ async function handleDispatchCommand(
               payload: nextThread,
             } as OrchestrationV2DomainEvent,
           ],
+          effects: [],
         });
-        return stored.at(-1)?.sequence ?? (yield* eventStore.latestSequence());
+        return receipt.resultSequence;
       }),
     );
     await broadcastThreadUpdate(ctx, threadId);
@@ -1182,13 +1914,7 @@ async function handleDispatchCommand(
     return { sequence: seq };
   }
 
-  const latest = await ctx.runtime.runPromise(
-    Effect.gen(function* () {
-      const eventStore = yield* EventStore.EventStoreV2;
-      return yield* eventStore.latestSequence();
-    }),
-  );
-  return { sequence: latest };
+  throw new Error(`Unsupported command type on CloudMachineDO: ${type}`);
 }
 
 /**
@@ -1237,6 +1963,11 @@ export async function handleDoWsRpcMessage(
 
     const requestId = frame.id;
     try {
+      if (ctx.checkRpcAccess && !ctx.checkRpcAccess(ws, frame.tag, frame.payload)) {
+        sendExitFailure(ws, requestId, `Insufficient scope for RPC method ${frame.tag}`);
+        continue;
+      }
+
       if (frame.tag === WS_METHODS.serverProbe) {
         sendExitSuccess(ws, requestId, { serverTime: DateTime.formatIso(DateTime.nowUnsafe()) });
         continue;
@@ -1488,15 +2219,25 @@ export async function handleDoWsRpcMessage(
       }
 
       if (frame.tag === ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot) {
-        const eventLogId = `cloud-do-${ctx.environmentId}`;
-        sendExitSuccess(ws, requestId, {
-          snapshot: {
-            eventLogId,
-            snapshotSequence: 0,
-            projects: [],
-            threads: [],
-          },
-        });
+        const result = await ctx.runtime.runPromise(
+          Effect.gen(function* () {
+            const projections = yield* ProjectionStore.ProjectionStoreV2;
+            const projectStore = yield* ProjectStore.ProjectStoreV2;
+            const archived = yield* projections.getShellSnapshot({ location: "archive" });
+            const projects = yield* projectStore.listShells();
+            return { archived, projects };
+          }),
+        );
+        sendExitSuccess(
+          ws,
+          requestId,
+          encodeArchivedShellSnapshot({
+            schemaVersion: result.archived.schemaVersion,
+            snapshotSequence: result.archived.snapshotSequence,
+            projects: result.projects,
+            threads: result.archived.threads,
+          }),
+        );
         continue;
       }
 
@@ -1539,6 +2280,7 @@ export async function handleDoWsRpcMessage(
       }
 
       if (frame.tag === WS_METHODS.scheduledTasksSubscribe) {
+        ctx.hub?.addScheduledTasksSub(ws, requestId);
         sendChunk(ws, requestId, [{ tasks: ctx.getScheduledTasks?.() ?? [] }]);
         continue;
       }

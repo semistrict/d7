@@ -13,6 +13,8 @@ import {
   unknown,
 } from "@earendil-works/pi-schema";
 import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import * as Effect from "effect/Effect";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
@@ -20,6 +22,8 @@ import { isCloudMachineId, machineStub } from "../http/machines.ts";
 import type { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
 import {
   dispatchCloudDoCommand,
+  emitCloudUserInputQuestion,
+  updateCloudUserInputQuestion,
   type DoWsRpcContext,
 } from "../../../server/src/cloudflare/doWsRpc.ts";
 import * as ProjectStore from "../../../server/src/orchestration-v2/ProjectStore.ts";
@@ -34,13 +38,25 @@ export interface CloudPiThreadHost {
     readonly label: string;
     readonly machineId: string;
   } | null;
-  readonly getActiveThreadId: () => string | null;
+  readonly getActiveThreadId: (conversationId?: string) => string | null;
+  readonly canMutate?: (conversationId?: string) => boolean;
+  readonly getDefaultModelSelection?: () => { readonly instanceId: string; readonly model: string };
   readonly getServerRuntime: () => ReturnType<typeof makeDoServerCoreRuntime>;
   readonly getRpcContext: () => DoWsRpcContext | null;
   readonly scheduleAlarm: (atMs: number) => Promise<void>;
+  readonly onScheduledTasksChanged?: () => void;
+  readonly waitForUserInputAnswer?: (
+    threadId: string,
+    requestId: string,
+  ) => Promise<ProviderUserInputAnswers | null>;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
-  readonly onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
+  readonly onToolStart?: (call: {
+    readonly conversationId?: string;
+    readonly name: string;
+    readonly input: string;
+  }) => void;
   readonly onToolEnd?: (call: {
+    readonly conversationId?: string;
     readonly name: string;
     readonly input: string;
     readonly output: string;
@@ -56,6 +72,7 @@ export interface CloudScheduledTaskRow {
   readonly schedule_kind: "cron" | "interval" | "once";
   readonly cron_expression: string | null;
   readonly interval_minutes: number | null;
+  readonly run_at_ms?: number | null;
   readonly enabled: number;
   readonly next_run_at: number | null;
   readonly last_run_at: number | null;
@@ -81,6 +98,8 @@ interface CloudDelegatedTaskRow {
 
 interface CloudThreadQuestionRow {
   readonly question_id: string;
+  readonly from_machine_id?: string | null;
+  readonly from_environment_id?: string | null;
   readonly from_thread_id: string;
   readonly to_thread_id: string;
   readonly to_environment_id: string;
@@ -156,6 +175,14 @@ export const CLOUD_THREAD_TOOLS_MIGRATIONS = [
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )`,
+    ],
+  },
+  {
+    id: "008_cloud_machine_thread_tools_v2",
+    statements: [
+      `ALTER TABLE d7_cloud_do_scheduled_tasks ADD COLUMN run_at_ms INTEGER`,
+      `ALTER TABLE d7_cloud_do_thread_questions ADD COLUMN from_machine_id TEXT`,
+      `ALTER TABLE d7_cloud_do_thread_questions ADD COLUMN from_environment_id TEXT`,
     ],
   },
 ] as const;
@@ -239,6 +266,95 @@ export function listCloudScheduledTasks(sql: DoSqlStorage): Array<CloudScheduled
     .toArray() as unknown as Array<CloudScheduledTaskRow>;
 }
 
+function cronToContractSchedule(expr: string | null):
+  | {
+      readonly type: "fixed_time";
+      readonly timeOfDay: string;
+      readonly weekdays?: ReadonlyArray<number>;
+    }
+  | { readonly type: "interval"; readonly everyMs: number } {
+  const fields = (expr ?? "").trim().split(/\s+/);
+  if (fields.length === 5) {
+    const min = Number.parseInt(fields[0]!, 10);
+    const hour = Number.parseInt(fields[1]!, 10);
+    if (
+      /^\d+$/.test(fields[0]!) &&
+      /^\d+$/.test(fields[1]!) &&
+      min >= 0 &&
+      min <= 59 &&
+      hour >= 0 &&
+      hour <= 23 &&
+      fields[2] === "*" &&
+      fields[3] === "*"
+    ) {
+      const timeOfDay = `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+      if (fields[4] === "*") {
+        return { type: "fixed_time", timeOfDay };
+      }
+      const dow = parseCronField(fields[4]!, 0, 7);
+      if (dow) {
+        if (dow.has(7)) {
+          dow.delete(7);
+          dow.add(0);
+        }
+        return { type: "fixed_time", timeOfDay, weekdays: [...dow].toSorted((a, b) => a - b) };
+      }
+    }
+  }
+  return { type: "interval", everyMs: 3_600_000 };
+}
+
+/** Projects a `d7_cloud_do_scheduled_tasks` row into a schema-valid `ScheduledTask` wire record. */
+export function toContractScheduledTask(
+  row: CloudScheduledTaskRow,
+  options: {
+    readonly defaultProjectId: string;
+    readonly defaultModelSelection: { readonly instanceId: string; readonly model: string };
+  },
+): Record<string, unknown> {
+  const schedule =
+    row.schedule_kind === "interval"
+      ? { type: "interval", everyMs: Math.max(1, row.interval_minutes ?? 60) * 60_000 }
+      : row.schedule_kind === "once"
+        ? {
+            type: "once",
+            runAt: new Date(row.run_at_ms ?? row.next_run_at ?? row.created_at).toISOString(),
+          }
+        : cronToContractSchedule(row.cron_expression);
+  const lastRunStatus =
+    row.last_run_status === "started" || row.last_run_status === "succeeded"
+      ? "succeeded"
+      : row.last_run_status === "failed"
+        ? "failed"
+        : row.last_run_status === "running"
+          ? "running"
+          : "never";
+  return {
+    id: row.id,
+    title: row.title.trim() || "Scheduled Task",
+    prompt: row.prompt.trim() || "Run scheduled task",
+    enabled: row.enabled === 1,
+    schedule,
+    projectId: options.defaultProjectId,
+    threadId: row.thread_id,
+    threadMode: row.thread_id ? "continue" : "new_thread",
+    sendMode: "queue",
+    workspaceStrategy: { type: "root" },
+    modelSelection: options.defaultModelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    createdBy: "agent",
+    creationSource: "mcp",
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+    nextRunAt: row.next_run_at ? new Date(row.next_run_at).toISOString() : null,
+    lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
+    lastRunStatus,
+    lastRunError: row.last_run_error,
+    runCount: Math.max(0, row.run_count),
+  };
+}
+
 export function nextCloudScheduledTaskWake(sql: DoSqlStorage): number | null {
   const rows = sql
     .exec(
@@ -247,6 +363,29 @@ export function nextCloudScheduledTaskWake(sql: DoSqlStorage): number | null {
     .toArray() as unknown as Array<{ next_at: number | null }>;
   const val = rows[0]?.next_at;
   return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function computeScheduledTaskNextRun(
+  task: Pick<
+    CloudScheduledTaskRow,
+    "schedule_kind" | "cron_expression" | "interval_minutes" | "run_at_ms"
+  >,
+  nowMs: number,
+  forFailure = false,
+): { readonly enabled: number; readonly nextRunAt: number | null } {
+  if (task.schedule_kind === "cron" && task.cron_expression) {
+    const next = computeNextCronRunAt(task.cron_expression, nowMs);
+    return { enabled: 1, nextRunAt: next ?? nowMs + 60_000 };
+  }
+  if (task.schedule_kind === "interval") {
+    const mins = Math.max(1, task.interval_minutes ?? 1);
+    return { enabled: 1, nextRunAt: nowMs + mins * 60_000 };
+  }
+  if (forFailure) {
+    return { enabled: 0, nextRunAt: null };
+  }
+  const target = task.run_at_ms ?? nowMs + 1_000;
+  return { enabled: 1, nextRunAt: Math.max(target, nowMs + 1_000) };
 }
 
 async function ensureDefaultProjectId(
@@ -280,6 +419,7 @@ async function triggerCloudScheduledTask(
   nowMs: number,
 ): Promise<{ readonly threadId: string; readonly nextRunAt: number | null }> {
   const projectId = await ensureDefaultProjectId(runtime, rpcCtx);
+  const defaultSel = rpcCtx.getDefaultModelSelection?.();
   let threadId = task.thread_id;
   if (!threadId) {
     threadId = `sched-${crypto.randomUUID().slice(0, 12)}`;
@@ -289,6 +429,7 @@ async function triggerCloudScheduledTask(
       threadId,
       projectId,
       title: task.title,
+      ...(defaultSel ? { modelSelection: defaultSel } : {}),
       runtimeMode: "full-access",
       interactionMode: "default",
     });
@@ -298,6 +439,7 @@ async function triggerCloudScheduledTask(
     commandId: `cmd-sched-msg-${crypto.randomUUID().slice(0, 12)}`,
     threadId,
     text: task.prompt,
+    ...(defaultSel ? { modelSelection: defaultSel } : {}),
   });
 
   let nextRunAt: number | null = null;
@@ -306,7 +448,7 @@ async function triggerCloudScheduledTask(
     if (task.schedule_kind === "cron" && task.cron_expression) {
       nextRunAt = computeNextCronRunAt(task.cron_expression, nowMs);
     } else if (task.schedule_kind === "interval" && task.interval_minutes) {
-      nextRunAt = nowMs + task.interval_minutes * 60_000;
+      nextRunAt = nowMs + Math.max(1, task.interval_minutes) * 60_000;
     } else if (task.schedule_kind === "once") {
       enabled = 0;
       nextRunAt = null;
@@ -314,7 +456,7 @@ async function triggerCloudScheduledTask(
   }
   sql.exec(
     `UPDATE d7_cloud_do_scheduled_tasks
-     SET thread_id = ?, enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'started', last_run_error = NULL, run_count = run_count + 1, updated_at = ?
+     SET thread_id = ?, enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'succeeded', last_run_error = NULL, run_count = run_count + 1, updated_at = ?
      WHERE id = ?`,
     threadId,
     enabled,
@@ -332,6 +474,7 @@ export async function runDueCloudScheduledTasks(input: {
   readonly runtime: ReturnType<typeof makeDoServerCoreRuntime>;
   readonly rpcCtx: DoWsRpcContext;
   readonly nowMs?: number;
+  readonly onScheduledTasksChanged?: () => void;
 }): Promise<number | null> {
   const now = input.nowMs ?? Date.now();
   const due = input.sql
@@ -345,14 +488,20 @@ export async function runDueCloudScheduledTasks(input: {
       await triggerCloudScheduledTask(input.sql, input.runtime, input.rpcCtx, task, now);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const next = computeScheduledTaskNextRun(task, now, true);
       input.sql.exec(
-        "UPDATE d7_cloud_do_scheduled_tasks SET last_run_at = ?, last_run_status = 'failed', last_run_error = ?, updated_at = ? WHERE id = ?",
+        "UPDATE d7_cloud_do_scheduled_tasks SET enabled = ?, next_run_at = ?, last_run_at = ?, last_run_status = 'failed', last_run_error = ?, updated_at = ? WHERE id = ?",
+        next.enabled,
+        next.nextRunAt,
         now,
         msg,
         now,
         task.id,
       );
     }
+  }
+  if (due.length > 0) {
+    input.onScheduledTasksChanged?.();
   }
   return nextCloudScheduledTaskWake(input.sql);
 }
@@ -398,17 +547,51 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
     return rpcCtx;
   };
 
-  const runTool = async <T>(name: string, args: unknown, fn: () => Promise<T>) => {
+  const runTool = async <T>(
+    name: string,
+    args: unknown,
+    fn: (conversationId?: string) => Promise<T>,
+    options?: { readonly conversationId?: string | number; readonly mutating?: boolean },
+  ) => {
     const inputSummary = JSON.stringify(args);
-    host.onToolStart?.({ name, input: inputSummary });
+    const conversationId =
+      options?.conversationId !== undefined ? String(options.conversationId) : undefined;
+    if (options?.mutating && host.canMutate && !host.canMutate(conversationId)) {
+      return {
+        output: [
+          {
+            type: "text" as const,
+            text: "Error: Mutating tools are disabled in plan / read-only mode.",
+          },
+        ],
+        isError: true,
+      };
+    }
+    host.onToolStart?.({
+      ...(conversationId ? { conversationId } : {}),
+      name,
+      input: inputSummary,
+    });
     try {
-      const result = await fn();
+      const result = await fn(conversationId);
       const text = formatJson(result);
-      host.onToolEnd?.({ name, input: inputSummary, output: text, isError: false });
+      host.onToolEnd?.({
+        ...(conversationId ? { conversationId } : {}),
+        name,
+        input: inputSummary,
+        output: text,
+        isError: false,
+      });
       return { output: [{ type: "text" as const, text }] };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      host.onToolEnd?.({ name, input: inputSummary, output: message, isError: true });
+      host.onToolEnd?.({
+        ...(conversationId ? { conversationId } : {}),
+        name,
+        input: inputSummary,
+        output: message,
+        isError: true,
+      });
       return { output: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
     }
   };
@@ -419,15 +602,20 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       "List linked machines/environments on the user's Dockyard 7 account, including this cloud environment and desktop machines.",
     replay: "safe",
     parameters: obj({}),
-    execute: (args) =>
-      runTool("t3_environment_links", args, async () => {
-        const info = requireMachine();
-        const environments = await listOwnerMachines(host.env, info.owner);
-        return {
-          currentEnvironmentId: info.environmentId,
-          environments,
-        };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "t3_environment_links",
+        args,
+        async () => {
+          const info = requireMachine();
+          const environments = await listOwnerMachines(host.env, info.owner);
+          return {
+            currentEnvironmentId: info.environmentId,
+            environments,
+          };
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const threadList = defineTool({
@@ -443,76 +631,81 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       threadIds: opt(arr(str())),
       limit: opt(int({ minimum: 1, maximum: 100 })),
     }),
-    execute: (args) =>
-      runTool("t3_thread_list", args, async () => {
-        const info = requireMachine();
-        const targetEnvId = args.environmentId?.trim() || info.environmentId;
-        const filterIds = args.threadIds ? new Set(args.threadIds) : null;
-        const limit = Math.min(args.limit ?? 50, 100);
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_list",
+        args,
+        async (conversationId) => {
+          const info = requireMachine();
+          const targetEnvId = args.environmentId?.trim() || info.environmentId;
+          const filterIds = args.threadIds ? new Set(args.threadIds) : null;
+          const limit = Math.min(args.limit ?? 50, 100);
 
-        if (targetEnvId === info.environmentId) {
-          const runtime = host.getServerRuntime();
-          const shell = await runtime.runPromise(
-            Effect.gen(function* () {
-              const projections = yield* ProjectionStore.ProjectionStoreV2;
-              return yield* projections.getShellSnapshot();
-            }),
-          );
-          const threads = shell.threads
-            .filter((t) => t.deletedAt === null && (!filterIds || filterIds.has(String(t.id))))
+          if (targetEnvId === info.environmentId) {
+            const runtime = host.getServerRuntime();
+            const shell = await runtime.runPromise(
+              Effect.gen(function* () {
+                const projections = yield* ProjectionStore.ProjectionStoreV2;
+                return yield* projections.getShellSnapshot();
+              }),
+            );
+            const threads = shell.threads
+              .filter((t) => t.deletedAt === null && (!filterIds || filterIds.has(String(t.id))))
+              .slice(0, limit)
+              .map((t) => ({
+                threadId: String(t.id),
+                environmentId: info.environmentId,
+                title: t.title,
+                branch: t.branch,
+                status:
+                  t.archivedAt !== null ? "archived" : t.settledAt !== null ? "settled" : t.status,
+                updatedAt: t.updatedAt.epochMilliseconds,
+                link: `t3-thread://v2/${info.environmentId}/${String(t.id)}`,
+              }));
+            return {
+              environmentId: info.environmentId,
+              currentThreadId: host.getActiveThreadId(conversationId),
+              threads,
+            };
+          }
+
+          const machines = await listOwnerMachines(host.env, info.owner);
+          const remote = machines.find((m) => m.environmentId === targetEnvId);
+          if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
+          const raw = await machineStub(host.env, remote.machineId).history(info.owner, "shell");
+          if (!raw) return { environmentId: targetEnvId, threads: [] };
+          const parsed = JSON.parse(new TextDecoder().decode(raw)) as {
+            threads?: Array<{
+              id?: string;
+              title?: string;
+              branch?: string | null;
+              latestRunStatus?: string | null;
+              settledAt?: string | null;
+              archivedAt?: string | null;
+              deletedAt?: string | null;
+              updatedAt?: string;
+            }>;
+          };
+          const threads = (parsed.threads ?? [])
+            .filter((t) => !t.deletedAt && t.id && (!filterIds || filterIds.has(t.id)))
             .slice(0, limit)
             .map((t) => ({
-              threadId: String(t.id),
-              environmentId: info.environmentId,
-              title: t.title,
-              branch: t.branch,
-              status:
-                t.archivedAt !== null ? "archived" : t.settledAt !== null ? "settled" : t.status,
-              updatedAt: t.updatedAt.epochMilliseconds,
-              link: `t3-thread://v2/${info.environmentId}/${String(t.id)}`,
+              threadId: t.id!,
+              environmentId: targetEnvId,
+              title: t.title ?? "",
+              branch: t.branch ?? null,
+              status: t.archivedAt
+                ? "archived"
+                : t.settledAt
+                  ? "settled"
+                  : (t.latestRunStatus ?? "idle"),
+              updatedAt: t.updatedAt ?? null,
+              link: `t3-thread://v2/${targetEnvId}/${t.id}`,
             }));
-          return {
-            environmentId: info.environmentId,
-            currentThreadId: host.getActiveThreadId(),
-            threads,
-          };
-        }
-
-        const machines = await listOwnerMachines(host.env, info.owner);
-        const remote = machines.find((m) => m.environmentId === targetEnvId);
-        if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
-        const raw = await machineStub(host.env, remote.machineId).history(info.owner, "shell");
-        if (!raw) return { environmentId: targetEnvId, threads: [] };
-        const parsed = JSON.parse(new TextDecoder().decode(raw)) as {
-          threads?: Array<{
-            id?: string;
-            title?: string;
-            branch?: string | null;
-            latestRunStatus?: string | null;
-            settledAt?: string | null;
-            archivedAt?: string | null;
-            deletedAt?: string | null;
-            updatedAt?: string;
-          }>;
-        };
-        const threads = (parsed.threads ?? [])
-          .filter((t) => !t.deletedAt && t.id && (!filterIds || filterIds.has(t.id)))
-          .slice(0, limit)
-          .map((t) => ({
-            threadId: t.id!,
-            environmentId: targetEnvId,
-            title: t.title ?? "",
-            branch: t.branch ?? null,
-            status: t.archivedAt
-              ? "archived"
-              : t.settledAt
-                ? "settled"
-                : (t.latestRunStatus ?? "idle"),
-            updatedAt: t.updatedAt ?? null,
-            link: `t3-thread://v2/${targetEnvId}/${t.id}`,
-          }));
-        return { environmentId: targetEnvId, threads };
-      }),
+          return { environmentId: targetEnvId, threads };
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const threadRead = defineTool({
@@ -525,62 +718,72 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       environmentId: opt(str({ description: "Optional linked environment ID." })),
       limit: opt(int({ minimum: 1, maximum: 100 })),
     }),
-    execute: (args) =>
-      runTool("t3_thread_read", args, async () => {
-        const info = requireMachine();
-        const targetEnvId = args.environmentId?.trim() || info.environmentId;
-        const limit = Math.min(args.limit ?? 30, 100);
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_read",
+        args,
+        async () => {
+          const info = requireMachine();
+          const targetEnvId = args.environmentId?.trim() || info.environmentId;
+          const limit = Math.min(args.limit ?? 30, 100);
 
-        if (targetEnvId === info.environmentId) {
-          const runtime = host.getServerRuntime();
-          const proj = await runtime.runPromise(
-            Effect.gen(function* () {
-              const projections = yield* ProjectionStore.ProjectionStoreV2;
-              return yield* projections.getThreadProjection(ThreadId.make(args.threadId));
-            }),
+          if (targetEnvId === info.environmentId) {
+            const runtime = host.getServerRuntime();
+            const proj = await runtime.runPromise(
+              Effect.gen(function* () {
+                const projections = yield* ProjectionStore.ProjectionStoreV2;
+                return yield* projections.getThreadProjection(ThreadId.make(args.threadId));
+              }),
+            );
+            if (!proj) throw new Error(`Thread ${args.threadId} not found.`);
+            const messages = proj.messages.slice(-limit).map((m) => ({
+              id: String(m.id),
+              role: m.role,
+              text: m.text.slice(0, 8000),
+              createdAt: m.createdAt.epochMilliseconds,
+            }));
+            return {
+              threadId: args.threadId,
+              environmentId: info.environmentId,
+              title: proj.thread.title,
+              link: `t3-thread://v2/${info.environmentId}/${args.threadId}`,
+              messages,
+            };
+          }
+
+          const machines = await listOwnerMachines(host.env, info.owner);
+          const remote = machines.find((m) => m.environmentId === targetEnvId);
+          if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
+          const raw = await machineStub(host.env, remote.machineId).history(
+            info.owner,
+            `thread:${args.threadId}`,
           );
-          if (!proj) throw new Error(`Thread ${args.threadId} not found.`);
-          const messages = proj.messages.slice(-limit).map((m) => ({
-            id: String(m.id),
-            role: m.role,
-            text: m.text.slice(0, 8000),
-            createdAt: m.createdAt.epochMilliseconds,
+          if (!raw) throw new Error(`Thread ${args.threadId} not found on ${targetEnvId}.`);
+          const parsedRaw = JSON.parse(new TextDecoder().decode(raw)) as {
+            projection?: {
+              thread?: { title?: string };
+              messages?: Array<{ id?: string; role?: string; text?: string; createdAt?: string }>;
+            };
+            thread?: { title?: string };
+            messages?: Array<{ id?: string; role?: string; text?: string; createdAt?: string }>;
+          };
+          const parsed = parsedRaw.projection ?? parsedRaw;
+          const messages = (parsed.messages ?? []).slice(-limit).map((m) => ({
+            id: m.id ?? "",
+            role: m.role ?? "unknown",
+            text: (m.text ?? "").slice(0, 8000),
+            createdAt: m.createdAt ?? null,
           }));
           return {
             threadId: args.threadId,
-            environmentId: info.environmentId,
-            title: proj.thread.title,
-            link: `t3-thread://v2/${info.environmentId}/${args.threadId}`,
+            environmentId: targetEnvId,
+            title: parsed.thread?.title ?? "",
+            link: `t3-thread://v2/${targetEnvId}/${args.threadId}`,
             messages,
           };
-        }
-
-        const machines = await listOwnerMachines(host.env, info.owner);
-        const remote = machines.find((m) => m.environmentId === targetEnvId);
-        if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
-        const raw = await machineStub(host.env, remote.machineId).history(
-          info.owner,
-          `thread:${args.threadId}`,
-        );
-        if (!raw) throw new Error(`Thread ${args.threadId} not found on ${targetEnvId}.`);
-        const parsed = JSON.parse(new TextDecoder().decode(raw)) as {
-          thread?: { title?: string };
-          messages?: Array<{ id?: string; role?: string; text?: string; createdAt?: string }>;
-        };
-        const messages = (parsed.messages ?? []).slice(-limit).map((m) => ({
-          id: m.id ?? "",
-          role: m.role ?? "unknown",
-          text: (m.text ?? "").slice(0, 8000),
-          createdAt: m.createdAt ?? null,
-        }));
-        return {
-          threadId: args.threadId,
-          environmentId: targetEnvId,
-          title: parsed.thread?.title ?? "",
-          link: `t3-thread://v2/${targetEnvId}/${args.threadId}`,
-          messages,
-        };
-      }),
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const threadSend = defineTool({
@@ -593,162 +796,29 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       message: str({ description: "Message text to send." }),
       environmentId: opt(str({ description: "Optional linked environment ID." })),
     }),
-    execute: (args) =>
-      runTool("t3_thread_send", args, async () => {
-        const info = requireMachine();
-        const targetEnvId = args.environmentId?.trim() || info.environmentId;
-        if (targetEnvId === info.environmentId) {
-          const rpcCtx = requireRpcContext();
-          await dispatchCloudDoCommand(rpcCtx, {
-            type: "message.dispatch",
-            commandId: `cmd-send-${crypto.randomUUID().slice(0, 12)}`,
-            threadId: args.threadId,
-            text: args.message,
-          });
-          return {
-            ok: true,
-            threadId: args.threadId,
-            environmentId: info.environmentId,
-            link: `t3-thread://v2/${info.environmentId}/${args.threadId}`,
-          };
-        }
-
-        const machines = await listOwnerMachines(host.env, info.owner);
-        const remote = machines.find((m) => m.environmentId === targetEnvId);
-        if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
-        const profile = await userProfileStub(host.env, info.owner)
-          .getProfile()
-          .catch(() => null);
-        const displayName = profile?.displayName?.trim() || profile?.login?.trim() || info.owner;
-        const res = await machineStub(host.env, remote.machineId).dispatchCollaboratorPrompt({
-          ownerUserId: info.owner,
-          ownerDisplayName: displayName,
-          threadId: args.threadId,
-          actingUserId: info.owner,
-          actingDisplayName: displayName,
-          actingLogin: profile?.login ?? null,
-          actingAvatarUrl: profile?.avatarUrl ?? null,
-          text: args.message,
-        });
-        if (!res.ok) throw new Error(res.error);
-        return {
-          ok: true,
-          waiting: res.waiting,
-          threadId: args.threadId,
-          environmentId: targetEnvId,
-          link: `t3-thread://v2/${targetEnvId}/${args.threadId}`,
-        };
-      }),
-  });
-
-  const threadLaunch = defineTool({
-    name: "t3_thread_launch",
-    description:
-      "Launch a new top-level thread in this cloud environment, optionally linking it to a workstream.",
-    replay: "unsafe",
-    parameters: obj({
-      prompt: str({ description: "Initial prompt for the new thread." }),
-      title: opt(str({ description: "Optional thread title." })),
-      model: opt(str({ description: "Optional model slug override." })),
-      workstreamId: opt(str({ description: "Optional workstream ID to link the thread into." })),
-    }),
-    execute: (args) =>
-      runTool("t3_thread_launch", args, async () => {
-        const info = requireMachine();
-        const rpcCtx = requireRpcContext();
-        const projectId = await ensureDefaultProjectId(host.getServerRuntime(), rpcCtx);
-        const threadId = `thr-${crypto.randomUUID().slice(0, 12)}`;
-        const title = args.title?.trim() || args.prompt.trim().slice(0, 64) || "New Thread";
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "thread.create",
-          commandId: `cmd-launch-create-${crypto.randomUUID().slice(0, 12)}`,
-          threadId,
-          projectId,
-          title,
-          ...(args.model ? { modelSelection: { instanceId: "pi", model: args.model } } : {}),
-          runtimeMode: "full-access",
-          interactionMode: "default",
-        });
-        if (args.workstreamId) {
-          const profileStub = userProfileStub(host.env, info.owner);
-          const [profile, activeOrgId, cachedOrgs] = await Promise.all([
-            profileStub.getProfile().catch(() => null),
-            profileStub.getActiveOrgId().catch(() => null),
-            profileStub.listCachedOrgs().catch(() => []),
-          ]);
-          const orgId =
-            activeOrgId || cachedOrgs.find((o) => !o.isPersonal)?.orgId || cachedOrgs[0]?.orgId;
-          if (orgId) {
-            const login = profile?.login?.trim() || info.owner;
-            const displayName = profile?.displayName?.trim() || login;
-            await orgStub(host.env, orgId)
-              .linkWorkstreamThread(
-                args.workstreamId,
-                {
-                  threadId,
-                  environmentId: info.environmentId,
-                  ownerUserId: info.owner,
-                  ownerDisplayName: displayName,
-                },
-                { userId: info.owner, userLogin: login, canWrite: true },
-              )
-              .catch(() => {});
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_send",
+        args,
+        async () => {
+          const info = requireMachine();
+          const targetEnvId = args.environmentId?.trim() || info.environmentId;
+          if (targetEnvId === info.environmentId) {
+            const rpcCtx = requireRpcContext();
+            await dispatchCloudDoCommand(rpcCtx, {
+              type: "message.dispatch",
+              commandId: `cmd-send-${crypto.randomUUID().slice(0, 12)}`,
+              threadId: args.threadId,
+              text: args.message,
+            });
+            return {
+              ok: true,
+              threadId: args.threadId,
+              environmentId: info.environmentId,
+              link: `t3-thread://v2/${info.environmentId}/${args.threadId}`,
+            };
           }
-        }
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "message.dispatch",
-          commandId: `cmd-launch-msg-${crypto.randomUUID().slice(0, 12)}`,
-          threadId,
-          text: args.prompt,
-          ...(args.model ? { modelSelection: { instanceId: "pi", model: args.model } } : {}),
-        });
-        return {
-          threadId,
-          environmentId: info.environmentId,
-          title,
-          link: `t3-thread://v2/${info.environmentId}/${threadId}`,
-        };
-      }),
-  });
 
-  const threadAsk = defineTool({
-    name: "t3_thread_ask",
-    description: "Ask another thread a question and wait for its reply via `t3_thread_answer`.",
-    replay: "unsafe",
-    parameters: obj({
-      threadId: str({ description: "Target thread ID." }),
-      question: str({ description: "Question text to ask." }),
-      environmentId: opt(str({ description: "Optional linked environment ID." })),
-    }),
-    execute: (args) =>
-      runTool("t3_thread_ask", args, async () => {
-        const info = requireMachine();
-        const fromThreadId = host.getActiveThreadId() ?? `cloud-thread-${info.environmentId}`;
-        const targetEnvId = args.environmentId?.trim() || info.environmentId;
-        const questionId = `tq-${crypto.randomUUID().slice(0, 12)}`;
-        const now = Date.now();
-        host.sql.exec(
-          `INSERT INTO d7_cloud_do_thread_questions
-           (question_id, from_thread_id, to_thread_id, to_environment_id, question, status, answer, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, ?)`,
-          questionId,
-          fromThreadId,
-          args.threadId,
-          targetEnvId,
-          args.question,
-          now,
-          now,
-        );
-        const promptText = `[Question ${questionId} from thread ${fromThreadId}]\n${args.question}\n\nReply using \`t3_thread_answer\` with questionId "${questionId}".`;
-        if (targetEnvId === info.environmentId) {
-          const rpcCtx = requireRpcContext();
-          await dispatchCloudDoCommand(rpcCtx, {
-            type: "message.dispatch",
-            commandId: `cmd-ask-${crypto.randomUUID().slice(0, 12)}`,
-            threadId: args.threadId,
-            text: promptText,
-          });
-        } else {
           const machines = await listOwnerMachines(host.env, info.owner);
           const remote = machines.find((m) => m.environmentId === targetEnvId);
           if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
@@ -764,17 +834,179 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             actingDisplayName: displayName,
             actingLogin: profile?.login ?? null,
             actingAvatarUrl: profile?.avatarUrl ?? null,
-            text: promptText,
+            text: args.message,
           });
           if (!res.ok) throw new Error(res.error);
-        }
-        return {
-          questionId,
-          status: "pending",
-          targetThreadId: args.threadId,
-          targetEnvironmentId: targetEnvId,
-        };
-      }),
+          return {
+            ok: true,
+            waiting: res.waiting,
+            threadId: args.threadId,
+            environmentId: targetEnvId,
+            link: `t3-thread://v2/${targetEnvId}/${args.threadId}`,
+          };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
+  });
+
+  const threadLaunch = defineTool({
+    name: "t3_thread_launch",
+    description:
+      "Launch a new top-level thread in this cloud environment, optionally linking it to a workstream.",
+    replay: "unsafe",
+    parameters: obj({
+      prompt: str({ description: "Initial prompt for the new thread." }),
+      title: opt(str({ description: "Optional thread title." })),
+      model: opt(str({ description: "Optional model slug override." })),
+      workstreamId: opt(str({ description: "Optional workstream ID to link the thread into." })),
+    }),
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_launch",
+        args,
+        async () => {
+          const info = requireMachine();
+          const rpcCtx = requireRpcContext();
+          const projectId = await ensureDefaultProjectId(host.getServerRuntime(), rpcCtx);
+          const threadId = `thr-${crypto.randomUUID().slice(0, 12)}`;
+          const title = args.title?.trim() || args.prompt.trim().slice(0, 64) || "New Thread";
+          const defaultSel = host.getDefaultModelSelection?.();
+          const modelSelection = args.model
+            ? { instanceId: defaultSel?.instanceId ?? "pi", model: args.model }
+            : defaultSel;
+          await dispatchCloudDoCommand(rpcCtx, {
+            type: "thread.create",
+            commandId: `cmd-launch-create-${crypto.randomUUID().slice(0, 12)}`,
+            threadId,
+            projectId,
+            title,
+            ...(modelSelection ? { modelSelection } : {}),
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
+          if (args.workstreamId) {
+            const profileStub = userProfileStub(host.env, info.owner);
+            const [profile, activeOrgId, cachedOrgs] = await Promise.all([
+              profileStub.getProfile().catch(() => null),
+              profileStub.getActiveOrgId().catch(() => null),
+              profileStub.listCachedOrgs().catch(() => []),
+            ]);
+            const orgId =
+              activeOrgId || cachedOrgs.find((o) => !o.isPersonal)?.orgId || cachedOrgs[0]?.orgId;
+            if (orgId) {
+              const login = profile?.login?.trim() || info.owner;
+              const displayName = profile?.displayName?.trim() || login;
+              await orgStub(host.env, orgId)
+                .linkWorkstreamThread(
+                  args.workstreamId,
+                  {
+                    threadId,
+                    environmentId: info.environmentId,
+                    ownerUserId: info.owner,
+                    ownerDisplayName: displayName,
+                  },
+                  { userId: info.owner, userLogin: login, canWrite: true },
+                )
+                .catch(() => {});
+            }
+          }
+          await dispatchCloudDoCommand(rpcCtx, {
+            type: "message.dispatch",
+            commandId: `cmd-launch-msg-${crypto.randomUUID().slice(0, 12)}`,
+            threadId,
+            text: args.prompt,
+            ...(modelSelection ? { modelSelection } : {}),
+          });
+          return {
+            threadId,
+            environmentId: info.environmentId,
+            title,
+            link: `t3-thread://v2/${info.environmentId}/${threadId}`,
+          };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
+  });
+
+  const threadAsk = defineTool({
+    name: "t3_thread_ask",
+    description: "Ask another thread a question and wait for its reply via `t3_thread_answer`.",
+    replay: "unsafe",
+    parameters: obj({
+      threadId: str({ description: "Target thread ID." }),
+      question: str({ description: "Question text to ask." }),
+      environmentId: opt(str({ description: "Optional linked environment ID." })),
+    }),
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_ask",
+        args,
+        async (conversationId) => {
+          const info = requireMachine();
+          const fromThreadId =
+            host.getActiveThreadId(conversationId) ?? `cloud-thread-${info.environmentId}`;
+          const targetEnvId = args.environmentId?.trim() || info.environmentId;
+          const questionId = `tq-${crypto.randomUUID().slice(0, 12)}`;
+          const now = Date.now();
+
+          if (targetEnvId !== info.environmentId) {
+            const machines = await listOwnerMachines(host.env, info.owner);
+            const remote = machines.find((m) => m.environmentId === targetEnvId);
+            if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
+            if (!remote.isCloud) {
+              throw new Error(
+                `Cross-machine t3_thread_ask is only supported between Dockyard Cloud environments (use t3_thread_send for desktop environment ${targetEnvId}).`,
+              );
+            }
+            const delivered = await host.env.CLOUD_MACHINE_DO.getByName(
+              remote.machineId,
+            ).receiveThreadQuestion({
+              owner: info.owner,
+              questionId,
+              fromMachineId: info.machineId,
+              fromEnvironmentId: info.environmentId,
+              fromThreadId,
+              toThreadId: args.threadId,
+              question: args.question,
+            });
+            if (!delivered.ok) throw new Error(delivered.error);
+          }
+
+          host.sql.exec(
+            `INSERT INTO d7_cloud_do_thread_questions
+             (question_id, from_machine_id, from_environment_id, from_thread_id, to_thread_id, to_environment_id, question, status, answer, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)`,
+            questionId,
+            info.machineId,
+            info.environmentId,
+            fromThreadId,
+            args.threadId,
+            targetEnvId,
+            args.question,
+            now,
+            now,
+          );
+
+          if (targetEnvId === info.environmentId) {
+            const rpcCtx = requireRpcContext();
+            const promptText = `[Question ${questionId} from thread ${fromThreadId}]\n${args.question}\n\nReply using \`t3_thread_answer\` with questionId "${questionId}".`;
+            await dispatchCloudDoCommand(rpcCtx, {
+              type: "message.dispatch",
+              commandId: `cmd-ask-${crypto.randomUUID().slice(0, 12)}`,
+              threadId: args.threadId,
+              text: promptText,
+            });
+          }
+
+          return {
+            questionId,
+            status: "pending",
+            targetThreadId: args.threadId,
+            targetEnvironmentId: targetEnvId,
+          };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   const threadAnswer = defineTool({
@@ -786,31 +1018,54 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       answer: opt(str({ description: "Answer text." })),
       dismissed: opt(bool({ description: "Set true to dismiss the question." })),
     }),
-    execute: (args) =>
-      runTool("t3_thread_answer", args, async () => {
-        const rows = host.sql
-          .exec("SELECT * FROM d7_cloud_do_thread_questions WHERE question_id = ?", args.questionId)
-          .toArray() as unknown as Array<CloudThreadQuestionRow>;
-        const row = rows[0];
-        if (!row) throw new Error(`Question ${args.questionId} not found.`);
-        const status = args.dismissed ? "dismissed" : "answered";
-        const answerText = args.answer ?? (args.dismissed ? "Dismissed." : "");
-        host.sql.exec(
-          "UPDATE d7_cloud_do_thread_questions SET status = ?, answer = ?, updated_at = ? WHERE question_id = ?",
-          status,
-          answerText,
-          Date.now(),
-          args.questionId,
-        );
-        const rpcCtx = requireRpcContext();
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "message.dispatch",
-          commandId: `cmd-ans-${crypto.randomUUID().slice(0, 12)}`,
-          threadId: row.from_thread_id,
-          text: `[Answer to ${args.questionId} from ${row.to_thread_id} (${status})]\n${answerText}`,
-        });
-        return { questionId: args.questionId, status, deliveredTo: row.from_thread_id };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_answer",
+        args,
+        async () => {
+          const info = requireMachine();
+          const rows = host.sql
+            .exec(
+              "SELECT * FROM d7_cloud_do_thread_questions WHERE question_id = ?",
+              args.questionId,
+            )
+            .toArray() as unknown as Array<CloudThreadQuestionRow>;
+          const row = rows[0];
+          if (!row) throw new Error(`Question ${args.questionId} not found.`);
+          const status = args.dismissed ? "dismissed" : "answered";
+          const answerText = args.answer ?? (args.dismissed ? "Dismissed." : "");
+          host.sql.exec(
+            "UPDATE d7_cloud_do_thread_questions SET status = ?, answer = ?, updated_at = ? WHERE question_id = ?",
+            status,
+            answerText,
+            Date.now(),
+            args.questionId,
+          );
+          if (row.from_machine_id && row.from_machine_id !== info.machineId) {
+            const delivered = await host.env.CLOUD_MACHINE_DO.getByName(
+              row.from_machine_id,
+            ).deliverThreadAnswer({
+              owner: info.owner,
+              questionId: args.questionId,
+              fromThreadId: row.from_thread_id,
+              toThreadId: row.to_thread_id,
+              status,
+              answer: answerText,
+            });
+            if (!delivered.ok) throw new Error(delivered.error);
+          } else {
+            const rpcCtx = requireRpcContext();
+            await dispatchCloudDoCommand(rpcCtx, {
+              type: "message.dispatch",
+              commandId: `cmd-ans-${crypto.randomUUID().slice(0, 12)}`,
+              threadId: row.from_thread_id,
+              text: `[Answer to ${args.questionId} from ${row.to_thread_id} (${status})]\n${answerText}`,
+            });
+          }
+          return { questionId: args.questionId, status, deliveredTo: row.from_thread_id };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   const threadOrganize = defineTool({
@@ -833,31 +1088,36 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       threadId: opt(str({ description: "Defaults to this thread." })),
       snoozedUntil: opt(str()),
     }),
-    execute: (args) =>
-      runTool("t3_thread_organize", args, async () => {
-        const threadId = args.threadId?.trim() || host.getActiveThreadId();
-        if (!threadId) throw new Error("No active thread ID.");
-        const rpcCtx = requireRpcContext();
-        const commandMap: Record<string, string> = {
-          settle: "thread.settle",
-          unsettle: "thread.unsettle",
-          archive: "thread.archive",
-          unarchive: "thread.unarchive",
-          pin: "thread.pin",
-          unpin: "thread.unpin",
-          snooze: "thread.snooze",
-          unsnooze: "thread.unsnooze",
-          mark_unread: "thread.visit",
-        };
-        const type = commandMap[args.action] ?? "thread.visit";
-        const res = await dispatchCloudDoCommand(rpcCtx, {
-          type,
-          commandId: `cmd-org-${crypto.randomUUID().slice(0, 12)}`,
-          threadId,
-          ...(args.snoozedUntil ? { snoozedUntil: args.snoozedUntil } : {}),
-        });
-        return { threadId, action: args.action, sequence: res.sequence };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_organize",
+        args,
+        async (conversationId) => {
+          const threadId = args.threadId?.trim() || host.getActiveThreadId(conversationId);
+          if (!threadId) throw new Error("No active thread ID.");
+          const rpcCtx = requireRpcContext();
+          const commandMap: Record<string, string> = {
+            settle: "thread.settle",
+            unsettle: "thread.unsettle",
+            archive: "thread.archive",
+            unarchive: "thread.unarchive",
+            pin: "thread.pin",
+            unpin: "thread.unpin",
+            snooze: "thread.snooze",
+            unsnooze: "thread.unsnooze",
+            mark_unread: "thread.visit",
+          };
+          const type = commandMap[args.action] ?? "thread.visit";
+          const res = await dispatchCloudDoCommand(rpcCtx, {
+            type,
+            commandId: `cmd-org-${crypto.randomUUID().slice(0, 12)}`,
+            threadId,
+            ...(args.snoozedUntil ? { snoozedUntil: args.snoozedUntil } : {}),
+          });
+          return { threadId, action: args.action, sequence: res.sequence };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   const threadIdentity = defineTool({
@@ -871,61 +1131,66 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       description: opt(str()),
       avatarSeed: opt(str()),
     }),
-    execute: (args) =>
-      runTool("t3_thread_identity", args, async () => {
-        const threadId = args.threadId?.trim() || host.getActiveThreadId();
-        if (!threadId) throw new Error("No active thread ID.");
-        if (args.action === "get") {
-          const proj = await host.getServerRuntime().runPromise(
-            Effect.gen(function* () {
-              const projections = yield* ProjectionStore.ProjectionStoreV2;
-              return yield* projections.getThreadProjection(ThreadId.make(threadId));
-            }),
-          );
-          return { threadId, persistentIdentity: proj?.thread.persistentIdentity ?? null };
-        }
-        const rpcCtx = requireRpcContext();
-        if (args.action === "clear") {
+    execute: (args, api) =>
+      runTool(
+        "t3_thread_identity",
+        args,
+        async (conversationId) => {
+          const threadId = args.threadId?.trim() || host.getActiveThreadId(conversationId);
+          if (!threadId) throw new Error("No active thread ID.");
+          if (args.action === "get") {
+            const proj = await host.getServerRuntime().runPromise(
+              Effect.gen(function* () {
+                const projections = yield* ProjectionStore.ProjectionStoreV2;
+                return yield* projections.getThreadProjection(ThreadId.make(threadId));
+              }),
+            );
+            return { threadId, persistentIdentity: proj?.thread.persistentIdentity ?? null };
+          }
+          const rpcCtx = requireRpcContext();
+          if (args.action === "clear") {
+            await dispatchCloudDoCommand(rpcCtx, {
+              type: "thread.persistent-identity.set",
+              commandId: `cmd-id-clear-${crypto.randomUUID().slice(0, 12)}`,
+              threadId,
+              persistentIdentity: null,
+            });
+            return { threadId, persistentIdentity: null };
+          }
+          if (args.action === "update") {
+            await dispatchCloudDoCommand(rpcCtx, {
+              type: "thread.persistent-identity.set",
+              commandId: `cmd-id-patch-${crypto.randomUUID().slice(0, 12)}`,
+              threadId,
+              patch: {
+                ...(args.name ? { name: TrimmedNonEmptyString.make(args.name) } : {}),
+                ...(args.description
+                  ? { description: TrimmedNonEmptyString.make(args.description) }
+                  : {}),
+                ...(args.avatarSeed
+                  ? { avatarSeed: TrimmedNonEmptyString.make(args.avatarSeed) }
+                  : {}),
+              },
+            });
+            return { threadId, updated: true };
+          }
+          if (!args.name?.trim())
+            throw new Error("name is required when setting persistent identity.");
+          const persistentIdentity = {
+            name: TrimmedNonEmptyString.make(args.name.trim()),
+            description: TrimmedNonEmptyString.make(args.description?.trim() || args.name.trim()),
+            avatarSeed: TrimmedNonEmptyString.make(args.avatarSeed?.trim() || threadId),
+          };
           await dispatchCloudDoCommand(rpcCtx, {
             type: "thread.persistent-identity.set",
-            commandId: `cmd-id-clear-${crypto.randomUUID().slice(0, 12)}`,
+            commandId: `cmd-id-set-${crypto.randomUUID().slice(0, 12)}`,
             threadId,
-            persistentIdentity: null,
+            persistentIdentity,
           });
-          return { threadId, persistentIdentity: null };
-        }
-        if (args.action === "update") {
-          await dispatchCloudDoCommand(rpcCtx, {
-            type: "thread.persistent-identity.set",
-            commandId: `cmd-id-patch-${crypto.randomUUID().slice(0, 12)}`,
-            threadId,
-            patch: {
-              ...(args.name ? { name: TrimmedNonEmptyString.make(args.name) } : {}),
-              ...(args.description
-                ? { description: TrimmedNonEmptyString.make(args.description) }
-                : {}),
-              ...(args.avatarSeed
-                ? { avatarSeed: TrimmedNonEmptyString.make(args.avatarSeed) }
-                : {}),
-            },
-          });
-          return { threadId, updated: true };
-        }
-        if (!args.name?.trim())
-          throw new Error("name is required when setting persistent identity.");
-        const persistentIdentity = {
-          name: TrimmedNonEmptyString.make(args.name.trim()),
-          description: TrimmedNonEmptyString.make(args.description?.trim() || args.name.trim()),
-          avatarSeed: TrimmedNonEmptyString.make(args.avatarSeed?.trim() || threadId),
-        };
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "thread.persistent-identity.set",
-          commandId: `cmd-id-set-${crypto.randomUUID().slice(0, 12)}`,
-          threadId,
-          persistentIdentity,
-        });
-        return { threadId, persistentIdentity };
-      }),
+          return { threadId, persistentIdentity };
+        },
+        { conversationId: api?.conversationId, mutating: args.action !== "get" },
+      ),
   });
 
   const questionItemSchema = obj({
@@ -946,40 +1211,83 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
   const askUserQuestion = defineTool({
     name: "ask_user_question",
     description:
-      "Ask the user 1-6 structured questions. Records the prompt on the cloud thread; if unattended, follow up with `record_question_assumption` or `keep_question_open`.",
+      "Ask the user 1-6 structured questions. Emits an interactive question prompt on the thread; waits briefly if a client is viewing the thread, otherwise returns `user_inactive` so you can call `record_question_assumption` or `keep_question_open`.",
     replay: "unsafe",
     parameters: obj({
       questions: arr(questionItemSchema),
     }),
-    execute: (args) =>
-      runTool("ask_user_question", args, async () => {
-        const threadId = host.getActiveThreadId() ?? "cloud-thread";
-        const questionId = `uq-${crypto.randomUUID().slice(0, 12)}`;
-        const now = Date.now();
-        host.sql.exec(
-          `INSERT INTO d7_cloud_do_user_questions
-           (question_id, thread_id, questions_json, status, answers_json, reasoning, created_at, updated_at)
-           VALUES (?, ?, ?, 'open', NULL, NULL, ?, ?)`,
-          questionId,
-          threadId,
-          JSON.stringify(args.questions),
-          now,
-          now,
-        );
-        return {
-          status: "user_inactive",
-          questionId,
-          threadId,
-          message:
-            "Question recorded on the thread. Call `record_question_assumption` to proceed autonomously with your best choice, or `keep_question_open` and end your turn to wait for the user.",
-        };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "ask_user_question",
+        args,
+        async (conversationId) => {
+          const threadId = host.getActiveThreadId(conversationId) ?? "cloud-thread";
+          const questionId = `uq-${crypto.randomUUID().slice(0, 12)}`;
+          const now = Date.now();
+          host.sql.exec(
+            `INSERT INTO d7_cloud_do_user_questions
+             (question_id, thread_id, questions_json, status, answers_json, reasoning, created_at, updated_at)
+             VALUES (?, ?, ?, 'open', NULL, NULL, ?, ?)`,
+            questionId,
+            threadId,
+            JSON.stringify(args.questions),
+            now,
+            now,
+          );
+          const rpcCtx = host.getRpcContext();
+          if (rpcCtx) {
+            const normalizedQuestions: Array<OrchestrationV2UserInputQuestion> = args.questions.map(
+              (q, index) => ({
+                id: TrimmedNonEmptyString.make(q.id?.trim() || q.header.trim() || `q-${index + 1}`),
+                header: TrimmedNonEmptyString.make(q.header.trim() || "Question"),
+                question: TrimmedNonEmptyString.make(
+                  q.question.trim() || q.header.trim() || "Question",
+                ),
+                ...(q.body ? { body: q.body } : {}),
+                ...(q.multiSelect !== undefined ? { multiSelect: q.multiSelect } : {}),
+                options: q.options.map((o) => ({
+                  label: TrimmedNonEmptyString.make(o.label.trim() || "Option"),
+                  description: TrimmedNonEmptyString.make(
+                    o.description.trim() || o.label.trim() || "Option",
+                  ),
+                  ...(o.recommended !== undefined ? { recommended: o.recommended } : {}),
+                })),
+              }),
+            );
+            await emitCloudUserInputQuestion(rpcCtx, {
+              threadId: ThreadId.make(threadId),
+              requestId: questionId,
+              questions: normalizedQuestions,
+            });
+          }
+          if (host.waitForUserInputAnswer) {
+            const answers = await host.waitForUserInputAnswer(threadId, questionId);
+            if (answers) {
+              host.sql.exec(
+                "UPDATE d7_cloud_do_user_questions SET status = 'answered', answers_json = ?, updated_at = ? WHERE question_id = ?",
+                JSON.stringify(answers),
+                Date.now(),
+                questionId,
+              );
+              return { status: "answered", questionId, threadId, answers };
+            }
+          }
+          return {
+            status: "user_inactive",
+            questionId,
+            threadId,
+            message:
+              "Question posted to the thread. Call `record_question_assumption` to proceed autonomously with your best choice, or `keep_question_open` and end your turn to wait for the user.",
+          };
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const recordQuestionAssumption = defineTool({
     name: "record_question_assumption",
     description:
-      "Record the assumption and selected option(s) you are proceeding with on this cloud thread.",
+      "Record the assumption and selected option(s) you are proceeding with on this cloud thread and clear the pending prompt.",
     replay: "unsafe",
     parameters: obj({
       questionId: opt(str()),
@@ -987,41 +1295,55 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       selections: map(unknown()),
       reasoning: str(),
     }),
-    execute: (args) =>
-      runTool("record_question_assumption", args, async () => {
-        const threadId = host.getActiveThreadId() ?? "cloud-thread";
-        const now = Date.now();
-        const questionId = args.questionId?.trim() || `uq-${crypto.randomUUID().slice(0, 12)}`;
-        const existing = host.sql
-          .exec(
-            "SELECT question_id FROM d7_cloud_do_user_questions WHERE question_id = ?",
-            questionId,
-          )
-          .toArray();
-        if (existing.length > 0) {
-          host.sql.exec(
-            "UPDATE d7_cloud_do_user_questions SET status = 'assumed', answers_json = ?, reasoning = ?, updated_at = ? WHERE question_id = ?",
-            JSON.stringify(args.selections),
-            args.reasoning,
-            now,
-            questionId,
-          );
-        } else {
-          host.sql.exec(
-            `INSERT INTO d7_cloud_do_user_questions
-             (question_id, thread_id, questions_json, status, answers_json, reasoning, created_at, updated_at)
-             VALUES (?, ?, ?, 'assumed', ?, ?, ?, ?)`,
-            questionId,
-            threadId,
-            JSON.stringify(args.questions ?? []),
-            JSON.stringify(args.selections),
-            args.reasoning,
-            now,
-            now,
-          );
-        }
-        return { ok: true, questionId, status: "assumed", selections: args.selections };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "record_question_assumption",
+        args,
+        async (conversationId) => {
+          const threadId = host.getActiveThreadId(conversationId) ?? "cloud-thread";
+          const now = Date.now();
+          const questionId = args.questionId?.trim() || `uq-${crypto.randomUUID().slice(0, 12)}`;
+          const existing = host.sql
+            .exec(
+              "SELECT question_id FROM d7_cloud_do_user_questions WHERE question_id = ?",
+              questionId,
+            )
+            .toArray();
+          if (existing.length > 0) {
+            host.sql.exec(
+              "UPDATE d7_cloud_do_user_questions SET status = 'assumed', answers_json = ?, reasoning = ?, updated_at = ? WHERE question_id = ?",
+              JSON.stringify(args.selections),
+              args.reasoning,
+              now,
+              questionId,
+            );
+          } else {
+            host.sql.exec(
+              `INSERT INTO d7_cloud_do_user_questions
+               (question_id, thread_id, questions_json, status, answers_json, reasoning, created_at, updated_at)
+               VALUES (?, ?, ?, 'assumed', ?, ?, ?, ?)`,
+              questionId,
+              threadId,
+              JSON.stringify(args.questions ?? []),
+              JSON.stringify(args.selections),
+              args.reasoning,
+              now,
+              now,
+            );
+          }
+          const rpcCtx = host.getRpcContext();
+          if (rpcCtx) {
+            await updateCloudUserInputQuestion(rpcCtx, {
+              threadId: ThreadId.make(threadId),
+              requestId: questionId,
+              action: "resolve",
+              answers: args.selections as ProviderUserInputAnswers,
+            });
+          }
+          return { ok: true, questionId, status: "assumed", selections: args.selections };
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const keepQuestionOpen = defineTool({
@@ -1033,17 +1355,31 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       questionId: str(),
       reason: opt(str()),
     }),
-    execute: (args) =>
-      runTool("keep_question_open", args, async () => {
-        const now = Date.now();
-        host.sql.exec(
-          "UPDATE d7_cloud_do_user_questions SET status = 'kept_open', reasoning = COALESCE(?, reasoning), updated_at = ? WHERE question_id = ?",
-          args.reason ?? null,
-          now,
-          args.questionId,
-        );
-        return { ok: true, questionId: args.questionId, status: "kept_open" };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "keep_question_open",
+        args,
+        async (conversationId) => {
+          const threadId = host.getActiveThreadId(conversationId) ?? "cloud-thread";
+          const now = Date.now();
+          host.sql.exec(
+            "UPDATE d7_cloud_do_user_questions SET status = 'kept_open', reasoning = COALESCE(?, reasoning), updated_at = ? WHERE question_id = ?",
+            args.reason ?? null,
+            now,
+            args.questionId,
+          );
+          const rpcCtx = host.getRpcContext();
+          if (rpcCtx) {
+            await updateCloudUserInputQuestion(rpcCtx, {
+              threadId: ThreadId.make(threadId),
+              requestId: args.questionId,
+              action: "keep_open",
+            });
+          }
+          return { ok: true, questionId: args.questionId, status: "kept_open" };
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const delegateTask = defineTool({
@@ -1056,57 +1392,67 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       title: opt(str()),
       model: opt(str({ description: "Optional model slug for the child agent." })),
     }),
-    execute: (args) =>
-      runTool("delegate_task", args, async () => {
-        const info = requireMachine();
-        const rpcCtx = requireRpcContext();
-        const parentThreadId = host.getActiveThreadId() ?? `cloud-thread-${info.environmentId}`;
-        const projectId = await ensureDefaultProjectId(host.getServerRuntime(), rpcCtx);
-        const taskId = `task-${crypto.randomUUID().slice(0, 12)}`;
-        const childThreadId = `sub-${crypto.randomUUID().slice(0, 12)}`;
-        const title = args.title?.trim() || args.task.trim().slice(0, 64) || "Subagent Task";
-        const now = Date.now();
+    execute: (args, api) =>
+      runTool(
+        "delegate_task",
+        args,
+        async (conversationId) => {
+          const info = requireMachine();
+          const rpcCtx = requireRpcContext();
+          const parentThreadId =
+            host.getActiveThreadId(conversationId) ?? `cloud-thread-${info.environmentId}`;
+          const projectId = await ensureDefaultProjectId(host.getServerRuntime(), rpcCtx);
+          const taskId = `task-${crypto.randomUUID().slice(0, 12)}`;
+          const childThreadId = `sub-${crypto.randomUUID().slice(0, 12)}`;
+          const title = args.title?.trim() || args.task.trim().slice(0, 64) || "Subagent Task";
+          const defaultSel = host.getDefaultModelSelection?.();
+          const modelSelection = args.model
+            ? { instanceId: defaultSel?.instanceId ?? "pi", model: args.model }
+            : defaultSel;
+          const now = Date.now();
 
-        host.sql.exec(
-          `INSERT INTO d7_cloud_do_delegated_tasks
-           (task_id, parent_thread_id, child_thread_id, title, prompt, work_state, summary, delivered, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'working', NULL, 0, ?, ?)`,
-          taskId,
-          parentThreadId,
-          childThreadId,
-          title,
-          args.task,
-          now,
-          now,
-        );
+          host.sql.exec(
+            `INSERT INTO d7_cloud_do_delegated_tasks
+             (task_id, parent_thread_id, child_thread_id, title, prompt, work_state, summary, delivered, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'working', NULL, 0, ?, ?)`,
+            taskId,
+            parentThreadId,
+            childThreadId,
+            title,
+            args.task,
+            now,
+            now,
+          );
 
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "thread.create",
-          commandId: `cmd-del-create-${crypto.randomUUID().slice(0, 12)}`,
-          threadId: childThreadId,
-          projectId,
-          title,
-          ...(args.model ? { modelSelection: { instanceId: "pi", model: args.model } } : {}),
-          runtimeMode: "full-access",
-          interactionMode: "default",
-        });
+          await dispatchCloudDoCommand(rpcCtx, {
+            type: "thread.create",
+            commandId: `cmd-del-create-${crypto.randomUUID().slice(0, 12)}`,
+            threadId: childThreadId,
+            projectId,
+            title,
+            ...(modelSelection ? { modelSelection } : {}),
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
 
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "message.dispatch",
-          commandId: `cmd-del-msg-${crypto.randomUUID().slice(0, 12)}`,
-          threadId: childThreadId,
-          text: args.task,
-          ...(args.model ? { modelSelection: { instanceId: "pi", model: args.model } } : {}),
-        });
+          await dispatchCloudDoCommand(rpcCtx, {
+            type: "message.dispatch",
+            commandId: `cmd-del-msg-${crypto.randomUUID().slice(0, 12)}`,
+            threadId: childThreadId,
+            text: args.task,
+            ...(modelSelection ? { modelSelection } : {}),
+          });
 
-        return {
-          taskId,
-          childThreadId,
-          environmentId: info.environmentId,
-          workState: "working",
-          link: `t3-thread://v2/${info.environmentId}/${childThreadId}`,
-        };
-      }),
+          return {
+            taskId,
+            childThreadId,
+            environmentId: info.environmentId,
+            workState: "working",
+            link: `t3-thread://v2/${info.environmentId}/${childThreadId}`,
+          };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   const taskStatus = defineTool({
@@ -1116,49 +1462,59 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
     parameters: obj({
       taskId: str(),
     }),
-    execute: (args) =>
-      runTool("task_status", args, async () => {
-        const info = requireMachine();
-        const rows = host.sql
-          .exec("SELECT * FROM d7_cloud_do_delegated_tasks WHERE task_id = ?", args.taskId)
-          .toArray() as unknown as Array<CloudDelegatedTaskRow>;
-        const row = rows[0];
-        if (!row) throw new Error(`Delegated task ${args.taskId} not found.`);
+    execute: (args, api) =>
+      runTool(
+        "task_status",
+        args,
+        async () => {
+          const info = requireMachine();
+          const rows = host.sql
+            .exec("SELECT * FROM d7_cloud_do_delegated_tasks WHERE task_id = ?", args.taskId)
+            .toArray() as unknown as Array<CloudDelegatedTaskRow>;
+          const row = rows[0];
+          if (!row) throw new Error(`Delegated task ${args.taskId} not found.`);
 
-        let workState = row.work_state;
-        let summary = row.summary;
-        if (workState === "working") {
-          const proj = await host.getServerRuntime().runPromise(
-            Effect.gen(function* () {
-              const projections = yield* ProjectionStore.ProjectionStoreV2;
-              return yield* projections.getThreadProjection(ThreadId.make(row.child_thread_id));
-            }),
-          );
-          const latestRun = proj?.runs.at(-1);
-          if (latestRun && latestRun.status !== "running" && latestRun.status !== "queued") {
-            const lastAssistant = [...(proj?.messages ?? [])]
-              .reverse()
-              .find((m) => m.role === "assistant");
-            workState = latestRun.status === "failed" ? "failed" : "result_available";
-            summary = lastAssistant?.text ?? "(completed)";
-            host.sql.exec(
-              "UPDATE d7_cloud_do_delegated_tasks SET work_state = ?, summary = ?, delivered = 1, updated_at = ? WHERE task_id = ?",
-              workState,
-              summary,
-              Date.now(),
-              row.task_id,
+          let workState = row.work_state;
+          let summary = row.summary;
+          if (workState === "working") {
+            const proj = await host.getServerRuntime().runPromise(
+              Effect.gen(function* () {
+                const projections = yield* ProjectionStore.ProjectionStoreV2;
+                return yield* projections.getThreadProjection(ThreadId.make(row.child_thread_id));
+              }),
             );
+            const latestRun = proj?.runs.at(-1);
+            if (latestRun && latestRun.status !== "running" && latestRun.status !== "queued") {
+              const lastAssistant = [...(proj?.messages ?? [])]
+                .reverse()
+                .find((m) => m.role === "assistant");
+              workState =
+                latestRun.status === "interrupted"
+                  ? "cancelled"
+                  : latestRun.status === "failed"
+                    ? "failed"
+                    : "result_available";
+              summary = lastAssistant?.text ?? "(completed)";
+              host.sql.exec(
+                "UPDATE d7_cloud_do_delegated_tasks SET work_state = ?, summary = ?, delivered = 1, updated_at = ? WHERE task_id = ?",
+                workState,
+                summary,
+                Date.now(),
+                row.task_id,
+              );
+            }
           }
-        }
-        return {
-          taskId: row.task_id,
-          childThreadId: row.child_thread_id,
-          title: row.title,
-          workState,
-          summary,
-          link: `t3-thread://v2/${info.environmentId}/${row.child_thread_id}`,
-        };
-      }),
+          return {
+            taskId: row.task_id,
+            childThreadId: row.child_thread_id,
+            title: row.title,
+            workState,
+            summary,
+            link: `t3-thread://v2/${info.environmentId}/${row.child_thread_id}`,
+          };
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const taskCancel = defineTool({
@@ -1168,28 +1524,38 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
     parameters: obj({
       taskId: str(),
     }),
-    execute: (args) =>
-      runTool("task_cancel", args, async () => {
-        const rows = host.sql
-          .exec("SELECT * FROM d7_cloud_do_delegated_tasks WHERE task_id = ?", args.taskId)
-          .toArray() as unknown as Array<CloudDelegatedTaskRow>;
-        const row = rows[0];
-        if (!row) throw new Error(`Delegated task ${args.taskId} not found.`);
-        host.sql.exec(
-          "UPDATE d7_cloud_do_delegated_tasks SET work_state = 'cancelled', updated_at = ? WHERE task_id = ?",
-          Date.now(),
-          row.task_id,
-        );
-        const rpcCtx = host.getRpcContext();
-        if (rpcCtx) {
-          await dispatchCloudDoCommand(rpcCtx, {
-            type: "thread.settle",
-            commandId: `cmd-del-cancel-${crypto.randomUUID().slice(0, 12)}`,
-            threadId: row.child_thread_id,
-          }).catch(() => {});
-        }
-        return { taskId: row.task_id, cancelled: true };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "task_cancel",
+        args,
+        async () => {
+          const rows = host.sql
+            .exec("SELECT * FROM d7_cloud_do_delegated_tasks WHERE task_id = ?", args.taskId)
+            .toArray() as unknown as Array<CloudDelegatedTaskRow>;
+          const row = rows[0];
+          if (!row) throw new Error(`Delegated task ${args.taskId} not found.`);
+          host.sql.exec(
+            "UPDATE d7_cloud_do_delegated_tasks SET work_state = 'cancelled', updated_at = ? WHERE task_id = ?",
+            Date.now(),
+            row.task_id,
+          );
+          const rpcCtx = host.getRpcContext();
+          if (rpcCtx) {
+            await dispatchCloudDoCommand(rpcCtx, {
+              type: "run.interrupt",
+              commandId: `cmd-del-int-${crypto.randomUUID().slice(0, 12)}`,
+              threadId: row.child_thread_id,
+            }).catch(() => {});
+            await dispatchCloudDoCommand(rpcCtx, {
+              type: "thread.settle",
+              commandId: `cmd-del-cancel-${crypto.randomUUID().slice(0, 12)}`,
+              threadId: row.child_thread_id,
+            }).catch(() => {});
+          }
+          return { taskId: row.task_id, cancelled: true };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   const scheduleTask = defineTool({
@@ -1207,110 +1573,132 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       runAtIso: opt(str({ description: "One-shot ISO-8601 timestamp." })),
       enabled: opt(bool()),
     }),
-    execute: (args) =>
-      runTool("schedule_task", args, async () => {
-        const now = Date.now();
-        const existing = args.scheduledTaskId
-          ? ((
-              host.sql
-                .exec(
-                  "SELECT * FROM d7_cloud_do_scheduled_tasks WHERE id = ?",
-                  args.scheduledTaskId,
-                )
-                .toArray() as unknown as Array<CloudScheduledTaskRow>
-            )[0] ?? null)
-          : null;
-        if (args.scheduledTaskId && !existing) {
-          throw new Error(`Scheduled task ${args.scheduledTaskId} not found.`);
-        }
-        const id = existing?.id ?? `schedtask-${crypto.randomUUID().slice(0, 12)}`;
-        const prompt = args.prompt ?? existing?.prompt;
-        if (!prompt?.trim()) throw new Error("prompt is required.");
-        const title = args.title?.trim() || existing?.title || prompt.trim().slice(0, 64);
-        const enabled =
-          args.enabled !== undefined ? (args.enabled ? 1 : 0) : (existing?.enabled ?? 1);
-        const threadId =
-          args.threadId !== undefined ? args.threadId : (existing?.thread_id ?? null);
+    execute: (args, api) =>
+      runTool(
+        "schedule_task",
+        args,
+        async () => {
+          const now = Date.now();
+          const existing = args.scheduledTaskId
+            ? ((
+                host.sql
+                  .exec(
+                    "SELECT * FROM d7_cloud_do_scheduled_tasks WHERE id = ?",
+                    args.scheduledTaskId,
+                  )
+                  .toArray() as unknown as Array<CloudScheduledTaskRow>
+              )[0] ?? null)
+            : null;
+          if (args.scheduledTaskId && !existing) {
+            throw new Error(`Scheduled task ${args.scheduledTaskId} not found.`);
+          }
+          const id = existing?.id ?? `schedtask-${crypto.randomUUID().slice(0, 12)}`;
+          const prompt = args.prompt ?? existing?.prompt;
+          if (!prompt?.trim()) throw new Error("prompt is required.");
+          const title = args.title?.trim() || existing?.title || prompt.trim().slice(0, 64);
+          const enabled =
+            args.enabled !== undefined ? (args.enabled ? 1 : 0) : (existing?.enabled ?? 1);
+          const threadId =
+            args.threadId !== undefined ? args.threadId : (existing?.thread_id ?? null);
 
-        let scheduleKind: "cron" | "interval" | "once" = existing?.schedule_kind ?? "interval";
-        let cronExpression: string | null = existing?.cron_expression ?? null;
-        let intervalMinutes: number | null = existing?.interval_minutes ?? null;
-        let nextRunAt: number | null = existing?.next_run_at ?? null;
+          let scheduleKind: "cron" | "interval" | "once" = existing?.schedule_kind ?? "interval";
+          let cronExpression: string | null = existing?.cron_expression ?? null;
+          let intervalMinutes: number | null = existing?.interval_minutes ?? null;
+          let runAtMs: number | null = existing?.run_at_ms ?? null;
+          let nextRunAt: number | null = existing?.next_run_at ?? null;
 
-        if (args.cronExpression) {
-          const next = computeNextCronRunAt(args.cronExpression, now);
-          if (next === null) throw new Error(`Invalid cron expression: ${args.cronExpression}`);
-          scheduleKind = "cron";
-          cronExpression = args.cronExpression.trim();
-          intervalMinutes = null;
-          nextRunAt = enabled ? next : null;
-        } else if (args.intervalMinutes !== undefined) {
-          scheduleKind = "interval";
-          cronExpression = null;
-          intervalMinutes = args.intervalMinutes;
-          nextRunAt = enabled ? now + args.intervalMinutes * 60_000 : null;
-        } else if (args.runAtIso) {
-          const parsed = Date.parse(args.runAtIso);
-          if (!Number.isFinite(parsed)) throw new Error(`Invalid runAtIso: ${args.runAtIso}`);
-          scheduleKind = "once";
-          cronExpression = null;
-          intervalMinutes = null;
-          nextRunAt = enabled ? Math.max(parsed, now + 1_000) : null;
-        } else if (!existing) {
-          throw new Error("Provide cronExpression, intervalMinutes, or runAtIso.");
-        } else if (enabled === 0) {
-          nextRunAt = null;
-        }
+          if (args.cronExpression) {
+            const next = computeNextCronRunAt(args.cronExpression, now);
+            if (next === null) throw new Error(`Invalid cron expression: ${args.cronExpression}`);
+            scheduleKind = "cron";
+            cronExpression = args.cronExpression.trim();
+            intervalMinutes = null;
+            runAtMs = null;
+            nextRunAt = enabled ? next : null;
+          } else if (args.intervalMinutes !== undefined) {
+            scheduleKind = "interval";
+            cronExpression = null;
+            intervalMinutes = args.intervalMinutes;
+            runAtMs = null;
+            nextRunAt = enabled ? now + args.intervalMinutes * 60_000 : null;
+          } else if (args.runAtIso) {
+            const parsed = Date.parse(args.runAtIso);
+            if (!Number.isFinite(parsed)) throw new Error(`Invalid runAtIso: ${args.runAtIso}`);
+            scheduleKind = "once";
+            cronExpression = null;
+            intervalMinutes = null;
+            runAtMs = parsed;
+            nextRunAt = enabled ? Math.max(parsed, now + 1_000) : null;
+          } else if (!existing) {
+            throw new Error("Provide cronExpression, intervalMinutes, or runAtIso.");
+          } else if (enabled === 0) {
+            nextRunAt = null;
+          } else if (nextRunAt === null) {
+            nextRunAt = computeScheduledTaskNextRun(
+              {
+                schedule_kind: scheduleKind,
+                cron_expression: cronExpression,
+                interval_minutes: intervalMinutes,
+                run_at_ms: runAtMs,
+              },
+              now,
+            ).nextRunAt;
+          }
 
-        if (existing) {
-          host.sql.exec(
-            `UPDATE d7_cloud_do_scheduled_tasks
-             SET title = ?, prompt = ?, thread_id = ?, schedule_kind = ?, cron_expression = ?, interval_minutes = ?, enabled = ?, next_run_at = ?, updated_at = ?
-             WHERE id = ?`,
+          if (existing) {
+            host.sql.exec(
+              `UPDATE d7_cloud_do_scheduled_tasks
+               SET title = ?, prompt = ?, thread_id = ?, schedule_kind = ?, cron_expression = ?, interval_minutes = ?, run_at_ms = ?, enabled = ?, next_run_at = ?, updated_at = ?
+               WHERE id = ?`,
+              title,
+              prompt,
+              threadId,
+              scheduleKind,
+              cronExpression,
+              intervalMinutes,
+              runAtMs,
+              enabled,
+              nextRunAt,
+              now,
+              id,
+            );
+          } else {
+            host.sql.exec(
+              `INSERT INTO d7_cloud_do_scheduled_tasks
+               (id, title, prompt, thread_id, schedule_kind, cron_expression, interval_minutes, run_at_ms, enabled, next_run_at, last_run_at, last_run_status, last_run_error, run_count, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)`,
+              id,
+              title,
+              prompt,
+              threadId,
+              scheduleKind,
+              cronExpression,
+              intervalMinutes,
+              runAtMs,
+              enabled,
+              nextRunAt,
+              now,
+              now,
+            );
+          }
+
+          const wake = nextCloudScheduledTaskWake(host.sql);
+          if (wake !== null) {
+            await host.scheduleAlarm(wake);
+          }
+          host.onScheduledTasksChanged?.();
+          return {
+            scheduledTaskId: id,
             title,
-            prompt,
-            threadId,
             scheduleKind,
             cronExpression,
             intervalMinutes,
-            enabled,
-            nextRunAt,
-            now,
-            id,
-          );
-        } else {
-          host.sql.exec(
-            `INSERT INTO d7_cloud_do_scheduled_tasks
-             (id, title, prompt, thread_id, schedule_kind, cron_expression, interval_minutes, enabled, next_run_at, last_run_at, last_run_status, last_run_error, run_count, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)`,
-            id,
-            title,
-            prompt,
-            threadId,
-            scheduleKind,
-            cronExpression,
-            intervalMinutes,
-            enabled,
-            nextRunAt,
-            now,
-            now,
-          );
-        }
-
-        const wake = nextCloudScheduledTaskWake(host.sql);
-        if (wake !== null) {
-          await host.scheduleAlarm(wake);
-        }
-        return {
-          scheduledTaskId: id,
-          title,
-          scheduleKind,
-          cronExpression,
-          intervalMinutes,
-          enabled: enabled === 1,
-          nextRunAt: nextRunAt ? new Date(nextRunAt).toISOString() : null,
-        };
-      }),
+            enabled: enabled === 1,
+            nextRunAt: nextRunAt ? new Date(nextRunAt).toISOString() : null,
+          };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   const listScheduledTasks = defineTool({
@@ -1318,25 +1706,30 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
     description: "List scheduled tasks registered on this CloudMachineDO.",
     replay: "safe",
     parameters: obj({}),
-    execute: (args) =>
-      runTool("list_scheduled_tasks", args, async () => {
-        const tasks = listCloudScheduledTasks(host.sql).map((row) => ({
-          scheduledTaskId: row.id,
-          title: row.title,
-          prompt: row.prompt,
-          threadId: row.thread_id,
-          scheduleKind: row.schedule_kind,
-          cronExpression: row.cron_expression,
-          intervalMinutes: row.interval_minutes,
-          enabled: row.enabled === 1,
-          nextRunAt: row.next_run_at ? new Date(row.next_run_at).toISOString() : null,
-          lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
-          lastRunStatus: row.last_run_status,
-          lastRunError: row.last_run_error,
-          runCount: row.run_count,
-        }));
-        return { tasks };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "list_scheduled_tasks",
+        args,
+        async () => {
+          const tasks = listCloudScheduledTasks(host.sql).map((row) => ({
+            scheduledTaskId: row.id,
+            title: row.title,
+            prompt: row.prompt,
+            threadId: row.thread_id,
+            scheduleKind: row.schedule_kind,
+            cronExpression: row.cron_expression,
+            intervalMinutes: row.interval_minutes,
+            enabled: row.enabled === 1,
+            nextRunAt: row.next_run_at ? new Date(row.next_run_at).toISOString() : null,
+            lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
+            lastRunStatus: row.last_run_status,
+            lastRunError: row.last_run_error,
+            runCount: row.run_count,
+          }));
+          return { tasks };
+        },
+        { conversationId: api?.conversationId },
+      ),
   });
 
   const deleteScheduledTask = defineTool({
@@ -1346,11 +1739,20 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
     parameters: obj({
       scheduledTaskId: str(),
     }),
-    execute: (args) =>
-      runTool("delete_scheduled_task", args, async () => {
-        host.sql.exec("DELETE FROM d7_cloud_do_scheduled_tasks WHERE id = ?", args.scheduledTaskId);
-        return { scheduledTaskId: args.scheduledTaskId, deleted: true };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "delete_scheduled_task",
+        args,
+        async () => {
+          host.sql.exec(
+            "DELETE FROM d7_cloud_do_scheduled_tasks WHERE id = ?",
+            args.scheduledTaskId,
+          );
+          host.onScheduledTasksChanged?.();
+          return { scheduledTaskId: args.scheduledTaskId, deleted: true };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   const runScheduledTaskNow = defineTool({
@@ -1360,33 +1762,39 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
     parameters: obj({
       taskId: str({ description: "Scheduled task ID." }),
     }),
-    execute: (args) =>
-      runTool("run_scheduled_task_now", args, async () => {
-        const rows = host.sql
-          .exec("SELECT * FROM d7_cloud_do_scheduled_tasks WHERE id = ?", args.taskId)
-          .toArray() as unknown as Array<CloudScheduledTaskRow>;
-        const task = rows[0];
-        if (!task) throw new Error(`Scheduled task ${args.taskId} not found.`);
-        const rpcCtx = requireRpcContext();
-        const res = await triggerCloudScheduledTask(
-          host.sql,
-          host.getServerRuntime(),
-          rpcCtx,
-          task,
-          Date.now(),
-        );
-        const wake = nextCloudScheduledTaskWake(host.sql);
-        if (wake !== null) {
-          await host.scheduleAlarm(wake);
-        }
-        return {
-          taskId: task.id,
-          threadId: res.threadId,
-          lastRunStatus: "started",
-          runCount: task.run_count + 1,
-          nextRunAt: res.nextRunAt ? new Date(res.nextRunAt).toISOString() : null,
-        };
-      }),
+    execute: (args, api) =>
+      runTool(
+        "run_scheduled_task_now",
+        args,
+        async () => {
+          const rows = host.sql
+            .exec("SELECT * FROM d7_cloud_do_scheduled_tasks WHERE id = ?", args.taskId)
+            .toArray() as unknown as Array<CloudScheduledTaskRow>;
+          const task = rows[0];
+          if (!task) throw new Error(`Scheduled task ${args.taskId} not found.`);
+          const rpcCtx = requireRpcContext();
+          const res = await triggerCloudScheduledTask(
+            host.sql,
+            host.getServerRuntime(),
+            rpcCtx,
+            task,
+            Date.now(),
+          );
+          const wake = nextCloudScheduledTaskWake(host.sql);
+          if (wake !== null) {
+            await host.scheduleAlarm(wake);
+          }
+          host.onScheduledTasksChanged?.();
+          return {
+            taskId: task.id,
+            threadId: res.threadId,
+            lastRunStatus: "succeeded",
+            runCount: task.run_count + 1,
+            nextRunAt: res.nextRunAt ? new Date(res.nextRunAt).toISOString() : null,
+          };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
   });
 
   return defineExtension({
