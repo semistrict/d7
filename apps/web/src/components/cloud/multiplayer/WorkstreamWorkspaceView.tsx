@@ -23,7 +23,6 @@ import {
   PencilIcon,
   PlayIcon,
   PlusIcon,
-  RocketIcon,
   StarIcon,
   StickyNoteIcon,
   Trash2Icon,
@@ -116,7 +115,6 @@ import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 import { WorkstreamActionsMenu } from "./WorkstreamActionsMenu";
 import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
 import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
-import { WorkstreamThreadRow } from "./WorkstreamThreadRow";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";
 type DelayUnit = "hours" | "days";
@@ -1224,7 +1222,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [delayUnit, setDelayUnit] = useState<DelayUnit>("hours");
   const [avoidWeekends, setAvoidWeekends] = useState(true);
   const [warnOnFailingChecks, setWarnOnFailingChecks] = useState(true);
-  const [addingRolloutPreset, setAddingRolloutPreset] = useState(false);
   const [snoozingBannerTaskId, setSnoozingBannerTaskId] = useState<string | null>(null);
   const [newCheckStatus, setNewCheckStatus] = useState<WorkstreamCheckStatus>("pending");
   const [addingItem, setAddingItem] = useState(false);
@@ -1405,92 +1402,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     setScheduledAtInput("");
     setDependsOnTaskId("");
     setNewCheckStatus("pending");
-  };
-
-  const handleAddRolloutPreset = async () => {
-    if (addingRolloutPreset || addingItem) return;
-    setAddingRolloutPreset(true);
-    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-
-    const stage1 = await createWorkstreamItem(workstreamId, {
-      kind: "task",
-      title: gt`Roll out to 10%`,
-      body: gt`Initial 10% rollout stage. Verify metrics and checks before advancing.`,
-      prompt:
-        "Roll out the change to 10% of traffic/users, verify workstream checks and error rates, and summarize the rollout outcome.",
-      schedule: {
-        triggerKind: "immediate",
-        avoidWeekends: true,
-        timezone,
-        gateMode: "warn_on_failing_checks",
-      },
-    });
-    if (!stage1.ok) {
-      setAddingRolloutPreset(false);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not create rollout stages`,
-        description: stage1.error,
-      });
-      return;
-    }
-    applyWorkstreamItemUpserted(workstreamId, stage1.data.item, stage1.data.workstream);
-
-    const stage2 = await createWorkstreamItem(workstreamId, {
-      kind: "task",
-      title: gt`Roll out to 50%`,
-      body: gt`Advance rollout from 10% to 50% after 24h soak (skipping weekends).`,
-      prompt:
-        "Verify the 10% soak metrics and checks, then advance the rollout to 50% and confirm health.",
-      schedule: {
-        triggerKind: "after_task",
-        dependsOnTaskId: stage1.data.item.id,
-        delayMs: 24 * 60 * 60 * 1000,
-        avoidWeekends: true,
-        timezone,
-        gateMode: "warn_on_failing_checks",
-      },
-    });
-    if (!stage2.ok) {
-      setAddingRolloutPreset(false);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not create 50% rollout stage`,
-        description: stage2.error,
-      });
-      return;
-    }
-    applyWorkstreamItemUpserted(workstreamId, stage2.data.item, stage2.data.workstream);
-
-    const stage3 = await createWorkstreamItem(workstreamId, {
-      kind: "task",
-      title: gt`Roll out to 100%`,
-      body: gt`Complete rollout to 100% after 48h soak (skipping weekends).`,
-      prompt:
-        "Verify the 50% soak metrics and checks, then complete the rollout to 100% and clean up any temporary rollout guards.",
-      schedule: {
-        triggerKind: "after_task",
-        dependsOnTaskId: stage2.data.item.id,
-        delayMs: 48 * 60 * 60 * 1000,
-        avoidWeekends: true,
-        timezone,
-        gateMode: "warn_on_failing_checks",
-      },
-    });
-    setAddingRolloutPreset(false);
-    if (!stage3.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not create 100% rollout stage`,
-        description: stage3.error,
-      });
-      return;
-    }
-    applyWorkstreamItemUpserted(workstreamId, stage3.data.item, stage3.data.workstream);
-    toastManager.add({
-      type: "success",
-      title: gt`Added 10% → 50% → 100% rollout stages`,
-    });
   };
 
   const handleBannerSnooze = async (item: WorkstreamItemRecord, untilMs: number) => {
@@ -1897,18 +1808,69 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {workstream ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="default"
-              data-workstream-new-thread="true"
-              disabled={startingThread}
-              aria-busy={startingThread}
-              onClick={() => void handleStartNewThread()}
-            >
-              {startingThread ? <Spinner size="xs" /> : <MessageSquarePlusIcon />}
-              <T>New thread</T>
-            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="xs"
+                variant="default"
+                data-workstream-new-thread="true"
+                disabled={startingThread}
+                aria-busy={startingThread}
+                onClick={() => void handleStartNewThread()}
+              >
+                {startingThread ? <Spinner size="xs" /> : <MessageSquarePlusIcon />}
+                <T>New thread</T>
+              </Button>
+              {workstreamProjectRepos.length > 0 ? (
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="outline"
+                        disabled={startingThread}
+                        aria-label={gt`Start thread in another project`}
+                      >
+                        <ChevronDownIcon />
+                      </Button>
+                    }
+                  />
+                  <PopoverPopup align="end" width="md" padding="compact">
+                    <div className="flex flex-col gap-1">
+                      <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <T>Start thread in project</T>
+                      </p>
+                      {workstreamProjectRepos.map((repo, index) => (
+                        <button
+                          key={repo}
+                          type="button"
+                          onClick={() => void handleStartNewThread(repo)}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:bg-accent"
+                        >
+                          {index === 0 ? (
+                            <StarIcon className="size-3.5 shrink-0 fill-primary text-primary" />
+                          ) : (
+                            <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="min-w-0 flex-1 truncate">{repo}</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => void handleStartNewThread(null)}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-md border-t border-border/60 px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      >
+                        <MessageSquarePlusIcon className="size-3.5 shrink-0" />
+                        <span className="min-w-0 flex-1 truncate">
+                          <T>No project</T>
+                        </span>
+                      </button>
+                    </div>
+                  </PopoverPopup>
+                </Popover>
+              ) : null}
+            </div>
           ) : null}
           <PeerAvatarStack peers={peers} size="sm" />
           {context && workstream ? (
@@ -2190,6 +2152,67 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 workstream={workstream}
                 threads={linkedThreads}
                 items={items}
+                canUnlinkThread={(thread) =>
+                  thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin)
+                }
+                unlinkingThreadId={linkingThreadId}
+                onUnlinkThread={(threadId) => void handleUnlinkThread(threadId)}
+                linkThreadControl={
+                  <Popover open={linkPopoverOpen} onOpenChange={setLinkPopoverOpen}>
+                    <PopoverTrigger
+                      render={
+                        <Button size="xs" variant="ghost-muted">
+                          <Link2Icon />
+                          <T>Link thread</T>
+                        </Button>
+                      }
+                    />
+                    <PopoverPopup align="end" width="md" padding="compact">
+                      <div className="flex flex-col gap-1.5">
+                        <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          <T>Select a thread to link</T>
+                        </p>
+                        <p className="px-1.5 text-2xs text-muted-foreground">
+                          <T>Linked threads are always shared with all workstream participants.</T>
+                        </p>
+                        {linkableThreads.length === 0 ? (
+                          <p className="px-1.5 py-3 text-center text-xs text-muted-foreground">
+                            <T>No unlinked threads available.</T>
+                          </p>
+                        ) : (
+                          <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
+                            {linkableThreads.map((thread) => (
+                              <button
+                                key={`${thread.environmentId}:${thread.id}`}
+                                type="button"
+                                disabled={linkingThreadId !== null}
+                                onClick={() =>
+                                  void handleLinkThread({
+                                    id: thread.id,
+                                    environmentId: thread.environmentId,
+                                    title: thread.title,
+                                    branch: thread.branch,
+                                  })
+                                }
+                                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
+                              >
+                                <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                                <span className="min-w-0 flex-1 truncate text-foreground">
+                                  {thread.title}
+                                </span>
+                                {thread.branch ? (
+                                  <span className="max-w-28 shrink-0 truncate font-mono text-3xs text-muted-foreground">
+                                    {thread.branch}
+                                  </span>
+                                ) : null}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </PopoverPopup>
+                  </Popover>
+                }
               />
 
               {readyTasks.length > 0 ? (
@@ -2494,18 +2517,6 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           <CalendarClockIcon />
                           <T>Runbook &amp; Schedule</T>
                         </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          data-add-rollout-preset="true"
-                          disabled={addingRolloutPreset || addingItem}
-                          aria-busy={addingRolloutPreset}
-                          onClick={() => void handleAddRolloutPreset()}
-                        >
-                          {addingRolloutPreset ? <Spinner size="xs" /> : <RocketIcon />}
-                          <T>Add 10% → 50% → 100% rollout</T>
-                        </Button>
                       </div>
 
                       {showScheduleOptions ? (
@@ -2736,165 +2747,16 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                 )}
               </div>
 
-              <section className="flex flex-col gap-2.5 border-t border-border pt-5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      <T>Linked threads</T>
-                    </h2>
-                    <Badge variant="secondary" size="sm">
-                      {linkedThreads.length}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="default"
-                      disabled={startingThread}
-                      aria-busy={startingThread}
-                      onClick={() => void handleStartNewThread()}
-                    >
-                      {startingThread ? <Spinner size="xs" /> : <MessageSquarePlusIcon />}
-                      <T>New thread</T>
-                    </Button>
-                    {workstreamProjectRepos.length > 0 ? (
-                      <Popover>
-                        <PopoverTrigger
-                          render={
-                            <Button
-                              type="button"
-                              size="icon-xs"
-                              variant="outline"
-                              disabled={startingThread}
-                              aria-label={gt`Start thread in another project`}
-                            >
-                              <ChevronDownIcon />
-                            </Button>
-                          }
-                        />
-                        <PopoverPopup align="end" width="md" padding="compact">
-                          <div className="flex flex-col gap-1">
-                            <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                              <T>Start thread in project</T>
-                            </p>
-                            {workstreamProjectRepos.map((repo, index) => (
-                              <button
-                                key={repo}
-                                type="button"
-                                onClick={() => void handleStartNewThread(repo)}
-                                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:bg-accent"
-                              >
-                                {index === 0 ? (
-                                  <StarIcon className="size-3.5 shrink-0 fill-primary text-primary" />
-                                ) : (
-                                  <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                                )}
-                                <span className="min-w-0 flex-1 truncate">{repo}</span>
-                              </button>
-                            ))}
-                            <button
-                              type="button"
-                              onClick={() => void handleStartNewThread(null)}
-                              className="flex w-full cursor-pointer items-center gap-2 rounded-md border-t border-border/60 px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                            >
-                              <MessageSquarePlusIcon className="size-3.5 shrink-0" />
-                              <span className="min-w-0 flex-1 truncate">
-                                <T>No project</T>
-                              </span>
-                            </button>
-                          </div>
-                        </PopoverPopup>
-                      </Popover>
-                    ) : null}
-                    <Popover open={linkPopoverOpen} onOpenChange={setLinkPopoverOpen}>
-                      <PopoverTrigger
-                        render={
-                          <Button size="xs" variant="outline">
-                            <Link2Icon />
-                            <T>Link thread</T>
-                          </Button>
-                        }
-                      />
-                      <PopoverPopup align="end" width="md" padding="compact">
-                        <div className="flex flex-col gap-1.5">
-                          <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                            <T>Select a thread to link</T>
-                          </p>
-                          <p className="px-1.5 text-2xs text-muted-foreground">
-                            <T>
-                              Linked threads are always shared with all workstream participants.
-                            </T>
-                          </p>
-                          {linkableThreads.length === 0 ? (
-                            <p className="px-1.5 py-3 text-center text-xs text-muted-foreground">
-                              <T>No unlinked threads available.</T>
-                            </p>
-                          ) : (
-                            <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
-                              {linkableThreads.map((thread) => (
-                                <button
-                                  key={`${thread.environmentId}:${thread.id}`}
-                                  type="button"
-                                  disabled={linkingThreadId !== null}
-                                  onClick={() =>
-                                    void handleLinkThread({
-                                      id: thread.id,
-                                      environmentId: thread.environmentId,
-                                      title: thread.title,
-                                      branch: thread.branch,
-                                    })
-                                  }
-                                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
-                                >
-                                  <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                                  <span className="min-w-0 flex-1 truncate text-foreground">
-                                    {thread.title}
-                                  </span>
-                                  {thread.branch ? (
-                                    <span className="max-w-28 shrink-0 truncate font-mono text-3xs text-muted-foreground">
-                                      {thread.branch}
-                                    </span>
-                                  ) : null}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </PopoverPopup>
-                    </Popover>
-                  </div>
-                </div>
-
-                {linkedThreads.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    <T>No threads linked to this workstream yet.</T>
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    {linkedThreads.map((thread) => (
-                      <WorkstreamThreadRow
-                        key={thread.threadId}
-                        thread={thread}
-                        canUnlink={thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin)}
-                        unlinking={linkingThreadId === thread.threadId}
-                        onUnlink={() => void handleUnlinkThread(thread.threadId)}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                <p className="text-2xs text-muted-foreground">
-                  {gt`${plural(
-                    { count: peers.length },
-                    {
-                      "=0": "Only you are viewing this workstream right now.",
-                      one: part`${{ count: peers.length }} teammate viewing now.`,
-                      other: part`${{ count: peers.length }} teammates viewing now.`,
-                    },
-                  )}`}
-                </p>
-              </section>
+              <p className="text-2xs text-muted-foreground">
+                {gt`${plural(
+                  { count: peers.length },
+                  {
+                    "=0": "Only you are viewing this workstream right now.",
+                    one: part`${{ count: peers.length }} teammate viewing now.`,
+                    other: part`${{ count: peers.length }} teammates viewing now.`,
+                  },
+                )}`}
+              </p>
             </>
           ) : null}
         </div>

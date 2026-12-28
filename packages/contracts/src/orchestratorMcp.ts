@@ -382,7 +382,11 @@ export const OrchestratorMcpSpawnWorkstream = Schema.Struct({
       description: "Names the common work, if you have no workstream yet.",
     }),
   ),
-  goal: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+  goal: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(2_000)).annotate({
+      description: "Brief goal for the common work; set alongside `title`.",
+    }),
+  ),
 });
 export type OrchestratorMcpSpawnWorkstream = typeof OrchestratorMcpSpawnWorkstream.Type;
 
