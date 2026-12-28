@@ -279,10 +279,16 @@ function UserQuestionDetailDialog({
     }
   };
 
+  const runSubmitting = async (action: () => Promise<void>) => {
+    setSubmitting(true);
+    await action().finally(() => {
+      setSubmitting(false);
+    });
+  };
+
   const handleSubmitAnswer = async () => {
     if (!submissionAnswers || submitting || !canOperate) return;
-    setSubmitting(true);
-    try {
+    await runSubmitting(async () => {
       const result = await answerUserQuestion({
         environmentId,
         input: { questionId: record.id, answers: submissionAnswers },
@@ -306,15 +312,12 @@ function UserQuestionDetailDialog({
             : gt`Answer sent to thread`,
       });
       onClose();
-    } finally {
-      setSubmitting(false);
-    }
+    });
   };
 
   const handleAcceptAssumption = async () => {
     if (submitting || !canOperate) return;
-    setSubmitting(true);
-    try {
+    await runSubmitting(async () => {
       const result = await acceptUserQuestionAssumption({
         environmentId,
         input: { questionId: record.id },
@@ -335,15 +338,12 @@ function UserQuestionDetailDialog({
         title: gt`Assumption accepted`,
       });
       onClose();
-    } finally {
-      setSubmitting(false);
-    }
+    });
   };
 
   const handleDismiss = async () => {
     if (submitting || !canOperate) return;
-    setSubmitting(true);
-    try {
+    await runSubmitting(async () => {
       const result = await dismissUserQuestion({
         environmentId,
         input: { questionId: record.id },
@@ -360,15 +360,12 @@ function UserQuestionDetailDialog({
         return;
       }
       onClose();
-    } finally {
-      setSubmitting(false);
-    }
+    });
   };
 
   const handleReopen = async () => {
     if (submitting || !canOperate) return;
-    setSubmitting(true);
-    try {
+    await runSubmitting(async () => {
       const result = await reopenUserQuestion({
         environmentId,
         input: { questionId: record.id },
@@ -381,9 +378,7 @@ function UserQuestionDetailDialog({
           description: error instanceof Error ? error.message : String(error),
         });
       }
-    } finally {
-      setSubmitting(false);
-    }
+    });
   };
 
   return (

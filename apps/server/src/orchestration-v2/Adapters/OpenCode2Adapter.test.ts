@@ -138,6 +138,7 @@ const externalMcpRules = [
   rule("t3-code-c26f2f1fb6fbbcc2_*", "*", "allow"),
   rule("t3u-*", "*", "deny"),
 ];
+const questionRule = rule("question", "*", "deny");
 const automationRules = [
   rule("automation_create", "*", "deny"),
   rule("automation_update", "*", "deny"),
@@ -147,8 +148,8 @@ const automationRules = [
 ];
 // Only a server T3 started lacks the desktop window OpenCode's browser tools need.
 const browserRule = rule("browser", "*", "deny");
-const mcpRules = [...externalMcpRules, browserRule, ...automationRules];
-const externalT3Rules = [rule("*", "*", "allow"), ...externalMcpRules];
+const mcpRules = [...externalMcpRules, questionRule, browserRule, ...automationRules];
+const externalT3Rules = [rule("*", "*", "allow"), ...externalMcpRules, questionRule];
 const t3Rules = [rule("*", "*", "allow"), ...mcpRules];
 const buildPaths = [
   rule("external_directory", "/home/.local/share/opencode/tool-output/*", "allow"),
@@ -4747,11 +4748,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         req("session.update", {
           sessionID: SESSION,
           permissions: [
-            ...externalT3Rules,
+            rule("*", "*", "allow"),
+            ...externalMcpRules,
             ...[
               ...servers.map((s) => rule(`${uMcp(s)}_*`, "*", "allow")),
               ...stale.map((s) => rule(`${uMcp(s)}_*`, "*", "deny")),
             ].toSorted((x, y) => x.action.length - y.action.length),
+            questionRule,
             ...disabled.map((s) => rule("skill", s, "deny")),
           ],
         });
@@ -4864,10 +4867,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...req("session.update", {
               sessionID: SESSION,
               permissions: [
-                ...externalT3Rules,
+                rule("*", "*", "allow"),
+                ...externalMcpRules,
                 ...servers
                   .map((s) => rule(`${uMcp(s)}_*`, "*", "allow"))
                   .toSorted((x, y) => x.action.length - y.action.length),
+                questionRule,
               ],
             }),
             // OpenCode is slow to add alpha, and beta hangs.
@@ -6082,6 +6087,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               rule("t3-code-*", "*", "deny"),
               rule("t3-code-7c81f4ba96860743_*", "*", "allow"),
               rule("t3u-*", "*", "deny"),
+              questionRule,
               browserRule,
               ...automationRules,
             ],
