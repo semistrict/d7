@@ -115,6 +115,7 @@ import { getPrimaryProjectRepoSlug, matchLocalProjectByRepoSlug } from "./thread
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 import { WorkstreamActionsMenu } from "./WorkstreamActionsMenu";
 import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
+import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
 import { WorkstreamThreadRow } from "./WorkstreamThreadRow";
 
 type WorkstreamTab = "tasks" | "checks" | "notes";
@@ -2177,6 +2178,13 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                   onDismiss={() => setUninvitedState(null)}
                 />
               ) : null}
+
+              <WorkstreamCoordinatorCard
+                workstream={workstream}
+                threads={linkedThreads}
+                currentUserId={userId ?? null}
+                canWrite={Boolean(context)}
+              />
 
               <WorkstreamBriefSections
                 workstream={workstream}

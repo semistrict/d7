@@ -67,6 +67,7 @@ import {
   setThreadGroup,
   setThreadSidePanel,
   setThreadToolOverrides,
+  assumeThreadPersistentIdentity,
   setThreadPersistentIdentity,
   pinThread,
   reorderPinnedThread,
@@ -363,6 +364,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
     setPersistentIdentity: threadCommand("set-persistent-identity", setThreadPersistentIdentity),
+    assumePersistentIdentity: threadCommand(
+      "assume-persistent-identity",
+      assumeThreadPersistentIdentity,
+    ),
     confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
     startTurn: threadCommand("start-turn", startTurn),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),

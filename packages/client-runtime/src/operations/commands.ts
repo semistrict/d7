@@ -187,6 +187,10 @@ export interface SetThreadPersistentIdentityInput extends ThreadCommandInput {
     | null;
 }
 
+export interface AssumeThreadPersistentIdentityInput extends ThreadCommandInput {
+  readonly sourceThreadId: ThreadId;
+}
+
 export interface SetThreadSidePanelInput extends ThreadCommandInput {
   readonly panelId: SidePanelId;
   /** Null removes the panel from the thread; its page or plugin stays. */
@@ -965,6 +969,17 @@ export const setThreadPersistentIdentity = Effect.fn(
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     persistentIdentity: input.persistentIdentity,
+  });
+});
+
+export const assumeThreadPersistentIdentity = Effect.fn(
+  "EnvironmentCommands.assumeThreadPersistentIdentity",
+)(function* (input: AssumeThreadPersistentIdentityInput) {
+  return yield* dispatch({
+    type: "thread.persistent-identity.assume",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    sourceThreadId: input.sourceThreadId,
   });
 });
 

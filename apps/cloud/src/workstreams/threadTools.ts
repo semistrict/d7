@@ -33,7 +33,56 @@ const watch = (watching: boolean): ThreadTool => ({
   },
 });
 
-const tools = [watch(true), watch(false)];
+const coordinator: ThreadTool = {
+  name: "d7_set_workstream_coordinator",
+  description:
+    "Assign this thread as the workstream's active coordinator (atomically replacing any previous coordinator and starting its workstream watch), or step down with active: false.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      workstreamId: { type: "string", minLength: 1 },
+      active: {
+        type: "boolean",
+        description: "True to assume the coordinator role; false to stop.",
+      },
+    },
+    required: ["workstreamId", "active"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
+    const active = args.active;
+    if (!id || typeof active !== "boolean" || Object.keys(args).length !== 2) {
+      return Response.json({ error: "Pass workstreamId and boolean active." }, { status: 400 });
+    }
+    const viewer = { userId: caller.owner, userLogin: caller.login, canWrite: true };
+    const result = await org.setWorkstreamCoordinator(
+      id,
+      active
+        ? {
+            threadId: caller.watcher,
+            ownerUserId: caller.owner,
+            ownerDisplayName: caller.login || caller.owner,
+            ownerAvatarUrl: null,
+            ownerLogin: caller.login,
+            machineId: caller.machine,
+          }
+        : null,
+      viewer,
+      caller,
+    );
+    return result
+      ? Response.json({
+          workstreamId: id,
+          coordinator: result.workstream.coordinator ?? null,
+          previousThreadId: result.previousThreadId,
+        })
+      : Response.json({ error: "Active workstream not found." }, { status: 404 });
+  },
+};
+
+const tools = [watch(true), watch(false), coordinator];
 export const threadToolCatalog = tools.map(({ execute: _, ...tool }) => tool);
 
 export function callThreadTool(

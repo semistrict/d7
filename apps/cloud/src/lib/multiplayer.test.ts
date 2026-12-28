@@ -2326,6 +2326,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       tools: expect.arrayContaining([
         expect.objectContaining({ name: "d7_watch_workstream" }),
         expect.objectContaining({ name: "d7_unwatch_workstream" }),
+        expect.objectContaining({ name: "d7_set_workstream_coordinator" }),
       ]),
     });
     const watch = { name: "d7_watch_workstream", arguments: { workstreamId: ws.id } };
@@ -2365,6 +2366,115 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect((await orgDo.getWorkstream(ws.id))?.threads.map((t) => t.threadId)).not.toContain(
       "observer",
     );
+  });
+
+  it("assigns, transfers, and stops a workstream coordinator while preserving its avatar seed and watch lease", async () => {
+    const { orgDo, orgEnv, env, alice, bob } = await createTestOrgHarness();
+    const recalled: Array<{ owner: string; threadId: string; workstreamId: string }> = [];
+    const machineDo = {
+      getByName: (machineId: string) => ({
+        describe: async (owner: string) =>
+          machineId === `m_${owner}`
+            ? { environmentId: `env_${owner}`, label: owner, online: true }
+            : null,
+        workstreamsChanged: async () => undefined,
+        recallWorkstreamNotice: async (owner: string, threadId: string, workstreamId: string) => {
+          recalled.push({ owner, threadId, workstreamId });
+        },
+        queueWorkstreamNotice: () => true,
+      }),
+    };
+    Object.assign(orgEnv, { MACHINE_DO: machineDo });
+    const envWithMachines = {
+      ...env,
+      USER_PROFILE_DO: {
+        getByName: (owner: string) => ({
+          machineList: async () => [{ id: `m_${owner}`, linked_at: "2026-01-01T00:00:00Z" }],
+        }),
+      },
+      MACHINE_DO: machineDo,
+    } as unknown as typeof env;
+
+    const ws = await orgDo.createWorkstream({
+      title: "Rollout",
+      goal: "Coordinate the rollout.",
+      createdByUserId: alice.userId,
+      participantUserIds: [bob.userId],
+    });
+
+    const assign = (
+      viewer: typeof alice,
+      body: { threadId: string; environmentId: string; title?: string },
+    ) =>
+      handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/coordinator`, {
+          method: "PUT",
+          body: JSON.stringify(body),
+        }),
+        envWithMachines,
+        viewer,
+      );
+
+    // Alice starts the coordinator.
+    const startedRes = await assign(alice, {
+      threadId: "coord-1",
+      environmentId: `env_${alice.userId}`,
+      title: "Rollout Coordinator",
+    });
+    expect(startedRes?.status).toBe(200);
+    const started = (await startedRes!.json()) as {
+      workstream: WorkstreamSummary;
+      threads: ReadonlyArray<{ threadId: string }>;
+      previousThreadId: string | null;
+    };
+    expect(started.previousThreadId).toBeNull();
+    expect(started.workstream.coordinator).toMatchObject({
+      avatarSeed: `workstream-coordinator:${ws.id}`,
+      threadId: "coord-1",
+      environmentId: `env_${alice.userId}`,
+      ownerUserId: alice.userId,
+    });
+    expect(started.threads.map((t) => t.threadId)).toContain("coord-1");
+
+    // Bob takes over the coordinator on his machine — avatarSeed stays identical and Alice's watch is released.
+    const takenRes = await assign(bob, {
+      threadId: "coord-2",
+      environmentId: `env_${bob.userId}`,
+      title: "Rollout Coordinator",
+    });
+    expect(takenRes?.status).toBe(200);
+    const taken = (await takenRes!.json()) as {
+      workstream: WorkstreamSummary;
+      previousThreadId: string | null;
+    };
+    expect(taken.previousThreadId).toBe("coord-1");
+    expect(taken.workstream.coordinator).toMatchObject({
+      avatarSeed: `workstream-coordinator:${ws.id}`,
+      threadId: "coord-2",
+      environmentId: `env_${bob.userId}`,
+      ownerUserId: bob.userId,
+    });
+    expect(recalled).toContainEqual({
+      owner: alice.userId,
+      threadId: "coord-1",
+      workstreamId: ws.id,
+    });
+
+    // Stopping clears the coordinator lease and recalls pending wakes.
+    const stopRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/coordinator`, {
+        method: "DELETE",
+      }),
+      envWithMachines,
+      bob,
+    );
+    expect(stopRes?.status).toBe(200);
+    const stopped = (await stopRes!.json()) as {
+      workstream: WorkstreamSummary;
+      previousThreadId: string | null;
+    };
+    expect(stopped.previousThreadId).toBe("coord-2");
+    expect(stopped.workstream.coordinator).toBeNull();
   });
 
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {

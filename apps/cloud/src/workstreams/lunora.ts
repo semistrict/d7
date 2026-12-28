@@ -21,6 +21,7 @@ const schema = defineSchema({
     project_repos_json: v.string(),
     participant_user_ids_json: v.string(),
     participant_team_ids_json: v.string(),
+    coordinator_json: v.optional(nullableText),
     created_by_user_id: v.string(),
     created_at: v.number(),
     updated_at: v.number(),
@@ -116,23 +117,36 @@ const shardSchema = schema as unknown as SchemaLike;
 
 export const linkId = (workstream: string, thread: string) => workstream + ":" + thread;
 
-function importTable(table: keyof typeof schema.tables, legacy: string, id: string, time: string) {
+function viewColumns(table: keyof typeof schema.tables) {
   const fields = Object.keys(schema.tables[table].shape);
-  const pairs = fields.map((field) => `'${field}', ${field}`);
   const columns = fields.map((field) => `json_extract(__doc__, '$.${field}') AS ${field}`);
   if (table === "workstreams") {
-    pairs.push("'_commitSeq', 0");
     columns.push("json_extract(__doc__, '$._commitSeq') AS sync_revision");
   }
   if (table === "workstreams" || table === "workstreamItems" || table === "workstreamWatches")
     columns.unshift("id");
+  return columns;
+}
+
+function importTable(
+  table: keyof typeof schema.tables,
+  legacy: string,
+  id: string,
+  time: string,
+  omitLegacy: ReadonlySet<string> = new Set(),
+) {
+  const fields = Object.keys(schema.tables[table].shape).filter((field) => !omitLegacy.has(field));
+  const pairs = fields.map((field) => `'${field}', ${field}`);
+  if (table === "workstreams") {
+    pairs.push("'_commitSeq', 0");
+  }
   // Preserve permission joins and alarm queries as read-only projections of the shard.
   return [
     `ALTER TABLE ${legacy} RENAME TO ${legacy}_pre_lunora`,
     `INSERT INTO ${table} (id, _creationTime, __doc__)
        SELECT ${id}, ${time}, json_object('_id', ${id}, '_creationTime', ${time}, ${pairs.join(", ")})
        FROM ${legacy}_pre_lunora`,
-    `CREATE VIEW ${legacy} AS SELECT ${columns.join(", ")} FROM ${table}`,
+    `CREATE VIEW ${legacy} AS SELECT ${viewColumns(table).join(", ")} FROM ${table}`,
   ];
 }
 
@@ -145,7 +159,13 @@ const cutover = {
       "json_array(workstream,machine,watcher)",
       "COALESCE(due,0)",
     ),
-    ...importTable("workstreams", "org_workstreams", "id", "created_at"),
+    ...importTable(
+      "workstreams",
+      "org_workstreams",
+      "id",
+      "created_at",
+      new Set(["coordinator_json"]),
+    ),
     ...importTable("workstreamItems", "org_workstream_items", "id", "created_at"),
     ...importTable(
       "workstreamThreads",
@@ -162,6 +182,14 @@ const cutover = {
   ],
 };
 
+const coordinatorView = {
+  id: "020_workstream_coordinator",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstreams",
+    `CREATE VIEW org_workstreams AS SELECT ${viewColumns("workstreams").join(", ")} FROM workstreams`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -175,7 +203,7 @@ export class WorkstreamShard {
   migrate() {
     this.storage.transactionSync(() => {
       runShardMigrations(this.sql, shardSchema);
-      runSqlMigrations(this.storage.sql, [cutover]);
+      runSqlMigrations(this.storage.sql, [cutover, coordinatorView]);
     });
   }
 

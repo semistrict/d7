@@ -4036,6 +4036,13 @@ export const OrchestrationV2Command = Schema.Union([
     patch: Schema.optional(PersistentThreadIdentityPatch),
   }),
   Schema.Struct({
+    /** Moves an existing persistent agent identity (and its watches) from sourceThreadId to threadId. */
+    type: Schema.Literal("thread.persistent-identity.assume"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    sourceThreadId: ThreadId,
+  }),
+  Schema.Struct({
     /** Adds a side panel to the thread, or replaces or removes (null) the one with this id. */
     type: Schema.Literal("thread.side-panel.set"),
     commandId: CommandId,
@@ -4490,12 +4497,6 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("thread.persistent-identity.assume"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    sourceThreadId: ThreadId,
-  }),
   Schema.Struct({
     type: Schema.Literal("thread.mcp-events.sync"),
     commandId: CommandId,

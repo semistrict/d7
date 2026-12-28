@@ -1,11 +1,15 @@
-import type {
-  WorkstreamRevision,
-  WorkstreamThreadReport,
-  WorkstreamThreadStatus,
+import {
+  workstreamCoordinatorAvatarSeed,
+  type WorkstreamCoordinator,
+  type WorkstreamRevision,
+  type WorkstreamThreadReport,
+  type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import type { EnvironmentThreadShell } from "./state/models.ts";
+
+export { workstreamCoordinatorAvatarSeed, type WorkstreamCoordinator };
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -121,6 +125,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly failingCheckCount?: number;
   readonly noteCount?: number;
   readonly threadCount?: number;
+  readonly coordinator?: WorkstreamCoordinator | null;
   readonly createdAt?: string;
   readonly updatedAt?: string;
   readonly createdBy?: MultiplayerAuthor | null;
@@ -294,4 +299,72 @@ export function overlayLocalWorkstreamThreads(
       },
     };
   });
+}
+
+const COORDINATOR_NAME_MAX_CHARS = 80;
+const COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
+
+export function buildWorkstreamCoordinatorIdentity(workstream: {
+  readonly id: string;
+  readonly title: string;
+  readonly coordinator?: WorkstreamCoordinator | null;
+}): {
+  readonly name: string;
+  readonly description: string;
+  readonly avatarSeed: string;
+} {
+  const cleanTitle = workstream.title.trim() || "Workstream";
+  const suffix = " Coordinator";
+  const maxTitleChars = Math.max(1, COORDINATOR_NAME_MAX_CHARS - suffix.length);
+  const name =
+    cleanTitle.length > maxTitleChars
+      ? `${cleanTitle.slice(0, maxTitleChars - 1).trimEnd()}…${suffix}`
+      : `${cleanTitle}${suffix}`;
+  const description =
+    `Coordinates workstream "${cleanTitle}" (${workstream.id}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`.slice(
+      0,
+      COORDINATOR_DESCRIPTION_MAX_CHARS,
+    );
+  const avatarSeed =
+    workstream.coordinator?.avatarSeed?.trim() || workstreamCoordinatorAvatarSeed(workstream.id);
+  return { name, description, avatarSeed };
+}
+
+export function buildWorkstreamCoordinatorPrompt(input: {
+  readonly workstream: Pick<WorkstreamSummary, "id" | "title" | "goal">;
+  readonly mode: "start" | "restart" | "takeover";
+  readonly previousThreadId?: string | null | undefined;
+  readonly previousOwnerDisplayName?: string | null | undefined;
+}): string {
+  const { workstream, mode, previousThreadId, previousOwnerDisplayName } = input;
+  const goal = workstream.goal.trim();
+  const intro =
+    mode === "restart"
+      ? `You are continuing as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}) in a fresh thread.${previousThreadId ? ` Your previous thread was ${previousThreadId} (read it with t3_thread_read only if you need prior details beyond the workstream state).` : ""}`
+      : mode === "takeover"
+        ? `You are taking over as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id})${previousOwnerDisplayName ? ` from ${previousOwnerDisplayName}` : ""}.${previousThreadId ? ` The prior coordinator thread was ${previousThreadId}.` : ""}`
+        : `You are the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}).`;
+
+  return [
+    intro,
+    ...(goal ? [`Goal: ${goal}`] : []),
+    "",
+    "Your responsibilities:",
+    `1. Call \`d7_get_workstream\` with \`workstreamId: ${JSON.stringify(workstream.id)}\` right now to inspect all tasks, checks, notes, pull requests, and linked threads.`,
+    "2. Keep the workstream state accurate: reconcile task and check statuses with what linked threads have actually completed, and settle finished threads you own when their work is done so stale blockers do not linger.",
+    "3. Keep work in flight: nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
+    "4. Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
+  ].join("\n");
+}
+
+export function buildPersistentAgentRestartPrompt(input: {
+  readonly name: string;
+  readonly description: string;
+  readonly previousThreadId: string;
+}): string {
+  return [
+    `You are continuing your persistent agent role "${input.name}" in a fresh thread.`,
+    `Role: ${input.description}`,
+    `Your previous thread was ${input.previousThreadId}. Your identity and any event subscriptions have been transferred here. Use \`t3_thread_read\` on ${input.previousThreadId} only if you need prior context, check whether anything currently needs attention, and then end your turn ready for incoming work.`,
+  ].join("\n\n");
 }

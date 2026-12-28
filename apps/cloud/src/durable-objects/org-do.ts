@@ -9,6 +9,10 @@ import {
 } from "../workstreams/lunora.ts";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { userProfileStub, type AppEnv } from "../env.ts";
+import {
+  workstreamCoordinatorAvatarSeed,
+  type WorkstreamCoordinator,
+} from "@t3tools/contracts/workstreams";
 import { formatWorkstreamHandoff } from "@t3tools/shared/workstreamBrief";
 import { randomToken } from "../lib/crypto.ts";
 import {
@@ -531,6 +535,73 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
 ];
 
 const MAX_WORKSTREAM_PROJECT_REPOS = 12;
+
+interface StoredWorkstreamCoordinator {
+  readonly avatarSeed: string;
+  readonly threadId: string;
+  readonly environmentId: string | null;
+  readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
+  readonly ownerAvatarUrl: string | null;
+  readonly ownerLogin: string;
+  readonly machineId: string | null;
+  readonly assignedAt: number;
+}
+
+function parseStoredCoordinator(
+  raw: string | null | undefined,
+): StoredWorkstreamCoordinator | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredWorkstreamCoordinator> | null;
+    if (!parsed || typeof parsed.threadId !== "string" || !parsed.threadId.trim()) return null;
+    if (typeof parsed.ownerUserId !== "string" || !parsed.ownerUserId.trim()) return null;
+    return {
+      avatarSeed:
+        typeof parsed.avatarSeed === "string" && parsed.avatarSeed.trim()
+          ? parsed.avatarSeed.trim()
+          : parsed.threadId.trim(),
+      threadId: parsed.threadId.trim(),
+      environmentId: typeof parsed.environmentId === "string" ? parsed.environmentId : null,
+      ownerUserId: parsed.ownerUserId.trim(),
+      ownerDisplayName:
+        typeof parsed.ownerDisplayName === "string" && parsed.ownerDisplayName.trim()
+          ? parsed.ownerDisplayName.trim()
+          : parsed.ownerUserId.trim(),
+      ownerAvatarUrl: typeof parsed.ownerAvatarUrl === "string" ? parsed.ownerAvatarUrl : null,
+      ownerLogin: typeof parsed.ownerLogin === "string" ? parsed.ownerLogin : "",
+      machineId: typeof parsed.machineId === "string" ? parsed.machineId : null,
+      assignedAt: typeof parsed.assignedAt === "number" ? parsed.assignedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function toPublicCoordinator(
+  stored: StoredWorkstreamCoordinator | null,
+): WorkstreamCoordinator | null {
+  if (!stored) return null;
+  return {
+    avatarSeed: stored.avatarSeed,
+    threadId: stored.threadId,
+    environmentId: stored.environmentId,
+    ownerUserId: stored.ownerUserId,
+    ownerDisplayName: stored.ownerDisplayName,
+    ownerAvatarUrl: stored.ownerAvatarUrl,
+    assignedAt: stored.assignedAt,
+  };
+}
+
+function toWatcher(stored: StoredWorkstreamCoordinator): Watcher | null {
+  if (!stored.machineId) return null;
+  return {
+    machine: stored.machineId,
+    watcher: stored.threadId,
+    owner: stored.ownerUserId,
+    login: stored.ownerLogin,
+  };
+}
 
 function sanitizeWorkstreamProjectRepos(raw: ReadonlyArray<string> | undefined): Array<string> {
   if (!raw || raw.length === 0) return [];
@@ -1763,6 +1834,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .toArray()[0];
     const { participantUserIds, participantTeamIds } = this.parseWorkstreamParticipantsSync(row);
     const projectRepos = this.parseWorkstreamProjectReposSync(row);
+    const coordinator = toPublicCoordinator(parseStoredCoordinator(row.coordinator_json));
 
     return {
       id: row.id,
@@ -1785,6 +1857,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       failingCheckCount,
       noteCount,
       threadCount: threadCountRow?.count ?? 0,
+      coordinator,
       createdByUserId: row.created_by_user_id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -2092,6 +2165,137 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       });
   }
 
+  private async releaseCoordinatorWatch(
+    wsId: string,
+    stored: StoredWorkstreamCoordinator | null,
+  ): Promise<void> {
+    const watcher = stored ? toWatcher(stored) : null;
+    if (!watcher) return;
+    await this.watches.stop(wsId, watcher);
+    await this.env.MACHINE_DO?.getByName(watcher.machine)
+      .recallWorkstreamNotice(watcher.owner, watcher.watcher, wsId)
+      .catch(() => undefined);
+  }
+
+  async setWorkstreamCoordinator(
+    wsId: string,
+    input: {
+      readonly threadId: string;
+      readonly environmentId?: string | null;
+      readonly title?: string;
+      readonly branch?: string | null;
+      readonly avatarSeed?: string | null;
+      readonly ownerUserId: string;
+      readonly ownerDisplayName: string;
+      readonly ownerAvatarUrl: string | null;
+      readonly ownerLogin: string;
+      readonly machineId: string | null;
+    } | null,
+    viewer?: WorkstreamThreadViewer,
+    source?: Watcher,
+  ): Promise<{
+    readonly workstream: WorkstreamSummary;
+    readonly threads: Array<WorkstreamLinkedThread>;
+    readonly previousThreadId: string | null;
+  } | null> {
+    const existing = this.getWorkstreamRowSync(wsId);
+    if (!existing) return null;
+    const previous = parseStoredCoordinator(existing.coordinator_json);
+    const now = Date.now();
+
+    if (input === null) {
+      await this.releaseCoordinatorWatch(wsId, previous);
+      await this.workstreams.write((db) =>
+        db.patch("workstreams", wsId, {
+          coordinator_json: null,
+          updated_at: now,
+        }),
+      );
+      const updated = this.getWorkstreamRowSync(wsId)!;
+      const workstream = this.buildWorkstreamSummarySync(updated);
+      const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+      await this.broadcastEvent({ type: "workstream.upserted", workstream }, source);
+      return { workstream, threads, previousThreadId: previous?.threadId ?? null };
+    }
+
+    if (existing.status === "archived") return null;
+
+    const threadId = input.threadId.trim();
+    const environmentId = cleanOptionalId(input.environmentId);
+    const title = (input.title ?? "").trim().slice(0, 300);
+    const branch = cleanOptionalId(input.branch);
+    const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
+    const avatarSeed =
+      input.avatarSeed?.trim() || previous?.avatarSeed || workstreamCoordinatorAvatarSeed(wsId);
+
+    const next: StoredWorkstreamCoordinator = {
+      avatarSeed,
+      threadId,
+      environmentId,
+      ownerUserId: input.ownerUserId,
+      ownerDisplayName,
+      ownerAvatarUrl: input.ownerAvatarUrl,
+      ownerLogin: input.ownerLogin,
+      machineId: cleanOptionalId(input.machineId),
+      assignedAt: now,
+    };
+
+    if (
+      previous &&
+      (previous.threadId !== next.threadId || previous.machineId !== next.machineId)
+    ) {
+      await this.releaseCoordinatorWatch(wsId, previous);
+    }
+
+    const existingLink = this.threadLinksSync(threadId).find((link) => link.workstream_id === wsId);
+    await this.workstreams.write(async (db) => {
+      const fields = {
+        environment_id: environmentId ?? existingLink?.environment_id ?? null,
+        title: title || existingLink?.title || `${existing.title} Coordinator`,
+        branch: branch ?? existingLink?.branch ?? null,
+        owner_user_id: input.ownerUserId,
+        owner_display_name: ownerDisplayName,
+      };
+      const id = linkId(wsId, threadId);
+      if (existingLink) await db.patch("workstreamThreads", id, fields);
+      else
+        await db.insert(
+          "workstreamThreads",
+          {
+            _id: id,
+            _creationTime: now,
+            workstream_id: wsId,
+            thread_id: threadId,
+            ...fields,
+            linked_at: now,
+          },
+          { allowExplicitId: true },
+        );
+      await this.ensureWorkstreamParticipant(db, wsId, input.ownerUserId, now);
+      await db.patch("workstreams", wsId, {
+        coordinator_json: JSON.stringify(next),
+        updated_at: now,
+      });
+    });
+
+    const nextWatcher = toWatcher(next);
+    if (nextWatcher) {
+      await this.watches.watch(wsId, nextWatcher);
+    }
+
+    const updatedAccess = this.readThreadAccessRowSync(threadId);
+    if (updatedAccess) {
+      this.broadcastThreadAccessUpdated(updatedAccess, { skipPeerBroadcast: true });
+    }
+    const updated = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updated);
+    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+    await this.broadcastEvent({ type: "workstream.upserted", workstream }, source);
+    this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
+    this.tellMachinesOfLinks([threadId]);
+    return { workstream, threads, previousThreadId: previous?.threadId ?? null };
+  }
+
   async setWorkstreamWatch(workstream: string, who: Watcher, watching: boolean) {
     if (!watching) {
       await this.watches.stop(workstream, who);
@@ -2374,6 +2578,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
+    const archivedNow = status === "archived" && existing.status !== "archived";
+    if (archivedNow) {
+      await this.releaseCoordinatorWatch(id, parseStoredCoordinator(existing.coordinator_json));
+    }
+
     await this.workstreams.write((db) =>
       db.patch("workstreams", id, {
         title,
@@ -2383,6 +2592,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         team_id: teamId,
         team_slug: teamSlug,
         project_repos_json: projectReposJson,
+        ...(archivedNow ? { coordinator_json: null } : {}),
         updated_at: now,
       }),
     );
@@ -2483,6 +2693,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   async deleteWorkstream(id: string): Promise<boolean> {
     const existing = this.getWorkstreamRowSync(id);
     if (!existing) return false;
+    await this.releaseCoordinatorWatch(id, parseStoredCoordinator(existing.coordinator_json));
     const affectedThreadIds = this.linkedThreadIdsSync(id);
     const owners = affectedThreadIds
       .flatMap((threadId) => this.threadLinksSync(threadId))
@@ -2561,6 +2772,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     const now = Date.now();
+    for (const src of sources) {
+      await this.releaseCoordinatorWatch(src.id, parseStoredCoordinator(src.coordinator_json));
+    }
     const { sql } = this.ctx.storage;
     await this.workstreams.write(async (db) => {
       const linked = new Set(this.linkedThreadIdsSync(targetId));
@@ -4681,6 +4895,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const now = Date.now();
     let wasLinked = false;
+    const coordinator = parseStoredCoordinator(existingWs.coordinator_json);
+    const unlinkingCoordinator = coordinator?.threadId === threadId;
+    if (unlinkingCoordinator) {
+      await this.releaseCoordinatorWatch(wsId, coordinator);
+    }
     const owners = this.threadLinksSync(threadId).map(({ owner_user_id }) => owner_user_id);
     await this.workstreams.write(async (db) => {
       const existingLink = this.ctx.storage.sql
@@ -4693,7 +4912,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       wasLinked = Boolean(existingLink);
       if (wasLinked) await db.delete("workstreamThreads", linkId(wsId, threadId));
       await this.threadReports.prune(db);
-      await db.patch("workstreams", wsId, { updated_at: now });
+      await db.patch("workstreams", wsId, {
+        ...(unlinkingCoordinator ? { coordinator_json: null } : {}),
+        updated_at: now,
+      });
     });
 
     if (wasLinked) {

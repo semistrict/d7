@@ -1,8 +1,11 @@
 import type {
+  WorkstreamCoordinator,
   WorkstreamRevision,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
+
+export type { WorkstreamCoordinator };
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -138,6 +141,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly failingCheckCount: number;
   readonly noteCount: number;
   readonly threadCount: number;
+  readonly coordinator?: WorkstreamCoordinator | null;
   readonly createdByUserId: string;
   readonly createdAt: number;
   readonly updatedAt: number;

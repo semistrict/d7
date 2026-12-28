@@ -493,6 +493,46 @@ export function unlinkWorkstreamThread(
   );
 }
 
+export function setWorkstreamCoordinator(
+  workstreamId: string,
+  input: {
+    readonly threadId: string;
+    readonly environmentId?: string | null | undefined;
+    readonly title?: string | null | undefined;
+    readonly branch?: string | null | undefined;
+    readonly avatarSeed?: string | null | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+    readonly previousThreadId: string | null;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function clearWorkstreamCoordinator(workstreamId: string): Promise<
+  DockyardApiResult<{
+    readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly workstream: WorkstreamSummary;
+    readonly previousThreadId: string | null;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
 export function getThreadAccess(
   threadId: string,
 ): Promise<DockyardApiResult<{ readonly access: ThreadAccessSummary }>> {
