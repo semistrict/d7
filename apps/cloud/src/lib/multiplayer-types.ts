@@ -1,3 +1,4 @@
+import type { CloudProject } from "@t3tools/contracts/cloudProjects";
 import type {
   WorkstreamCoordinator,
   WorkstreamRevision,
@@ -321,6 +322,7 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
+      readonly projects?: ReadonlyArray<CloudProject>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
@@ -331,6 +333,8 @@ export type MultiplayerLiveServerEvent =
       readonly pendingTaskSuggestions: ReadonlyArray<OrgPickupableTask>;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
+  | { readonly type: "project.upserted"; readonly project: CloudProject }
+  | { readonly type: "project.deleted"; readonly projectId: string }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
   | {
       readonly type: "workstream.deleted";

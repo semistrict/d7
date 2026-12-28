@@ -25,6 +25,7 @@ import type {
 } from "../lib/multiplayer-types.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
+import { handleDockyardProjectRoutes } from "./dockyard-project-routes.ts";
 import { requestingMachineId, readOwnerThreadForkSource, resolveOwnerMachine } from "./machines.ts";
 
 function json(data: unknown, status = 200): Response {
@@ -137,6 +138,9 @@ export async function handleDockyardMultiplayerRoutes(
     githubLogin: session.githubLogin,
   });
   const orgDo = orgStub(env, session.orgId);
+
+  const projectResponse = await handleDockyardProjectRoutes(request, env, session);
+  if (projectResponse) return projectResponse;
 
   const watcher = request.headers.get("X-D7-Thread-Id")?.trim();
   const machine =

@@ -1,0 +1,445 @@
+import * as NodeSqlite from "node:sqlite";
+import { describe, expect, it, vi } from "vite-plus/test";
+import type { CloudProject } from "@t3tools/contracts/cloudProjects";
+import type { AppEnv } from "../env.ts";
+import { handleDockyardMultiplayerRoutes } from "../http/dockyard-multiplayer-routes.ts";
+import type { MultiplayerLiveServerEvent } from "../lib/multiplayer-types.ts";
+import type { CloudSession } from "../lib/session.ts";
+import { createDurableObjectState, createFakeSocket } from "../testing/durableObject.ts";
+import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class MockDurableObject {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { MachineDO } = await import("../durable-objects/machine-do.ts");
+const { OrgDO } = await import("../durable-objects/org-do.ts");
+
+async function createOrg(orgId = "org_1") {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  let inTx = false;
+  const sql = {
+    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
+      const stmt = db.prepare(query);
+      const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
+      return {
+        [Symbol.iterator]: () => rows[Symbol.iterator](),
+        one: () => rows[0],
+        toArray: () => rows,
+      };
+    },
+  };
+  let ready: Promise<void> = Promise.resolve();
+  const state = {
+    waitUntil: () => {},
+    blockConcurrencyWhile(fn: () => Promise<void> | void) {
+      ready = Promise.resolve(fn());
+      return ready;
+    },
+    storage: {
+      sql,
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+      getAlarm: async () => null,
+      transaction: async <T>(fn: () => Promise<T>) => {
+        db.exec("BEGIN");
+        try {
+          const result = await fn();
+          db.exec("COMMIT");
+          return result;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      },
+      transactionSync: <T>(fn: () => T): T => {
+        if (inTx) return fn();
+        inTx = true;
+        db.exec("BEGIN");
+        try {
+          const result = fn();
+          db.exec("COMMIT");
+          return result;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        } finally {
+          inTx = false;
+        }
+      },
+    },
+  } as unknown as DurableObjectState;
+  const org = new OrgDO(state, {} as AppEnv);
+  await ready;
+  await org.ensureOrg({
+    orgId,
+    slug: "acme",
+    name: "Acme",
+    isPersonal: false,
+  });
+  await org.upsertMember({
+    userId: "u_alice",
+    githubLogin: "alice",
+    displayName: "Alice",
+    avatarUrl: null,
+    role: "admin",
+    roles: ["admin"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+  await org.upsertMember({
+    userId: "u_bob",
+    githubLogin: "bob",
+    displayName: "Bob",
+    avatarUrl: null,
+    role: "member",
+    roles: ["member"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+  return { org, state };
+}
+
+async function openOrgLiveSocket(
+  org: InstanceType<typeof OrgDO>,
+  user: { readonly userId: string; readonly login: string; readonly displayName: string },
+) {
+  const server = Object.assign(createFakeSocket(), {
+    accept() {},
+    addEventListener() {},
+  });
+  const globals = globalThis as Record<string, unknown>;
+  const before = {
+    WebSocketPair: globals.WebSocketPair,
+    Response: globals.Response,
+  };
+  globals.WebSocketPair = class {
+    0 = createFakeSocket();
+    1 = server;
+  };
+  globals.Response = class {
+    readonly status: number;
+    constructor(_body: unknown, init?: { status?: number }) {
+      this.status = init?.status ?? 200;
+    }
+  };
+  try {
+    const res = await org.fetch(
+      new Request("https://org.internal/live/ws", {
+        headers: {
+          Upgrade: "websocket",
+          "X-D7-User-Id": user.userId,
+          "X-D7-Session-Id": `sess_${user.userId}`,
+          "X-D7-Display-Name": user.displayName,
+          "X-D7-Can-Write": "1",
+          "X-D7-User-Login": user.login,
+        },
+      }),
+    );
+    expect(res.status).toBe(101);
+  } finally {
+    Object.assign(globals, before);
+  }
+  return server;
+}
+
+function makeSession(userId: string): CloudSession {
+  return {
+    sessionId: `sess_${userId}`,
+    sessionMethod: "browser-session-cookie",
+    userId,
+    orgId: "org_1",
+    orgSlug: "acme",
+    orgName: "Acme",
+    githubLogin: userId === "u_alice" ? "alice" : "bob",
+    displayName: userId === "u_alice" ? "Alice" : "Bob",
+    avatarUrl: null,
+    email: null,
+    role: userId === "u_alice" ? "admin" : "member",
+    roles: [userId === "u_alice" ? "admin" : "member"],
+    permissions: ["threads:write"],
+    isAdmin: userId === "u_alice",
+    issuedAt: 1,
+    expiresAt: 10_000_000_000_000,
+  };
+}
+
+describe("CloudProjects on Lunora OrgDO", () => {
+  it("creates, deduplicates by canonical repo, updates, conflicts on duplicate repo, and deletes", async () => {
+    const { org } = await createOrg();
+
+    const first = await org.createCloudProject(
+      {
+        title: "Dockyard 7",
+        description: "Core monorepo",
+        remoteUrl: "https://github.com/semistrict/d7.git",
+        defaultBranch: "main",
+      },
+      { userId: "u_alice" },
+    );
+    expect(first.created).toBe(true);
+    expect(first.project.repoCanonicalKey).toBe("github.com/semistrict/d7");
+    expect(first.project.repoFullName).toBe("semistrict/d7");
+    expect(first.project.syncRevision).toBeGreaterThan(0);
+
+    // Same repo returns existing project without duplicating.
+    const dup = await org.createCloudProject(
+      {
+        title: "D7 Copy",
+        remoteUrl: "git@github.com:semistrict/d7.git",
+      },
+      { userId: "u_bob" },
+    );
+    expect(dup.created).toBe(false);
+    expect(dup.project.id).toBe(first.project.id);
+
+    const standalone = await org.createCloudProject({ title: "Scratchpad" }, { userId: "u_alice" });
+    expect(standalone.created).toBe(true);
+    expect(standalone.project.repoCanonicalKey).toBeNull();
+
+    // Moving another active project onto an already-claimed repo conflicts.
+    await expect(
+      org.updateCloudProject(
+        standalone.project.id,
+        { repoCanonicalKey: "github.com/semistrict/d7" },
+        "u_alice",
+      ),
+    ).rejects.toThrow(/already linked/);
+
+    const updated = await org.updateCloudProject(
+      first.project.id,
+      { description: "Updated description", defaultBranch: "trunk" },
+      "u_alice",
+    );
+    expect(updated?.description).toBe("Updated description");
+    expect(updated?.defaultBranch).toBe("trunk");
+    expect((updated?.syncRevision ?? 0) > (first.project.syncRevision ?? 0)).toBe(true);
+
+    expect(await org.deleteCloudProject(standalone.project.id)).toBe(true);
+    expect(await org.getCloudProject(standalone.project.id, "u_alice")).toBeNull();
+  });
+
+  it("masks checkout workspaceRoot for other org members over REST and live WebSockets", async () => {
+    const { org } = await createOrg();
+
+    const aliceWs = await openOrgLiveSocket(org, {
+      userId: "u_alice",
+      login: "alice",
+      displayName: "Alice",
+    });
+    const bobWs = await openOrgLiveSocket(org, {
+      userId: "u_bob",
+      login: "bob",
+      displayName: "Bob",
+    });
+
+    const { project } = await org.createCloudProject(
+      { title: "Local Notes" },
+      { userId: "u_alice" },
+    );
+    await org.bindCloudProjectCheckout(
+      project.id,
+      {
+        environmentId: "env_alice_mac",
+        localProjectId: "local_1",
+        machineLabel: "Alice's Mac",
+        workspaceRoot: "/Users/alice/secret/notes",
+      },
+      { userId: "u_alice", displayName: "Alice" },
+    );
+
+    const aliceView = await org.getCloudProject(project.id, "u_alice");
+    const bobView = await org.getCloudProject(project.id, "u_bob");
+    expect(aliceView?.checkouts[0]?.workspaceRoot).toBe("/Users/alice/secret/notes");
+    expect(bobView?.checkouts[0]?.workspaceRoot).toBeNull();
+    expect(bobView?.checkouts[0]?.machineLabel).toBe("Alice's Mac");
+
+    const aliceEvents = aliceWs.sent.map((raw) => JSON.parse(raw) as MultiplayerLiveServerEvent);
+    const bobEvents = bobWs.sent.map((raw) => JSON.parse(raw) as MultiplayerLiveServerEvent);
+    const lastAliceUpsert = [...aliceEvents]
+      .reverse()
+      .find((event) => event.type === "project.upserted");
+    const lastBobUpsert = [...bobEvents]
+      .reverse()
+      .find((event) => event.type === "project.upserted");
+    expect(
+      lastAliceUpsert?.type === "project.upserted" &&
+        lastAliceUpsert.project.checkouts[0]?.workspaceRoot,
+    ).toBe("/Users/alice/secret/notes");
+    expect(
+      lastBobUpsert?.type === "project.upserted" &&
+        lastBobUpsert.project.checkouts[0]?.workspaceRoot,
+    ).toBeNull();
+  });
+
+  it("auto-syncs MachineDO shell projects into OrgDO and cleans up removed checkouts while keeping manual links", async () => {
+    const { org } = await createOrg();
+    const machineState = createDurableObjectState();
+    const env = {
+      ORG_DO: { getByName: () => org },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ displayName: "Alice", login: "alice" }),
+          listCachedOrgs: async () => [{ orgId: "org_1" }],
+        }),
+      },
+    } as unknown as AppEnv;
+
+    const machine = new MachineDO(machineState, env);
+    machine.enroll("u_alice");
+    machineState.storage.sql.exec(
+      "UPDATE machine SET environmentId = ?, label = ? WHERE id = 1",
+      "env_mac",
+      "MacBook Pro",
+    );
+
+    const manualTarget = await org.createCloudProject(
+      { title: "Manual Folder Project" },
+      { userId: "u_alice" },
+    );
+    await org.bindCloudProjectCheckout(
+      manualTarget.project.id,
+      {
+        environmentId: "env_mac",
+        localProjectId: "local_notes",
+        machineLabel: "MacBook Pro",
+        workspaceRoot: "/Users/alice/notes",
+      },
+      { userId: "u_alice", displayName: "Alice" },
+    );
+
+    const shell1 = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [],
+        archivedThreads: [],
+        projects: [
+          {
+            id: "local_d7",
+            title: "d7",
+            workspaceRoot: "/Users/alice/src/d7",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/d7",
+              owner: "semistrict",
+              name: "d7",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/d7.git",
+              },
+            },
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_notes",
+            title: "notes",
+            workspaceRoot: "/Users/alice/notes-renamed",
+            repositoryIdentity: null,
+            scripts: [],
+            archivedAt: null,
+          },
+        ],
+      }),
+    ).buffer;
+
+    expect(machine.save("env_mac", "shell", "1", shell1, [])).toBe(true);
+    await machineState.background();
+
+    // Internal fingerprint is never exposed through MachineDO.revisions().
+    expect(machine.revisions("env_mac")).toEqual({ shell: "1" });
+
+    const projectsAfterSync = await org.listCloudProjects("u_alice");
+    const autoProject = projectsAfterSync.find(
+      (p) => p.repoCanonicalKey === "github.com/semistrict/d7",
+    );
+    expect(autoProject?.repoFullName).toBe("semistrict/d7");
+    expect(autoProject?.checkouts).toHaveLength(1);
+    expect(autoProject?.checkouts[0]?.bindingSource).toBe("auto_repo");
+
+    const manualAfterSync = projectsAfterSync.find((p) => p.id === manualTarget.project.id);
+    expect(manualAfterSync?.checkouts[0]?.workspaceRoot).toBe("/Users/alice/notes-renamed");
+    expect(manualAfterSync?.checkouts[0]?.bindingSource).toBe("manual");
+
+    // Removing the auto-linked local project removes its auto_repo checkout binding.
+    const shell2 = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [],
+        archivedThreads: [],
+        projects: [
+          {
+            id: "local_notes",
+            title: "notes",
+            workspaceRoot: "/Users/alice/notes-renamed",
+            repositoryIdentity: null,
+            scripts: [],
+            archivedAt: null,
+          },
+        ],
+      }),
+    ).buffer;
+    expect(machine.save("env_mac", "shell", "2", shell2, [])).toBe(true);
+    await machineState.background();
+
+    const refreshedAuto = await org.getCloudProject(autoProject!.id, "u_alice");
+    expect(refreshedAuto?.checkouts).toHaveLength(0);
+  });
+
+  it("exposes REST routes and dynamic D7 thread MCP tools for cloud projects", async () => {
+    const { org } = await createOrg();
+    const env = { ORG_DO: { getByName: () => org } } as unknown as AppEnv;
+    const session = makeSession("u_alice");
+
+    const createRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.semistrict.com/api/dockyard/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "CladeFS",
+          repoFullName: "semistrict/cladefs",
+          remoteUrl: "https://github.com/semistrict/cladefs.git",
+        }),
+      }),
+      env,
+      session,
+    );
+    expect(createRes?.status).toBe(201);
+    const createdBody = (await createRes!.json()) as { project: CloudProject; created: boolean };
+    expect(createdBody.project.title).toBe("CladeFS");
+
+    const listRes = await handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.semistrict.com/api/dockyard/projects"),
+      env,
+      session,
+    );
+    expect(listRes?.status).toBe(200);
+    const listed = (await listRes!.json()) as { projects: CloudProject[] };
+    expect(listed.projects.map((p) => p.id)).toContain(createdBody.project.id);
+
+    // Dynamic MCP thread tools include cloud project tools and execute cleanly.
+    expect(threadToolCatalog.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining([
+        "d7_list_projects",
+        "d7_get_project",
+        "d7_create_project",
+        "d7_update_project",
+      ]),
+    );
+    const mcpList = await callThreadTool(
+      org as unknown as Parameters<typeof callThreadTool>[0],
+      { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" },
+      { name: "d7_list_projects", arguments: {} },
+    );
+    expect(mcpList.status).toBe(200);
+    const mcpProjects = (await mcpList.json()) as { projects: CloudProject[] };
+    expect(mcpProjects.projects).toHaveLength(1);
+    expect(mcpProjects.projects[0]?.title).toBe("CladeFS");
+  });
+});

@@ -1,3 +1,4 @@
+import { cloudProjectsStorage } from "@t3tools/client-runtime/cloud-projects-cache";
 import { workstreamStorage } from "@t3tools/client-runtime/workstream-cache";
 import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
@@ -365,9 +366,15 @@ export async function updateDockyardProfile(
 
 function clearWorkstreamStorage() {
   if (!cachedContext) return;
-  return workstreamStorage(cachedContext.user.userId)
-    ?.clear()
-    .catch(() => {});
+  const userId = cachedContext.user.userId;
+  return Promise.all([
+    workstreamStorage(userId)
+      ?.clear()
+      .catch(() => {}),
+    cloudProjectsStorage(userId)
+      ?.clear()
+      .catch(() => {}),
+  ]);
 }
 
 export function clearDockyardContext(): void {

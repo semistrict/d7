@@ -1,4 +1,10 @@
 import type {
+  CloudProject,
+  CloudProjectCheckoutBindInput,
+  CloudProjectCreateInput,
+  CloudProjectUpdatePatch,
+} from "@t3tools/contracts/cloudProjects";
+import type {
   WorkstreamStatus,
   WorkstreamTemplate,
   WorkstreamItemKind,
@@ -18,6 +24,13 @@ import { getMessages, msg } from "gt-react";
 import type { DockyardApiResult } from "~/lib/dockyardApi";
 import { fetchDockyard } from "~/lib/dockyardTransport";
 
+export type {
+  CloudProject,
+  CloudProjectCheckout,
+  CloudProjectCheckoutBindInput,
+  CloudProjectCreateInput,
+  CloudProjectUpdatePatch,
+} from "@t3tools/contracts/cloudProjects";
 export type {
   WorkstreamStatus,
   WorkstreamTemplate,
@@ -162,6 +175,7 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
+      readonly projects?: ReadonlyArray<CloudProject>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions?: ReadonlyArray<OrgMentionNotification>;
@@ -174,6 +188,14 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "peers";
       readonly peers: ReadonlyArray<OrgPresencePeer>;
+    }
+  | {
+      readonly type: "project.upserted";
+      readonly project: CloudProject;
+    }
+  | {
+      readonly type: "project.deleted";
+      readonly projectId: string;
     }
   | {
       readonly type: "workstream.upserted";
@@ -955,4 +977,80 @@ export function completeWorkstreamTask(
       body: JSON.stringify(input ?? {}),
     },
   );
+}
+
+export function listCloudProjects(options?: {
+  readonly includeArchived?: boolean;
+  readonly sinceRevision?: number;
+}): Promise<DockyardApiResult<{ readonly projects: ReadonlyArray<CloudProject> }>> {
+  const params = new URLSearchParams();
+  if (options?.includeArchived) params.set("includeArchived", "1");
+  if (options?.sinceRevision !== undefined) {
+    params.set("sinceRevision", String(options.sinceRevision));
+  }
+  const query = params.toString();
+  return fetchMultiplayerJson(`/api/dockyard/projects${query ? `?${query}` : ""}`);
+}
+
+export function syncCloudProjects(input: {
+  readonly ids?: ReadonlyArray<string>;
+  readonly sinceRevision?: number;
+  readonly includeArchived?: boolean;
+}): Promise<DockyardApiResult<{ readonly projects: ReadonlyArray<CloudProject | null> }>> {
+  return fetchMultiplayerJson("/api/dockyard/projects/sync", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function createCloudProject(
+  input: CloudProjectCreateInput,
+): Promise<DockyardApiResult<{ readonly project: CloudProject; readonly created: boolean }>> {
+  return fetchMultiplayerJson("/api/dockyard/projects", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateCloudProject(
+  projectId: string,
+  patch: CloudProjectUpdatePatch,
+): Promise<DockyardApiResult<{ readonly project: CloudProject }>> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteCloudProject(
+  projectId: string,
+): Promise<DockyardApiResult<{ readonly deleted: boolean; readonly projectId: string }>> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function bindCloudProjectCheckout(
+  projectId: string,
+  input: CloudProjectCheckoutBindInput,
+): Promise<
+  DockyardApiResult<{
+    readonly project: CloudProject;
+    readonly previousProject: CloudProject | null;
+  }>
+> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}/checkouts`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function unbindCloudProjectCheckout(
+  projectId: string,
+  input: { readonly environmentId: string; readonly localProjectId: string },
+): Promise<DockyardApiResult<{ readonly project: CloudProject }>> {
+  return fetchMultiplayerJson(`/api/dockyard/projects/${encodeURIComponent(projectId)}/checkouts`, {
+    method: "DELETE",
+    body: JSON.stringify(input),
+  });
 }

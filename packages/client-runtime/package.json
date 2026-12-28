@@ -58,6 +58,8 @@
     "./environment-matrix": "./src/environmentMatrix.ts",
     "./workstreams": "./src/workstreams.ts",
     "./workstream-cache": "./src/workstreamCache.ts",
+    "./cloud-projects": "./src/cloudProjects.ts",
+    "./cloud-projects-cache": "./src/cloudProjectsCache.ts",
     "./workflows": "./src/workflows.ts",
     "./locales": "./src/locales.ts",
     "./model-search": "./src/modelSearch.ts",

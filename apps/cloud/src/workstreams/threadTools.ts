@@ -82,7 +82,154 @@ const coordinator: ThreadTool = {
   },
 };
 
-const tools = [watch(true), watch(false), coordinator];
+const listProjects: ThreadTool = {
+  name: "d7_list_projects",
+  description:
+    "List organization cloud projects, their canonical repositories, shared scripts, and bound machine checkouts.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      includeArchived: { type: "boolean", description: "Include archived cloud projects." },
+    },
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    if (args.includeArchived !== undefined && typeof args.includeArchived !== "boolean") {
+      return Response.json({ error: "includeArchived must be a boolean." }, { status: 400 });
+    }
+    const projects = await org.listCloudProjects(caller.owner, {
+      includeArchived: args.includeArchived === true,
+    });
+    return Response.json({ projects });
+  },
+};
+
+const getProject: ThreadTool = {
+  name: "d7_get_project",
+  description: "Read one organization cloud project by id, including its bound machine checkouts.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      projectId: { type: "string", minLength: 1 },
+    },
+    required: ["projectId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = typeof args.projectId === "string" ? args.projectId.trim() : "";
+    if (!id) return Response.json({ error: "projectId is required." }, { status: 400 });
+    const project = await org.getCloudProject(id, caller.owner);
+    return project
+      ? Response.json({ project })
+      : Response.json({ error: "Cloud project not found." }, { status: 404 });
+  },
+};
+
+const createProject: ThreadTool = {
+  name: "d7_create_project",
+  description:
+    "Create an organization cloud project (or return the existing active project for the same canonical repository).",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      title: { type: "string", minLength: 1, maxLength: 160 },
+      description: { type: "string", maxLength: 2000 },
+      repoFullName: { type: "string", description: "Repository slug, e.g. owner/repo." },
+      remoteUrl: { type: "string", description: "Git remote URL for cloning." },
+      defaultBranch: { type: "string" },
+    },
+    required: ["title"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const title = typeof args.title === "string" ? args.title.trim() : "";
+    if (!title) return Response.json({ error: "title is required." }, { status: 400 });
+    try {
+      const result = await org.createCloudProject(
+        {
+          title,
+          ...(typeof args.description === "string" ? { description: args.description } : {}),
+          ...(typeof args.repoFullName === "string" ? { repoFullName: args.repoFullName } : {}),
+          ...(typeof args.remoteUrl === "string" ? { remoteUrl: args.remoteUrl } : {}),
+          ...(typeof args.defaultBranch === "string" ? { defaultBranch: args.defaultBranch } : {}),
+        },
+        { userId: caller.owner },
+      );
+      return Response.json(result, { status: result.created ? 201 : 200 });
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "Could not create cloud project." },
+        { status: 400 },
+      );
+    }
+  },
+};
+
+const updateProject: ThreadTool = {
+  name: "d7_update_project",
+  description:
+    "Update an organization cloud project's shared title, description, repo metadata, or archive state.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      projectId: { type: "string", minLength: 1 },
+      title: { type: "string", minLength: 1, maxLength: 160 },
+      description: { type: "string", maxLength: 2000 },
+      repoFullName: { type: ["string", "null"] },
+      remoteUrl: { type: ["string", "null"] },
+      defaultBranch: { type: ["string", "null"] },
+      archived: { type: "boolean" },
+    },
+    required: ["projectId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+    if (!projectId) return Response.json({ error: "projectId is required." }, { status: 400 });
+    try {
+      const updated = await org.updateCloudProject(
+        projectId,
+        {
+          ...(typeof args.title === "string" ? { title: args.title } : {}),
+          ...(typeof args.description === "string" ? { description: args.description } : {}),
+          ...(args.repoFullName === null || typeof args.repoFullName === "string"
+            ? { repoFullName: args.repoFullName }
+            : {}),
+          ...(args.remoteUrl === null || typeof args.remoteUrl === "string"
+            ? { remoteUrl: args.remoteUrl }
+            : {}),
+          ...(args.defaultBranch === null || typeof args.defaultBranch === "string"
+            ? { defaultBranch: args.defaultBranch }
+            : {}),
+          ...(typeof args.archived === "boolean" ? { archived: args.archived } : {}),
+        },
+        caller.owner,
+      );
+      return updated
+        ? Response.json({ project: updated })
+        : Response.json({ error: "Cloud project not found." }, { status: 404 });
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "Could not update cloud project." },
+        { status: 400 },
+      );
+    }
+  },
+};
+
+const tools = [
+  watch(true),
+  watch(false),
+  coordinator,
+  listProjects,
+  getProject,
+  createProject,
+  updateProject,
+];
 export const threadToolCatalog = tools.map(({ execute: _, ...tool }) => tool);
 
 export function callThreadTool(
