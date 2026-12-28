@@ -39,6 +39,7 @@
     "./guestShare": "./src/guestShare.ts",
     "./guestStream": "./src/guestStream.ts",
     "./homeWidget": "./src/homeWidget.ts",
+    "./hotbed": "./src/hotbed.ts",
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",
     "./keybindings": "./src/keybindings.ts",

@@ -1,5 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  hotbedCommandExternalUrl,
+  hotbedCommandSubtitle,
+  hotbedCommandTitle,
+  hotbedSessionExternalUrl,
+  sortHotbedThreadCommands,
+} from "@t3tools/client-runtime/hotbed-commands";
 import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
@@ -23,6 +31,7 @@ import {
 import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
@@ -35,6 +44,7 @@ import { formatDuration, formatLiveDuration } from "@t3tools/shared/orchestratio
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, part, plural } from "gt-i18n";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -46,11 +56,13 @@ import {
   useFormattingLocale,
   useMessages,
 } from "../../i18n/messages.ts";
-import { useElapsedClock } from "../../lib/useSecondClock.ts";
+import { useElapsedClock, useSecondClock } from "../../lib/useSecondClock.ts";
+import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { useReconciledThreadPullRequests } from "../../state/pullRequestObservations.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import {
   environmentThreadDetails,
@@ -82,6 +94,9 @@ const REVIEW_LABELS = {
 
 const NO_TASKS: ReadonlyArray<PendingBackgroundWorkTask> = [];
 const NO_TURN_ITEMS: ReadonlyArray<ThreadStructureTurnItem> = [];
+const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
+  AsyncResult.initial<HotbedThreadCommandsResult, never>(),
+).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
 const COLLAPSED_WATCHES = 3;
 const COMMAND_LINES = 4;
 const COMMAND_CHARS = 160;
@@ -575,10 +590,56 @@ export function ThreadBackgroundWorkScreen() {
     (configs) =>
       configs.get(environmentId)?.environment.capabilities.commandOutputStreaming === true,
   );
+  const supportsHotbed = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) => configs.get(environmentId)?.environment.capabilities.hotbedCommands === true,
+  );
+  const hotbedAtom = serverEnvironment.hotbedThreadCommands({
+    environmentId,
+    input: { threadId: threadRef.threadId },
+  });
+  const hotbedResult = useAtomValue(supportsHotbed ? hotbedAtom : IDLE_HOTBED_COMMANDS_ATOM);
+  const hotbedData = supportsHotbed && hotbedResult._tag === "Success" ? hotbedResult.value : null;
+  const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
+  const canStopHotbed = useAtomValue(
+    serverEnvironment.stopHotbedCommand.permissionAtom(environmentId),
+  );
+  const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
+  const hotbedNowMs = toServerClock(environmentId, useSecondClock(hotbedCommands.length > 0));
+  const stopHotbedCommand = useCallback(
+    async (command: HotbedThreadCommand) => {
+      if (stoppingHotbedId !== null) return;
+      setStoppingHotbedId(command.id);
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.stopHotbedCommand,
+        {
+          environmentId,
+          input: {
+            commandId: command.id,
+            ...(hotbedData?.sessionId ? { sessionId: hotbedData.sessionId } : {}),
+          },
+        },
+        { reportFailure: false },
+      );
+      setStoppingHotbedId(null);
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        void showAlert(
+          mNow(msg("Could not stop Hotbed command")),
+          errorDisplayMessage(squashAtomCommandFailure(result), mNow) ??
+            mNow(msg("Could not stop Hotbed command")),
+        );
+        return;
+      }
+      appAtomRegistry.refresh(hotbedAtom);
+    },
+    [environmentId, hotbedAtom, hotbedData?.sessionId, stoppingHotbedId],
+  );
   const { empty, agents, work, watches, showRepository } = useMemo(() => {
     const items = presentPendingBackgroundWork(tasks, m)?.items;
     return {
-      empty: items === undefined,
+      empty: items === undefined && hotbedCommands.length === 0,
       ...backgroundWorkSections({
         environmentId,
         items: items ?? [],
@@ -588,7 +649,7 @@ export function ThreadBackgroundWorkScreen() {
         requests,
       }),
     };
-  }, [environmentId, tasks, m, turnItems, links, requests]);
+  }, [environmentId, hotbedCommands.length, tasks, m, turnItems, links, requests]);
   const reach = useLinkedThreadReach(environmentId, agents);
 
   const openThread = (target: SubagentThreadTarget, title: string) => {
@@ -687,6 +748,113 @@ export function ThreadBackgroundWorkScreen() {
             divided={agents.length + work.length > 0}
             onOpen={openPullRequest}
           />
+        ) : null}
+        {hotbedCommands.length > 0 ? (
+          <View
+            key="hotbed"
+            layout={{
+              gap: 6,
+              paddingTop: agents.length + work.length + watches.length > 0 ? 12 : 4,
+              paddingBottom: 12,
+            }}
+          >
+            {agents.length + work.length + watches.length > 0 ? (
+              <View layout={{ height: 1 }} style={{ background: theme.border }} />
+            ) : null}
+            <View
+              layout={{
+                minHeight: 32,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <SectionTitle text={m(msg("Hotbed"))} />
+              {hotbedData?.sessionId && hotbedSessionUrl ? (
+                <Pressable
+                  onPress={() => openUrl(hotbedSessionUrl)}
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <Text fontSize={12} color={theme.muted}>
+                    {hotbedData.sessionId}
+                  </Text>
+                  <Icon name="arrow.up.right" size={11} color={theme.muted} />
+                </Pressable>
+              ) : null}
+            </View>
+            {hotbedCommands.map((command) => {
+              const title = hotbedCommandTitle(command);
+              const subtitle = hotbedCommandSubtitle(command, hotbedNowMs, m);
+              const url = hotbedCommandExternalUrl(command);
+              return (
+                <View
+                  key={command.id}
+                  layout={{
+                    minHeight: 52,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <Pressable
+                    disabled={url === null}
+                    onPress={() => {
+                      if (url) openUrl(url);
+                    }}
+                    layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
+                  >
+                    <Icon
+                      name="terminal"
+                      size={16}
+                      color={
+                        command.state === "running"
+                          ? theme.done
+                          : command.state === "queued"
+                            ? theme.warning
+                            : theme.muted
+                      }
+                    />
+                    <View layout={{ flex: 1, gap: 2 }}>
+                      <Text
+                        fontSize={14}
+                        fontWeight="medium"
+                        color={theme.foreground}
+                        numberOfLines={2}
+                      >
+                        {title}
+                      </Text>
+                      {subtitle ? (
+                        <Text fontSize={12} color={theme.muted} numberOfLines={1}>
+                          {subtitle}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                  {canStopHotbed ? (
+                    <Pressable
+                      disabled={stoppingHotbedId !== null}
+                      onPress={() => void stopHotbedCommand(command)}
+                      layout={{
+                        minHeight: 40,
+                        minWidth: 40,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Icon name="stop.fill" size={14} color={theme.danger} />
+                    </Pressable>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
         ) : null}
       </ScrollPage>
     </View>

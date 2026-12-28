@@ -1,0 +1,58 @@
+import * as Schema from "effect/Schema";
+
+import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+export const HotbedCommandState = Schema.Literals(["queued", "running", "parked", "paused"]);
+export type HotbedCommandState = typeof HotbedCommandState.Type;
+
+export const HotbedCommandProgress = Schema.Struct({
+  status: Schema.optionalKey(Schema.String),
+  percent: Schema.optionalKey(Schema.Number),
+  done: Schema.optionalKey(Schema.Number),
+  total: Schema.optionalKey(Schema.Number),
+  etaSeconds: Schema.optionalKey(Schema.Number),
+  updatedAt: Schema.optionalKey(Schema.Number),
+});
+export type HotbedCommandProgress = typeof HotbedCommandProgress.Type;
+
+export const HotbedThreadCommand = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  workspaceId: Schema.optionalKey(Schema.String),
+  node: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  argv: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.String),
+  state: HotbedCommandState,
+  url: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+  progress: Schema.optionalKey(HotbedCommandProgress),
+  queuedAt: Schema.optionalKey(Schema.Number),
+  startedAt: Schema.optionalKey(Schema.Number),
+  cockpitUrl: Schema.optionalKey(Schema.String),
+});
+export type HotbedThreadCommand = typeof HotbedThreadCommand.Type;
+
+export const HotbedThreadCommandsInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type HotbedThreadCommandsInput = typeof HotbedThreadCommandsInput.Type;
+
+export const HotbedThreadCommandsResult = Schema.Struct({
+  sessionId: Schema.NullOr(TrimmedNonEmptyString),
+  cockpitUrl: Schema.NullOr(Schema.String),
+  commands: Schema.Array(HotbedThreadCommand),
+});
+export type HotbedThreadCommandsResult = typeof HotbedThreadCommandsResult.Type;
+
+export const HotbedStopCommandInput = Schema.Struct({
+  commandId: TrimmedNonEmptyString,
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type HotbedStopCommandInput = typeof HotbedStopCommandInput.Type;
+
+export class HotbedCommandError extends Schema.TaggedError<HotbedCommandError>()(
+  "HotbedCommandError",
+  {
+    message: Schema.String,
+  },
+) {}

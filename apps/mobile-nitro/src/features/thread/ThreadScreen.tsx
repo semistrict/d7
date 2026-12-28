@@ -717,6 +717,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.availableEditors.includes("devin") === true,
   );
+  const supportsHotbed = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.hotbedCommands === true,
+  );
   const worktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
   // A thread bound for a worktree opens there or not at all, never in the project's own checkout.
   const requiresWorktreePath = useMemo(
@@ -823,6 +827,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             title: m(msg("Agents")),
             icon: "person.2",
             onPress: openAgents,
+          },
+        ]
+      : []),
+    ...(supportsHotbed
+      ? [
+          {
+            id: "thread-hotbed-commands",
+            title: m(msg("Hotbed")),
+            icon: "terminal",
+            onPress: () => navigation.push("ThreadBackgroundWork", threadRef),
           },
         ]
       : []),

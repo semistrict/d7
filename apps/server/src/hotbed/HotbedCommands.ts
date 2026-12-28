@@ -1,0 +1,298 @@
+import {
+  HotbedCommandError,
+  HotbedCommandState,
+  type HotbedCommandProgress,
+  type HotbedStopCommandInput,
+  type HotbedThreadCommand,
+  type HotbedThreadCommandsInput,
+  type HotbedThreadCommandsResult,
+} from "@t3tools/contracts/hotbed";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveCommandPath } from "@t3tools/shared/shell";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+
+import * as ProcessRunner from "../processRunner.ts";
+
+const EMPTY_RESULT: HotbedThreadCommandsResult = {
+  sessionId: null,
+  cockpitUrl: null,
+  commands: [],
+};
+
+// Project live commands and bound argv so large inline scripts never blow past maxOutputBytes.
+const SESSION_STATUS_JQ =
+  '{id,cockpitUrl,commands:[(.commands // [])[] | select(.state == "running" or .state == "queued" or .state == "paused" or .state == "parked") | {id,workspaceId,node,description,argv:((.argv // "")[0:240]),kind,state,url,reason,progress,queuedAt,startedAt,cockpitUrl}]}';
+
+const RawProgress = Schema.Struct({
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  percent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  done: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  total: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  etaSeconds: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  updatedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+});
+
+const RawCommand = Schema.Struct({
+  id: Schema.String,
+  workspaceId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  node: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  argv: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  kind: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  state: HotbedCommandState,
+  url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  progress: Schema.optionalKey(Schema.NullOr(RawProgress)),
+  queuedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  startedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  cockpitUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const RawSessionStatus = Schema.Struct({
+  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  cockpitUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  commands: Schema.optionalKey(Schema.NullOr(Schema.Array(RawCommand))),
+});
+
+const RawCliError = Schema.Struct({
+  ok: Schema.Literal(false),
+  error: Schema.optionalKey(
+    Schema.Struct({
+      code: Schema.optionalKey(Schema.String),
+      message: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
+const decodeSessionStatus = Schema.decodeUnknownOption(Schema.fromJsonString(RawSessionStatus));
+const decodeCliError = Schema.decodeUnknownOption(Schema.fromJsonString(RawCliError));
+
+function nonEmpty(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeProgress(
+  raw: typeof RawProgress.Type | null | undefined,
+): HotbedCommandProgress | undefined {
+  if (!raw) return undefined;
+  const status = nonEmpty(raw.status);
+  const percent =
+    typeof raw.percent === "number" && Number.isFinite(raw.percent) ? raw.percent : undefined;
+  const done = typeof raw.done === "number" && Number.isFinite(raw.done) ? raw.done : undefined;
+  const total = typeof raw.total === "number" && Number.isFinite(raw.total) ? raw.total : undefined;
+  const etaSeconds =
+    typeof raw.etaSeconds === "number" && Number.isFinite(raw.etaSeconds)
+      ? raw.etaSeconds
+      : undefined;
+  const updatedAt =
+    typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : undefined;
+  if (
+    status === undefined &&
+    percent === undefined &&
+    done === undefined &&
+    total === undefined &&
+    etaSeconds === undefined &&
+    updatedAt === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(status !== undefined ? { status } : {}),
+    ...(percent !== undefined ? { percent } : {}),
+    ...(done !== undefined ? { done } : {}),
+    ...(total !== undefined ? { total } : {}),
+    ...(etaSeconds !== undefined ? { etaSeconds } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  };
+}
+
+function normalizeCommand(raw: typeof RawCommand.Type): HotbedThreadCommand | null {
+  const id = nonEmpty(raw.id);
+  if (!id) return null;
+  const workspaceId = nonEmpty(raw.workspaceId);
+  const node = nonEmpty(raw.node);
+  const description = nonEmpty(raw.description);
+  const argv = nonEmpty(raw.argv);
+  const kind = nonEmpty(raw.kind);
+  const url = nonEmpty(raw.url);
+  const reason = nonEmpty(raw.reason);
+  const progress = normalizeProgress(raw.progress);
+  const queuedAt =
+    typeof raw.queuedAt === "number" && Number.isFinite(raw.queuedAt) && raw.queuedAt > 0
+      ? raw.queuedAt
+      : undefined;
+  const startedAt =
+    typeof raw.startedAt === "number" && Number.isFinite(raw.startedAt) && raw.startedAt > 0
+      ? raw.startedAt
+      : undefined;
+  const cockpitUrl = nonEmpty(raw.cockpitUrl);
+  return {
+    id,
+    state: raw.state,
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(node !== undefined ? { node } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(argv !== undefined ? { argv } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(url !== undefined ? { url } : {}),
+    ...(reason !== undefined ? { reason } : {}),
+    ...(progress !== undefined ? { progress } : {}),
+    ...(queuedAt !== undefined ? { queuedAt } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(cockpitUrl !== undefined ? { cockpitUrl } : {}),
+  };
+}
+
+export const resolveHotbedCommand = Effect.gen(function* () {
+  const env = yield* HostProcess.Environment;
+  if (env.T3CODE_HOTBED === "0") return undefined;
+  const path = yield* Path.Path;
+  const command = yield* resolveCommandPath("hotbed");
+  if (!command || !path.isAbsolute(command)) return undefined;
+  return command;
+});
+
+export class HotbedCommands extends Context.Service<
+  HotbedCommands,
+  {
+    readonly getThreadCommands: (
+      input: HotbedThreadCommandsInput,
+    ) => Effect.Effect<HotbedThreadCommandsResult>;
+    readonly stopCommand: (
+      input: HotbedStopCommandInput,
+    ) => Effect.Effect<void, HotbedCommandError>;
+  }
+>()("t3/hotbed/HotbedCommands") {}
+
+const make = Effect.gen(function* () {
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const command = yield* resolveHotbedCommand;
+  const scope = yield* Effect.scope;
+  const inFlight = new Map<ThreadId, Deferred.Deferred<HotbedThreadCommandsResult>>();
+
+  const readThreadCommands = Effect.fn("HotbedCommands.readThreadCommands")(function* (
+    threadId: ThreadId,
+  ): Effect.fn.Return<HotbedThreadCommandsResult> {
+    if (!command) return EMPTY_RESULT;
+    const result = yield* runner
+      .run({
+        command,
+        args: ["session", "status", "--t3code-thread-id", threadId, "--jq", SESSION_STATUS_JQ],
+        env: { HOTBED_SESSION: "" },
+        timeout: "6 seconds",
+        maxOutputBytes: 64 * 1024,
+      })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (!result || result.code !== 0) {
+      return EMPTY_RESULT;
+    }
+    const decoded = decodeSessionStatus(result.stdout.trim());
+    if (decoded._tag === "None") return EMPTY_RESULT;
+    const sessionId = nonEmpty(decoded.value.id) ?? null;
+    const cockpitUrl = nonEmpty(decoded.value.cockpitUrl) ?? null;
+    const commands = (decoded.value.commands ?? [])
+      .map(normalizeCommand)
+      .filter((entry): entry is HotbedThreadCommand => entry !== null);
+    return { sessionId, cockpitUrl, commands };
+  });
+
+  const getThreadCommands = Effect.fn("HotbedCommands.getThreadCommands")(function* (
+    input: HotbedThreadCommandsInput,
+  ): Effect.fn.Return<HotbedThreadCommandsResult> {
+    if (!command) return EMPTY_RESULT;
+    yield* Effect.annotateCurrentSpan({ threadId: input.threadId });
+    const deferred = yield* Effect.suspend(() => {
+      const existing = inFlight.get(input.threadId);
+      if (existing !== undefined) return Effect.succeed(existing);
+      const next = Deferred.makeUnsafe<HotbedThreadCommandsResult>();
+      inFlight.set(input.threadId, next);
+      return readThreadCommands(input.threadId).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (inFlight.get(input.threadId) === next) {
+              inFlight.delete(input.threadId);
+            }
+          }),
+        ),
+        Deferred.into(next),
+        Effect.forkIn(scope),
+        Effect.as(next),
+      );
+    }).pipe(Effect.uninterruptible);
+    return yield* Deferred.await(deferred);
+  });
+
+  const stopCommand = Effect.fn("HotbedCommands.stopCommand")(function* (
+    input: HotbedStopCommandInput,
+  ): Effect.fn.Return<void, HotbedCommandError> {
+    if (!command) {
+      return yield* new HotbedCommandError({
+        message: "Hotbed CLI is not available on this environment.",
+      });
+    }
+    yield* Effect.annotateCurrentSpan({
+      commandId: input.commandId,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    });
+    const result = yield* runner
+      .run({
+        command,
+        args: [
+          "stop",
+          input.commandId,
+          ...(input.sessionId ? ["-s", input.sessionId] : []),
+          "--json",
+        ],
+        env: { HOTBED_SESSION: "" },
+        timeout: "10 seconds",
+        maxOutputBytes: 16 * 1024,
+      })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new HotbedCommandError({
+              message: `Could not run hotbed stop: ${error.message}`,
+            }),
+        ),
+      );
+    if (result.code === 0) return;
+    const parsed = decodeCliError(result.stdout.trim());
+    const message =
+      (parsed._tag === "Some" ? nonEmpty(parsed.value.error?.message) : undefined) ??
+      nonEmpty(result.stderr) ??
+      nonEmpty(result.stdout) ??
+      `hotbed stop exited with code ${result.code}`;
+    return yield* new HotbedCommandError({ message });
+  });
+
+  return HotbedCommands.of({
+    getThreadCommands,
+    stopCommand,
+  });
+});
+
+export const layer = Layer.effect(HotbedCommands, make);
+
+export const layerNoop = Layer.succeed(
+  HotbedCommands,
+  HotbedCommands.of({
+    getThreadCommands: Effect.fn("HotbedCommands.getThreadCommands")(() =>
+      Effect.succeed(EMPTY_RESULT),
+    ),
+    stopCommand: Effect.fn("HotbedCommands.stopCommand")(() =>
+      Effect.fail(
+        new HotbedCommandError({
+          message: "Hotbed CLI is not available on this environment.",
+        }),
+      ),
+    ),
+  }),
+);

@@ -1619,6 +1619,23 @@ function ThreadRouteContent(
       onPress: () => toggleActivity("background"),
     });
   }
+  if (
+    !props.inspectorPresentation &&
+    environmentId &&
+    threadId &&
+    routeEnvironmentRuntime?.serverConfig?.environment.capabilities.hotbedCommands === true
+  ) {
+    activityItems.push({
+      id: "thread-hotbed-commands",
+      title: gt`Hotbed`,
+      icon: "terminal",
+      onPress: () =>
+        navigation.navigate("ThreadBackgroundWork", {
+          environmentId,
+          threadId: ThreadId.make(threadId),
+        }),
+    });
+  }
   const activityMenu: AppBarMenu | null = activityItems.length
     ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }
     : null;

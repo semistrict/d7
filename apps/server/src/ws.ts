@@ -203,6 +203,7 @@ import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as ClientActivity from "./environment/ClientActivity.ts";
 import * as UserQuestions from "./questions/UserQuestions.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
+import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   SHELL_EVENT_BATCH_SIZE,
@@ -3589,6 +3590,7 @@ const layerWsRpc = (
         const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
         const previewManager = yield* PreviewManager.PreviewManager;
         const portDiscovery = yield* PortScanner.PortDiscovery;
+        const hotbedCommands = yield* HotbedCommands.HotbedCommands;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
         const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
         const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
@@ -5220,6 +5222,8 @@ const layerWsRpc = (
           [WS_METHODS.deviceAction]: (input) => deviceService.action(input),
           [WS_METHODS.subscribeDeviceState]: (_input) => DeviceService.stateStream(deviceService),
           [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
+          [WS_METHODS.hotbedGetThreadCommands]: (input) => hotbedCommands.getThreadCommands(input),
+          [WS_METHODS.hotbedStopCommand]: (input) => hotbedCommands.stopCommand(input),
           [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
             Stream.callback<DiscoveredLocalServerList>((queue) =>
               Effect.gen(function* () {

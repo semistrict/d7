@@ -1746,6 +1746,15 @@ export function createServerEnvironmentAtoms<R, E>(
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverGetHostResources>) =>
         request(WS_METHODS.serverGetHostResources, input).pipe(Effect.timeout("5 seconds")),
     }),
+    /** Live Hotbed commands running for a thread; refreshed while visible. */
+    hotbedThreadCommands: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:hotbed-thread-commands",
+      idleTtlMs: 0,
+      staleTimeMs: 5_000,
+      refreshIntervalMs: 10_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetThreadCommands>) =>
+        request(WS_METHODS.hotbedGetThreadCommands, input).pipe(Effect.timeout("8 seconds")),
+    }),
     processResourceHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-resource-history",
       tag: WS_METHODS.serverGetProcessResourceHistory,
@@ -2416,6 +2425,14 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId }) => environmentId,
+      },
+    }),
+    stopHotbedCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:hotbed-stop-command",
+      tag: WS_METHODS.hotbedStopCommand,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.commandId}`,
       },
     }),
   };

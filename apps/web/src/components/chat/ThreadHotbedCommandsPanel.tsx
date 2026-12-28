@@ -1,0 +1,376 @@
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  hotbedCommandElapsedMs,
+  hotbedCommandExternalUrl,
+  hotbedCommandProgressSummary,
+  hotbedCommandStateLabel,
+  hotbedCommandTitle,
+  hotbedSessionExternalUrl,
+  sortHotbedThreadCommands,
+} from "@t3tools/client-runtime/hotbed-commands";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  HotbedCommandState,
+  HotbedThreadCommand,
+  HotbedThreadCommandsResult,
+} from "@t3tools/contracts/hotbed";
+import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  SquareIcon,
+  TerminalIcon,
+} from "lucide-react";
+import { memo, use, useState, useSyncExternalStore } from "react";
+
+import { isPageInView, subscribePageInView } from "../../lib/documentActivity";
+import { useOwnerWindow } from "../../lib/ownerWindow";
+import { tickTextContent } from "../../lib/tickTextContent";
+import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
+import { environmentPresentations } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { textDirection } from "~/textDirection";
+import { Spinner } from "../ui/spinner";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+import { HiddenThreadContext } from "./backgroundThread";
+import { ThreadDetailsControl } from "./ThreadDetailsControl";
+import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
+
+const HOTBED_PAGE_COUNT = 4;
+
+const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
+  AsyncResult.initial<HotbedThreadCommandsResult, never>(),
+).pipe(Atom.withLabel("thread-details:hotbed:idle"));
+
+const STATE_DOT_CLASS: Record<HotbedCommandState, string> = {
+  running: "bg-emerald-500",
+  queued: "bg-amber-500",
+  paused: "bg-muted-foreground/60",
+  parked: "bg-muted-foreground/60",
+};
+
+interface ThreadHotbedCommandsPanelProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+function HotbedCommandElapsed({
+  environmentId,
+  command,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly command: HotbedThreadCommand;
+}) {
+  const m = useMessages();
+  const hasTimestamp =
+    (command.state === "queued" ? command.queuedAt : (command.startedAt ?? command.queuedAt)) !==
+    undefined;
+  if (!hasTimestamp) return null;
+  const live = command.state === "running" || command.state === "queued";
+  return (
+    <span
+      ref={tickTextContent((nowMs) => {
+        const elapsedMs = hotbedCommandElapsedMs(command, toServerClock(environmentId, nowMs));
+        return elapsedMs === null ? "" : formatWholeSecondsDuration(elapsedMs, m);
+      }, live)}
+      className="tabular-nums"
+    />
+  );
+}
+
+/**
+ * Live Hotbed commands for the current thread. Hidden while none run or when the environment has
+ * no Hotbed CLI. Memoized: the details card builds this inside a render prop.
+ */
+export const ThreadHotbedCommandsPanel = memo(function ThreadHotbedCommandsPanel(
+  props: ThreadHotbedCommandsPanelProps,
+) {
+  const supportsHotbed = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => config?.environment.capabilities.hotbedCommands === true,
+  );
+  if (!supportsHotbed) return null;
+  return (
+    <TooltipProvider>
+      <ThreadHotbedCommandsList key={`${props.environmentId}:${props.threadId}`} {...props} />
+    </TooltipProvider>
+  );
+});
+
+function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
+  const gt = useGT();
+  const m = useMessages();
+  const hiddenThread = use(HiddenThreadContext);
+  const view = useOwnerWindow();
+  const inView = useSyncExternalStore(
+    (listener) => subscribePageInView(listener, view),
+    () => isPageInView(view),
+  );
+  const presentationAtom = environmentPresentations.presentationAtom(props.environmentId);
+  const connected = useAtomValue(
+    presentationAtom,
+    (presentation) => presentation?.connection.phase === "connected",
+  );
+  const canStop = useAtomValue(
+    serverEnvironment.stopHotbedCommand.permissionAtom(props.environmentId),
+  );
+  const pollingActive = connected && !hiddenThread && inView;
+  const queryAtom = serverEnvironment.hotbedThreadCommands({
+    environmentId: props.environmentId,
+    input: { threadId: props.threadId },
+  });
+  const result = useAtomValue(pollingActive ? queryAtom : IDLE_HOTBED_COMMANDS_ATOM);
+  const refreshHotbedCommands = useAtomRefresh(queryAtom);
+  const stopCommand = useAtomCommand(serverEnvironment.stopHotbedCommand, {
+    label: "hotbed command stop",
+  });
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(HOTBED_PAGE_COUNT);
+
+  if (!connected) return null;
+  const data = result._tag === "Success" ? result.value : null;
+  if (data === null || data.commands.length === 0) return null;
+
+  const commands = sortHotbedThreadCommands(data.commands);
+  const sessionUrl = hotbedSessionExternalUrl(data.cockpitUrl);
+  const hiddenCount = Math.max(0, commands.length - visibleCount);
+
+  const reportFailure = (title: string, error: unknown) => {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        description: thrownErrorMessage(error, m) ?? String(error),
+      }),
+    );
+  };
+
+  const openExternalUrl = (url: string) => {
+    void readLocalApi()
+      ?.shell.openExternal(url)
+      .catch((error: unknown) => reportFailure(gt`Unable to open in browser`, error));
+  };
+
+  const stop = async (command: HotbedThreadCommand) => {
+    if (stoppingId !== null) return;
+    setStoppingId(command.id);
+    const outcome = await stopCommand({
+      environmentId: props.environmentId,
+      input: {
+        commandId: command.id,
+        ...(data.sessionId ? { sessionId: data.sessionId } : {}),
+      },
+    });
+    setStoppingId(null);
+    if (outcome._tag === "Failure" && !isAtomCommandInterrupted(outcome)) {
+      reportFailure(gt`Could not stop Hotbed command`, squashAtomCommandFailure(outcome));
+      return;
+    }
+    refreshHotbedCommands();
+  };
+
+  return (
+    <ThreadDetailsSection
+      headingId="thread-details-hotbed-heading"
+      title={gt`Hotbed`}
+      data-thread-hotbed-commands-panel
+      actions={
+        data.sessionId && sessionUrl ? (
+          <SharedTooltipTrigger
+            render={
+              <ThreadDetailsControl
+                size="xs"
+                variant="ghost"
+                part="meta"
+                aria-label={gt`Open Hotbed session ${{ session: data.sessionId }} in Cockpit`}
+                onClick={() => openExternalUrl(sessionUrl)}
+              >
+                <span className="max-w-28 truncate">{data.sessionId}</span>
+                <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
+              </ThreadDetailsControl>
+            }
+            label={
+              <T>
+                Open session <Var>{data.sessionId}</Var> in Hotbed Cockpit
+              </T>
+            }
+            side="left"
+          />
+        ) : null
+      }
+    >
+      <ul className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
+        {commands.slice(0, visibleCount).map((command, index) => {
+          const title = hotbedCommandTitle(command);
+          const url = hotbedCommandExternalUrl(command);
+          const progress = hotbedCommandProgressSummary(command.progress);
+          const staticSubtitle = [
+            command.state === "running" ? null : hotbedCommandStateLabel(command.state, m),
+            progress,
+            command.node,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const hasTimestamp =
+            (command.state === "queued"
+              ? command.queuedAt
+              : (command.startedAt ?? command.queuedAt)) !== undefined;
+
+          return (
+            <li
+              key={command.id}
+              data-thread-details-hotbed-overflow={index >= HOTBED_PAGE_COUNT || undefined}
+              className="group relative flex items-center rounded-lg"
+            >
+              <Tooltip>
+                <TooltipTrigger
+                  delay={200}
+                  render={
+                    <ThreadDetailsControl
+                      size="sm"
+                      variant="ghost"
+                      part="row"
+                      multiline
+                      disabled={url === null}
+                      onClick={() => {
+                        if (url) openExternalUrl(url);
+                      }}
+                    />
+                  }
+                >
+                  <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+                    <TerminalIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                    <span
+                      className={cn(
+                        "absolute -right-0.5 -top-0.5 size-1.5 rounded-full",
+                        STATE_DOT_CLASS[command.state],
+                      )}
+                      aria-hidden
+                    />
+                  </span>
+                  <span
+                    className={cn(
+                      "flex min-w-0 flex-1 flex-col gap-0.5",
+                      canStop &&
+                        "group-hover:pe-6 group-focus-within:pe-6 pointer-coarse:pe-6 [@media(hover:none)]:pe-6",
+                    )}
+                  >
+                    <span
+                      className="truncate text-sm font-medium leading-4 text-foreground/85"
+                      dir={textDirection(title)}
+                    >
+                      {title}
+                    </span>
+                    {staticSubtitle || hasTimestamp ? (
+                      <span className="flex min-w-0 items-center gap-1 text-2xs font-normal leading-4 text-muted-foreground">
+                        {staticSubtitle ? (
+                          <span className="min-w-0 truncate">{staticSubtitle}</span>
+                        ) : null}
+                        {hasTimestamp ? (
+                          <span className="shrink-0 tabular-nums">
+                            {staticSubtitle ? "· " : null}
+                            <HotbedCommandElapsed
+                              environmentId={props.environmentId}
+                              command={command}
+                            />
+                          </span>
+                        ) : null}
+                      </span>
+                    ) : null}
+                  </span>
+                </TooltipTrigger>
+                <TooltipPopup side="left">
+                  <span className="block font-medium" dir={textDirection(title)}>
+                    {title}
+                  </span>
+                  <span className="block text-muted-foreground">
+                    {[command.id, hotbedCommandStateLabel(command.state, m), command.node, progress]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                  {command.reason ? (
+                    <span className="block text-muted-foreground">{command.reason}</span>
+                  ) : null}
+                  {url ? (
+                    <span className="block text-muted-foreground">
+                      <T>Open in Hotbed Cockpit</T>
+                    </span>
+                  ) : null}
+                </TooltipPopup>
+              </Tooltip>
+              {canStop ? (
+                <div className="pointer-events-none absolute right-1 top-1/2 flex -translate-y-1/2 items-center opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+                  <SharedTooltipTrigger
+                    render={
+                      <ThreadDetailsControl
+                        size="icon-xs"
+                        variant="ghost"
+                        part="icon"
+                        tone="destructive"
+                        aria-label={gt`Stop Hotbed command ${{ id: command.id }}`}
+                        disabled={stoppingId !== null}
+                        onClick={() => void stop(command)}
+                      />
+                    }
+                    label={
+                      <>
+                        <T>Stop command</T>
+                      </>
+                    }
+                    side="left"
+                  >
+                    {stoppingId === command.id ? (
+                      <Spinner aria-hidden size="xs" />
+                    ) : (
+                      <SquareIcon aria-hidden className="size-3 fill-current" />
+                    )}
+                  </SharedTooltipTrigger>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {commands.length > HOTBED_PAGE_COUNT ? (
+        <ThreadDetailsControl
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            setVisibleCount(hiddenCount > 0 ? visibleCount + HOTBED_PAGE_COUNT : HOTBED_PAGE_COUNT)
+          }
+          part="row"
+          tone="muted"
+          className="w-full active:scale-100"
+        >
+          {hiddenCount > 0 ? (
+            <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+          ) : (
+            <ChevronUpIcon aria-hidden className="size-4 shrink-0" />
+          )}
+          {hiddenCount > 0 ? (
+            <T>
+              Show <Var>{Math.min(hiddenCount, HOTBED_PAGE_COUNT)}</Var> more
+            </T>
+          ) : (
+            <T>Show less</T>
+          )}
+        </ThreadDetailsControl>
+      ) : null}
+    </ThreadDetailsSection>
+  );
+}
