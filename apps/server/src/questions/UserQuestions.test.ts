@@ -234,7 +234,31 @@ it.effect(
         assert.isDefined(followUp);
         if (followUp?.type === "message.dispatch") {
           assert.include(followUp.text, "Previously assumed: SQLite");
-          assert.include(followUp.text, "User's answer: Postgres");
+          assert.include(followUp.text, "New user answer: Postgres");
+          assert.deepStrictEqual(followUp.dispatchMode, {
+            type: "steer_active",
+            targetRunId: RunId.make("run-1"),
+          });
+        }
+
+        // User can later come back and change an already-answered question too, steering the diff.
+        const updated = yield* questions.answer({
+          questionId: result.questionId,
+          answers: { Store: "SQLite" },
+        });
+        assert.strictEqual(updated.status, "answered");
+        assert.deepStrictEqual(updated.answer?.answers, { Store: "SQLite" });
+        const afterChange = yield* Ref.get(stateRef);
+        const followUps = afterChange.dispatched.filter((cmd) => cmd.type === "message.dispatch");
+        assert.strictEqual(followUps.length, 2);
+        const secondFollowUp = followUps[1];
+        if (secondFollowUp?.type === "message.dispatch") {
+          assert.include(secondFollowUp.text, "Previously answered: Postgres");
+          assert.include(secondFollowUp.text, "New user answer: SQLite");
+          assert.deepStrictEqual(secondFollowUp.dispatchMode, {
+            type: "steer_active",
+            targetRunId: RunId.make("run-1"),
+          });
         }
       }).pipe(Effect.provide(envLayer));
     }),
@@ -359,6 +383,47 @@ it.effect(
         const finalState = yield* Ref.get(stateRef);
         assert.strictEqual(finalState.runtimeRequests[0]?.status, "resolved");
         assert.isUndefined(finalState.dispatched.find((cmd) => cmd.type === "message.dispatch"));
+      }).pipe(Effect.provide(envLayer));
+    }),
+);
+
+it.effect(
+  "defers the prompt to message mode instead of dismissing when interrupted mid-run (e.g. MCP HTTP timeout)",
+  () =>
+    Effect.gen(function* () {
+      const stateRef = yield* Ref.make<FakeThreadState>({
+        dispatched: [],
+        runtimeRequests: [],
+        turnItems: [],
+      });
+      const envLayer = UserQuestions.layer.pipe(
+        Layer.provideMerge(ClientActivity.layer),
+        Layer.provide(makeFakeThreadManagement(stateRef)),
+        Layer.provide(Layer.merge(Sqlite.layerMemory, NodeCrypto.layerSecureRandom)),
+      );
+
+      yield* Effect.gen(function* () {
+        const questions = yield* UserQuestions.UserQuestions;
+        const fiber = yield* Effect.forkChild(
+          questions.askAndWait({
+            threadId: ThreadId.make("thread-4"),
+            projectId: ProjectId.make("project-1"),
+            runId: RunId.make("run-1"),
+            nodeId: NodeId.make("node-1"),
+            requestKey: "req-4",
+            questions: sampleQuestions,
+          }),
+        );
+
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.interrupt(fiber);
+
+        const listed = yield* questions.list({ threadId: ThreadId.make("thread-4") });
+        assert.strictEqual(listed.questions[0]?.status, "unanswered");
+
+        const state = yield* Ref.get(stateRef);
+        assert.strictEqual(state.runtimeRequests[0]?.status, "pending");
+        assert.strictEqual(state.runtimeRequests[0]?.responseCapability.type, "message");
       }).pipe(Effect.provide(envLayer));
     }),
 );

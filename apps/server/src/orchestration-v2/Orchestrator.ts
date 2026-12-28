@@ -5,7 +5,7 @@ import {
   type GuestMessageId,
   type GuestShareId,
   MessageId,
-  type NodeId,
+  NodeId,
   type ProjectId,
   type ProviderSessionId,
   type ProviderThreadId,
@@ -14387,9 +14387,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Run ${command.runId} was not found.`,
         });
       }
+      const requestNodeId = NodeId.make(
+        `node:user-question:${command.requestId.replace(/^req:user-question:/, "")}`,
+      );
       const existingRequest = projection.runtimeRequests.find(
         (candidate) => candidate.id === command.requestId,
       );
+      const existingNode = projection.nodes.find((candidate) => candidate.id === requestNodeId);
       const existingItem = projection.turnItems.find(
         (candidate) => candidate.id === command.turnItemId,
       );
@@ -14399,6 +14403,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.action === "open" || command.action === "defer") {
         if (existingRequest !== undefined && existingRequest.status !== "pending") return;
         const providerTurnId = providerTurnForRun(projection, run)?.id ?? null;
+        const effectiveNodeId = existingRequest?.nodeId ?? requestNodeId;
         const responseCapability: OrchestrationV2RuntimeRequest["responseCapability"] =
           command.action === "defer"
             ? { type: "message" }
@@ -14408,7 +14413,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? { ...existingRequest, responseCapability }
             : {
                 id: command.requestId,
-                nodeId: command.nodeId,
+                nodeId: effectiveNodeId,
                 providerTurnId,
                 nativeRequestRef: null,
                 kind: "user_input",
@@ -14428,7 +14433,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 id: command.turnItemId,
                 threadId: command.threadId,
                 runId: command.runId,
-                nodeId: command.nodeId,
+                nodeId: effectiveNodeId,
                 providerThreadId: run.providerThreadId,
                 providerTurnId,
                 nativeItemRef: null,
@@ -14444,11 +14449,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 questions: [...command.questions],
                 ...(command.action === "defer" ? { responseMode: "message" as const } : {}),
               };
+        if (existingRequest === undefined && existingNode === undefined) {
+          yield* emitEvent({
+            type: "node.updated",
+            threadId: command.threadId,
+            runId: command.runId,
+            nodeId: requestNodeId,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: requestNodeId,
+              threadId: command.threadId,
+              runId: command.runId,
+              parentNodeId: command.nodeId,
+              rootNodeId: command.nodeId,
+              kind: "user_input_request",
+              status: "waiting",
+              countsForRun: false,
+              providerThreadId: run.providerThreadId,
+              providerTurnId,
+              nativeItemRef: null,
+              runtimeRequestId: command.requestId,
+              checkpointScopeId: null,
+              startedAt: now,
+              completedAt: null,
+            },
+          });
+        }
         yield* emitEvent({
           type: "runtime-request.updated",
           threadId: command.threadId,
           runId: command.runId,
-          nodeId: command.nodeId,
+          nodeId: effectiveNodeId,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
           payload: runtimeRequest,
@@ -14457,7 +14489,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           type: "turn-item.updated",
           threadId: command.threadId,
           runId: command.runId,
-          nodeId: command.nodeId,
+          nodeId: effectiveNodeId,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
           payload: turnItem,
@@ -14477,6 +14509,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...existingRequest,
             status: "cancelled",
             resolvedAt: now,
+          },
+        });
+      }
+      if (existingNode !== undefined && existingNode.status === "waiting") {
+        yield* emitEvent({
+          type: "node.updated",
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId: existingNode.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...existingNode,
+            status: "cancelled",
+            completedAt: now,
           },
         });
       }
@@ -15253,7 +15300,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: resolvedRequest,
       });
-      if (requestNode !== undefined) {
+      if (requestNode !== undefined && requestNode.kind !== "root_turn") {
         yield* emitEvent({
           type: "node.updated",
           threadId: command.threadId,

@@ -55,7 +55,8 @@ import * as ClientActivity from "../environment/ClientActivity.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 
-const USER_QUESTION_INACTIVE_WAIT_MS = 3 * 60 * 1_000;
+// Stay safely below MCP HTTP client timeouts (e.g. Antigravity aborts POST /mcp at 180 s).
+const USER_QUESTION_INACTIVE_WAIT_MS = 150_000;
 const USER_QUESTION_MAX_WAIT_MS = 60 * 60 * 1_000;
 const USER_QUESTION_POLL_INTERVAL_MS = 500;
 const USER_QUESTION_STEER_DELIVERY_WAIT_MS = 1_500;
@@ -187,21 +188,41 @@ function formatAnswerValue(value: UserQuestionAnswerValue | undefined): string {
 function formatQuestionFollowUpMessage(
   record: UserQuestionRecord,
   answers: UserQuestionAnswersRecord,
-  overturnedAssumption: boolean,
+  options: {
+    readonly overturnedAssumption: boolean;
+    readonly previousAnswers: UserQuestionAnswersRecord | null;
+  },
 ): string {
-  const header = overturnedAssumption
-    ? "The user reviewed your recorded assumption and provided their answer:"
-    : "The user answered your earlier question:";
+  const { overturnedAssumption, previousAnswers } = options;
+  const header =
+    previousAnswers !== null
+      ? "The user updated their answer to an earlier question:"
+      : overturnedAssumption
+        ? "The user reviewed your recorded assumption and changed the answer:"
+        : "The user answered your earlier question:";
   const lines = record.questions.map((question) => {
     const userAnswer = formatAnswerValue(answers[question.id]);
+    const previousAnswer = previousAnswers?.[question.id];
     const assumed = record.assumption?.selections[question.id];
-    const assumedLine =
-      overturnedAssumption && assumed !== undefined
-        ? `\n- Previously assumed: ${formatAnswerValue(assumed)}`
-        : "";
-    return `**${question.header}**: ${question.question}${assumedLine}\n- User's answer: ${userAnswer}`;
+    const details: Array<string> = [];
+    if (overturnedAssumption && assumed !== undefined) {
+      details.push(`- Previously assumed: ${formatAnswerValue(assumed)}`);
+    }
+    if (previousAnswer !== undefined) {
+      details.push(`- Previously answered: ${formatAnswerValue(previousAnswer)}`);
+    }
+    details.push(
+      previousAnswers !== null || overturnedAssumption
+        ? `- New user answer: ${userAnswer}`
+        : `- User's answer: ${userAnswer}`,
+    );
+    return `**${question.header}**: ${question.question}\n${details.join("\n")}`;
   });
-  return `${header}\n\n${lines.join("\n\n")}`;
+  const reasoningNote =
+    overturnedAssumption && record.assumption?.reasoning
+      ? `\n\n(Previous assumption reasoning: ${record.assumption.reasoning})`
+      : "";
+  return `${header}\n\n${lines.join("\n\n")}${reasoningNote}`;
 }
 
 export class UserQuestions extends Context.Service<
@@ -744,19 +765,40 @@ const make = Effect.gen(function* () {
             }
             return closeLiveCard;
           }
-          return closeLiveCard.pipe(
-            Effect.andThen(
-              Effect.gen(function* () {
-                const closedAt = DateTime.formatIso(yield* DateTime.now);
-                yield* sql`
-                  UPDATE user_questions
-                  SET status = 'dismissed', dismissed_at = ${closedAt}, updated_at = ${closedAt}
-                  WHERE id = ${questionId} AND status = 'pending'
-                `.pipe(Effect.ignore);
-                yield* publishUpsert(questionId).pipe(Effect.ignore);
-              }),
-            ),
-          );
+          // If the MCP HTTP call was aborted while the run is still active (e.g. client timeout),
+          // defer the prompt to message mode instead of discarding it.
+          return Effect.gen(function* () {
+            const projection = yield* threadManagement
+              .getThreadRecords(input.threadId, ["runs"], {
+                runIds: [input.runId],
+                turnItemTypes: [],
+                messageRoles: [],
+              })
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const currentRun = projection?.runs.find((candidate) => candidate.id === input.runId);
+            const runStillActive =
+              currentRun !== undefined &&
+              !ThreadManagementService.isTerminalRunStatus(currentRun.status) &&
+              currentRun.rootNodeId === input.nodeId;
+            const now = DateTime.formatIso(yield* DateTime.now);
+            if (runStillActive) {
+              yield* deferLiveCard;
+              yield* sql`
+                UPDATE user_questions
+                SET status = 'unanswered', updated_at = ${now}
+                WHERE id = ${questionId} AND status = 'pending'
+              `.pipe(Effect.ignore);
+              yield* publishUpsert(questionId).pipe(Effect.ignore);
+              return;
+            }
+            yield* closeLiveCard;
+            yield* sql`
+              UPDATE user_questions
+              SET status = 'dismissed', dismissed_at = ${now}, updated_at = ${now}
+              WHERE id = ${questionId} AND status = 'pending'
+            `.pipe(Effect.ignore);
+            yield* publishUpsert(questionId).pipe(Effect.ignore);
+          });
         },
       );
 
@@ -967,8 +1009,20 @@ const make = Effect.gen(function* () {
       }
 
       const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const previousAnswers = record.answer?.answers ?? null;
       const overturnedAssumption = record.status === "assumed" || record.assumption !== null;
-      const hasOpenComposerCard = isOpenPromptStatus(record.status) && record.requestId !== null;
+      const threadRecords = yield* threadManagement
+        .getThreadRecords(record.threadId, ["runs", "runtimeRequests"], {
+          messageRoles: [],
+          turnItemTypes: [],
+        })
+        .pipe(Effect.orElseSucceed(() => ({ runs: [], runtimeRequests: [] })));
+      const hasOpenComposerCard =
+        isOpenPromptStatus(record.status) &&
+        record.requestId !== null &&
+        threadRecords.runtimeRequests.some(
+          (request) => request.id === record.requestId && request.status === "pending",
+        );
 
       const answerPayload: UserQuestionAnswer = {
         answers: normalizedAnswers,
@@ -1001,11 +1055,11 @@ const make = Effect.gen(function* () {
             Effect.mapError((cause) => new UserQuestionError({ reason: "dispatch_failed", cause })),
           );
       } else {
-        const text = formatQuestionFollowUpMessage(record, normalizedAnswers, overturnedAssumption);
-        const runsProjection = yield* threadManagement
-          .getThreadRecords(record.threadId, ["runs"], { messageRoles: [], turnItemTypes: [] })
-          .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-        const activeRun = runsProjection.runs.find(
+        const text = formatQuestionFollowUpMessage(record, normalizedAnswers, {
+          overturnedAssumption,
+          previousAnswers,
+        });
+        const activeRun = threadRecords.runs.find(
           (run) => !ThreadManagementService.isTerminalRunStatus(run.status),
         );
         const primaryCommandId = CommandId.make(`cmd:user-question-followup:${yield* nextUuid()}`);

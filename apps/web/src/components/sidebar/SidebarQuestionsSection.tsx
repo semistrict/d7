@@ -225,11 +225,13 @@ function UserQuestionDetailDialog({
 
   const boundedIndex = Math.min(activeIndex, Math.max(record.questions.length - 1, 0));
   const activeQuestion = record.questions[boundedIndex];
-  const isEditable =
+  const isOpenOrAssumed =
     record.status === "pending" ||
     record.status === "awaiting_user" ||
     record.status === "unanswered" ||
     record.status === "assumed";
+  const isEditable =
+    isOpenOrAssumed || record.status === "accepted" || record.status === "answered";
   const threadRef = { environmentId, threadId: record.threadId };
 
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
@@ -639,7 +641,7 @@ function UserQuestionDetailDialog({
         </DialogPanel>
 
         <DialogFooter>
-          {isEditable ? (
+          {isOpenOrAssumed ? (
             <>
               <Button
                 variant="ghost"
@@ -683,7 +685,16 @@ function UserQuestionDetailDialog({
                 <RotateCcwIcon />
                 <T>Reopen</T>
               </Button>
-              <Button size="sm" onClick={onClose}>
+              {isEditable && submissionAnswers !== null ? (
+                <Button
+                  size="sm"
+                  disabled={submitting || !canOperate}
+                  onClick={() => void handleSubmitAnswer()}
+                >
+                  <T>Override & send to thread</T>
+                </Button>
+              ) : null}
+              <Button size="sm" variant={isEditable ? "ghost" : "default"} onClick={onClose}>
                 <T>Close</T>
               </Button>
             </>

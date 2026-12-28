@@ -5390,3 +5390,97 @@ it.effect("a wake reads a delegated child's history only to join an open follow-
     assert.lengthOf(yield* tasks, 4);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "user_question.record uses a child user_input_request node so answering does not complete the root turn node",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:user-question-child-node");
+      const requestId = RuntimeRequestId.make("req:user-question:child-node");
+      const turnItemId = TurnItemId.make("turn-item:user-question:child-node");
+
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:user-question-child-node"),
+        threadId,
+        projectId: ProjectId.make("project:user-question-child-node"),
+        title: "User question node isolation",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start:user-question-child-node"),
+        threadId,
+        messageId: MessageId.make("message:user-question-child-node"),
+        text: "Ask me a question",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
+      const rootNodeId = run.rootNodeId!;
+      const rootStatusBefore = (yield* projections.getThreadRecords(threadId, [
+        "nodes",
+      ])).nodes.find((node) => node.id === rootNodeId)?.status;
+
+      yield* orchestrator.dispatch({
+        type: "user_question.record",
+        commandId: CommandId.make("open:user-question-child-node"),
+        threadId,
+        runId: run.id,
+        nodeId: rootNodeId,
+        requestId,
+        turnItemId,
+        questions: [
+          {
+            id: "store",
+            header: "Store",
+            question: "Which store?",
+            options: [{ label: "SQLite", description: "Embedded" }],
+          },
+        ],
+        action: "open",
+      });
+
+      const respondCommandId = CommandId.make("respond:user-question-child-node");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: respondCommandId,
+        threadId,
+        requestId,
+        answers: { store: "SQLite" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const records = yield* projections.getThreadRecords(threadId, [
+        "nodes",
+        "runtimeRequests",
+        "turnItems",
+      ]);
+      const rootNode = records.nodes.find((node) => node.id === rootNodeId);
+      const request = records.runtimeRequests.find((entry) => entry.id === requestId);
+      const requestNode = records.nodes.find((node) => node.id === request?.nodeId);
+      const item = records.turnItems.find((entry) => entry.id === turnItemId);
+
+      assert.equal(rootNode?.status, rootStatusBefore);
+      assert.isNull(rootNode?.completedAt);
+      assert.notEqual(request?.nodeId, rootNodeId);
+      assert.equal(requestNode?.kind, "user_input_request");
+      assert.equal(requestNode?.status, "completed");
+      assert.equal(request?.status, "resolved");
+      assert.equal(item?.status, "completed");
+      assert.deepEqual(yield* outbox.listByCommandId(respondCommandId), []);
+    }).pipe(Effect.provide(layerTest)),
+);
