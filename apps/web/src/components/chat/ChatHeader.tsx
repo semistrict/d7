@@ -336,6 +336,7 @@ export const ChatHeader = memo(function ChatHeader({
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
         rightPanelOpen ? "pr-10" : "pr-24",
       )}
+      data-touch-menu
       onContextMenu={handleHeaderContextMenu}
     >
       <WorkspaceBreadcrumb
@@ -391,6 +392,7 @@ export const ChatHeader = memo(function ChatHeader({
                     type="button"
                     aria-label={originDescription ?? originTitle}
                     onClick={onOpenOrigin}
+                    data-touch-menu
                     onContextMenu={handleOriginContextMenu}
                     className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     data-abandons-rename

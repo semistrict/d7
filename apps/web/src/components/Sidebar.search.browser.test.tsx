@@ -13,6 +13,8 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
+import { dismissContextMenu } from "../contextMenuFallback";
+import { act, fakeTimers } from "../../test/render";
 import { openApp } from "../../test/openApp";
 
 vi.mock("~/environments/primary/auth", { spy: true });
@@ -84,6 +86,38 @@ it("keeps the search query and results after opening a result", async () => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
   expect(useSearchQueryHistoryStore.getState().queries[0]).toBe("search-second");
+});
+
+it("opens a thread menu once on hold without following the result on release", async () => {
+  const { app, router, search, results } = await openSearchApp();
+  await using _app = app;
+  await userEvent.fill(search, "search-");
+  const result = results.getByRole("option", { name: new RegExp(first.title) });
+  await expect.element(result).toBeVisible();
+  const row = result.element();
+  using _menu = { [Symbol.dispose]: dismissContextMenu };
+  const touch = {
+    bubbles: true,
+    cancelable: true,
+    pointerType: "touch",
+    pointerId: 2,
+    isPrimary: true,
+  };
+  await act(() => {
+    using _timers = fakeTimers();
+    row.dispatchEvent(new PointerEvent("pointerdown", touch));
+    vi.advanceTimersByTime(600);
+  });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect.element(menu).toBeVisible();
+  const opened = menu.element();
+  await act(() => {
+    row.dispatchEvent(new PointerEvent("contextmenu", { ...touch, button: 2 }));
+    row.dispatchEvent(new PointerEvent("pointerup", touch));
+    row.dispatchEvent(new PointerEvent("click", { ...touch, detail: 1 }));
+  });
+  expect(menu.element()).toBe(opened);
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
 });
 
 it("finds threads by the project group's name their rows show", async () => {

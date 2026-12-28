@@ -247,6 +247,7 @@ function PullRequestRowImpl({
           number={
             <span
               className={PULL_REQUEST_ROW_NUMBER_CLASS}
+              data-touch-menu
               onContextMenu={(event) => {
                 event.preventDefault();
                 event.stopPropagation();

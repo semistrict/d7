@@ -402,6 +402,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       data-spoken-file={spoken ? "" : undefined}
       onClick={handlePrimaryClick}
       onAuxClick={preventMiddleClick}
+      data-touch-menu
       onContextMenu={handleContextMenu}
       onKeyDown={openContextMenuFromKeyboard}
     >
@@ -427,6 +428,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       data-markdown-copy={copyMarkdown}
       data-spoken-file={spoken ? "" : undefined}
       onClick={handleContextMenu}
+      data-touch-menu
       onContextMenu={handleContextMenu}
       onKeyDown={openContextMenuFromKeyboard}
     >
@@ -454,6 +456,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         data-markdown-copy={copyMarkdown}
         onClick={hasPrimaryAction ? handlePrimaryClick : handleContextMenu}
         onAuxClick={preventMiddleClick}
+        data-touch-menu
         onContextMenu={handleContextMenu}
         onKeyDown={openContextMenuFromKeyboard}
       >

@@ -290,7 +290,7 @@ export function WorkflowsPage() {
                     <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
                   </WorkspaceBreadcrumbSeparator>
                   <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
-                    <h1 className="min-w-0" onContextMenu={showFileMenu}>
+                    <h1 className="min-w-0" data-touch-menu onContextMenu={showFileMenu}>
                       <WorkspaceBreadcrumbText className="font-mono">
                         {search.file}
                       </WorkspaceBreadcrumbText>

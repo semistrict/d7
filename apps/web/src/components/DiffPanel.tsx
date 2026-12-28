@@ -2078,6 +2078,7 @@ export default function DiffPanel({
                     if (action?.type === "open") openDiffFile(action.filePath);
                     else if (action?.type === "toggle") toggleDiffFileCollapsed(action.fileKey);
                   }}
+                  data-touch-menu-for="[data-title]"
                   onContextMenuCapture={(event) => {
                     const filePath = getDiffHeaderTitle(event.nativeEvent);
                     if (!filePath) return;

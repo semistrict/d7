@@ -2048,6 +2048,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               onPointerDown={intentPrefetch.onPointerDown}
               onDoubleClick={handleDoubleClick}
               onKeyDown={handleKeyDown}
+              data-touch-menu
               onContextMenu={handleContextMenu}
             />
           }
@@ -2282,6 +2283,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             onPointerDown={intentPrefetch.onPointerDown}
             onDoubleClick={handleDoubleClick}
             onKeyDown={handleKeyDown}
+            data-touch-menu
             onContextMenu={handleContextMenu}
           />
         }
@@ -2590,6 +2592,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               event.preventDefault();
             }}
             onClick={() => props.onSelect(props.thread)}
+            data-touch-menu
             onContextMenu={(event) => {
               event.preventDefault();
               props.onContextMenu(

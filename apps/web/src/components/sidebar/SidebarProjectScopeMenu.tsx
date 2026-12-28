@@ -473,6 +473,7 @@ export function ProjectPicker({
                 aria-selected={isSelected}
                 // The icon badge marks selection; Base UI's single value would shade one row.
                 data-selected={undefined}
+                data-touch-menu={project ? "" : undefined}
                 onContextMenu={(event) => {
                   if (project) handleProjectSettings(event, project);
                 }}

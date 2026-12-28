@@ -236,6 +236,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
         )}
         {...fileDropHandlers}
         onClick={handleActivate}
+        data-touch-menu
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
       >

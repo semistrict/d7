@@ -1014,6 +1014,7 @@ export function BranchToolbarBranchSelector({
               event.stopPropagation();
             }
           }}
+          data-touch-menu
           onContextMenu={(event) => handleBranchContextMenu(event, resolvedActiveBranch)}
         >
           <ComboboxTrigger

@@ -159,6 +159,7 @@ export function ThreadDetailsCard({
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
       style={placement ? { maxHeight: height } : undefined}
+      data-touch-menu={onContextMenu ? "" : undefined}
       onContextMenu={onContextMenu}
       data-thread-details-card
     >

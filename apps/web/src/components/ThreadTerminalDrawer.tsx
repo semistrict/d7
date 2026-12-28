@@ -1456,6 +1456,7 @@ function TerminalSessionViewport({
     >
       <div
         ref={attachContainer}
+        data-touch-menu-for="canvas"
         tabIndex={-1}
         className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
       />
