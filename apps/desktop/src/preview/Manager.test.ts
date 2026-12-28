@@ -34,6 +34,7 @@ import * as BrowserSession from "./BrowserSession.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
+import * as MacSecureInput from "../window/MacSecureInput.ts";
 import { ELEMENT_PICKED_CHANNEL, START_PICK_CHANNEL } from "./GuestProtocol.ts";
 
 describe("previewWindowOpenAction", () => {
@@ -189,8 +190,9 @@ const layerFileSystem = FileSystem.layerNoop({
 const managerLayer = (
   platform: NodeJS.Platform = "darwin",
   artifacts?: { readonly directory: string; readonly fileSystem: FileSystem.FileSystem },
-) =>
-  PreviewManager.layer.pipe(
+  macSecureInput?: MacSecureInput.MacSecureInputService,
+) => {
+  const base = PreviewManager.layer.pipe(
     Layer.provideMerge(
       Layer.succeed(DesktopRendererHistory.DesktopRendererHistory, {
         register: () => Effect.void,
@@ -225,17 +227,20 @@ const managerLayer = (
     Layer.provideMerge(NodeCrypto.layer),
     Layer.provideMerge(Layer.succeed(HostProcess.Platform, platform)),
   );
+  return macSecureInput ? base.pipe(Layer.provide(MacSecureInput.layerTest(macSecureInput))) : base;
+};
 
 const withManager = <A>(
   use: (
     manager: PreviewManager.PreviewManager["Service"],
   ) => Effect.Effect<A, PreviewManager.PreviewManagerError, Scope.Scope>,
   platform: NodeJS.Platform = "darwin",
+  macSecureInput?: MacSecureInput.MacSecureInputService,
 ) =>
   Effect.gen(function* () {
     const manager = yield* PreviewManager.PreviewManager;
     return yield* use(manager);
-  }).pipe(Effect.provide(managerLayer(platform)), Effect.scoped);
+  }).pipe(Effect.provide(managerLayer(platform, undefined, macSecureInput)), Effect.scoped);
 
 interface TestCapturedPreviewImage {
   readonly toJPEG: () => Buffer;
@@ -2704,5 +2709,67 @@ describe("PreviewManager", () => {
         expect("cause" in error).toBe(false);
       }),
     ),
+  );
+
+  effectIt.effect(
+    "blurs focused secure inputs and releases macOS secure input when hiding, closing, or detaching a preview tab",
+    () => {
+      const release = vi.fn(() => 1);
+      const releaseBestEffort = vi.fn();
+      const macSecureInput: MacSecureInput.MacSecureInputService = {
+        release: Effect.sync(release),
+        releaseBestEffort,
+      };
+      return withManager(
+        (manager) =>
+          Effect.gen(function* () {
+            const capturePage = vi.fn(async () => makeStillImage());
+            const subframeExecute = vi.fn(async () => true);
+            const mainFrameExecute = vi.fn(async () => false);
+            const wc = makeTestPreviewWebContents(capturePage, 42);
+            Object.assign(wc, {
+              isFocused: () => false,
+              focusedFrame: null,
+              mainFrame: {
+                routingId: 42,
+                framesInSubtree: [
+                  { isDestroyed: () => false, executeJavaScript: mainFrameExecute },
+                  { isDestroyed: () => false, executeJavaScript: subframeExecute },
+                ],
+              },
+            });
+            fromId.mockReturnValue(wc);
+
+            yield* manager.createTab("tab_secure");
+            yield* manager.registerWebview("tab_secure", wc.id);
+
+            // A never-shown unfocused background tab with no blurred secure input skips release.
+            subframeExecute.mockResolvedValueOnce(false);
+            yield* manager.setShown("tab_secure", false);
+            expect(mainFrameExecute).toHaveBeenCalledTimes(1);
+            expect(subframeExecute).toHaveBeenCalledTimes(1);
+            expect(release).not.toHaveBeenCalled();
+
+            // Hiding a shown tab blurs guest frames and releases macOS secure input.
+            yield* manager.setShown("tab_secure", true);
+            yield* manager.setShown("tab_secure", false);
+            expect(mainFrameExecute).toHaveBeenCalledTimes(2);
+            expect(subframeExecute).toHaveBeenCalledTimes(2);
+            expect(release).toHaveBeenCalledTimes(1);
+
+            // Replacing the guest webview detaches the old guest and releases macOS secure input.
+            const wc2 = makeTestPreviewWebContents(capturePage, 43);
+            fromId.mockImplementation((id) => (id === 42 ? wc : id === 43 ? wc2 : null));
+            yield* manager.registerWebview("tab_secure", wc2.id);
+            expect(release).toHaveBeenCalledTimes(2);
+
+            // Closing a tab with a registered webview also blurs and releases.
+            yield* manager.closeTab("tab_secure");
+            expect(release).toHaveBeenCalledTimes(3);
+          }),
+        "darwin",
+        macSecureInput,
+      );
+    },
   );
 });

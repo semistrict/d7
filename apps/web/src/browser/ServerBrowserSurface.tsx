@@ -45,6 +45,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
+import { blurSecureInputElement, useBlurSecureInputOnUnmount } from "~/lib/secureInput";
 
 export interface ServerBrowserHandle {
   readonly navigate: (url: string) => void;
@@ -230,6 +231,7 @@ export function ServerBrowserSurface(props: {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controlBarRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const authPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const keySentRef = useRef(false);
   const clientRef = useRef<PreviewStreamClient | null>(null);
   const viewportRef = useRef<PreviewStreamViewport | null>(null);
@@ -241,6 +243,10 @@ export function ServerBrowserSurface(props: {
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const [promptText, setPromptText] = useState("");
   const [password, setPassword] = useState("");
+  useBlurSecureInputOnUnmount(
+    authPasswordInputRef,
+    control?.controller === "you" && control.dialog?.type === "auth",
+  );
   const [fileChooser, setFileChooser] = useState<PreviewStreamFileChooser | null>(null);
   const [agentCursor, setAgentCursor] = useState<AgentCursorPlacement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -337,6 +343,7 @@ export function ServerBrowserSurface(props: {
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
     inputRef.current?.blur();
+    blurSecureInputElement(authPasswordInputRef.current);
   };
 
   const flushInput = () => {
@@ -1167,6 +1174,7 @@ export function ServerBrowserSurface(props: {
                       onChange={(event) => setPromptText(event.target.value)}
                     />
                     <Input
+                      ref={authPasswordInputRef}
                       aria-label={gt`Password`}
                       placeholder={gt`Password`}
                       type="password"
@@ -1180,20 +1188,22 @@ export function ServerBrowserSurface(props: {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() =>
+                    onClick={() => {
+                      blurSecureInputElement(authPasswordInputRef.current);
                       send({
                         type: "dialog",
                         dialogId: control.dialog?.dialogId,
                         accept: false,
                         authChallengeId: control.dialog?.authChallengeId,
-                      })
-                    }
+                      });
+                    }}
                   >
                     <T>Dismiss</T>
                   </Button>
                   <Button
                     size="sm"
-                    onClick={() =>
+                    onClick={() => {
+                      blurSecureInputElement(authPasswordInputRef.current);
                       send({
                         type: "dialog",
                         dialogId: control.dialog?.dialogId,
@@ -1206,8 +1216,8 @@ export function ServerBrowserSurface(props: {
                               password,
                             }
                           : {}),
-                      })
-                    }
+                      });
+                    }}
                   >
                     <T>Accept</T>
                   </Button>

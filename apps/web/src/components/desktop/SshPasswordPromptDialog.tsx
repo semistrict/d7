@@ -8,6 +8,7 @@ import { useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
+import { blurSecureInputElement, useBlurSecureInputOnUnmount } from "../../lib/secureInput";
 
 import { Button } from "../ui/button";
 import {
@@ -98,6 +99,7 @@ function ActiveSshPasswordPrompt({
   const [isResponding, setIsResponding] = useState(false);
   const [responseError, setResponseError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  useBlurSecureInputOnUnmount(inputRef);
   const isRespondingRef = useRef(false);
   const formId = useId();
 
@@ -127,6 +129,7 @@ function ActiveSshPasswordPrompt({
       return;
     }
 
+    blurSecureInputElement(inputRef.current);
     isRespondingRef.current = true;
     setIsResponding(true);
     setResponseError(null);
@@ -143,6 +146,7 @@ function ActiveSshPasswordPrompt({
   };
 
   const dismissExpiredPrompt = () => {
+    blurSecureInputElement(inputRef.current);
     removeSshPasswordPrompt(request.requestId);
   };
 

@@ -88,6 +88,7 @@ import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+import * as MacSecureInput from "../window/MacSecureInput.ts";
 import pictureInPictureHtml from "./pictureInPicture.html?raw";
 
 export type PreviewNavStatus =
@@ -135,6 +136,27 @@ const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 1_000;
 const BUSY_PAGE_PROBE_MS = 1_000;
+const GUEST_SECURE_INPUT_BLUR_TIMEOUT_MS = 250;
+// Runs in a guest frame right before hiding or closing it so Blink emits TEXT_INPUT_TYPE_NONE.
+const BLUR_GUEST_SECURE_INPUT_SCRIPT = `(() => {
+  const isSecure = (element) => {
+    if (!element || typeof element.blur !== "function") return false;
+    if (element.tagName === "INPUT" && element.type === "password") return true;
+    try {
+      const security = getComputedStyle(element).getPropertyValue("-webkit-text-security").trim();
+      return security !== "" && security !== "none";
+    } catch {
+      return false;
+    }
+  };
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  if (!isSecure(active)) return false;
+  active.blur();
+  return true;
+})()`;
 const PICTURE_IN_PICTURE_INITIAL_WIDTH = 480;
 const PICTURE_IN_PICTURE_INITIAL_HEIGHT = 320;
 const PICTURE_IN_PICTURE_MIN_WIDTH = 240;
@@ -565,6 +587,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const browserSession = yield* BrowserSession.BrowserSession;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
+  const macSecureInput = yield* MacSecureInput.MacSecureInput;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -647,6 +670,79 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const tabLifecycleGenerations = new Map<string, number>();
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const shownTabIds = new Set<string>();
+
+  const blurGuestSecureInput = Effect.fnUntraced(function* (wc: Electron.WebContents) {
+    if (wc.isDestroyed()) return false;
+    const rawFrames = (
+      wc.mainFrame as
+        | {
+            readonly framesInSubtree?: ReadonlyArray<{
+              readonly isDestroyed?: () => boolean;
+              readonly executeJavaScript?: (code: string) => Promise<unknown>;
+            }>;
+          }
+        | undefined
+    )?.framesInSubtree;
+    const executableFrames = Array.isArray(rawFrames)
+      ? rawFrames.filter(
+          (frame) =>
+            !(typeof frame.isDestroyed === "function" && frame.isDestroyed()) &&
+            typeof frame.executeJavaScript === "function",
+        )
+      : [];
+    const runBlur = (
+      executableFrames.length > 0
+        ? Effect.forEach(
+            executableFrames,
+            (frame) =>
+              Effect.tryPromise({
+                try: () => frame.executeJavaScript!(BLUR_GUEST_SECURE_INPUT_SCRIPT),
+                catch: () => false as const,
+              }).pipe(
+                Effect.map((value) => value === true),
+                Effect.orElseSucceed(() => false),
+              ),
+            { concurrency: 8 },
+          ).pipe(Effect.map((results) => results.some(Boolean)))
+        : typeof wc.executeJavaScript === "function"
+          ? Effect.tryPromise({
+              try: () => wc.executeJavaScript(BLUR_GUEST_SECURE_INPUT_SCRIPT),
+              catch: () => false as const,
+            }).pipe(
+              Effect.map((value) => value === true),
+              Effect.orElseSucceed(() => false),
+            )
+          : Effect.succeed(false)
+    ).pipe(
+      Effect.timeoutOption(GUEST_SECURE_INPUT_BLUR_TIMEOUT_MS),
+      Effect.map(Option.getOrElse(() => false)),
+    );
+    return yield* runBlur;
+  });
+
+  const releaseGuestSecureInput = Effect.fnUntraced(function* (
+    tabId: string,
+    webContentsId: number | null,
+    options: { readonly forceRelease: boolean; readonly clearShown?: boolean },
+  ) {
+    const wasShown =
+      options.clearShown === false ? shownTabIds.has(tabId) : shownTabIds.delete(tabId);
+    if (webContentsId == null) {
+      if (options.forceRelease || wasShown) {
+        yield* macSecureInput.release;
+      }
+      return;
+    }
+    const wc = webContents.fromId(webContentsId);
+    const alive = wc != null && !wc.isDestroyed();
+    const wasFocused =
+      alive && ((typeof wc.isFocused === "function" && wc.isFocused()) || wc.focusedFrame != null);
+    const blurred = alive ? yield* blurGuestSecureInput(wc) : false;
+    if (options.forceRelease || wasShown || blurred || wasFocused) {
+      yield* macSecureInput.release;
+    }
+  });
 
   const attempt = <A>(errorContext: PreviewOperationContext, evaluate: () => A) =>
     Effect.try({
@@ -1641,6 +1737,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       window.webContents.on("before-input-event", (_event, input) => {
         syncMenuShortcuts(window.webContents, input);
       });
+      window.on("blur", macSecureInput.releaseBestEffort);
+      window.once("closed", macSecureInput.releaseBestEffort);
     };
     const matchForwardedShortcut = (
       keys: Parameters<typeof matchesKeybindingShortcut>[0],
@@ -1954,6 +2052,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       browserHost.setShown(closedTab.serverTab, undefined);
       browserHost.setCaptureDrawn(closedTab.serverTab, undefined);
     }
+    yield* releaseGuestSecureInput(tabId, closedTab.webContentsId, {
+      forceRelease: closedTab.webContentsId != null,
+    });
     if (closedTab.webContentsId != null) {
       yield* Effect.all(
         [
@@ -2044,6 +2145,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         : null;
     if (replacedWebContentsId !== null) {
       clearPendingRecording(tabId);
+      yield* releaseGuestSecureInput(tabId, replacedWebContentsId, {
+        forceRelease: true,
+        clearShown: false,
+      });
       yield* Effect.all(
         [
           detachControlSession(replacedWebContentsId),
@@ -2187,6 +2292,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             ],
             { concurrency: 3, discard: true },
           );
+          shownTabIds.delete(tabId);
+          yield* macSecureInput.release;
           const detached = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
             const current = tabs.get(tabId);
             if (current?.webContentsId !== webContentsId) {
@@ -2800,7 +2907,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (shown) {
+      if (tab) shownTabIds.add(tabId);
+    } else {
+      yield* releaseGuestSecureInput(tabId, tab?.webContentsId ?? null, {
+        forceRelease: false,
+      });
+    }
+    const serverTab = tab?.serverTab;
     if (!serverTab) return;
     browserHost.setShown(serverTab, shown);
     yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);

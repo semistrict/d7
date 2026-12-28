@@ -55,6 +55,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { QUIT_SHORTCUT_CHANNEL, SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
+import * as MacSecureInput from "./MacSecureInput.ts";
 import { QUIT_HOLD_DURATION_MS } from "./QuitHold.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
@@ -272,6 +273,7 @@ function layerTest(input: {
   }>;
   readonly primaryPasteEnabled?: boolean;
   readonly previewPasskeyBridgeEnabled?: boolean;
+  readonly macSecureInput?: MacSecureInput.MacSecureInputService;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -383,6 +385,7 @@ function layerTest(input: {
         Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, {
           enabled: input.primaryPasteEnabled ?? true,
         }),
+        ...(input.macSecureInput ? [MacSecureInput.layerTest(input.macSecureInput)] : []),
         Layer.mock(PreviewPasskeys.PreviewPasskeys)({
           bridgeEnabled: input.previewPasskeyBridgeEnabled ?? false,
           installSessionHandlers: () => {},
@@ -1423,6 +1426,62 @@ describe("DesktopWindow", () => {
           Effect.provide(layer),
           Effect.ensuring(Effect.sync(() => getAllDisplays.mockReset())),
         );
+      }),
+  );
+
+  it.effect(
+    "releases macOS secure input when the main window or a thread pop-out blurs, hides, or closes",
+    () =>
+      Effect.gen(function* () {
+        const mainWindow = makeFakeBrowserWindow();
+        const popout = makeFakeBrowserWindow();
+        const releaseBestEffort = vi.fn();
+
+        const layer = layerTest({
+          window: mainWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform: "darwin",
+          macSecureInput: {
+            release: Effect.succeed(0),
+            releaseBestEffort,
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          const mainBlur = mainWindow.windowListeners.get("blur");
+          const mainHide = mainWindow.windowListeners.get("hide");
+          const mainClosed = mainWindow.windowListeners.get("closed");
+          const didCreateWindow = mainWindow.webContentsListeners.get("did-create-window");
+          if (!mainBlur || !mainHide || !mainClosed || !didCreateWindow) {
+            return yield* Effect.die("expected main window lifecycle listeners");
+          }
+
+          didCreateWindow(popout.window, { frameName: "t3-thread-popout:1" });
+          const popoutBlur = popout.windowListeners.get("blur");
+          const popoutClosed = popout.windowListeners.get("closed");
+          if (!popoutBlur || !popoutClosed) {
+            return yield* Effect.die("expected pop-out blur and closed listeners");
+          }
+
+          mainBlur();
+          assert.equal(releaseBestEffort.mock.calls.length, 1);
+
+          mainHide();
+          assert.equal(releaseBestEffort.mock.calls.length, 2);
+
+          popoutBlur();
+          assert.equal(releaseBestEffort.mock.calls.length, 3);
+
+          popoutClosed();
+          assert.equal(releaseBestEffort.mock.calls.length, 4);
+
+          mainClosed();
+          assert.equal(releaseBestEffort.mock.calls.length, 5);
+        }).pipe(Effect.provide(layer));
       }),
   );
 });

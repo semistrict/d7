@@ -56,6 +56,7 @@ import * as WslImagePaste from "./WslImagePaste.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
 import { linuxTrayHostAvailable } from "./LinuxTrayHost.ts";
 import { watchMacKeyHold } from "./MacKeyHold.ts";
+import * as MacSecureInput from "./MacSecureInput.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
@@ -562,6 +563,7 @@ export const make = Effect.gen(function* () {
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
   const electronApp = yield* ElectronApp.ElectronApp;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
+  const macSecureInput = yield* MacSecureInput.MacSecureInput;
   const backendReadyRef = yield* Ref.make(false);
   let backendHasStarted = false;
   let mainClosedDuringStartup = false;
@@ -1077,7 +1079,9 @@ export const make = Effect.gen(function* () {
           void runPromise(electronShell.openExternal(url));
         }
       });
+      popout.on("blur", macSecureInput.releaseBestEffort);
       popout.once("closed", () => {
+        macSecureInput.releaseBestEffort();
         threadPopouts.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
           holdBackgroundThrottlingOff(window.webContents, "thread-popouts", false);
@@ -1107,6 +1111,7 @@ export const make = Effect.gen(function* () {
     if (altMenuTap) {
       window.on("blur", altMenuTap.reset);
     }
+    window.on("blur", macSecureInput.releaseBestEffort);
     // A focused Browser page receives the keys instead of the app page.
     window.webContents.on("did-attach-webview", (_event, contents) => {
       contents.on("before-input-event", (inputEvent, input) => {
@@ -1232,6 +1237,7 @@ export const make = Effect.gen(function* () {
       returnToDisplayAfterRestore(window, readPersistableState);
     }
     window.on("hide", sendHiddenState);
+    window.on("hide", macSecureInput.releaseBestEffort);
     window.on("show", sendHiddenState);
 
     if (environment.platform === "darwin") {
@@ -1337,6 +1343,7 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
+      macSecureInput.releaseBestEffort();
       closeThreadPopouts();
       const recoverable =
         details.reason === "crashed" ||
@@ -1432,6 +1439,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
+      macSecureInput.releaseBestEffort();
       closeThreadPopouts();
       if (!backendHasStarted) mainClosedDuringStartup = true;
       clearDevelopmentLoadRetry();

@@ -40,6 +40,7 @@ import {
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { textDirection } from "~/textDirection";
+import { blurFocusedSecureInput, useBlurSecureInputOnUnmount } from "~/lib/secureInput";
 
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -208,6 +209,7 @@ function PendingSecretRequestForm(props: {
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null || inFlight.current) return;
+    blurFocusedSecureInput(formRef.current);
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -437,6 +439,7 @@ function SecretRequestField(props: {
   const [revealed, setRevealed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const masked = input.secret && !revealed;
+  useBlurSecureInputOnUnmount(inputRef, input.secret);
   const toggleRevealed = () => {
     const field = inputRef.current;
     const start = field?.selectionStart ?? null;

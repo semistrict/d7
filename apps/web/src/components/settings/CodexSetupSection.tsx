@@ -37,6 +37,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { useFinishedToast } from "../../hooks/useFinishedToast";
+import { blurSecureInputElement, useBlurSecureInputOnUnmount } from "../../lib/secureInput";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -624,6 +625,13 @@ function ManagedCodexSetup({
           import.meta.env.DEV,
         )
       : null;
+  const callbackInputRef = useRef<HTMLInputElement | null>(null);
+  const showCallbackInput =
+    !handoff &&
+    auth?.phase === "waiting" &&
+    Boolean(url) &&
+    (needsManualCallback || callbackHelpOpen);
+  useBlurSecureInputOnUnmount(callbackInputRef, showCallbackInput);
   const callbackCompletion =
     !handoff && auth?.phase === "waiting" && url ? (
       <div className="flex w-full flex-col items-start gap-3 text-xs leading-relaxed text-muted-foreground">
@@ -637,6 +645,7 @@ function ManagedCodexSetup({
             if (!auth.flowId || !callbackUrl.trim()) return;
             const value = callbackUrl.trim();
             const submittedFlowId = auth.flowId;
+            blurSecureInputElement(callbackInputRef.current);
             void run("callback", () =>
               completeAuth({
                 environmentId,
@@ -649,6 +658,7 @@ function ManagedCodexSetup({
         >
           <div className="min-w-0 flex-1">
             <Input
+              ref={callbackInputRef}
               size="sm"
               aria-label={gt`ChatGPT sign-in redirect URL`}
               type="password"

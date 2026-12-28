@@ -211,6 +211,9 @@ if (!isLiveVoiceOrbOverlay) {
     },
     getPathForFile: (file: File) => webUtils.getPathForFile(file),
     getClientPlatform: () => clientPlatform,
+    ...(clientPlatform === "darwin"
+      ? { releaseSecureInput: () => ipcRenderer.invoke(IpcChannels.RELEASE_SECURE_INPUT_CHANNEL) }
+      : {}),
     restartAudioService: () => ipcRenderer.invoke(IpcChannels.RESTART_AUDIO_SERVICE_CHANNEL),
     setNotificationBadge: (badge) =>
       ipcRenderer.invoke(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, badge),

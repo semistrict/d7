@@ -46,6 +46,7 @@ import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as WslImagePaste from "../../window/WslImagePaste.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
+import * as MacSecureInput from "../../window/MacSecureInput.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
@@ -604,6 +605,15 @@ export const revealWindow = DesktopIpc.makeIpcMethod({
       return;
     }
     yield* electronWindow.reveal(window.value);
+  }),
+});
+
+export const releaseSecureInput = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RELEASE_SECURE_INPUT_CHANNEL,
+  payload: Schema.Undefined,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.releaseSecureInput")(function* () {
+    yield* (yield* MacSecureInput.MacSecureInput).release;
   }),
 });
 

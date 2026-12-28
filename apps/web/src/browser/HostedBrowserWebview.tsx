@@ -155,7 +155,7 @@ export function HostedBrowserWebview(props: {
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
   const shown = active || pictureInPicture;
-  const reportedShown = useEffectEvent(() => serverDriven && shown);
+  const reportedShown = useEffectEvent(() => shown);
   const remountCrashedWebview = useEffectEvent(() => {
     setRecoverySrc(lostUrlRef.current ?? initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
@@ -357,8 +357,10 @@ export function HostedBrowserWebview(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Report the mounted webview's visibility to the desktop host.
   useEffect(() => {
     const bridge = window.desktopBridge?.preview;
-    if (!clientSettingsHydrated || !bridge || !serverDriven) return;
-    withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, shown));
+    if (!clientSettingsHydrated || !bridge) return;
+    if (serverDriven || shown) {
+      withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, shown));
+    }
     // Registration can already have reported the new visibility before the old effect cleans up.
     if (!shown) return;
     return () => withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, false));
