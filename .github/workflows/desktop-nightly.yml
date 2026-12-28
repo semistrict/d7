@@ -5,7 +5,7 @@ name: Dockyard 7 Nightly
 # docs/operations/03_release.md). release.yml is upstream's pipeline and never runs here.
 on:
   schedule:
-    - cron: "17 0 * * *" # 02:17 in Johannesburg
+    - cron: "17 7 * * *" # 02:17 EST / 03:17 EDT
   workflow_dispatch:
     inputs:
       publish:

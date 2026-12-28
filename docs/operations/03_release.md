@@ -6,7 +6,7 @@ Unified release workflow: `.github/workflows/release.yml`. Beta is a product lab
 
 ## Dockyard 7 nightlies
 
-The nightly workflow is scheduled for 00:17 UTC (02:17 in Johannesburg) every day.
+The nightly workflow is scheduled for 07:17 UTC every day (02:17 EST or 03:17 EDT in New York).
 It builds `main` for macOS arm64 and Linux (x64, arm64) and publishes a GitHub prerelease in `semistrict/d7`.
 Installed **Dockyard 7 (Nightly)** apps check that feed hourly and offer the update.
 
