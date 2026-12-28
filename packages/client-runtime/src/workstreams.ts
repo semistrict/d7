@@ -1,8 +1,6 @@
 import {
-  WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinator,
-  type WorkstreamCoordinatorCheckpoint,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamRevision,
@@ -14,10 +12,8 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export {
-  WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinator,
-  type WorkstreamCoordinatorCheckpoint,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
 };
@@ -341,7 +337,7 @@ export function buildWorkstreamCoordinatorIdentity(workstream: {
   return { name, description, avatarSeed };
 }
 
-export function formatCoordinatorHandoffBlock(
+function formatCoordinatorHandoffBlock(
   handoff: WorkstreamCoordinatorHandoff | null | undefined,
 ): string | null {
   if (!handoff) return null;
