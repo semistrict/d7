@@ -9,6 +9,8 @@ import * as Atom from "effect/reactivity/Atom";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowUpIcon, EyeIcon, LockIcon, LogOutIcon, UsersIcon, WifiOffIcon } from "lucide-react";
 import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { useHasSoftwareKeyboard, useSoftwareKeyboardOpen } from "~/hooks/useSoftwareKeyboardOpen";
 import type { DockyardTeam } from "~/lib/dockyardApi";
 import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import { cn } from "~/lib/utils";
@@ -492,6 +494,9 @@ function SharedThreadOwnerComposer({
   readonly onSent: () => void;
 }) {
   const gt = useGT();
+  const isMobileViewport = useMediaQuery("max-sm");
+  const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
+  const hasSoftwareKeyboard = useHasSoftwareKeyboard();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [uninvitedPrompt, setUninvitedPrompt] = useState<{
@@ -509,9 +514,18 @@ function SharedThreadOwnerComposer({
 
   const placeholder = gt`Send a prompt to your machine…`;
 
-  const submitPrompt = async () => {
+  const submitPrompt = async (options?: { readonly fromHardwareKeyboard?: boolean }) => {
     const trimmed = draft.trim();
     if (trimmed === "" || sending || reconnecting) return;
+    if (
+      isSoftwareKeyboardOpen ||
+      (hasSoftwareKeyboard && (isMobileViewport || !options?.fromHardwareKeyboard))
+    ) {
+      const activeElement = document.activeElement;
+      if (activeElement instanceof HTMLElement) {
+        activeElement.blur();
+      }
+    }
     const previousDraft = draft;
     setSending(true);
     setDraft("");
@@ -605,7 +619,7 @@ function SharedThreadOwnerComposer({
     ) {
       event.preventDefault();
       if (!event.repeat) {
-        void submitPrompt();
+        void submitPrompt({ fromHardwareKeyboard: event.code !== "" });
       }
     }
   };
@@ -684,6 +698,9 @@ function SharedThreadSuggestionComposer({
   readonly isLive: boolean;
 }) {
   const gt = useGT();
+  const isMobileViewport = useMediaQuery("max-sm");
+  const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
+  const hasSoftwareKeyboard = useHasSoftwareKeyboard();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [uninvitedCandidates, setUninvitedCandidates] = useState<
@@ -700,9 +717,18 @@ function SharedThreadSuggestionComposer({
   const ownerLabel = ownerDisplayName.trim() || gt`the owner`;
   const placeholder = gt`Suggest a prompt for ${{ owner: ownerLabel }}…`;
 
-  const submitSuggestion = async () => {
+  const submitSuggestion = async (options?: { readonly fromHardwareKeyboard?: boolean }) => {
     const trimmed = draft.trim();
     if (trimmed === "" || sending) return;
+    if (
+      isSoftwareKeyboardOpen ||
+      (hasSoftwareKeyboard && (isMobileViewport || !options?.fromHardwareKeyboard))
+    ) {
+      const activeElement = document.activeElement;
+      if (activeElement instanceof HTMLElement) {
+        activeElement.blur();
+      }
+    }
     const previousDraft = draft;
     setSending(true);
     setDraft("");
@@ -745,7 +771,7 @@ function SharedThreadSuggestionComposer({
     ) {
       event.preventDefault();
       if (!event.repeat) {
-        void submitSuggestion();
+        void submitSuggestion({ fromHardwareKeyboard: event.code !== "" });
       }
     }
   };

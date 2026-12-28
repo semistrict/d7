@@ -3007,7 +3007,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const blurMobileComposerAfterSend = () => {
-    if (!isSoftwareKeyboardOpen) return;
     if (composerBlurFrameRef.current !== null) {
       window.cancelAnimationFrame(composerBlurFrameRef.current);
       composerBlurFrameRef.current = null;
@@ -3019,15 +3018,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setIsComposerFocused(false);
   };
 
-  const shouldBlurMobileComposerOnSubmit = () => {
-    if (!isSoftwareKeyboardOpen) return false;
-    if (isSendBusy || submissionBlocked || environmentUnavailable !== null || phase === "running") {
+  const shouldBlurMobileComposerOnSubmit = (options?: {
+    readonly fromHardwareKeyboard?: boolean;
+  }) => {
+    // iOS Safari with interactive-widget=resizes-content or standalone PWA mode can resize both
+    // viewports together, leaving isSoftwareKeyboardOpen false while the keyboard is still up.
+    const mobileKeyboardOpen =
+      isSoftwareKeyboardOpen ||
+      (hasSoftwareKeyboard && (isMobileViewport || !options?.fromHardwareKeyboard));
+    if (!mobileKeyboardOpen) return false;
+    if (isSendBusy || submissionBlocked || environmentUnavailable !== null) {
       return false;
     }
     if (activePendingProgress) {
       return activePendingProgress.isLastQuestion && Boolean(activePendingResolvedAnswers);
     }
-    return hasMessageToSend;
+    return true;
   };
 
   const submitComposerRef = useRef<
@@ -3068,6 +3074,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     options?: {
       readonly afterDictation?: boolean;
       readonly fromShortcut?: boolean;
+      readonly fromHardwareKeyboard?: boolean;
       readonly ctrlEnter?: boolean;
       readonly sendsQueuedMessage?: boolean;
       readonly staysInThread?: boolean;
@@ -3232,7 +3239,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
     onTypingGuardSend();
-    if (shouldBlurMobileComposerOnSubmit()) {
+    if (shouldBlurMobileComposerOnSubmit(options)) {
       blurMobileComposerAfterSend();
     }
     return true;
@@ -3442,6 +3449,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       submitComposer: (submitEvent, mode, intent) =>
         submitComposer(submitEvent, mode, intent, {
           fromShortcut: true,
+          fromHardwareKeyboard: event.code !== "",
           ctrlEnter:
             event.key === "Enter" &&
             event.ctrlKey &&

@@ -9,7 +9,11 @@ import { orgStub, userProfileStub, type AppEnv } from "./env.ts";
 import { handleAuthRoutes } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
 import { authenticateMachineSession, machineAccount, machineTransport } from "./http/machines.ts";
-import { DOCKYARD_HEAD_INJECTION, handleDockyardThemeAsset } from "./lib/dockyard-theme.ts";
+import {
+  DOCKYARD_HEAD_INJECTION,
+  handleDockyardThemeAsset,
+  resolvePublicIconAssetPath,
+} from "./lib/dockyard-theme.ts";
 import { FLAMINGO_JWKS_PATH, flamingoJwks } from "./lib/flamingo-identity.ts";
 import {
   createForgeProvider,
@@ -145,9 +149,22 @@ export default {
         });
       }
 
-      // 2. Dockyard 7 static theme & SVG brand assets
+      // 2. Dockyard 7 static theme, SVG brand assets, and raster app icons (always public for iOS/PWA)
       const themeRes = handleDockyardThemeAsset(request);
       if (themeRes) return themeRes;
+      if (env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
+        const publicIconPath = resolvePublicIconAssetPath(url.pathname);
+        if (publicIconPath) {
+          const iconRequest =
+            publicIconPath === url.pathname
+              ? request
+              : new Request(new URL(publicIconPath, url.origin), {
+                  method: request.method,
+                  headers: request.headers,
+                });
+          return env.ASSETS.fetch(iconRequest);
+        }
+      }
 
       // 3. Resolve per-org subdomain (`<org>.d7.semistrict.com` or `<org>.localhost`)
       const hostInfo = parseRequestOrgHost(url, env);

@@ -621,7 +621,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     if (url.pathname.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)) {
       return sidePanelPage(request, env, id);
     }
-    if (!["GET", "POST", "OPTIONS"].includes(request.method)) return denied();
+    if (!["GET", "HEAD", "POST", "OPTIONS"].includes(request.method)) return denied();
     if (
       url.pathname !== "/.well-known/t3/environment" &&
       url.pathname !== "/oauth/token" &&
@@ -629,12 +629,20 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       !url.pathname.startsWith("/api/")
     )
       return missing();
+    // Asset downloads and attachment uploads authenticate via HMAC-signed URL tokens because
+    // browser media elements and upload XHRs cannot attach DPoP headers.
+    const isSignedAsset =
+      (request.method === "GET" || request.method === "HEAD") &&
+      url.pathname.startsWith("/api/assets/");
+    const isSignedAttachmentUpload =
+      request.method === "POST" && url.pathname.startsWith("/api/attachments/upload/");
+    const isSignedUrlRoute = isSignedAsset || isSignedAttachmentUpload;
     const headers = new Headers({
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
       "Access-Control-Allow-Headers":
-        "authorization, content-type, content-encoding, dpop, if-none-match, if-modified-since, x-t3-orchestration-protocol, traceparent, b3",
-      "Access-Control-Expose-Headers": "etag",
+        "authorization, content-type, content-encoding, dpop, if-none-match, if-modified-since, if-range, range, x-t3-orchestration-protocol, traceparent, b3",
+      "Access-Control-Expose-Headers": "etag, content-length, content-range, accept-ranges",
       "Content-Security-Policy": "default-src 'none'; sandbox",
       "X-Content-Type-Options": "nosniff",
     });
@@ -645,12 +653,14 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     )
       return denied();
     if (
+      !isSignedUrlRoute &&
       (url.pathname.startsWith("/api/") || url.pathname === "/oauth/token") &&
       !request.headers.has("DPoP")
     )
       return denied();
-    if (request.headers.get("Sec-Fetch-Mode") === "navigate") return denied();
+    if (!isSignedAsset && request.headers.get("Sec-Fetch-Mode") === "navigate") return denied();
     if (
+      !isSignedUrlRoute &&
       url.pathname.startsWith("/api/") &&
       !request.headers.get("Authorization")?.startsWith("DPoP ")
     )
@@ -659,11 +669,32 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     forwarded.headers.delete("Cookie");
     const response = await env.MACHINE_DO.getByName(id).fetch(forwarded);
     if (response.webSocket) return response;
-    for (const key of ["content-type", "etag", "cache-control", "www-authenticate"]) {
+    for (const key of [
+      "content-type",
+      "content-length",
+      "content-disposition",
+      "etag",
+      "last-modified",
+      "cache-control",
+      "accept-ranges",
+      "content-range",
+      "referrer-policy",
+      "vary",
+      "www-authenticate",
+    ]) {
       const value = response.headers.get(key);
       if (value) headers.set(key, value);
     }
-    return new Response(response.body, { status: response.status, headers });
+    if (isSignedAsset) {
+      const upstreamCsp = response.headers.get("content-security-policy");
+      if (upstreamCsp && /\bsandbox\b/i.test(upstreamCsp)) {
+        headers.set("Content-Security-Policy", upstreamCsp);
+      }
+    }
+    return new Response(request.method === "HEAD" ? null : response.body, {
+      status: response.status,
+      headers,
+    });
   }
   if (
     (url.pathname === "/_d7/browser-auth" || url.pathname === "/_d7/browser-auth/verify") &&

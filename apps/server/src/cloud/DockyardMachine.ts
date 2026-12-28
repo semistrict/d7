@@ -61,6 +61,8 @@ const API_REQUEST_HEADERS = [
   "x-t3-orchestration-protocol",
   "if-none-match",
   "if-modified-since",
+  "if-range",
+  "range",
   "accept",
 ];
 const decodeHttpMethod = Schema.decodeUnknownOption(
@@ -111,7 +113,7 @@ async function localRequest(
   headers["x-forwarded-proto"] = forwardedProto;
   const method = Option.getOrElse(decodeHttpMethod(call.method), () => "GET" as const);
   const res = await request(url, {
-    method: isSidePanel || method === "POST" ? method : "GET",
+    method: isSidePanel || method === "POST" || method === "HEAD" ? method : "GET",
     headers,
     body: call.body ? Buffer.from(call.body, "base64") : null,
     signal: AbortSignal.timeout(29000),

@@ -66,6 +66,8 @@ const API_REQUEST_HEADERS = new Set([
   "dpop",
   "if-none-match",
   "if-modified-since",
+  "if-range",
+  "range",
   "accept",
   "x-t3-orchestration-protocol",
 ]);

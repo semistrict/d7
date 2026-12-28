@@ -35,20 +35,27 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"
 
 const MANIFEST_JSON = JSON.stringify(
   {
-    name: "dockyard 7",
-    short_name: "dockyard 7",
+    name: "Dockyard 7",
+    short_name: "Dockyard 7",
     start_url: "/",
     display: "standalone",
     background_color: "#0c1220",
     theme_color: "#1e44c8",
     icons: [
       {
-        src: "/_dockyard/favicon.svg",
-        sizes: "any",
-        type: "image/svg+xml",
+        src: "/icon-192x192.png",
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "any",
       },
       {
-        src: "/_dockyard/logo-main.svg",
+        src: "/icon-512x512.png",
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: "/_dockyard/favicon.svg",
         sizes: "any",
         type: "image/svg+xml",
       },
@@ -58,6 +65,22 @@ const MANIFEST_JSON = JSON.stringify(
   2,
 );
 
+const PUBLIC_STATIC_ICON_PATHS = new Set([
+  "/apple-touch-icon.png",
+  "/apple-touch-icon-precomposed.png",
+  "/icon-192x192.png",
+  "/icon-512x512.png",
+  "/favicon-16x16.png",
+  "/favicon-32x32.png",
+  "/favicon.ico",
+]);
+
+export function resolvePublicIconAssetPath(pathname: string): string | null {
+  if (pathname === "/apple-touch-icon-precomposed.png") return "/apple-touch-icon.png";
+  if (PUBLIC_STATIC_ICON_PATHS.has(pathname) || pathname.startsWith("/dockyard/")) return pathname;
+  return null;
+}
+
 export function handleDockyardThemeAsset(request: Request): Response | null {
   const url = new URL(request.url);
   if (request.method !== "GET" && request.method !== "HEAD") return null;
@@ -65,35 +88,6 @@ export function handleDockyardThemeAsset(request: Request): Response | null {
   const cacheHeaders = {
     "Cache-Control": "public, max-age=300",
   };
-
-  // Override T3 Code's built-in root icon & manifest files with D7 icons
-  if (
-    url.pathname === "/favicon.ico" ||
-    url.pathname === "/favicon-16x16.png" ||
-    url.pathname === "/favicon-32x32.png"
-  ) {
-    return new Response(FAVICON_SVG, {
-      status: 200,
-      headers: {
-        "Content-Type": "image/svg+xml; charset=utf-8",
-        ...cacheHeaders,
-      },
-    });
-  }
-
-  if (
-    url.pathname === "/apple-touch-icon.png" ||
-    url.pathname === "/icon-192x192.png" ||
-    url.pathname === "/icon-512x512.png"
-  ) {
-    return new Response(LOGO_MAIN_SVG, {
-      status: 200,
-      headers: {
-        "Content-Type": "image/svg+xml; charset=utf-8",
-        ...cacheHeaders,
-      },
-    });
-  }
 
   if (url.pathname === "/manifest.webmanifest") {
     return new Response(MANIFEST_JSON, {
