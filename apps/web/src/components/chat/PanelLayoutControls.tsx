@@ -1,18 +1,30 @@
 import {
+  EllipsisIcon,
   PanelBottomIcon,
   PanelRightIcon,
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuShortcut,
+  MenuTrigger,
+} from "../ui/menu";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
@@ -26,6 +38,10 @@ export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
+  showMaximizeControl?: boolean;
+  rightPanelMaximized?: boolean;
+  rightPanelMaximizeShortcutLabel?: string | null;
+  onToggleRightPanelMaximized?: () => void;
   terminalAvailable: boolean;
   terminalOpen: boolean;
   terminalShortcutLabel: string | null;
@@ -46,6 +62,10 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
+  showMaximizeControl = false,
+  rightPanelMaximized = false,
+  rightPanelMaximizeShortcutLabel = null,
+  onToggleRightPanelMaximized,
   terminalAvailable,
   terminalOpen,
   terminalShortcutLabel,
@@ -64,6 +84,130 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   const gt = useGT();
   const ownerDocument = useOwnerWindow().document;
   const closeFromPanelByPointer = useRef(false);
+  const isCompactViewport = useMediaQuery("max-sm");
+  const visibleControlCount =
+    Number(showThreadPanelControl) +
+    Number(showTerminalControl) +
+    Number(showRightPanelControl) +
+    Number(showMaximizeControl && rightPanelOpen && onToggleRightPanelMaximized !== undefined);
+
+  if (isCompactViewport && visibleControlCount > 1) {
+    const anyPanelActive =
+      (showThreadPanelControl && threadPanelOpen) ||
+      (showTerminalControl && terminalOpen) ||
+      (showRightPanelControl && rightPanelOpen);
+    return (
+      <div
+        className="flex h-full shrink-0 items-center [-webkit-app-region:no-drag]"
+        data-panel-layout-controls
+      >
+        <Menu>
+          <SharedTooltipTrigger
+            render={
+              <MenuTrigger
+                render={
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={gt`Workspace panels`}
+                    data-panel-layout-menu-trigger="true"
+                  />
+                }
+              />
+            }
+            label={gt`Workspace panels`}
+            side="bottom"
+          >
+            <EllipsisIcon className="size-4" />
+            {anyPanelActive ? (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary"
+              />
+            ) : null}
+          </SharedTooltipTrigger>
+          <MenuPopup align="end">
+            {showThreadPanelControl ? (
+              <MenuCheckboxItem
+                checked={threadPanelOpen}
+                indicatorPlacement="end"
+                onCheckedChange={onToggleThreadPanel}
+                closeOnClick
+              >
+                <span className="flex items-center gap-2">
+                  <SquareMenuIcon className="size-4 text-muted-foreground" />
+                  <span>
+                    <T>Thread details</T>
+                  </span>
+                  {threadPanelShortcutLabel ? (
+                    <MenuShortcut>{threadPanelShortcutLabel}</MenuShortcut>
+                  ) : null}
+                </span>
+              </MenuCheckboxItem>
+            ) : null}
+            {showTerminalControl ? (
+              <MenuCheckboxItem
+                checked={terminalOpen}
+                disabled={!terminalAvailable}
+                indicatorPlacement="end"
+                onPointerEnter={terminalAvailable ? preloadThreadTerminalDrawer : undefined}
+                onCheckedChange={onToggleTerminal}
+                closeOnClick
+              >
+                <span className="flex items-center gap-2">
+                  <PanelBottomIcon className="size-4 text-muted-foreground" />
+                  <span>
+                    <T>Terminal</T>
+                  </span>
+                  {terminalShortcutLabel ? (
+                    <MenuShortcut>{terminalShortcutLabel}</MenuShortcut>
+                  ) : null}
+                </span>
+              </MenuCheckboxItem>
+            ) : null}
+            {showRightPanelControl ? (
+              <MenuCheckboxItem
+                checked={rightPanelOpen}
+                disabled={!rightPanelAvailable}
+                indicatorPlacement="end"
+                onCheckedChange={onToggleRightPanel}
+                closeOnClick
+              >
+                <span className="flex items-center gap-2">
+                  <PanelRightIcon className="size-4 text-muted-foreground" />
+                  <span>
+                    <T>Right panel</T>
+                  </span>
+                  {rightPanelShortcutLabel ? (
+                    <MenuShortcut>{rightPanelShortcutLabel}</MenuShortcut>
+                  ) : null}
+                </span>
+              </MenuCheckboxItem>
+            ) : null}
+            {showMaximizeControl && rightPanelOpen && onToggleRightPanelMaximized ? (
+              <>
+                <MenuSeparator />
+                <MenuItem onClick={onToggleRightPanelMaximized}>
+                  {rightPanelMaximized ? (
+                    <Minimize2Icon className="size-4" />
+                  ) : (
+                    <Maximize2Icon className="size-4" />
+                  )}
+                  <span>
+                    {rightPanelMaximized ? <T>Restore panel size</T> : <T>Maximize panel</T>}
+                  </span>
+                  {rightPanelMaximizeShortcutLabel ? (
+                    <MenuShortcut>{rightPanelMaximizeShortcutLabel}</MenuShortcut>
+                  ) : null}
+                </MenuItem>
+              </>
+            ) : null}
+          </MenuPopup>
+        </Menu>
+      </div>
+    );
+  }
+
   const threadPanelToggle = (
     <Toggle
       className="relative shrink-0 [-webkit-app-region:no-drag]"

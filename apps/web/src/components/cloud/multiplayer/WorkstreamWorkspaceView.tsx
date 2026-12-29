@@ -1200,7 +1200,7 @@ function WorkstreamTaskRow({
         isDragging && "relative z-10 shadow-md ring-1 ring-primary/40",
       )}
     >
-      <div className="flex items-start justify-between gap-2.5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-2.5">
         <div className="flex min-w-0 flex-1 items-start gap-2">
           {canDrag ? (
             <button
@@ -1313,7 +1313,7 @@ function WorkstreamTaskRow({
             ) : null}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 sm:flex-nowrap">
           {!isDone ? (
             <SharedTooltipTrigger
               label={<T>Start thread for this task</T>}
@@ -1670,7 +1670,7 @@ function WorkstreamCheckRow({
     <div
       data-workstream-item-row={item.id}
       className={cn(
-        "flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-3",
+        "flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-start sm:justify-between sm:gap-3",
         isOptimistic && "opacity-80",
       )}
     >
@@ -1702,8 +1702,8 @@ function WorkstreamCheckRow({
           </div>
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <div className="w-36">
+      <div className="flex shrink-0 items-center justify-end gap-1.5">
+        <div className="w-32 sm:w-36">
           <Select
             value={status}
             disabled={rowDisabled}
@@ -2847,7 +2847,10 @@ export function WorkstreamWorkspaceView({
 
   return (
     <SidebarInset className="flex h-dvh min-w-0 flex-col">
-      <WorkspacePageHeader electron={isElectron} className="border-b border-border/60">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="@container/workstream-header border-b border-border/60"
+      >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <WorkstreamAvatar
             workstream={workstream ?? { id: workstreamId }}
@@ -2859,7 +2862,7 @@ export function WorkstreamWorkspaceView({
               onSubmit={(event) => void handleSaveTitle(event)}
               className="flex min-w-0 flex-1 items-center gap-1.5"
             >
-              <div className="min-w-36 max-w-sm flex-1">
+              <div className="min-w-0 max-w-sm flex-1">
                 <Input
                   size="compact"
                   autoFocus
@@ -2916,15 +2919,24 @@ export function WorkstreamWorkspaceView({
                 ) : null}
               </button>
               {workstream?.teamSlug ? (
-                <Badge variant="secondary" size="sm">
-                  @{workstream.teamSlug}
-                </Badge>
+                <span className="hidden shrink-0 @[30rem]/workstream-header:inline-flex">
+                  <Badge variant="secondary" size="sm">
+                    @{workstream.teamSlug}
+                  </Badge>
+                </span>
               ) : null}
             </>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <PeerAvatarStack peers={peers} size="sm" />
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 @[34rem]/workstream-header:gap-2",
+            editingTitle && "hidden sm:flex",
+          )}
+        >
+          <span className="hidden @[34rem]/workstream-header:inline-flex">
+            <PeerAvatarStack peers={peers} size="sm" />
+          </span>
           {context && workstream ? (
             <WorkstreamParticipantsPopover
               context={context}
@@ -2934,7 +2946,7 @@ export function WorkstreamWorkspaceView({
           ) : null}
           {workstream ? (
             <>
-              <div className="w-32">
+              <div className="hidden w-28 @[34rem]/workstream-header:block">
                 <Select
                   value={workstream.status}
                   disabled={updatingStatus}
@@ -2973,6 +2985,8 @@ export function WorkstreamWorkspaceView({
               </div>
               <WorkstreamActionsMenu
                 workstream={workstream}
+                updatingStatus={updatingStatus}
+                onStatusChange={(next) => void handleWorkstreamStatusChange(next)}
                 onOpenThreadDefaults={() => setThreadDefaultsOpen(true)}
                 onOpenFullNewThread={() => void handleStartNewThread()}
                 onDelete={() => void handleDeleteWorkstream()}
@@ -2985,7 +2999,7 @@ export function WorkstreamWorkspaceView({
       <ScrollArea className="min-h-0 flex-1">
         <div
           ref={itemsContainerRef}
-          className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6"
+          className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-3 py-4 sm:gap-6 sm:px-6 sm:py-6"
         >
           {!context && signInOffered ? (
             <Empty>
@@ -3065,7 +3079,7 @@ export function WorkstreamWorkspaceView({
                     className={cn(
                       "shrink-0 transition-opacity",
                       workstream.goal &&
-                        "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+                        "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
                     )}
                   >
                     <Button
@@ -3130,7 +3144,7 @@ export function WorkstreamWorkspaceView({
                         disabled={savingProjects}
                         aria-label={gt`Remove project ${{ repo }}`}
                         onClick={() => void handleRemoveProjectRepo(repo)}
-                        className="ml-0.5 cursor-pointer rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/repo:opacity-100 focus-visible:opacity-100"
+                        className="ml-0.5 cursor-pointer rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/repo:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
                       >
                         <XIcon className="size-3" />
                       </button>
@@ -3355,7 +3369,7 @@ export function WorkstreamWorkspaceView({
                 <div
                   role="tablist"
                   aria-label={gt`Workstream sections`}
-                  className="flex items-center gap-1"
+                  className="flex flex-wrap items-center gap-1"
                 >
                   <button
                     type="button"
@@ -3363,7 +3377,7 @@ export function WorkstreamWorkspaceView({
                     aria-selected={activeTab === "tasks"}
                     onClick={() => selectTab("tasks")}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
                       activeTab === "tasks"
                         ? "bg-secondary text-foreground"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -3391,7 +3405,7 @@ export function WorkstreamWorkspaceView({
                     aria-selected={activeTab === "checks"}
                     onClick={() => selectTab("checks")}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
                       activeTab === "checks"
                         ? "bg-secondary text-foreground"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -3410,7 +3424,7 @@ export function WorkstreamWorkspaceView({
                     aria-selected={activeTab === "notes"}
                     onClick={() => selectTab("notes")}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
                       activeTab === "notes"
                         ? "bg-secondary text-foreground"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -3473,7 +3487,7 @@ export function WorkstreamWorkspaceView({
                     className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
                   >
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="min-w-48 flex-1">
+                      <div className="min-w-0 basis-full sm:min-w-48 sm:basis-0 sm:flex-1">
                         <MentionInput
                           autoFocus
                           size="sm"
@@ -3665,7 +3679,7 @@ export function WorkstreamWorkspaceView({
                             </div>
 
                             <div className="flex flex-wrap items-end gap-2">
-                              <div className="flex w-44 flex-col gap-1">
+                              <div className="flex w-full min-w-0 flex-col gap-1 sm:w-44">
                                 <span className="text-2xs font-medium text-muted-foreground">
                                   <T>Trigger</T>
                                 </span>
@@ -3704,7 +3718,7 @@ export function WorkstreamWorkspaceView({
                               </div>
 
                               {triggerKind === "at_time" ? (
-                                <div className="flex min-w-48 flex-1 flex-col gap-1">
+                                <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-48 sm:basis-0 sm:flex-1">
                                   <span className="text-2xs font-medium text-muted-foreground">
                                     <T>Scheduled time</T>
                                   </span>
@@ -3722,7 +3736,7 @@ export function WorkstreamWorkspaceView({
 
                               {triggerKind === "after_task" ? (
                                 <>
-                                  <div className="flex min-w-44 flex-1 flex-col gap-1">
+                                  <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-44 sm:basis-0 sm:flex-1">
                                     <span className="text-2xs font-medium text-muted-foreground">
                                       <T>Upstream task</T>
                                     </span>
@@ -3763,7 +3777,7 @@ export function WorkstreamWorkspaceView({
                                       }
                                     />
                                   </div>
-                                  <div className="flex w-24 flex-col gap-1">
+                                  <div className="flex w-28 flex-col gap-1">
                                     <span className="text-2xs font-medium text-muted-foreground">
                                       <T>Unit</T>
                                     </span>
@@ -3836,7 +3850,7 @@ export function WorkstreamWorkspaceView({
                         data-workstream-task-filters="true"
                         className="flex flex-wrap items-center gap-2"
                       >
-                        <div className="min-w-48 flex-1">
+                        <div className="min-w-0 basis-full sm:min-w-48 sm:basis-0 sm:flex-1">
                           <InputGroup>
                             <InputGroupAddon align="inline-start">
                               <SearchIcon aria-hidden="true" />

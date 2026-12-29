@@ -48,7 +48,7 @@ function ExpandableSearch({
     return (
       <div
         ref={containerRef}
-        className="w-56 min-w-24 shrink"
+        className="w-full max-w-56 min-w-24 shrink"
         onFocus={() => {
           onFocusWithin?.(true);
           // Open while focused, so Escape clearing the query does not unmount the field.
@@ -190,13 +190,20 @@ export function PullRequestsColumn({
         {titlebarControls}
         {condensed ? (
           <WorkspaceBreadcrumb ariaLabel={gt`Pull request scope`} className="overflow-hidden">
-            <WorkspaceBreadcrumbItem current className={cn(searchExpanded && "sr-only")}>
+            <WorkspaceBreadcrumbItem
+              current
+              className={cn(searchExpanded ? "sr-only" : "@max-[34rem]/pr-list:sr-only")}
+            >
               <h1 className="truncate">
                 <T>Pull requests</T>
               </h1>
             </WorkspaceBreadcrumbItem>
-            {searchExpanded ? null : <WorkspaceBreadcrumbSeparator />}
-            <WorkspaceBreadcrumbItem className="shrink gap-1.5">
+            {searchExpanded ? null : (
+              <WorkspaceBreadcrumbSeparator className="@max-[34rem]/pr-list:hidden" />
+            )}
+            <WorkspaceBreadcrumbItem
+              className={cn("shrink gap-1.5", searchExpanded && "@max-[34rem]/pr-list:hidden")}
+            >
               <PullRequestCompactFilterMenu
                 label={gt`Filter by state`}
                 value={state}

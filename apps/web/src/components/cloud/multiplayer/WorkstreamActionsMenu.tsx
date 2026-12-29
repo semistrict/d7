@@ -2,6 +2,7 @@ import { buildWorkstreamShareUrl } from "@t3tools/client-runtime/dockyard-refere
 import { msg, useGT } from "gt-react";
 import {
   CheckIcon,
+  CircleDotIcon,
   CopyIcon,
   EllipsisIcon,
   MergeIcon,
@@ -20,8 +21,11 @@ import { Button } from "../../ui/button";
 import {
   Menu,
   MenuItem,
+  MenuItemDetail,
   MenuItemLabel,
   MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuSeparator,
   MenuSub,
   MenuSubPopup,
@@ -30,18 +34,22 @@ import {
 } from "../../ui/menu";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
-import { mergeWorkstreams, type WorkstreamSummary } from "./multiplayerApi";
+import { mergeWorkstreams, type WorkstreamStatus, type WorkstreamSummary } from "./multiplayerApi";
 import { applyWorkstreamMerged, useWorkstreams } from "./multiplayerLiveStore";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { resolveDockyardShareOrigin } from "./WorkstreamContextChip";
 
 export function WorkstreamActionsMenu({
   workstream,
+  updatingStatus = false,
+  onStatusChange,
   onOpenThreadDefaults,
   onOpenFullNewThread,
   onDelete,
 }: {
   readonly workstream: WorkstreamSummary;
+  readonly updatingStatus?: boolean;
+  readonly onStatusChange?: (status: WorkstreamStatus) => void;
   readonly onOpenThreadDefaults?: () => void;
   readonly onOpenFullNewThread?: () => void;
   readonly onDelete: () => void;
@@ -85,6 +93,15 @@ export function WorkstreamActionsMenu({
     toastManager.add({ type: "success", title: gt`Merged workstreams` });
   };
 
+  const statusLabel =
+    workstream.status === "active"
+      ? gt`Active`
+      : workstream.status === "paused"
+        ? gt`Paused`
+        : workstream.status === "completed"
+          ? gt`Completed`
+          : gt`Archived`;
+
   return (
     <Menu>
       <MenuTrigger
@@ -102,6 +119,39 @@ export function WorkstreamActionsMenu({
         }
       />
       <MenuPopup align="end">
+        {onStatusChange ? (
+          <>
+            <MenuSub>
+              <MenuSubTrigger disabled={updatingStatus}>
+                <CircleDotIcon />
+                <MenuItemLabel>{gt`Status`}</MenuItemLabel>
+                <MenuItemDetail>{statusLabel}</MenuItemDetail>
+              </MenuSubTrigger>
+              <MenuSubPopup>
+                <MenuRadioGroup
+                  value={workstream.status}
+                  onValueChange={(value) => {
+                    if (value) onStatusChange(value as WorkstreamStatus);
+                  }}
+                >
+                  <MenuRadioItem value="active" closeOnClick>
+                    {gt`Active`}
+                  </MenuRadioItem>
+                  <MenuRadioItem value="paused" closeOnClick>
+                    {gt`Paused`}
+                  </MenuRadioItem>
+                  <MenuRadioItem value="completed" closeOnClick>
+                    {gt`Completed`}
+                  </MenuRadioItem>
+                  <MenuRadioItem value="archived" closeOnClick>
+                    {gt`Archived`}
+                  </MenuRadioItem>
+                </MenuRadioGroup>
+              </MenuSubPopup>
+            </MenuSub>
+            <MenuSeparator />
+          </>
+        ) : null}
         <MenuItem onClick={() => copyToClipboard(shareUrl, undefined)}>
           {isCopied ? <CheckIcon /> : <CopyIcon />}
           {isCopied ? gt`Copied link` : gt`Copy link`}

@@ -230,7 +230,7 @@ export function SimlockDeviceHostEditor(props: {
                 )}
               </p>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-sm">
+            <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
               {limit("maxLeases", gt`Devices at once`, 1, 20)}
               {limit("maxLeaseMinutes", gt`Lease minutes`, 5, 240)}
             </div>

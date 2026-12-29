@@ -24,6 +24,7 @@ import { cn } from "~/lib/utils";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { DialogWindow } from "../DialogWindow";
 import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   Dialog,
   DialogDescription,
@@ -193,9 +194,43 @@ function GuestShareDialog({
 }
 
 /** Header status for a shared thread, with the way to end the share. */
-export function GuestShareIndicator({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function GuestShareIndicator({
+  threadRef,
+  compact = false,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly compact?: boolean;
+}) {
+  const gt = useGT();
   const share = useThreadGuestShare(threadRef);
   if (share === null) return null;
+  if (compact) {
+    return (
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              size="icon-xs"
+              variant="outline"
+              aria-label={gt`Guest share status`}
+              data-guest-share-compact-trigger="true"
+            >
+              <UserIcon aria-hidden />
+            </Button>
+          }
+        />
+        <PopoverPopup align="end" width="sm" padding="compact">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <UserIcon aria-hidden className="size-3.5 shrink-0" />
+              <GuestShareStatus share={share} />
+            </div>
+            <StopSharingButton threadRef={threadRef} shareId={share.id} />
+          </div>
+        </PopoverPopup>
+      </Popover>
+    );
+  }
   return (
     <div className="flex shrink-0 items-center gap-1 text-muted-foreground text-xs">
       <UserIcon aria-hidden className="size-3.5" />

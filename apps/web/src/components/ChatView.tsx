@@ -4505,6 +4505,16 @@ export default function ChatView(props: ChatViewProps) {
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
     />
   );
+  const sheetPanelToggleControls = (
+    <PanelLayoutControls
+      {...panelToggleControlProps}
+      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+      showMaximizeControl={isMobileViewport}
+      rightPanelMaximized={rightPanelMaximized}
+      rightPanelMaximizeShortcutLabel={rightPanelMaximizeShortcutLabel}
+      onToggleRightPanelMaximized={toggleRightPanelMaximizedStable}
+    />
+  );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
@@ -5322,12 +5332,14 @@ export default function ChatView(props: ChatViewProps) {
           layoutControls={
             rightPanelOpen ? (
               <div className="mr-px flex items-center gap-1">
-                <RightPanelMaximizeControl
-                  maximized={rightPanelMaximized}
-                  onToggle={toggleRightPanelMaximizedStable}
-                  shortcutLabel={rightPanelMaximizeShortcutLabel}
-                />
-                {panelToggleControls}
+                {isMobileViewport ? null : (
+                  <RightPanelMaximizeControl
+                    maximized={rightPanelMaximized}
+                    onToggle={toggleRightPanelMaximizedStable}
+                    shortcutLabel={rightPanelMaximizeShortcutLabel}
+                  />
+                )}
+                {isMobileViewport ? sheetPanelToggleControls : panelToggleControls}
               </div>
             ) : null
           }

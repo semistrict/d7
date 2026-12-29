@@ -695,25 +695,25 @@ export function WorkstreamCoordinatorCard({
   return (
     <section
       data-workstream-coordinator="true"
-      className="flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-lg border border-border bg-card"
+      className="@container/coordinator flex flex-col overflow-hidden rounded-lg border border-border bg-card @[46rem]/coordinator:flex-row @[46rem]/coordinator:items-center @[46rem]/coordinator:justify-between @[46rem]/coordinator:gap-2"
     >
       {canOpen && openEnvironmentId && activeThreadId ? (
         <Link
           to="/$environmentId/$threadId"
           params={{ environmentId: openEnvironmentId, threadId: activeThreadId }}
           data-workstream-coordinator-open="true"
-          className="group flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="group flex min-w-0 flex-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @[46rem]/coordinator:pr-2"
         >
           {coordinatorInfo}
         </Link>
       ) : (
-        <div className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2">
+        <div className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 @[46rem]/coordinator:pr-2">
           {coordinatorInfo}
         </div>
       )}
 
       {!isClosed ? (
-        <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
+        <div className="flex flex-wrap items-center gap-1.5 px-4 pt-0 pb-3 @[46rem]/coordinator:py-3 @[46rem]/coordinator:pr-4 @[46rem]/coordinator:pl-2">
           {canWrite ? (
             <Button
               type="button"

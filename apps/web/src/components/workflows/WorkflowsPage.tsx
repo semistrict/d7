@@ -4,7 +4,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowRunSubject } from "@t3tools/contracts/workflow";
 import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { FileCode2Icon } from "lucide-react";
+import { EllipsisIcon, FileCode2Icon, ServerIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent } from "react";
 
 import { isElectron } from "~/env";
@@ -23,6 +23,22 @@ import {
 } from "../../state/environments";
 import { useWorkflowEnvironmentIds, useWorkflowsStarting } from "./useWorkflowEnvironmentIds";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemDetail,
+  MenuItemLabel,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -241,7 +257,10 @@ export function WorkflowsPage() {
     >
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <WorkspacePageHeader electron={isElectron} className="border-b">
+          <WorkspacePageHeader
+            electron={isElectron}
+            className="@container/workflows-header border-b"
+          >
             <WorkspaceBreadcrumb ariaLabel={gt`Workflows breadcrumb`} className="flex-1">
               <WorkspaceBreadcrumbItem current={!editing}>
                 {editing ? (
@@ -302,72 +321,173 @@ export function WorkflowsPage() {
             {(allServers && connected.length > 0) ||
             (connected.length > 1 && environmentId !== null) ||
             ((away !== null || turnedOff) && connected.length > 0) ? (
-              <Select
-                value={allServers ? "" : (environmentId ?? asked)}
-                itemToStringValue={(value) => value || "all"}
-                onValueChange={(value) => {
-                  if (value === null) return;
-                  if (value === "") select({ definitions: "all" });
-                  else
-                    select(
-                      editing ? { env: value, definitions: true } : { env: value, ...scopeView },
-                    );
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-auto max-w-72"
-                  aria-label={gt({ context: "a D7 server to pick" })`Environment`}
+              <div className="hidden shrink-0 @[38rem]/workflows-header:block">
+                <Select
+                  value={allServers ? "" : (environmentId ?? asked)}
+                  itemToStringValue={(value) => value || "all"}
+                  onValueChange={(value) => {
+                    if (value === null) return;
+                    if (value === "") select({ definitions: "all" });
+                    else
+                      select(
+                        editing ? { env: value, definitions: true } : { env: value, ...scopeView },
+                      );
+                  }}
                 >
-                  <SelectValue>{serverLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {editing && (allServers || connected.length > 1) ? (
-                    <SelectItem value="">{gt`All servers`}</SelectItem>
-                  ) : null}
-                  {connected.map((environment) => (
-                    <SelectItem key={environment.environmentId} value={environment.environmentId}>
-                      {environment.label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
+                  <SelectTrigger
+                    size="sm"
+                    className="w-auto max-w-72"
+                    aria-label={gt({ context: "a D7 server to pick" })`Environment`}
+                  >
+                    <SelectValue>{serverLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {editing && (allServers || connected.length > 1) ? (
+                      <SelectItem value="">{gt`All servers`}</SelectItem>
+                    ) : null}
+                    {connected.map((environment) => (
+                      <SelectItem key={environment.environmentId} value={environment.environmentId}>
+                        {environment.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
             ) : null}
             {search.file === undefined ? null : (
               <div ref={setFileActions} className="flex shrink-0 items-center gap-2" />
             )}
             {environmentId === null || editing ? null : (
-              <ToggleGroup
-                aria-label={gt`How to show workflows`}
-                size="sm"
-                value={[queue ? "queue" : "all"]}
-                onValueChange={(next) => {
-                  if (next[0] === "queue" || next[0] === "all") switchView(next[0]);
-                }}
-              >
-                <Toggle value="queue">
-                  <T context="workflow runs that wait on the user, worked through one by one">
-                    Needs you
-                  </T>
-                </Toggle>
-                <Toggle value="all">
-                  <T context="every workflow run">All runs</T>
-                </Toggle>
-              </ToggleGroup>
+              <div className="hidden shrink-0 items-center gap-2 @[38rem]/workflows-header:flex">
+                <ToggleGroup
+                  aria-label={gt`How to show workflows`}
+                  size="sm"
+                  value={[queue ? "queue" : "all"]}
+                  onValueChange={(next) => {
+                    if (next[0] === "queue" || next[0] === "all") switchView(next[0]);
+                  }}
+                >
+                  <Toggle value="queue">
+                    <T context="workflow runs that wait on the user, worked through one by one">
+                      Needs you
+                    </T>
+                  </Toggle>
+                  <Toggle value="all">
+                    <T context="every workflow run">All runs</T>
+                  </Toggle>
+                </ToggleGroup>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={gt({ context: "workflow definition files" })`Definitions`}
+                  onClick={() => openDefinitions(null)}
+                >
+                  <FileCode2Icon />
+                  <span className="hidden sm:inline">
+                    <T context="workflow definition files">Definitions</T>
+                  </span>
+                </Button>
+              </div>
             )}
-            {environmentId === null || editing ? null : (
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label={gt({ context: "workflow definition files" })`Definitions`}
-                onClick={() => openDefinitions(null)}
-              >
-                <FileCode2Icon />
-                <span className="hidden sm:inline">
-                  <T context="workflow definition files">Definitions</T>
-                </span>
-              </Button>
-            )}
+            {(allServers && connected.length > 0) ||
+            (connected.length > 1 && environmentId !== null) ||
+            ((away !== null || turnedOff) && connected.length > 0) ||
+            (environmentId !== null && !editing) ? (
+              <div className="flex shrink-0 items-center @[38rem]/workflows-header:hidden">
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={gt`Workflow options`}
+                        data-workflows-overflow-trigger="true"
+                      >
+                        <EllipsisIcon />
+                      </Button>
+                    }
+                  />
+                  <MenuPopup align="end">
+                    {environmentId !== null && !editing ? (
+                      <>
+                        <MenuGroup>
+                          <MenuGroupLabel>
+                            <T>View</T>
+                          </MenuGroupLabel>
+                          <MenuRadioGroup
+                            value={queue ? "queue" : "all"}
+                            onValueChange={(next) => {
+                              if (next === "queue" || next === "all") switchView(next);
+                            }}
+                          >
+                            <MenuRadioItem value="queue" closeOnClick>
+                              <T context="workflow runs that wait on the user, worked through one by one">
+                                Needs you
+                              </T>
+                            </MenuRadioItem>
+                            <MenuRadioItem value="all" closeOnClick>
+                              <T context="every workflow run">All runs</T>
+                            </MenuRadioItem>
+                          </MenuRadioGroup>
+                        </MenuGroup>
+                        <MenuSeparator />
+                        <MenuItem onClick={() => openDefinitions(null)}>
+                          <FileCode2Icon />
+                          <MenuItemLabel>
+                            <T context="workflow definition files">Definitions</T>
+                          </MenuItemLabel>
+                        </MenuItem>
+                      </>
+                    ) : null}
+                    {(allServers && connected.length > 0) ||
+                    (connected.length > 1 && environmentId !== null) ||
+                    ((away !== null || turnedOff) && connected.length > 0) ? (
+                      <>
+                        {environmentId !== null && !editing ? <MenuSeparator /> : null}
+                        <MenuSub>
+                          <MenuSubTrigger>
+                            <ServerIcon />
+                            <MenuItemLabel>
+                              <T context="a D7 server to pick">Environment</T>
+                            </MenuItemLabel>
+                            <MenuItemDetail>{serverLabel}</MenuItemDetail>
+                          </MenuSubTrigger>
+                          <MenuSubPopup>
+                            <MenuRadioGroup
+                              value={allServers ? "" : (environmentId ?? asked ?? "")}
+                              onValueChange={(value) => {
+                                if (value === "") select({ definitions: "all" });
+                                else
+                                  select(
+                                    editing
+                                      ? { env: value, definitions: true }
+                                      : { env: value, ...scopeView },
+                                  );
+                              }}
+                            >
+                              {editing && (allServers || connected.length > 1) ? (
+                                <MenuRadioItem value="" closeOnClick>
+                                  {gt`All servers`}
+                                </MenuRadioItem>
+                              ) : null}
+                              {connected.map((environment) => (
+                                <MenuRadioItem
+                                  key={environment.environmentId}
+                                  value={environment.environmentId}
+                                  closeOnClick
+                                >
+                                  {environment.label}
+                                </MenuRadioItem>
+                              ))}
+                            </MenuRadioGroup>
+                          </MenuSubPopup>
+                        </MenuSub>
+                      </>
+                    ) : null}
+                  </MenuPopup>
+                </Menu>
+              </div>
+            ) : null}
           </WorkspacePageHeader>
           {editing && fileEnvironmentId !== null ? (
             <Suspense
