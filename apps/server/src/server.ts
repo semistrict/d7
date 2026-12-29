@@ -1051,7 +1051,6 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(ThreadViewers.layer),
   Layer.provideMerge(layerResourceDiagnostics),
   Layer.provideMerge(HotbedCommands.layer.pipe(Layer.provide(ProcessRunner.layer))),
-  Layer.provideMerge(CloudReviews.layer),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
   // Layers memoize by reference, so this is the same policy the settings layer reads.
@@ -1215,7 +1214,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(layerPullRequestService),
+  Layer.provide(Layer.merge(CloudReviews.layer, layerPullRequestService)),
   Layer.provide(layerThreadIssueService),
   Layer.provide(layerIssueService),
   // The same activity instance RunExecutionService reports to, by layer memoization.

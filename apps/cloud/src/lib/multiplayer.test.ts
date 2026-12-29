@@ -662,6 +662,25 @@ describe("authenticateMachineSession", () => {
     );
     expect(reviewSubagentTool?.orgId).toBe("gh_user_349160");
 
+    // 2c. Explicit arguments.localProjectId takes precedence over the ambient caller header.
+    const explicitProjectOverridesHeader = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thread:delegated-task:review-unsynced",
+          "X-D7-Local-Project-Id": "proj_openswe",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "d7_review_request",
+          arguments: { title: "Cross-project review", localProjectId: "proj_falsim" },
+        }),
+      }),
+      env,
+    );
+    expect(explicitProjectOverridesHeader?.orgId).toBe("gh_user_349160");
+
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.
     const scopedMoveLookup = await authenticateMachineSession(

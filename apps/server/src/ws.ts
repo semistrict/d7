@@ -204,7 +204,6 @@ import * as ClientActivity from "./environment/ClientActivity.ts";
 import * as UserQuestions from "./questions/UserQuestions.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as CloudReviews from "./cloud/CloudReviews.ts";
-import { CallingLocalProject } from "./cloud/dockyardApi.ts";
 import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
@@ -5261,17 +5260,7 @@ const layerWsRpc = (
           [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
           [WS_METHODS.hotbedGetThreadCommands]: (input) => hotbedCommands.getThreadCommands(input),
           [WS_METHODS.hotbedStopCommand]: (input) => hotbedCommands.stopCommand(input),
-          [WS_METHODS.reviewsGetThreadReviews]: (input) =>
-            orchestrationEngine.getThreadShell(input.threadId).pipe(
-              Effect.orElseSucceed(() => null),
-              Effect.flatMap((shell) =>
-                shell?.projectId
-                  ? cloudReviews
-                      .getThreadReviews(input)
-                      .pipe(Effect.provideService(CallingLocalProject, shell.projectId))
-                  : cloudReviews.getThreadReviews(input),
-              ),
-            ),
+          [WS_METHODS.reviewsGetThreadReviews]: (input) => cloudReviews.getThreadReviews(input),
           [WS_METHODS.reviewsGetPullRequestReviews]: (input) =>
             cloudReviews.getPullRequestReviews(input),
           [WS_METHODS.reviewsList]: (input) => cloudReviews.list(input),
@@ -5469,6 +5458,7 @@ export const layer = Layer.unwrap(
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
     const pullRequests = yield* PullRequestService.PullRequestService;
+    const cloudReviews = yield* CloudReviews.CloudReviews;
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -5512,6 +5502,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(ServerSelfUpdate.RefusedUpdates, refusedUpdates)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+              Layer.provide(Layer.succeed(CloudReviews.CloudReviews, cloudReviews)),
               Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
               Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
               Layer.provide(

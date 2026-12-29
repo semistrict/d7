@@ -671,7 +671,9 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
-for (const tool of threadToolCatalog) hiddenFromSubagents.add(T3_PREFIX + tool.name);
+for (const tool of threadToolCatalog) {
+  if (!tool.name.startsWith("d7_review_")) hiddenFromSubagents.add(T3_PREFIX + tool.name);
+}
 const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.

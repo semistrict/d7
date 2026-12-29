@@ -15,8 +15,10 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { CallingLocalProject, CallingThread, makeDockyardApi } from "./dockyardApi.ts";
 
 const EMPTY_REVIEWS_RESULT: CloudReviewsResult = { reviews: [] };
@@ -73,6 +75,7 @@ export class CloudReviews extends Context.Service<
 
 const make = Effect.gen(function* () {
   const { credentials, request } = yield* makeDockyardApi;
+  const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const scope = yield* Effect.scope;
   const inFlightLists = new Map<string, Deferred.Deferred<CloudReviewsResult, CloudReviewError>>();
 
@@ -158,16 +161,23 @@ const make = Effect.gen(function* () {
       ...(input.repo ? { repo: input.repo } : {}),
       ...(input.branch ? { branch: input.branch } : {}),
     });
-    const localProjectId = yield* CallingLocalProject;
+    const explicitLocalProjectId = yield* CallingLocalProject;
+    const localProjectId =
+      explicitLocalProjectId ??
+      (Option.isSome(orchestrator)
+        ? (yield* orchestrator.value
+            .getThreadShell(input.threadId)
+            .pipe(Effect.orElseSucceed(() => null)))?.projectId
+        : undefined);
     const params = new URLSearchParams({ threadId: input.threadId });
     if (input.repo) params.set("repo", input.repo);
     if (input.branch) params.set("branch", input.branch);
-    return yield* deduplicatedList(`thread:${localProjectId ?? ""}:${params.toString()}`, () => {
-      const req = fetchList(params).pipe(Effect.provideService(CallingThread, input.threadId));
-      return localProjectId
-        ? req.pipe(Effect.provideService(CallingLocalProject, localProjectId))
-        : req;
-    });
+    return yield* deduplicatedList(`thread:${localProjectId ?? ""}:${params.toString()}`, () =>
+      fetchList(params).pipe(
+        Effect.provideService(CallingThread, input.threadId),
+        Effect.provideService(CallingLocalProject, localProjectId),
+      ),
+    );
   });
 
   const getPullRequestReviews = Effect.fn("CloudReviews.getPullRequestReviews")(function* (

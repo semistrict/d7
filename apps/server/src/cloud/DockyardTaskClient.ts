@@ -1115,13 +1115,14 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const call = requestJsonWithHeaders("POST", DOCKYARD_THREAD_TOOLS_PATH, {
-        name,
-        arguments: effectiveArgs,
-      });
-      const { data: result, headers } = yield* callingLocalProjectId
-        ? call.pipe(Effect.provideService(CallingLocalProject, callingLocalProjectId))
-        : call;
+      const { data: result, headers } = yield* requestJsonWithHeaders(
+        "POST",
+        DOCKYARD_THREAD_TOOLS_PATH,
+        {
+          name,
+          arguments: effectiveArgs,
+        },
+      ).pipe(Effect.provideService(CallingLocalProject, callingLocalProjectId));
       if (name === "d7_set_workstream_coordinator" && args.active === true) {
         yield* ensureCoordinatorPersistentIdentity(args, result).pipe(Effect.ignore);
       }

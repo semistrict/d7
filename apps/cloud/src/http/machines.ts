@@ -390,7 +390,7 @@ async function extractMachineThreadScopeHints(
     (wsPathMatch?.[1] ? safeDecodePathSegment(wsPathMatch[1]) : null) ??
     (url.searchParams.get("workstreamId")?.trim() || null);
   const headerLocalProjectId = request.headers.get("X-D7-Local-Project-Id")?.trim() || null;
-  let localProjectId = headerLocalProjectId ?? (url.searchParams.get("projectId")?.trim() || null);
+  let localProjectId = url.searchParams.get("projectId")?.trim() || null;
   let fallbackRepoHint = url.searchParams.get("repo")?.trim() || null;
   const method = request.method.toUpperCase();
   const isCreateWorkstream = method === "POST" && url.pathname === "/api/dockyard/workstreams";
@@ -459,6 +459,9 @@ async function extractMachineThreadScopeHints(
         if (firstRepo) fallbackRepoHint = firstRepo.trim();
       }
     }
+  }
+  if (!localProjectId) {
+    localProjectId = headerLocalProjectId;
   }
 
   const isImplicitTaskSuggest =
