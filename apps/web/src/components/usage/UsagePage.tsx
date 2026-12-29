@@ -397,7 +397,7 @@ export function UsagePage() {
   const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
   const topbarContent = (
-    <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-2 @4xl/usage-header:flex">
+    <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 py-2 @[28rem]/usage-header:grid @[28rem]/usage-header:grid-cols-[minmax(0,1fr)_auto] @4xl/usage-header:flex">
       <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`} className="min-w-0">
         <WorkspaceBreadcrumbItem>
           <h1>
@@ -541,9 +541,11 @@ export function UsagePage() {
   return (
     <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
+        <header className="@container/usage-header flex min-h-12 shrink-0 items-start gap-1 border-b ps-4 pe-2 sm:items-center sm:ps-5">
           {topbarContent}
-          <AppRouteModalClose />
+          <div className="flex h-8 shrink-0 items-center sm:h-auto">
+            <AppRouteModalClose />
+          </div>
         </header>
 
         <ScrollArea className="min-h-0 flex-1" observeContent>

@@ -58,6 +58,7 @@ import {
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { QuestionCountdown } from "./QuestionCountdown";
+import { QuestionOptionPreviewDisclosure } from "./QuestionOptionPreviewDisclosure";
 
 export type QuestionDialogTarget =
   | {
@@ -209,7 +210,6 @@ export function UserQuestionDetailDialog({
   const [customTextByQuestionId, setCustomTextByQuestionId] = useState<Record<string, string>>(() =>
     initialQuestionCustomText(questions, baselineAnswers),
   );
-  const [previewOptionIndex, setPreviewOptionIndex] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const boundedIndex = Math.min(activeIndex, Math.max(questions.length - 1, 0));
@@ -225,27 +225,6 @@ export function UserQuestionDetailDialog({
 
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
   const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
-  const hasOptionPreviews =
-    activeQuestion?.options.some((option) => Boolean(option.preview?.trim())) ?? false;
-  const resolvedPreviewIndex =
-    previewOptionIndex !== null &&
-    Boolean(activeQuestion?.options[previewOptionIndex]?.preview?.trim())
-      ? previewOptionIndex
-      : (activeQuestion?.options.findIndex(
-            (option) =>
-              activeSelected.includes(option.value ?? option.label) &&
-              Boolean(option.preview?.trim()),
-          ) ?? -1) >= 0
-        ? (activeQuestion?.options.findIndex(
-            (option) =>
-              activeSelected.includes(option.value ?? option.label) &&
-              Boolean(option.preview?.trim()),
-          ) ?? 0)
-        : (activeQuestion?.options.findIndex((option) => Boolean(option.preview?.trim())) ?? -1);
-  const activePreviewOption =
-    hasOptionPreviews && resolvedPreviewIndex >= 0
-      ? activeQuestion?.options[resolvedPreviewIndex]
-      : undefined;
 
   const previousAnswersSource = record
     ? record.answer?.answers
@@ -490,7 +469,6 @@ export function UserQuestionDetailDialog({
                     aria-selected={isActive}
                     onClick={() => {
                       setActiveIndex(index);
-                      setPreviewOptionIndex(null);
                     }}
                     className={cn(
                       "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
@@ -571,42 +549,29 @@ export function UserQuestionDetailDialog({
                   />
                 ) : null}
 
-                <div
-                  className={cn(
-                    "mt-3",
-                    hasOptionPreviews &&
-                      "grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
-                  )}
-                >
-                  <div className="space-y-1">
-                    {activeQuestion.options.map((option, index) => {
-                      const optionValue = option.value ?? option.label;
-                      const isSelected = activeQuestion.multiSelect
-                        ? activeSelected.includes(optionValue)
-                        : (activeQuestion.allowCustomAnswer === false ||
-                            activeCustomText.trim().length === 0) &&
-                          activeSelected.includes(optionValue);
-                      const wasAssumed = questionSelectionIncludes(
-                        record?.assumption?.selections[activeQuestion.id],
-                        optionValue,
-                        option.label,
-                      );
-                      const wasAnswered = questionSelectionIncludes(
-                        previousAnswersSource?.[activeQuestion.id],
-                        optionValue,
-                        option.label,
-                      );
-                      return (
+                <div className="mt-3 space-y-1">
+                  {activeQuestion.options.map((option) => {
+                    const optionValue = option.value ?? option.label;
+                    const isSelected = activeQuestion.multiSelect
+                      ? activeSelected.includes(optionValue)
+                      : (activeQuestion.allowCustomAnswer === false ||
+                          activeCustomText.trim().length === 0) &&
+                        activeSelected.includes(optionValue);
+                    const wasAssumed = questionSelectionIncludes(
+                      record?.assumption?.selections[activeQuestion.id],
+                      optionValue,
+                      option.label,
+                    );
+                    const wasAnswered = questionSelectionIncludes(
+                      previousAnswersSource?.[activeQuestion.id],
+                      optionValue,
+                      option.label,
+                    );
+                    return (
+                      <div key={`${activeQuestion.id}:${optionValue}`} className="space-y-1">
                         <button
-                          key={optionValue}
                           type="button"
                           disabled={!isEditable || !canOperate || submitting}
-                          onMouseEnter={() => {
-                            if (option.preview) setPreviewOptionIndex(index);
-                          }}
-                          onFocus={() => {
-                            if (option.preview) setPreviewOptionIndex(index);
-                          }}
                           onClick={() => handleToggleOption(activeQuestion, optionValue)}
                           className={cn(
                             "flex w-full items-start gap-2.5 rounded-md border px-2.5 py-2 text-left transition-colors",
@@ -659,24 +624,18 @@ export function UserQuestionDetailDialog({
                             ) : null}
                           </div>
                         </button>
-                      );
-                    })}
-                  </div>
-
-                  {hasOptionPreviews && activePreviewOption?.preview ? (
-                    <div className="min-w-0 rounded-md border border-border/70 bg-muted/25 p-3">
-                      <div className="mb-1.5 text-2xs font-medium text-muted-foreground">
-                        {activePreviewOption.label}
+                        {option.preview?.trim() ? (
+                          <QuestionOptionPreviewDisclosure
+                            optionLabel={option.label}
+                            preview={option.preview}
+                            cwd={undefined}
+                            threadRef={threadRef}
+                            className="ps-9 pe-1 pb-1"
+                          />
+                        ) : null}
                       </div>
-                      <ChatMarkdown
-                        text={activePreviewOption.preview}
-                        cwd={undefined}
-                        threadRef={threadRef}
-                        lineBreaks
-                        className="text-xs text-foreground/85"
-                      />
-                    </div>
-                  ) : null}
+                    );
+                  })}
                 </div>
 
                 {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (

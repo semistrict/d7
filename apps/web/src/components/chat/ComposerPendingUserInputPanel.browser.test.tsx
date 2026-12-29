@@ -241,3 +241,68 @@ it("shows the next question from the top after the previous one was scrolled", a
 
   expect(optionsViewport().scrollTop).toBe(0);
 });
+
+it("reveals option previews via an inline disclosure without selecting the option", async () => {
+  const onToggleOption = vi.fn(() => true);
+  const onAdvance = vi.fn();
+  const previewPrompt: PendingUserInput = {
+    ...prompt,
+    questions: [
+      {
+        id: "preview-q",
+        header: "Approach",
+        question: "Which API shape?",
+        options: [
+          {
+            label: "Typed builder",
+            description: "Compile-time checked API.",
+            preview: "```ts\nconst a = builder();\n```",
+          },
+          {
+            label: "String DSL",
+            description: "Inline script syntax.",
+            preview: "    # example indented code",
+          },
+        ],
+        multiSelect: false,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[previewPrompt]}
+      cwd={undefined}
+      threadRef={threadRef}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={onToggleOption}
+      onAdvance={onAdvance}
+      onDismiss={vi.fn()}
+    />,
+  );
+
+  const firstDisclosure = screen.getByRole("button", {
+    name: "Toggle preview for Typed builder",
+  });
+  const secondDisclosure = screen.getByRole("button", {
+    name: "Toggle preview for String DSL",
+  });
+
+  await expect.element(firstDisclosure).toBeVisible();
+  await expect.element(secondDisclosure).toBeVisible();
+  await expect.element(screen.getByText("const a = builder();")).not.toBeInTheDocument();
+
+  await userEvent.click(firstDisclosure);
+  await expect.element(screen.getByText("const a = builder();")).toBeVisible();
+
+  await userEvent.click(secondDisclosure);
+  const indentedCode = screen.getByText("# example indented code");
+  await expect.element(indentedCode).toBeVisible();
+  expect(indentedCode.element().closest("code")).not.toBeNull();
+  expect(indentedCode.element().closest("h1")).toBeNull();
+
+  expect(onToggleOption).not.toHaveBeenCalled();
+  expect(onAdvance).not.toHaveBeenCalled();
+});

@@ -20,6 +20,7 @@ import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -124,6 +125,8 @@ export const ChatHeader = memo(function ChatHeader({
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
+  const [compactActions, setCompactActions] = useState(false);
+  const [compactProject, setCompactProject] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
   const activeEnvironmentMachineKind = useEnvironmentMachineKind(activeThreadEnvironmentId);
   const canOperateThread = useEnvironmentScope(
@@ -163,6 +166,22 @@ export const ChatHeader = memo(function ChatHeader({
       ? renaming.title
       : null;
   const isRenamingTitle = renamingTitle !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures header width before paint via ResizeObserver to collapse secondary actions and project text on narrow panes
+  useLayoutEffect(() => {
+    const container = breadcrumbContainerRef.current;
+    if (!container) return;
+    const updateWidth = () => {
+      const style = getComputedStyle(container);
+      const paddingRight = Number.parseFloat(style.paddingRight) || 0;
+      const next = Math.max(0, container.clientWidth - paddingRight);
+      if (container.clientWidth > 0) {
+        setCompactActions(next < 540);
+        setCompactProject(next < 360);
+      }
+    };
+    updateWidth();
+    return observeResize(container, updateWidth);
+  }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the breadcrumb list DOM via ResizeObserver, a frame and font loads to collapse the parent title
   useEffect(() => {
     const list = breadcrumbContainerRef.current?.querySelector("ol");
@@ -324,12 +343,14 @@ export const ChatHeader = memo(function ChatHeader({
         fallbackProjects={iconFallbacks}
         className="size-3.5"
       />
-      <MiddleTruncate
-        data-slot="workspace-breadcrumb-text"
-        value={activeProjectName ?? ""}
-        showTitle={false}
-        variant="cap-aligned"
-      />
+      {compactProject ? null : (
+        <MiddleTruncate
+          data-slot="workspace-breadcrumb-text"
+          value={activeProjectName ?? ""}
+          showTitle={false}
+          variant="cap-aligned"
+        />
+      )}
     </>
   ) : null;
   return (
@@ -337,7 +358,7 @@ export const ChatHeader = memo(function ChatHeader({
       ref={breadcrumbContainerRef}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-24",
+        rightPanelOpen ? "pr-10 sm:pr-11" : "pr-10 sm:pr-28",
       )}
       data-touch-menu
       onContextMenu={handleHeaderContextMenu}
@@ -381,9 +402,11 @@ export const ChatHeader = memo(function ChatHeader({
                 </SharedTooltipTrigger>
               )}
             </WorkspaceBreadcrumbItem>
-            <WorkspaceBreadcrumbSeparator>
-              <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
-            </WorkspaceBreadcrumbSeparator>
+            {compactProject ? null : (
+              <WorkspaceBreadcrumbSeparator>
+                <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+              </WorkspaceBreadcrumbSeparator>
+            )}
           </>
         ) : null}
         {originTitle !== null ? (
@@ -540,9 +563,15 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? (
-        <ThreadMultiplayerBar environmentId={activeThreadEnvironmentId} threadId={activeThreadId} />
+        <ThreadMultiplayerBar
+          environmentId={activeThreadEnvironmentId}
+          threadId={activeThreadId}
+          compact={compactActions}
+        />
       ) : null}
-      {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {isServerThread ? (
+        <GuestShareIndicator threadRef={activeThreadRef} compact={compactActions} />
+      ) : null}
     </div>
   );
 });

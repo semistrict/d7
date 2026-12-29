@@ -243,7 +243,9 @@ function BriefLineList({
                 {linkedThread?.branch ? (
                   <Badge variant="outline" size="sm">
                     <GitBranchIcon />
-                    <span dir="ltr">{linkedThread.branch}</span>
+                    <span dir="ltr" className="max-w-40 truncate sm:max-w-64">
+                      {linkedThread.branch}
+                    </span>
                   </Badge>
                 ) : null}
                 {line.reason === "finished" &&
@@ -364,7 +366,9 @@ function OtherLinkedThreads({
                   {canOpen && thread.branch ? (
                     <Badge variant="outline" size="sm">
                       <GitBranchIcon />
-                      <span dir="ltr">{thread.branch}</span>
+                      <span dir="ltr" className="max-w-40 truncate sm:max-w-64">
+                        {thread.branch}
+                      </span>
                     </Badge>
                   ) : null}
                   {canOpen && thread.report ? (

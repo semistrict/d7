@@ -237,6 +237,7 @@ function WorkstreamSidebarRow({
             isActive={active}
             variant={filtered && !active ? "outline" : "default"}
             size="sm"
+            data-touch-menu
             data-workstream-filtered={filtered ? "true" : undefined}
             onContextMenu={handleContextMenu}
             onKeyDown={openContextMenuFromKeyboard}
@@ -621,7 +622,7 @@ function CreateWorkstreamDialog({
                 </div>
               ) : null}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
                   <Label>
                     <T>Template</T>

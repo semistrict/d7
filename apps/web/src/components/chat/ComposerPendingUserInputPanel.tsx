@@ -33,6 +33,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import { QuestionCountdown } from "./QuestionCountdown";
+import { QuestionOptionPreviewDisclosure } from "./QuestionOptionPreviewDisclosure";
 import ChatMarkdown from "../ChatMarkdown";
 
 interface PendingUserInputPanelProps {
@@ -128,10 +129,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     optionValue: string;
   } | null>(null);
   const [collapsedQuestionId, setCollapsedQuestionId] = useState<string | null>(null);
-  const [previewOptionState, setPreviewOptionState] = useState<{
-    questionId: string;
-    optionIndex: number;
-  } | null>(null);
   // Keep question identity stable for its shortcut listener.
   const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
@@ -276,31 +273,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     ]),
   );
   const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
-  const hasOptionPreviews = activeQuestion.options.some((option) =>
-    Boolean(option.preview?.trim()),
-  );
-  const selectedPreviewIndex =
-    draftSelectedOptions?.findIndex(
-      (selected, index) => selected && Boolean(activeQuestion.options[index]?.preview?.trim()),
-    ) ?? -1;
-  const hoveredPreviewIndex =
-    previewOptionState?.questionId === activeQuestion.id &&
-    Boolean(activeQuestion.options[previewOptionState.optionIndex]?.preview?.trim())
-      ? previewOptionState.optionIndex
-      : -1;
-  const fallbackPreviewIndex = activeQuestion.options.findIndex((option) =>
-    Boolean(option.preview?.trim()),
-  );
-  const activePreviewIndex =
-    hoveredPreviewIndex >= 0
-      ? hoveredPreviewIndex
-      : selectedPreviewIndex >= 0
-        ? selectedPreviewIndex
-        : fallbackPreviewIndex;
-  const activePreviewOption =
-    hasOptionPreviews && activePreviewIndex >= 0
-      ? activeQuestion.options[activePreviewIndex]
-      : undefined;
   const showOtherRow =
     activeQuestion.allowCustomAnswer !== false &&
     activeQuestion.options.length > 0 &&
@@ -465,13 +437,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           </div>
           <ComposerBanner.Scroll className="flex flex-col">
             <ComposerBanner.Body className="ps-6 pe-4 pb-2 wrap-anywhere sm:ps-5.5">
-              <div
-                className={cn(
-                  "mt-1.5",
-                  hasOptionPreviews &&
-                    "grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
-                )}
-              >
+              <div className="mt-1.5">
                 {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
                 <div
                   ref={optionsRef}
@@ -532,29 +498,13 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                         ) : null}
                       </>
                     );
-                    // The preview sits outside the button: it can hold links, and a click on a single-select option advances.
+                    // The preview disclosure sits outside the button: it can hold links, and a click on a single-select option advances.
                     return (
                       <div key={`${activeQuestion.id}:${optionValue}`}>
                         <button
                           type="button"
                           aria-pressed={isSelected}
                           disabled={disabled || isResponding}
-                          onMouseEnter={() => {
-                            if (option.preview) {
-                              setPreviewOptionState({
-                                questionId: activeQuestion.id,
-                                optionIndex: index,
-                              });
-                            }
-                          }}
-                          onFocus={() => {
-                            if (option.preview) {
-                              setPreviewOptionState({
-                                questionId: activeQuestion.id,
-                                optionIndex: index,
-                              });
-                            }
-                          }}
                           onClick={() => {
                             handleOptionSelection(activeQuestion.id, optionValue);
                           }}
@@ -562,17 +512,14 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                         >
                           {content}
                         </button>
-                        {/* Inline preview fallback on narrow viewports where the side pane collapses. */}
-                        {option.preview && (isSelected || activePreviewIndex === index) ? (
-                          <div className="sm:hidden">
-                            <ChatMarkdown
-                              text={option.preview}
-                              cwd={cwd}
-                              threadRef={threadRef}
-                              lineBreaks
-                              className="ps-9 pe-2 pb-1.5 text-xs text-foreground/75"
-                            />
-                          </div>
+                        {option.preview?.trim() ? (
+                          <QuestionOptionPreviewDisclosure
+                            optionLabel={option.label}
+                            preview={option.preview}
+                            cwd={cwd}
+                            threadRef={threadRef}
+                            className="ps-9 pe-2 pb-1.5 sm:ps-8"
+                          />
                         ) : null}
                       </div>
                     );
@@ -619,23 +566,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                     </button>
                   ) : null}
                 </div>
-                {hasOptionPreviews && activePreviewOption?.preview ? (
-                  <div className="hidden min-w-0 rounded-md border border-border/70 bg-muted/25 p-3 sm:block">
-                    <div
-                      className="mb-1.5 text-2xs font-medium text-muted-foreground"
-                      dir={textDirection(activePreviewOption.label)}
-                    >
-                      {activePreviewOption.label}
-                    </div>
-                    <ChatMarkdown
-                      text={activePreviewOption.preview}
-                      cwd={cwd}
-                      threadRef={threadRef}
-                      lineBreaks
-                      className="text-xs text-foreground/85"
-                    />
-                  </div>
-                ) : null}
               </div>
             </ComposerBanner.Body>
           </ComposerBanner.Scroll>

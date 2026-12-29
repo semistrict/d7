@@ -232,11 +232,11 @@ export default function ProjectScriptsControl({
             </MenuItemLabel>
             <span className="relative ms-auto flex h-6 min-w-6 items-center justify-end">
               {shortcutLabel && (
-                <span className="transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0">
+                <span className="transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0 pointer-coarse:hidden [@media(hover:none)]:hidden">
                   <MenuShortcut className="ms-0">{shortcutLabel}</MenuShortcut>
                 </span>
               )}
-              <span className="absolute right-0 top-1/2 flex -translate-y-1/2 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-visible:opacity-100 group-focus-visible:pointer-events-auto">
+              <span className="absolute right-0 top-1/2 flex -translate-y-1/2 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-visible:opacity-100 group-focus-visible:pointer-events-auto pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
                 <Button
                   type="button"
                   variant="ghost"

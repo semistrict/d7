@@ -340,7 +340,7 @@ export function EasDeviceHostEditor(props: {
                 </T>
               </p>
             </div>
-            <div className="grid grid-cols-3 gap-3 text-sm">
+            <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
               {limit("maxConcurrentSessions", gt`Sessions at once`, 20)}
               {limit("maxSessionMinutes", gt`Session minutes`, 115)}
               {limit("idleMinutes", gt`Idle minutes`, 60)}
