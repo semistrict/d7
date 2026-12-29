@@ -1,4 +1,10 @@
-import type { ReportedPullRequest, ThreadRecap } from "./dockyardProtocol.ts";
+import type { IsoDateTime } from "./baseSchemas.ts";
+import {
+  WORKSTREAM_WATCH_PREFIX,
+  type ReportedPullRequest,
+  type ThreadRecap,
+} from "./dockyardProtocol.ts";
+import type { ThreadHold, ThreadHoldId } from "./threadHold.ts";
 
 export const WORKSTREAM_SYNC_BATCH = 8;
 /** Sliding debounce window for coalescing workstream events before steering a coordinator or thread. */
@@ -115,6 +121,71 @@ export function sanitizeWorkstreamWatchFilter(raw: unknown): WorkstreamWatchFilt
     ...(events && events.length > 0 ? { events } : {}),
   };
   return Object.keys(result).length > 0 ? result : undefined;
+}
+
+const WORKSTREAM_HOLD_SUMMARY_MAX_CHARS = 300;
+const WORKSTREAM_HOLD_ID_MAX_CHARS = 128;
+export const WORKSTREAM_WATCH_LEGACY_GEN = "legacy";
+
+export function workstreamWatchHoldId(workstreamId: string, holdGen: string): ThreadHoldId {
+  return `${WORKSTREAM_WATCH_PREFIX}${workstreamId.trim()}:${holdGen.trim()}`.slice(
+    0,
+    WORKSTREAM_HOLD_ID_MAX_CHARS,
+  ) as ThreadHoldId;
+}
+
+export function parseWorkstreamWatchHoldId(
+  holdId: string,
+): { readonly workstreamId: string; readonly holdGen: string } | null {
+  if (!holdId.startsWith(WORKSTREAM_WATCH_PREFIX)) return null;
+  const rest = holdId.slice(WORKSTREAM_WATCH_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) {
+    const workstreamId = rest.trim();
+    return workstreamId.length > 0 ? { workstreamId, holdGen: WORKSTREAM_WATCH_LEGACY_GEN } : null;
+  }
+  const workstreamId = rest.slice(0, sep).trim();
+  const holdGen = rest.slice(sep + 1).trim();
+  if (workstreamId.length === 0 || holdGen.length === 0) return null;
+  return { workstreamId, holdGen };
+}
+
+function formatWorkstreamWatchHoldSummary(input: {
+  readonly workstreamId: string;
+  readonly title?: string | null | undefined;
+  readonly ongoing: boolean;
+  readonly filterThreadIds?: ReadonlyArray<string> | null | undefined;
+  readonly launchCount?: number | undefined;
+}): string {
+  const name = input.title?.trim() || input.workstreamId.trim() || "workstream";
+  const filteredCount = input.filterThreadIds?.length ?? 0;
+  const launchCount = input.launchCount ?? 0;
+  const prefix = input.ongoing
+    ? filteredCount > 0
+      ? `Watching ${filteredCount} ${filteredCount === 1 ? "thread" : "threads"} in `
+      : "Watching workstream "
+    : launchCount > 0
+      ? `Watching ${launchCount} launched ${launchCount === 1 ? "thread" : "threads"} in `
+      : "Watching workstream ";
+  const full = `${prefix}${name}`;
+  if (full.length <= WORKSTREAM_HOLD_SUMMARY_MAX_CHARS) return full;
+  return `${full.slice(0, WORKSTREAM_HOLD_SUMMARY_MAX_CHARS - 1).trimEnd()}…`;
+}
+
+export function buildWorkstreamWatchHold(input: {
+  readonly workstreamId: string;
+  readonly holdGen: string;
+  readonly title?: string | null | undefined;
+  readonly ongoing: boolean;
+  readonly filterThreadIds?: ReadonlyArray<string> | null | undefined;
+  readonly launchCount?: number | undefined;
+  readonly openedAt: IsoDateTime;
+}): ThreadHold {
+  return {
+    id: workstreamWatchHoldId(input.workstreamId, input.holdGen),
+    summary: formatWorkstreamWatchHoldSummary(input),
+    openedAt: input.openedAt,
+  };
 }
 
 export type WorkstreamEventType =

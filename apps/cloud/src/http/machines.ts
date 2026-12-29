@@ -1400,7 +1400,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     if (url.pathname === DOCKYARD_THREADS_PATH) {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return denied();
       return machine.fetch("https://threads.internal/" + url.search, {
-        headers: { Upgrade: "websocket" },
+        headers: { Upgrade: "websocket", "X-D7-Machine-Id": id },
       });
     }
     if (request.method !== "POST") return denied();

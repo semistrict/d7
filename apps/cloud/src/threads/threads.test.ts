@@ -11,6 +11,8 @@ import {
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import { buildWorkstreamWatchHold } from "@t3tools/contracts/workstreams";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -63,6 +65,14 @@ function createCloud() {
   function createOrg(id: string) {
     const org = {
       linked: [] as Array<string>,
+      watchHolds: [] as Array<{ readonly threadId: string; readonly hold: ThreadHold }>,
+      releasedWatchHolds: [] as Array<{
+        readonly workstreamId: string;
+        readonly owner: string;
+        readonly machineId: string;
+        readonly threadId: string;
+        readonly holdGen: string;
+      }>,
       reachable: true,
       news: new Map<string, WorkstreamThreadNews>(),
       async workstreamThreadsOf() {
@@ -72,6 +82,27 @@ function createCloud() {
           recap: org.news.get(threadId)?.about?.recap ?? null,
           reported: org.news.has(threadId),
         }));
+      },
+      async workstreamWatchHoldsOf() {
+        if (!org.reachable) throw new Error("Unreachable");
+        return org.watchHolds;
+      },
+      async releaseWorkstreamWatchHold(
+        workstreamId: string,
+        owner: string,
+        machineId: string,
+        threadId: string,
+        holdGen: string,
+      ) {
+        if (!org.reachable) throw new Error("Unreachable");
+        org.releasedWatchHolds.push({ workstreamId, owner, machineId, threadId, holdGen });
+        org.watchHolds = org.watchHolds.filter(
+          (entry) =>
+            !(
+              entry.threadId === threadId &&
+              entry.hold.id === `workstream-watch:${workstreamId}:${holdGen}`
+            ),
+        );
       },
       async recordWorkstreamThread(_owner: string, threadId: string, news: WorkstreamThreadNews) {
         if (!org.reachable) throw new Error("Unreachable");
@@ -146,7 +177,11 @@ function createCloud() {
       offers: () => frames().filter((f) => f.type === "offer"),
       async connect(protocol = 1) {
         socket = await upgradeSocket(() =>
-          record.fetch(new Request(`https://threads.internal/?id=env-${id}`)),
+          record.fetch(
+            new Request(`https://threads.internal/?id=env-${id}`, {
+              headers: { "X-D7-Machine-Id": id },
+            }),
+          ),
         );
         say({ type: "hello", protocol });
         await state.background();
@@ -1060,5 +1095,107 @@ describe("Hotbed deliveries", () => {
     expect(other.take("reviewed")).toEqual([original]);
     await other.state.background();
     expect(link.delivery(id, false)).toEqual({ id, status: "accepted" });
+  });
+
+  it("syncs workstream watch holds to protocol v4 machines, hides them from older machines, and scopes Stop releases by generation", async () => {
+    const cloud = createCloud();
+    const org = cloud.org("org");
+    const hold = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      holdGen: "gen1",
+      title: "Falsim coverage",
+      ongoing: true,
+      filterThreadIds: ["t1", "t2"],
+      openedAt: "2026-01-01T00:00:00.000Z",
+    });
+    org.watchHolds.push({ threadId: "watcher", hold });
+
+    const machine = await cloud.link("a");
+    // Older protocol v3 machines never see workstream holds in welcome or sync-holds.
+    await machine.connect(3);
+    expect(machine.welcome().syncHolds).toBeUndefined();
+    expect(machine.welcome().holds).toEqual([]);
+    expect(machine.frames().some((frame) => frame.type === "sync-holds")).toBe(false);
+
+    // Protocol v4 machines receive cached syncHolds + seq on welcome and live sync-holds updates.
+    await machine.connect(4);
+    expect(machine.welcome().syncHolds).toEqual([
+      { threadId: ThreadId.make("watcher"), holds: [hold] },
+    ]);
+    expect(machine.welcome().syncHoldsSeq).toBeGreaterThan(0);
+    expect(machine.welcome().holds).toEqual([
+      { threadId: ThreadId.make("watcher"), holdIds: [hold.id] },
+    ]);
+
+    const updatedHold = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      holdGen: "gen1",
+      title: "Falsim coverage",
+      ongoing: true,
+      openedAt: "2026-01-01T00:00:00.000Z",
+    });
+    org.watchHolds = [{ threadId: "watcher", hold: updatedHold }];
+    const syncResult = await machine.record.workstreamWatchesChanged(OWNER, "a");
+    expect(syncResult).toEqual({
+      ok: true,
+      seq: expect.any(Number),
+      holds: [{ threadId: "watcher", holds: [updatedHold] }],
+    });
+    const syncFrame = machine.frames().findLast((frame) => frame.type === "sync-holds");
+    expect(syncFrame).toMatchObject({
+      type: "sync-holds",
+      seq: syncResult.ok ? syncResult.seq : -1,
+      holds: [{ threadId: ThreadId.make("watcher"), holds: [updatedHold] }],
+    });
+
+    // A failed refresh reports { ok: false, retry: false } (MachineDO owns its own refresh retry) instead of a stale sequence.
+    org.reachable = false;
+    expect(await machine.record.workstreamWatchesChanged(OWNER, "a")).toEqual({
+      ok: false,
+      retry: false,
+    });
+
+    // Releasing a watch hold also recalls queued wakes tagged with that hold generation.
+    machine.record.queueWorkstreamNotice(OWNER, "ws_other", {
+      id: "workstream-watch:ws_other:in-flight",
+      threadId: ThreadId.make("watcher"),
+      mode: "auto",
+      text: "Unrelated in-flight notice",
+    });
+    machine.record.queueWorkstreamNotice(OWNER, "ws_sync", {
+      id: "workstream-watch:ws_sync:queued-1",
+      threadId: ThreadId.make("watcher"),
+      mode: "auto",
+      holdId: updatedHold.id,
+      text: "Update from stopped watch",
+    });
+    machine.release("watcher", hold.id);
+    await machine.state.background();
+    expect(machine.take("watcher").map((delivery) => delivery.id)).toEqual([
+      "workstream-watch:ws_other:in-flight",
+    ]);
+    expect(machine.deliveries().map((delivery) => delivery.id)).not.toContain(
+      "workstream-watch:ws_sync:queued-1",
+    );
+    const holdGen2 = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      holdGen: "gen2",
+      title: "Falsim coverage",
+      ongoing: true,
+      openedAt: "2026-01-02T00:00:00.000Z",
+    });
+    org.watchHolds = [{ threadId: "watcher", hold: holdGen2 }];
+    org.reachable = true;
+    await machine.record.workstreamWatchesChanged(OWNER, "a");
+    expect(org.releasedWatchHolds).toEqual([
+      {
+        workstreamId: "ws_sync",
+        owner: OWNER,
+        machineId: "a",
+        threadId: "watcher",
+        holdGen: "gen1",
+      },
+    ]);
+    expect(org.watchHolds).toEqual([{ threadId: "watcher", hold: holdGen2 }]);
   });
 });

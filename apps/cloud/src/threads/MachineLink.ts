@@ -16,6 +16,7 @@ import {
   WORKSTREAM_PR_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -58,6 +59,11 @@ export interface MachineLinkUser {
   /** The machine is back, and has been told what to do. */
   readonly connected: () => void;
   readonly holds: () => ReadonlyArray<{ threadId: string; holdIds: ReadonlyArray<string> }>;
+  readonly syncHolds?: () => ReadonlyArray<{
+    readonly threadId: string;
+    readonly holds: ReadonlyArray<ThreadHold>;
+  }>;
+  readonly syncHoldsSeq?: () => number;
   readonly authorize?: (
     delivery: Delivery,
     defer?: boolean,
@@ -135,17 +141,40 @@ export class MachineLink {
     const frame = Option.getOrNull(decodeFrame(raw));
     if (frame === null) return;
     switch (frame.type) {
-      case "hello":
+      case "hello": {
         socket.serializeAttachment("ready");
         this.sql.exec("INSERT OR REPLACE INTO machine_protocol VALUES (1, ?)", frame.protocol);
+        const supportsSyncHolds = frame.protocol >= 4;
+        const syncHolds = supportsSyncHolds ? (this.user.syncHolds?.() ?? []) : [];
+        const mergedHolds = new Map<string, Set<string>>();
+        for (const { threadId, holdIds } of this.user.holds()) {
+          const set = mergedHolds.get(threadId) ?? new Set<string>();
+          for (const id of holdIds) set.add(id);
+          mergedHolds.set(threadId, set);
+        }
+        for (const { threadId, holds } of syncHolds) {
+          const set = mergedHolds.get(threadId) ?? new Set<string>();
+          for (const hold of holds) set.add(hold.id);
+          mergedHolds.set(threadId, set);
+        }
         this.send({
           type: "welcome",
           protocol: DOCKYARD_PROTOCOL_VERSION,
           follow: this.user.followedThreads().map((id) => ThreadId.make(id)),
           describe: this.user.describedThreads(),
-          holds: this.user
-            .holds()
-            .map(({ threadId, holdIds }) => ({ threadId: ThreadId.make(threadId), holdIds })),
+          holds: [...mergedHolds].map(([threadId, holdIds]) => ({
+            threadId: ThreadId.make(threadId),
+            holdIds: [...holdIds],
+          })),
+          ...(supportsSyncHolds
+            ? {
+                syncHolds: syncHolds.map(({ threadId, holds }) => ({
+                  threadId: ThreadId.make(threadId),
+                  holds: [...holds],
+                })),
+                ...(this.user.syncHoldsSeq ? { syncHoldsSeq: this.user.syncHoldsSeq() } : {}),
+              }
+            : {}),
           now: new Date(Date.now()).toISOString(),
         });
         for (const { thread_id } of this.sql
@@ -155,6 +184,7 @@ export class MachineLink {
         }
         this.user.connected();
         return;
+      }
       case "availability": {
         if (socket !== this.ready || (this.protocol ?? 0) < 2) return;
         const row = this.sql
@@ -317,6 +347,24 @@ export class MachineLink {
     if (removed.length > 0) this.sendNext(threadId);
   }
 
+  recallByHoldId(threadId: string, holdId: string): void {
+    const rows = this.sql
+      .exec<{ id: string; body: string }>(
+        "SELECT id, body FROM deliveries WHERE thread_id = ?",
+        threadId,
+      )
+      .toArray();
+    let removed = false;
+    for (const row of rows) {
+      const delivery = decodeDelivery(row.body);
+      if (!("type" in delivery) && delivery.holdId === holdId) {
+        this.sql.exec("DELETE FROM deliveries WHERE id = ?", row.id);
+        removed = true;
+      }
+    }
+    if (removed) this.sendNext(threadId);
+  }
+
   /** Takes back a message the machine has not confirmed. It may still arrive. */
   recall(deliveryId: string): void {
     this.remove(deliveryId);
@@ -357,6 +405,20 @@ export class MachineLink {
       type: "follow",
       threadIds: followed.map((id) => ThreadId.make(id)),
       describe: this.user.describedThreads(),
+    });
+  }
+
+  /** Call after cloud-synced holds (such as active workstream watches) changed. */
+  holdsChanged(): void {
+    if ((this.protocol ?? 0) < 4 || !this.user.syncHolds) return;
+    this.send({
+      type: "sync-holds",
+      holds: this.user.syncHolds().map(({ threadId, holds }) => ({
+        threadId: ThreadId.make(threadId),
+        holds: [...holds],
+      })),
+      ...(this.user.syncHoldsSeq ? { seq: this.user.syncHoldsSeq() } : {}),
+      now: new Date(Date.now()).toISOString(),
     });
   }
 

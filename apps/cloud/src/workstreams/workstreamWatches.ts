@@ -4,12 +4,16 @@ import {
   WORKSTREAM_PR_PREFIX,
   WORKSTREAM_WATCH_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import { formatWorkstreamWakeDetail } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import {
   WORKSTREAM_EVENT_DEBOUNCE_MS,
   WORKSTREAM_EVENT_MAX_WAIT_MS,
+  WORKSTREAM_WATCH_LEGACY_GEN,
+  buildWorkstreamWatchHold,
   isWorkstreamWatchEventCategory,
   sanitizeWorkstreamWatchFilter,
+  workstreamWatchHoldId,
   type WorkstreamThreadReport,
   type WorkstreamWatchEventCategory,
   type WorkstreamWatchFilter,
@@ -68,6 +72,10 @@ interface WatchHost {
   ) => Promise<void>;
   deliver: (row: Row, delivery: Delivery) => Promise<boolean>;
   wakeChanged: () => void;
+  isCoordinator?: (workstream: string, threadId: string) => boolean;
+  watchesChanged?: (
+    targets: ReadonlyArray<{ readonly owner: string; readonly machine: string }>,
+  ) => void;
 }
 
 const launchesOf = (row: Row) => JSON.parse(row.launches) as string[];
@@ -233,10 +241,73 @@ export class WorkstreamWatches {
     }));
   }
 
-  async watch(workstream: string, who: Watcher, launch?: string, filter?: WorkstreamWatchFilter) {
+  private holdForRow(
+    row: Row,
+    meta: {
+      readonly title: string;
+      readonly archived: boolean;
+      readonly coordinatorThreadId: string | null;
+      readonly coordinatorPendingStart?: boolean;
+    } | null,
+  ): ThreadHold | null {
+    if (!meta || meta.archived) return null;
+    const isCoordinator = meta.coordinatorThreadId === row.watcher;
+    if (isCoordinator && meta.coordinatorPendingStart === true) return null;
+    const launches = launchesOf(row);
+    const ongoing = row.ongoing === 1;
+    const explicitOngoing = ongoing && (row.explicit_watch === 1 || !isCoordinator);
+    if (launches.length === 0 && !explicitOngoing) return null;
+    const openedAtMs =
+      typeof row.opened_at === "number" && Number.isFinite(row.opened_at) && row.opened_at > 0
+        ? row.opened_at
+        : 0;
+    return buildWorkstreamWatchHold({
+      workstreamId: row.workstream,
+      holdGen: row.hold_gen?.trim() || WORKSTREAM_WATCH_LEGACY_GEN,
+      title: meta.title,
+      ongoing: explicitOngoing,
+      filterThreadIds: filterThreadsOf(row),
+      launchCount: launches.length,
+      openedAt: new Date(openedAtMs).toISOString(),
+    });
+  }
+
+  watchHoldsForMachine(
+    owner: string,
+    machine: string,
+    meta: (workstreamId: string) => {
+      readonly title: string;
+      readonly archived: boolean;
+      readonly coordinatorThreadId: string | null;
+      readonly coordinatorPendingStart?: boolean;
+    } | null,
+  ): ReadonlyArray<{ readonly threadId: string; readonly hold: ThreadHold }> {
+    const rows = this.sql
+      .exec<Row>(
+        "SELECT * FROM org_workstream_watches WHERE owner = ? AND machine = ? AND (kind IS NULL OR kind != 'pr')",
+        owner,
+        machine,
+      )
+      .toArray();
+    const holds: Array<{ readonly threadId: string; readonly hold: ThreadHold }> = [];
+    for (const row of rows) {
+      const hold = this.holdForRow(row, meta(row.workstream));
+      if (hold !== null) holds.push({ threadId: row.watcher, hold });
+    }
+    return holds;
+  }
+
+  async watch(
+    workstream: string,
+    who: Watcher,
+    launch?: string,
+    filter?: WorkstreamWatchFilter,
+    options?: { readonly explicit?: boolean; readonly coordinator?: boolean },
+  ) {
     if (launch === who.watcher) return;
     const sanitizedFilter =
       launch === undefined ? sanitizeWorkstreamWatchFilter(filter) : undefined;
+    const now = Date.now();
     let clearedDue = false;
     await this.shard.write(async (db) => {
       const row = this.lookup(workstream, who, "watch");
@@ -255,6 +326,19 @@ export class WorkstreamWatches {
               filter_events_json: nextFilterEventsJson,
             }
           : {};
+      const nextOngoing = launch === undefined ? 1 : (row?.ongoing ?? 0);
+      const nextExplicit = options?.explicit === true ? 1 : (row?.explicit_watch ?? null);
+      const isCoord =
+        options?.coordinator === true ||
+        (this.host.isCoordinator?.(workstream, who.watcher) ?? false);
+      const wasHolding =
+        row !== undefined &&
+        (launchesOf(row).length > 0 ||
+          (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
+      const willHold = launches.size > 0 || (nextOngoing === 1 && (nextExplicit === 1 || !isCoord));
+      // Always mint a fresh generation on every holding registration so an in-flight Stop retry
+      // for an earlier generation can never suppress or cancel a renewed watch.
+      const nextHoldGen = willHold ? crypto.randomUUID().slice(0, 12) : null;
       if (row) {
         const updatedRow: Row = { ...row, ...filterFields };
         let pendingFields: Record<string, unknown> = {};
@@ -281,10 +365,17 @@ export class WorkstreamWatches {
             }
           }
         }
+        const nextOpenedAt =
+          wasHolding && typeof row.opened_at === "number" && row.opened_at > 0
+            ? row.opened_at
+            : now;
         await db.patch("workstreamWatches", row.id, {
           login: who.login,
-          ongoing: launch === undefined ? 1 : (row.ongoing ?? 0),
+          ongoing: nextOngoing,
           launches: JSON.stringify([...launches]),
+          explicit_watch: nextExplicit,
+          opened_at: nextOpenedAt,
+          hold_gen: nextHoldGen,
           ...filterFields,
           ...pendingFields,
         });
@@ -295,7 +386,7 @@ export class WorkstreamWatches {
           watcher: who.watcher,
           owner: who.owner,
           login: who.login,
-          ongoing: launch === undefined ? 1 : 0,
+          ongoing: nextOngoing,
           launches: JSON.stringify([...launches]),
           changes: "[]",
           delivery: null,
@@ -304,10 +395,49 @@ export class WorkstreamWatches {
           kind: "watch",
           filter_threads_json: nextFilterThreadsJson,
           filter_events_json: nextFilterEventsJson,
+          explicit_watch: nextExplicit,
+          opened_at: now,
+          hold_gen: nextHoldGen,
         });
       }
     });
     if (clearedDue) this.host.wakeChanged();
+    this.host.watchesChanged?.([{ owner: who.owner, machine: who.machine }]);
+  }
+
+  /**
+   * Cancels only the holding watch/launch subscription matching `holdGen`, never deleting
+   * separate `kind = 'pr'` rows or a coordinator's passive workstream subscription.
+   */
+  async releaseHold(
+    workstream: string,
+    who: Pick<Watcher, "machine" | "watcher" | "owner">,
+    holdGen: string,
+    isCoordinator: boolean,
+  ): Promise<boolean> {
+    let releasedTarget: { readonly owner: string; readonly machine: string } | null = null;
+    await this.shard.write(async (db) => {
+      const row = this.lookup(workstream, { ...who, login: "" }, "watch");
+      if (!row || row.owner !== who.owner) return;
+      const rowGen = row.hold_gen?.trim() || WORKSTREAM_WATCH_LEGACY_GEN;
+      if (rowGen !== holdGen) return;
+      if (isCoordinator) {
+        await db.patch("workstreamWatches", row.id, {
+          explicit_watch: null,
+          launches: "[]",
+          hold_gen: null,
+          filter_threads_json: null,
+          filter_events_json: null,
+        });
+      } else {
+        await db.delete("workstreamWatches", row.id);
+      }
+      releasedTarget = { owner: row.owner, machine: row.machine };
+    });
+    if (releasedTarget === null) return false;
+    this.host.wakeChanged();
+    this.host.watchesChanged?.([releasedTarget]);
+    return true;
   }
 
   async stop(workstream: string, who?: Watcher) {
@@ -315,10 +445,17 @@ export class WorkstreamWatches {
       (row) => !who || (row.machine === who.machine && row.watcher === who.watcher),
     );
     if (!rows.length) return;
+    const affected = new Map<string, { readonly owner: string; readonly machine: string }>();
+    for (const row of rows) {
+      if (!isPrRow(row)) {
+        affected.set(`${row.owner}:${row.machine}`, { owner: row.owner, machine: row.machine });
+      }
+    }
     await this.shard.write(async (db) => {
       for (const row of rows) await db.delete("workstreamWatches", row.id);
     });
     this.host.wakeChanged();
+    if (affected.size > 0) this.host.watchesChanged?.([...affected.values()]);
   }
 
   async unlinked(workstream: string, threadId: string, actor?: Watcher) {
@@ -345,12 +482,17 @@ export class WorkstreamWatches {
           // Omit threadId: the link is already deleted, so keeping threadId would fail visibility checks at flush.
           await this.queue(row, unlinkChange, remaining);
         }
+        if (launched) {
+          this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+        }
       } else if (launched) {
         if (!row.ongoing && !remaining.length && !row.delivery) await this.stop(workstream, row);
-        else
+        else {
           await this.shard.write((db) =>
             db.patch("workstreamWatches", row.id, { launches: JSON.stringify(remaining) }),
           );
+          this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+        }
       }
     }
   }
@@ -469,6 +611,9 @@ export class WorkstreamWatches {
         if (launched || (row.ongoing === 1 && matchesFilter(row, statusChange))) {
           await this.queue(row, statusChange, nextLaunches);
         }
+        if (nextLaunches.length !== launches.length) {
+          this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+        }
       }
 
       if (recapChanged && row.ongoing) {
@@ -536,7 +681,17 @@ export class WorkstreamWatches {
     const nextDue = Math.min(now + WORKSTREAM_EVENT_DEBOUNCE_MS, maxDue);
     const prefix = isPrRow(row) ? prNoticePrefix(row.workstream) : watchPrefix(row.workstream);
 
-    // A change arriving during delivery must survive the acknowledgement of the older batch.
+    const isCoord =
+      !isPrRow(row) && (this.host.isCoordinator?.(row.workstream, row.watcher) ?? false);
+    const wasHolding =
+      !isPrRow(row) &&
+      (launchesOf(row).length > 0 || (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
+    const willHold =
+      !isPrRow(row) &&
+      (launches.length > 0 || (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
+
+    // Keep row.hold_gen intact through the debounce window so flush() stamps wake().holdId;
+    // holdForRow() already excludes non-holding rows, and watchesChanged drops the local hold now.
     await this.shard.write((db) =>
       db.patch("workstreamWatches", row.id, {
         changes: JSON.stringify(changes.slice(-50)),
@@ -547,6 +702,9 @@ export class WorkstreamWatches {
       }),
     );
     if (row.due !== nextDue) this.host.wakeChanged();
+    if (wasHolding && !willHold) {
+      this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+    }
   }
 
   launchesOfWatcher(workstream: string, who: Watcher): ReadonlyArray<string> {
@@ -577,12 +735,28 @@ export class WorkstreamWatches {
           due: null,
           first_change_at: null,
           kind: "watch",
+          explicit_watch: null,
+          opened_at: Date.now(),
+          hold_gen: crypto.randomUUID().slice(0, 12),
         });
         return;
       }
       const merged = [...new Set([...launchesOf(row), ...clean])];
-      await db.patch("workstreamWatches", row.id, { launches: JSON.stringify(merged) });
+      const wasHolding =
+        launchesOf(row).length > 0 ||
+        (row.ongoing === 1 &&
+          (row.explicit_watch === 1 ||
+            !(this.host.isCoordinator?.(workstream, who.watcher) ?? false)));
+      await db.patch("workstreamWatches", row.id, {
+        launches: JSON.stringify(merged),
+        opened_at:
+          wasHolding && typeof row.opened_at === "number" && row.opened_at > 0
+            ? row.opened_at
+            : Date.now(),
+        hold_gen: crypto.randomUUID().slice(0, 12),
+      });
     });
+    this.host.watchesChanged?.([{ owner: who.owner, machine: who.machine }]);
   }
 
   nextWake() {
@@ -605,6 +779,9 @@ export class WorkstreamWatches {
       if (!this.host.active(row.owner)) {
         await this.shard.write((db) => db.delete("workstreamWatches", row.id));
         this.host.wakeChanged();
+        if (!isPrRow(row)) {
+          this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+        }
         continue;
       }
 
@@ -663,20 +840,33 @@ export class WorkstreamWatches {
           result = "retry";
         }
       }
+      let deletedWatchRow = false;
       await this.shard.write(async (db) => {
         const current = this.lookup(row.workstream, row, prMode ? "pr" : "watch");
         if (current?.delivery !== row.delivery) return;
         if (result === "retry") await db.patch("workstreamWatches", row.id, { due: now + 60000 });
-        else if (prMode || result === "gone" || (!current.ongoing && !launchesOf(current).length))
+        else if (prMode || result === "gone" || (!current.ongoing && !launchesOf(current).length)) {
           await db.delete("workstreamWatches", row.id);
-        else
+          if (!prMode) deletedWatchRow = true;
+        } else {
+          const isCoord =
+            !prMode && (this.host.isCoordinator?.(row.workstream, row.watcher) ?? false);
+          const stillHolding =
+            !prMode &&
+            (launchesOf(current).length > 0 ||
+              (current.ongoing === 1 && (current.explicit_watch === 1 || !isCoord)));
           await db.patch("workstreamWatches", row.id, {
             changes: "[]",
             delivery: null,
             due: null,
             first_change_at: null,
+            ...(!prMode && !stillHolding && current.hold_gen !== null ? { hold_gen: null } : {}),
           });
+        }
       });
+      if (deletedWatchRow) {
+        this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+      }
       if (prMode && result === "gone" && changes.length > 0) {
         if (this.host.onPrThreadClosed) {
           await this.host.onPrThreadClosed(row.workstream, row.watcher, changes);
@@ -719,10 +909,12 @@ function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delive
     changes: safeChanges,
     outstandingLaunches: waiting,
   });
+  const holdGen = row.hold_gen?.trim() || null;
   return {
     id,
     threadId: ThreadId.make(row.watcher),
     mode: "auto",
+    ...(holdGen !== null ? { holdId: workstreamWatchHoldId(row.workstream, holdGen) } : {}),
     notice: {
       summary: "Workstream update",
       outcome: failed ? "failed" : "updated",

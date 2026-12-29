@@ -95,6 +95,9 @@ const schema = defineSchema({
     kind: v.optional(nullableText),
     filter_threads_json: v.optional(nullableText),
     filter_events_json: v.optional(nullableText),
+    explicit_watch: v.optional(nullableNumber),
+    opened_at: v.optional(nullableNumber),
+    hold_gen: v.optional(nullableText),
   })
     .index("byWatcher", ["workstream", "machine", "watcher"])
     .index("byDue", ["due"])
@@ -269,7 +272,15 @@ const cutover = {
       "org_workstream_watches",
       "json_array(workstream,machine,watcher)",
       "COALESCE(due,0)",
-      new Set(["first_change_at", "kind", "filter_threads_json", "filter_events_json"]),
+      new Set([
+        "first_change_at",
+        "kind",
+        "filter_threads_json",
+        "filter_events_json",
+        "explicit_watch",
+        "opened_at",
+        "hold_gen",
+      ]),
     ),
     ...importTable(
       "workstreams",
@@ -343,8 +354,16 @@ const threadRoleView = {
   ],
 };
 
+const watchHoldsView = {
+  id: "025_workstream_watch_holds",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstream_watches",
+    `CREATE VIEW org_workstream_watches AS SELECT ${viewColumns("workstreamWatches").join(", ")} FROM workstreamWatches`,
+  ],
+};
+
 const taskPriorityView = {
-  id: "025_workstream_task_priority",
+  id: "026_workstream_task_priority",
   statements: [
     "DROP VIEW IF EXISTS org_workstream_items",
     `CREATE VIEW org_workstream_items AS SELECT ${viewColumns("workstreamItems").join(", ")} FROM workstreamItems`,
@@ -371,6 +390,7 @@ export class WorkstreamShard {
         threadDefaultsView,
         watchFiltersView,
         threadRoleView,
+        watchHoldsView,
         taskPriorityView,
       ]);
     });

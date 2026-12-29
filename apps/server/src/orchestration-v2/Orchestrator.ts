@@ -5972,10 +5972,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     const thread = yield* loadHeldThread(command);
     const holds = thread.holds ?? [];
-    if (holds.some(({ id }) => id === command.hold.id)) return;
+    const existingIndex = holds.findIndex(({ id }) => id === command.hold.id);
+    const existing = existingIndex === -1 ? undefined : holds[existingIndex];
+    if (
+      existing !== undefined &&
+      existing.summary === command.hold.summary &&
+      existing.openedAt === command.hold.openedAt &&
+      existing.expiresAt === command.hold.expiresAt &&
+      existing.expiredMessage === command.hold.expiredMessage
+    ) {
+      return;
+    }
     const refusal = hasEndedThreadWaits(thread)
       ? "A settled, archived or subagent thread cannot wait for an answer."
-      : holds.length >= THREAD_HOLD_MAX_PER_THREAD
+      : existingIndex === -1 && holds.length >= THREAD_HOLD_MAX_PER_THREAD
         ? `A thread can wait for at most ${THREAD_HOLD_MAX_PER_THREAD} answers at once.`
         : null;
     if (refusal !== null) {
@@ -5986,7 +5996,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     yield* refuseStoppedAgent(command);
-    yield* emitHolds(command, events, thread, [...holds, command.hold]);
+    const nextHolds =
+      existingIndex === -1
+        ? [...holds, command.hold]
+        : holds.map((entry, index) => (index === existingIndex ? command.hold : entry));
+    yield* emitHolds(command, events, thread, nextHolds);
   });
 
   const dispatchThreadHoldRelease = Effect.fn("orchestrationV2.dispatch.threadHoldRelease")(

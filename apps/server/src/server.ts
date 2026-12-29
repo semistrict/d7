@@ -1195,7 +1195,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Share a single DockyardMachine instance across CloudHttp, DockyardProxy, and McpHttpServer.
   Layer.provide(
     Layer.mergeAll(PeerLinkRequests.layer, DockyardMachine.layer, ThreadQuestions.layer).pipe(
-      Layer.provide(
+      Layer.provideMerge(
         DockyardThreads.layer.pipe(
           Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),
           Layer.provide(ProjectStore.layer),
