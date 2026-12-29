@@ -12123,6 +12123,7 @@
   "1676c1c52823551b": "전이중 대화 중 잠시 멈출 때 GPT-Live가 얼마나 빠르게 응답할지 제어합니다.",
   "169a268fe764d054": [["provider"], "에 계정이 필요하면 D7 밖에서 로그인하세요."],
   "169a5e256b6b89b3": "코디네이터 모델",
+  "8543f3b667cb6b5b": "코디네이터 모델을 저장하지 못했습니다",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "16ee16f9dd9da541": "이 브라우저에 있는 Linux의 디스크 찾아보기",
   "1711aed1a86c1a6d": "Contributor",

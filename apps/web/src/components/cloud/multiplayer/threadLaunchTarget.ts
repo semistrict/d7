@@ -1,5 +1,9 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { WorkstreamThreadDefaults } from "@t3tools/client-runtime/workstreams";
+import {
+  toCoordinatorModelSelection,
+  type WorkstreamCoordinatorModelSelection,
+  type WorkstreamThreadDefaults,
+} from "@t3tools/client-runtime/workstreams";
 import {
   CommandId,
   type EnvironmentId,
@@ -191,17 +195,38 @@ function resolveLaunchModelSelection(
   );
 }
 
+function matchSelectableModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection | null | undefined,
+): ModelSelection | null {
+  if (!selection) return null;
+  const matched = resolveDefaultProviderModelSelection(providers, selection);
+  return matched && matched.instanceId === selection.instanceId ? matched : null;
+}
+
 export function resolveCoordinatorModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   serverConfig: ServerConfig | undefined,
   project: EnvironmentProject | null,
   threadDefaults?: WorkstreamThreadDefaults | null,
+  workstreamCoordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null,
+  activeCoordinatorModelSelection?: ModelSelection | null,
 ): ModelSelection | null {
-  const savedCoordinatorModel = serverConfig?.settings?.workstreamCoordinatorModelSelection ?? null;
-  if (savedCoordinatorModel) {
-    const matched = resolveDefaultProviderModelSelection(providers, savedCoordinatorModel);
-    if (matched) return matched;
-  }
+  const savedWorkstreamModel = matchSelectableModelSelection(
+    providers,
+    toCoordinatorModelSelection(workstreamCoordinatorModelSelection),
+  );
+  if (savedWorkstreamModel) return savedWorkstreamModel;
+
+  const activeModel = matchSelectableModelSelection(providers, activeCoordinatorModelSelection);
+  if (activeModel) return activeModel;
+
+  const savedCoordinatorModel = matchSelectableModelSelection(
+    providers,
+    serverConfig?.settings?.workstreamCoordinatorModelSelection ?? null,
+  );
+  if (savedCoordinatorModel) return savedCoordinatorModel;
+
   return resolveLaunchModelSelection(providers, serverConfig, project, threadDefaults);
 }
 

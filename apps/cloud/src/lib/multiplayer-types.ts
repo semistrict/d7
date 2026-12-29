@@ -5,6 +5,8 @@ import type {
   ThreadAccessMode,
   ThreadAccessRole,
   WorkstreamCoordinator,
+  WorkstreamCoordinatorModelOption,
+  WorkstreamCoordinatorModelSelection,
   WorkstreamRevision,
   WorkstreamTaskPriority,
   WorkstreamThreadDefaults,
@@ -16,6 +18,8 @@ export type {
   ThreadAccessMode,
   ThreadAccessRole,
   WorkstreamCoordinator,
+  WorkstreamCoordinatorModelOption,
+  WorkstreamCoordinatorModelSelection,
   WorkstreamTaskPriority,
   WorkstreamThreadDefaults,
 };
@@ -143,6 +147,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly teamSlug: string | null;
   readonly projectRepos?: ReadonlyArray<string>;
   readonly threadDefaults?: WorkstreamThreadDefaults | null;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
   readonly participantUserIds: ReadonlyArray<string>;
   readonly participantTeamIds: ReadonlyArray<string>;
   readonly taskCount: number;

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   buildWorkstreamCoordinatorIdentity,
   buildWorkstreamCoordinatorPrompt,
+  sanitizeWorkstreamCoordinatorModelSelection,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamLinkedThread,
@@ -19,7 +20,7 @@ import { createModelSelection, pickModelSelection } from "@t3tools/shared/model"
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowRightLeftIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { mergeEnvironmentSettings, useClientSettings } from "~/hooks/useSettings";
 import { newMessageId } from "~/lib/utils";
@@ -43,8 +44,12 @@ import { Button } from "../../ui/button";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
-import { clearWorkstreamCoordinator, setWorkstreamCoordinator } from "./multiplayerApi";
-import { applyWorkstreamThreadsUpdated } from "./multiplayerLiveStore";
+import {
+  clearWorkstreamCoordinator,
+  setWorkstreamCoordinator,
+  updateWorkstream,
+} from "./multiplayerApi";
+import { applyWorkstreamThreadsUpdated, applyWorkstreamUpserted } from "./multiplayerLiveStore";
 import {
   resolveCoordinatorModelSelection,
   useLaunchOnTarget,
@@ -147,9 +152,11 @@ export function WorkstreamCoordinatorCard({
     null,
   );
   const [selectedModelOverride, setSelectedModelOverride] = useState<{
+    readonly workstreamId: string;
     readonly environmentId: EnvironmentId;
     readonly selection: ModelSelection;
   } | null>(null);
+  const selectionSaveSeqRef = useRef(0);
 
   const coordinator = workstream.coordinator ?? null;
   const leaseState = coordinator?.leaseState ?? null;
@@ -184,6 +191,12 @@ export function WorkstreamCoordinatorCard({
     (linked ? linked.myRole !== "none" : isOwner) &&
     (linked?.environmentId ?? coordinator?.environmentId) != null;
   const openEnvironmentId = linked?.environmentId ?? coordinator?.environmentId ?? null;
+  const activeLocalCoordinatorShell =
+    activeThreadId !== null && openEnvironmentId !== null
+      ? localShells.find(
+          (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
+        )
+      : undefined;
   const isArchived = workstream.status === "archived";
 
   const targetEnvironmentId =
@@ -205,9 +218,13 @@ export function WorkstreamCoordinatorCard({
     targetServerConfig,
     null,
     workstream.threadDefaults,
+    workstream.coordinatorModelSelection,
+    activeLocalCoordinatorShell?.modelSelection ?? null,
   );
   const coordinatorModelSelection =
-    (targetEnvironmentId !== null && selectedModelOverride?.environmentId === targetEnvironmentId
+    (targetEnvironmentId !== null &&
+    selectedModelOverride?.workstreamId === workstream.id &&
+    selectedModelOverride.environmentId === targetEnvironmentId
       ? selectedModelOverride.selection
       : null) ?? resolvedCoordinatorModel;
   const providerEntries = providerInstanceEntriesFor(targetProviders, targetSettings, null);
@@ -224,10 +241,38 @@ export function WorkstreamCoordinatorCard({
 
   const handleSelectCoordinatorModel = (nextSelection: ModelSelection) => {
     if (!targetEnvironmentId) return;
-    setSelectedModelOverride({ environmentId: targetEnvironmentId, selection: nextSelection });
+    const workstreamId = workstream.id;
+    const saveSeq = selectionSaveSeqRef.current + 1;
+    selectionSaveSeqRef.current = saveSeq;
+    setSelectedModelOverride({
+      workstreamId,
+      environmentId: targetEnvironmentId,
+      selection: nextSelection,
+    });
     void updateServerSettings({
       environmentId: targetEnvironmentId,
       input: { workstreamCoordinatorModelSelection: nextSelection },
+    });
+    const persistedSelection = sanitizeWorkstreamCoordinatorModelSelection(nextSelection);
+    if (!persistedSelection) return;
+    void updateWorkstream(workstreamId, {
+      coordinatorModelSelection: persistedSelection,
+    }).then((result) => {
+      if (selectionSaveSeqRef.current !== saveSeq) return;
+      setSelectedModelOverride((current) =>
+        current?.workstreamId === workstreamId && current.environmentId === targetEnvironmentId
+          ? null
+          : current,
+      );
+      if (result.ok) {
+        applyWorkstreamUpserted(result.data.workstream);
+      } else {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not save coordinator model`,
+          description: result.error,
+        });
+      }
     });
   };
 
@@ -305,12 +350,15 @@ export function WorkstreamCoordinatorCard({
       });
     }
 
+    const persistedModelSelection =
+      sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection);
     const assigned = await setWorkstreamCoordinator(workstream.id, {
       threadId: launched.threadId,
       environmentId: launched.environmentId,
       title: identity.name,
       branch: launched.branch,
       avatarSeed: identity.avatarSeed,
+      ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
     });
     setBusyAction(null);
 
@@ -396,6 +444,19 @@ export function WorkstreamCoordinatorCard({
       result.data.workstream,
       result.data.coordinatorThread ?? null,
     );
+    if (!result.data.workstream.coordinatorModelSelection && coordinatorModelSelection) {
+      const persistedSelection =
+        sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection);
+      if (persistedSelection) {
+        void updateWorkstream(workstream.id, {
+          coordinatorModelSelection: persistedSelection,
+        }).then((saved) => {
+          if (saved.ok) {
+            applyWorkstreamUpserted(saved.data.workstream);
+          }
+        });
+      }
+    }
     if (isOwner && openEnvironmentId) {
       const local = localShells.find(
         (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
@@ -576,6 +637,7 @@ export function WorkstreamCoordinatorCard({
                 <TraitsPicker
                   size="xs"
                   provider={activeProviderEntry.driverKind}
+                  instanceId={coordinatorModelSelection.instanceId}
                   models={activeProviderEntry.models}
                   model={coordinatorModelSelection.model}
                   modelOptions={coordinatorModelSelection.options ?? []}

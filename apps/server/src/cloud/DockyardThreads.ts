@@ -24,6 +24,7 @@ import {
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import { DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type {
   OrchestrationV2DomainEvent,
@@ -626,18 +627,35 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     const projectSettings = settings
       ? resolveProjectSettings(settings, projectId, scratchProject).settings
       : null;
+    const isRunnableSelection = (selection: ModelSelection | null | undefined): boolean => {
+      if (!selection) return false;
+      if (providers.length === 0) return true;
+      return providers.some(
+        (provider) =>
+          provider.instanceId === selection.instanceId &&
+          provider.status !== "disabled" &&
+          (!settings ||
+            resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)),
+      );
+    };
+    const workstreamSelection = isRunnableSelection(frame.modelSelection)
+      ? (frame.modelSelection ?? null)
+      : null;
     const configuredSelection = settings
-      ? (replaceHiddenModel(
+      ? (replaceHiddenModel({ settings, providers }, projectId, workstreamSelection) ??
+        replaceHiddenModel(
           { settings, providers },
           projectId,
-          settings.workstreamCoordinatorModelSelection,
+          isRunnableSelection(settings.workstreamCoordinatorModelSelection)
+            ? settings.workstreamCoordinatorModelSelection
+            : null,
         ) ??
         replaceHiddenModel(
           { settings, providers },
           projectId,
           projectSettings?.defaultModelSelection ?? settings.defaultModelSelection,
         ))
-      : null;
+      : workstreamSelection;
     const fallbackProvider = providers.find(
       (provider) =>
         provider.status !== "disabled" &&

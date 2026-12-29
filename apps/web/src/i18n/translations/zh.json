@@ -11916,6 +11916,7 @@
   "1676c1c52823551b": "控制全双工对话停顿时 GPT-Live 介入回应的速度。",
   "169a268fe764d054": ["如果 ", ["provider"], " 需要账户，请在 D7 之外登录。"],
   "169a5e256b6b89b3": "协调器模型",
+  "8543f3b667cb6b5b": "无法保存协调器模型",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "16ee16f9dd9da541": "浏览此浏览器中 Linux 的磁盘",
   "1711aed1a86c1a6d": "Contributor",

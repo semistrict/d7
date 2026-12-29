@@ -12926,6 +12926,7 @@
   "1676c1c52823551b": "全二重会話の間合いで GPT-Live がどれくらい素早く応答し始めるかを制御します。",
   "169a268fe764d054": [["provider"], " にアカウントが必要な場合は、D7 の外でサインインしてください。"],
   "169a5e256b6b89b3": "コーディネーターモデル",
+  "8543f3b667cb6b5b": "コーディネーターモデルを保存できませんでした",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "16ee16f9dd9da541": "このブラウザーの Linux のディスクを参照",
   "1711aed1a86c1a6d": "Contributor",

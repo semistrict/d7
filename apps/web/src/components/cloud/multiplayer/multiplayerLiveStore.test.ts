@@ -66,7 +66,10 @@ import {
   subscribeTaskDue,
 } from "./multiplayerLiveStore";
 import { buildTaskHandoffPrompt, matchProjectForTask } from "./taskExecution";
-import { resolveWorkstreamProjectOrScratchTarget } from "./threadLaunchTarget";
+import {
+  resolveCoordinatorModelSelection,
+  resolveWorkstreamProjectOrScratchTarget,
+} from "./threadLaunchTarget";
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -1523,5 +1526,100 @@ describe("multiplayerLiveStore", () => {
 
     clearPendingDraftAccessMode("thr_draft_1");
     expect(getPendingDraftAccessMode("thr_draft_1")).toBe("org_collaborate");
+  });
+
+  it("prefers the workstream's remembered coordinator model and options over global settings", () => {
+    const providers = [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "gpt-6.3-astra", name: "6.3 Astra", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        displayName: "Claude",
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "claude-opus-4-6", name: "Opus 4.6", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+    ] as never;
+    const serverConfig = {
+      settings: {
+        workstreamCoordinatorModelSelection: {
+          instanceId: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+      },
+    } as never;
+
+    expect(
+      resolveCoordinatorModelSelection(
+        providers,
+        serverConfig,
+        null,
+        null,
+        {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+          options: [
+            { id: "reasoningEffort", value: "high" },
+            { id: "serviceTier", value: "standard" },
+          ],
+        },
+        {
+          instanceId: "claudeAgent" as never,
+          model: "claude-opus-4-6" as never,
+        },
+      ),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "serviceTier", value: "standard" },
+      ],
+    });
+
+    // When the workstream has not saved a model yet, prefer the active coordinator's model.
+    expect(
+      resolveCoordinatorModelSelection(providers, serverConfig, null, null, null, {
+        instanceId: "codex" as never,
+        model: "gpt-6.3-astra" as never,
+        options: [{ id: "reasoningEffort", value: "xhigh" as never }],
+      }),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    });
+
+    // When the workstream's saved provider instance is unavailable on this machine, fall back to server setting.
+    expect(
+      resolveCoordinatorModelSelection(providers, serverConfig, null, null, {
+        instanceId: "missing-provider",
+        model: "custom-model",
+      }),
+    ).toEqual({
+      instanceId: "claudeAgent",
+      model: "claude-opus-4-6",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    });
   });
 });

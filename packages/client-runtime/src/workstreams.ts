@@ -1,15 +1,21 @@
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   cloudProjectRepoInfoFromIdentity,
   normalizeCloudProjectRepoKey,
   normalizeCloudProjectRepoSlug,
   type CloudProject,
 } from "@t3tools/contracts/cloudProjects";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
   WORKSTREAM_TASK_PRIORITIES,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
   isWorkstreamTaskPriority,
+  sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
   workstreamTaskPriorityRank,
@@ -18,6 +24,8 @@ import {
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamRevision,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
@@ -27,6 +35,7 @@ import {
   type WorkstreamThreadRuntimeMode,
   type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
+import { createModelSelection } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { foldSearchText } from "@t3tools/shared/path";
 
@@ -38,6 +47,7 @@ export {
   DEFAULT_THREAD_ACCESS_MODE,
   WORKSTREAM_TASK_PRIORITIES,
   isWorkstreamTaskPriority,
+  sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
   type ThreadAccessMode,
@@ -45,6 +55,8 @@ export {
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
@@ -157,6 +169,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly teamSlug: string | null;
   readonly projectRepos?: ReadonlyArray<string>;
   readonly threadDefaults?: WorkstreamThreadDefaults | null;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
   readonly participantUserIds?: ReadonlyArray<string>;
   readonly participantTeamIds?: ReadonlyArray<string>;
   readonly taskCount?: number;
@@ -351,6 +364,26 @@ export function resolveWorkstreamCoordinatorAvatarSeed(workstream: {
 }): string {
   return (
     workstream.coordinator?.avatarSeed?.trim() || workstreamCoordinatorAvatarSeed(workstream.id)
+  );
+}
+
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+
+export function toCoordinatorModelSelection(
+  saved: WorkstreamCoordinatorModelSelection | null | undefined,
+): ModelSelection | null {
+  const sanitized = sanitizeWorkstreamCoordinatorModelSelection(saved);
+  if (!sanitized) return null;
+  const instanceId = decodeProviderInstanceId(sanitized.instanceId);
+  if (Option.isNone(instanceId)) return null;
+  return createModelSelection(
+    instanceId.value,
+    sanitized.model,
+    sanitized.options?.map((option) => ({
+      id: TrimmedNonEmptyString.make(option.id),
+      value:
+        typeof option.value === "boolean" ? option.value : TrimmedNonEmptyString.make(option.value),
+    })),
   );
 }
 
