@@ -1962,25 +1962,53 @@ export async function loadCloudMemories(options?: {
   }
 }
 
+const scopedCloudReviewFetchesInFlight = new Set<string>();
+
 export async function loadCloudReviews(options?: {
   readonly force?: boolean;
   readonly projectId?: string;
+  readonly threadId?: string;
+  readonly repo?: string;
+  readonly branch?: string;
 }): Promise<void> {
-  if (
-    (!options?.force && !options?.projectId && cloudReviewsCache.hydrated) ||
-    cloudReviewsFetchInFlight
-  ) {
+  const isScoped = Boolean(
+    options?.projectId || options?.threadId || options?.repo || options?.branch,
+  );
+  if (isScoped) {
+    const scopeKey = `${options?.projectId ?? ""}\0${options?.threadId ?? ""}\0${options?.repo ?? ""}\0${options?.branch ?? ""}`;
+    if (scopedCloudReviewFetchesInFlight.has(scopeKey)) return;
+    const isCurrent = trackLoad();
+    const cache = cloudReviewsCache;
+    scopedCloudReviewFetchesInFlight.add(scopeKey);
+    try {
+      const result = await listCloudReviews({
+        ...(options?.projectId ? { projectId: options.projectId } : {}),
+        ...(options?.threadId ? { threadId: options.threadId } : {}),
+        ...(options?.repo ? { repo: options.repo } : {}),
+        ...(options?.branch ? { branch: options.branch } : {}),
+        limit: 100,
+      });
+      if (cache !== cloudReviewsCache || !isCurrent()) return;
+      if (result.ok) {
+        cloudReviewsCache.applyDelta(result.data.reviews);
+      }
+    } finally {
+      scopedCloudReviewFetchesInFlight.delete(scopeKey);
+    }
+    return;
+  }
+
+  if ((!options?.force && cloudReviewsCache.hydrated) || cloudReviewsFetchInFlight) {
     return;
   }
   const isCurrent = trackLoad();
   cloudReviewsFetchInFlight = true;
   const cache = cloudReviewsCache;
   const sinceRevision =
-    !options?.force && !options?.projectId && cache.hydrated && cache.maxSyncRevision > 0
+    !options?.force && cache.hydrated && cache.maxSyncRevision > 0
       ? cache.maxSyncRevision
       : undefined;
   const result = await listCloudReviews({
-    ...(options?.projectId ? { projectId: options.projectId } : {}),
     ...(sinceRevision !== undefined ? { sinceRevision } : {}),
     limit: 100,
   });
@@ -1988,7 +2016,7 @@ export async function loadCloudReviews(options?: {
   cloudReviewsFetchInFlight = false;
   if (!isCurrent()) return;
   if (result.ok) {
-    if (sinceRevision !== undefined || options?.projectId) {
+    if (sinceRevision !== undefined) {
       cloudReviewsCache.applyDelta(result.data.reviews);
     } else {
       cloudReviewsCache.snapshot(result.data.reviews);

@@ -1368,10 +1368,20 @@ export function updateCloudReviewSettings(
   });
 }
 
+function withReviewOrgQuery(path: string, orgId?: string | null): string {
+  const clean = orgId?.trim();
+  if (!clean) return path;
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}orgId=${encodeURIComponent(clean)}`;
+}
+
 export function getCloudReviewDetail(
   reviewId: string,
+  orgId?: string | null,
 ): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
-  return fetchMultiplayerJson(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}`);
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}`, orgId),
+  );
 }
 
 export function triageCloudReview(
@@ -1381,12 +1391,17 @@ export function triageCloudReview(
     readonly decision?: CloudFindingDecision;
     readonly quickAction?: CloudFindingQuickAction;
     readonly reason?: string;
+    readonly orgId?: string | null;
   },
 ): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
-  return fetchMultiplayerJson(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/triage`, {
-    method: "POST",
-    body: JSON.stringify({ ...payload, actorKind: "user" }),
-  });
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/triage`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
 }
 
 export function respondCloudReview(
@@ -1394,12 +1409,17 @@ export function respondCloudReview(
   payload: {
     readonly body: string;
     readonly findingId?: number;
+    readonly orgId?: string | null;
   },
 ): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
-  return fetchMultiplayerJson(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/responses`, {
-    method: "POST",
-    body: JSON.stringify({ ...payload, actorKind: "user" }),
-  });
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/responses`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
 }
 
 export function submitCloudReview(
@@ -1407,12 +1427,17 @@ export function submitCloudReview(
   payload: {
     readonly verdict: CloudReviewSubmissionVerdict;
     readonly comment?: string;
+    readonly orgId?: string | null;
   },
 ): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
-  return fetchMultiplayerJson(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/submit`, {
-    method: "POST",
-    body: JSON.stringify({ ...payload, actorKind: "user" }),
-  });
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/submit`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
 }
 
 export function lifecycleCloudReview(
@@ -1420,10 +1445,15 @@ export function lifecycleCloudReview(
   payload: {
     readonly action: "close" | "reopen" | "cancel";
     readonly reason?: string;
+    readonly orgId?: string | null;
   },
 ): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
-  return fetchMultiplayerJson(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/lifecycle`, {
-    method: "POST",
-    body: JSON.stringify({ ...payload, actorKind: "user" }),
-  });
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/lifecycle`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
 }

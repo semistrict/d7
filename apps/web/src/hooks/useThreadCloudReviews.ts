@@ -116,11 +116,14 @@ export function useThreadCloudReviews(
   const refreshServer = useAtomRefresh(activeAtom);
   const liveOrgReviews = useCloudReviews();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates D7 Cloud reviews cache on mount when signed in
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates D7 Cloud reviews cache on mount and loads thread-scoped reviews beyond the org's newest 100 when signed in
   useEffect(() => {
     if (!active || !hasDockyardCloud) return;
     void loadCloudReviews();
-  }, [active, hasDockyardCloud]);
+    if (!serverEnabled) {
+      void loadCloudReviews({ threadId });
+    }
+  }, [active, hasDockyardCloud, serverEnabled, threadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external multiplayer WebSocket review.upserted events to refresh query atom
   useEffect(() => {
@@ -142,7 +145,10 @@ export function useThreadCloudReviews(
   const reviews = mergeCloudReviews(cloudReviews, serverReviews);
   const refresh = () => {
     if (serverEnabled) refreshServer();
-    if (hasDockyardCloud) void loadCloudReviews({ force: true });
+    if (hasDockyardCloud) {
+      void loadCloudReviews({ force: true });
+      if (!serverEnabled) void loadCloudReviews({ threadId });
+    }
   };
   return {
     supportsCloudReviews,
@@ -186,11 +192,14 @@ export function usePullRequestCloudReviews(
   const refreshServer = useAtomRefresh(activeAtom);
   const liveOrgReviews = useCloudReviews();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates D7 Cloud reviews cache on mount when signed in
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates D7 Cloud reviews cache on mount and loads PR-scoped reviews beyond the org's newest 100 when signed in
   useEffect(() => {
     if (!inView || !hasTarget || !hasDockyardCloud) return;
     void loadCloudReviews();
-  }, [inView, hasTarget, hasDockyardCloud]);
+    if (!serverEnabled && cleanRepo && cleanBranch) {
+      void loadCloudReviews({ repo: cleanRepo, branch: cleanBranch });
+    }
+  }, [inView, hasTarget, hasDockyardCloud, serverEnabled, cleanRepo, cleanBranch]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external multiplayer WebSocket review.upserted events to refresh query atom
   useEffect(() => {
@@ -215,7 +224,12 @@ export function usePullRequestCloudReviews(
   const reviews = mergeCloudReviews(cloudReviews, serverReviews);
   const refresh = () => {
     if (serverEnabled) refreshServer();
-    if (hasDockyardCloud) void loadCloudReviews({ force: true });
+    if (hasDockyardCloud) {
+      void loadCloudReviews({ force: true });
+      if (!serverEnabled && cleanRepo && cleanBranch) {
+        void loadCloudReviews({ repo: cleanRepo, branch: cleanBranch });
+      }
+    }
   };
   return {
     supportsCloudReviews,
@@ -258,13 +272,14 @@ export function useCloudReviewDetail(
     readonly failed: boolean;
   }>({ fetchKey: null, detail: null, failed: false });
   const [directNonce, setDirectNonce] = useState(0);
-  const directFetchKey = directCloudEnabled && reviewId ? `${reviewId}:${directNonce}` : null;
+  const directFetchKey =
+    directCloudEnabled && reviewId ? `${orgId ?? ""}:${reviewId}:${directNonce}` : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads full review detail from D7 Cloud REST API when local server lacks cloudReviews capability
   useEffect(() => {
     if (!directFetchKey || !reviewId) return;
     let cancelled = false;
-    void getCloudReviewDetail(reviewId).then((res) => {
+    void getCloudReviewDetail(reviewId, orgId).then((res) => {
       if (cancelled) return;
       if (res.ok) {
         setDirectState({ fetchKey: directFetchKey, detail: res.data.review, failed: false });
@@ -279,7 +294,7 @@ export function useCloudReviewDetail(
     return () => {
       cancelled = true;
     };
-  }, [directFetchKey, reviewId]);
+  }, [directFetchKey, orgId, reviewId]);
 
   const refresh = () => {
     if (serverEnabled) {

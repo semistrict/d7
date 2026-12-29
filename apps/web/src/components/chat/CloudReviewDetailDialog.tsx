@@ -49,6 +49,7 @@ import {
   triageCloudReview,
 } from "../cloud/multiplayer/multiplayerApi";
 import { cn } from "../../lib/utils";
+import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "~/textDirection";
@@ -340,8 +341,12 @@ export function CloudReviewDetailDialog({
   const gt = useGT();
   const m = useMessages();
   const serverSupported = useSupportsServerCloudReviews(environmentId);
+  const connected = useAtomValue(
+    environmentPresentations.presentationAtom(environmentId),
+    (presentation) => presentation?.connection.phase === "connected",
+  );
   const dockyardContext = useDockyardContext();
-  const useDirectCloud = !serverSupported && dockyardContext !== null;
+  const useDirectCloud = (!serverSupported || !connected) && dockyardContext !== null;
   const { detail, loading, refresh } = useCloudReviewDetail(
     environmentId,
     review.id,
@@ -401,6 +406,7 @@ export function CloudReviewDetailDialog({
       const res = await triageCloudReview(activeReview.id, {
         findingIds: [findingId],
         quickAction,
+        orgId: activeReview.orgId,
       });
       setBusy(false);
       if (res.ok) {
@@ -435,6 +441,7 @@ export function CloudReviewDetailDialog({
       const res = await triageCloudReview(activeReview.id, {
         findingIds: [findingId],
         decision: "open",
+        orgId: activeReview.orgId,
       });
       setBusy(false);
       if (res.ok) {
@@ -465,7 +472,11 @@ export function CloudReviewDetailDialog({
 
   async function handleReplyFinding(findingId: number, body: string): Promise<boolean> {
     if (useDirectCloud) {
-      const res = await respondCloudReview(activeReview.id, { findingId, body });
+      const res = await respondCloudReview(activeReview.id, {
+        findingId,
+        body,
+        orgId: activeReview.orgId,
+      });
       if (res.ok) {
         refresh();
         onMutated?.();
@@ -500,6 +511,7 @@ export function CloudReviewDetailDialog({
       const res = await submitCloudReview(activeReview.id, {
         verdict,
         ...(submitComment.trim() ? { comment: submitComment.trim() } : {}),
+        orgId: activeReview.orgId,
       });
       setBusy(false);
       if (res.ok) {
@@ -533,7 +545,10 @@ export function CloudReviewDetailDialog({
   async function handleLifecycle(action: "close" | "reopen" | "cancel") {
     setBusy(true);
     if (useDirectCloud) {
-      const res = await lifecycleCloudReview(activeReview.id, { action });
+      const res = await lifecycleCloudReview(activeReview.id, {
+        action,
+        orgId: activeReview.orgId,
+      });
       setBusy(false);
       if (res.ok) {
         refresh();

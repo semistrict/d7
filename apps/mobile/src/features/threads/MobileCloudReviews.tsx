@@ -28,7 +28,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
   MessageId,
   type EnvironmentId,
@@ -942,7 +942,7 @@ export function MobileDefaultReviewerSection({
   const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const supportsCloudReviews = config?.environment.capabilities.cloudReviews === true;
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const input = projectScoped
     ? {
         ...(localProjectId ? { localProjectId } : {}),
@@ -996,7 +996,7 @@ export function MobileDefaultReviewerSection({
       ? `${reviewer.providerInstanceId} / ${reviewer.model} · ${optionSuffix}`
       : `${reviewer.providerInstanceId} / ${reviewer.model}`;
   const hasProjectTarget = Boolean(resolvedProjectId || repo);
-  const canEdit = canOperate && (!projectScoped || hasProjectTarget);
+  const canEdit = canWriteSettings && (!projectScoped || hasProjectTarget);
 
   const saveReviewer = async (next: CloudReviewDefaultReviewer | null) => {
     setSaving(true);

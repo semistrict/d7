@@ -29,7 +29,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
   MessageId,
   type EnvironmentId,
@@ -1032,7 +1032,7 @@ export function NitroDefaultReviewerSection(props: {
     (configs) => configs.get(props.environmentId) ?? null,
   );
   const supportsCloudReviews = config?.environment.capabilities.cloudReviews === true;
-  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const canWriteSettings = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
   const projectScoped = props.projectScoped === true;
   const input = projectScoped
     ? {
@@ -1071,7 +1071,7 @@ export function NitroDefaultReviewerSection(props: {
       ? `${reviewer.providerInstanceId} / ${reviewer.model} · ${optionSuffix}`
       : `${reviewer.providerInstanceId} / ${reviewer.model}`;
   const hasProjectTarget = Boolean(resolvedProjectId || props.repo);
-  const canEdit = canOperate && (!projectScoped || hasProjectTarget);
+  const canEdit = canWriteSettings && (!projectScoped || hasProjectTarget);
 
   const saveReviewer = async (next: CloudReviewDefaultReviewer | null) => {
     setSaving(true);
