@@ -6,6 +6,7 @@ import { T, useMessages } from "gt-react";
 import { EyeIcon, SearchIcon, type LucideIcon } from "lucide-react";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
 import { PullRequestStackPopover } from "./PullRequestStackPopover";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton";
 import {
   PullRequestSpeedActions,
   type PullRequestSpeedActionResult,
@@ -247,6 +248,7 @@ function PullRequestRowImpl({
           number={
             <span
               className={PULL_REQUEST_ROW_NUMBER_CLASS}
+              data-touch-menu
               onContextMenu={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -348,6 +350,7 @@ function PullRequestRowImpl({
           layout="page"
         />
       </button>
+      <PullRequestOpenThreadButton target={entry} stopPropagation className="mr-1.5" />
       {hostActions.size > 0 ? (
         <PullRequestSpeedActions
           entry={entry}

@@ -986,7 +986,49 @@ export function deriveThreadPendingBackgroundTasks(
     hasActiveRun: false,
     runs: projection.runs,
     pullRequests: projection.thread.pullRequests,
+    threadWatches: projection.thread.threadWatches,
+    holds: projection.thread.holds,
+    mcpEventWatches: projection.thread.mcpEventWatches,
   });
+}
+
+export function watchedThreadStatusSummary(
+  shell:
+    | Pick<EnvironmentThreadShell, "hasPendingApprovals" | "hasPendingUserInput" | "source">
+    | null
+    | undefined,
+  resolve: M = mSource,
+): { readonly label: string; readonly needsUser: boolean } | null {
+  if (!shell) return null;
+  if (shell.hasPendingApprovals) {
+    return { label: resolve(msg("Open approval")), needsUser: true };
+  }
+  if (shell.hasPendingUserInput) {
+    return { label: resolve(msg("Open question")), needsUser: true };
+  }
+  const status = shell.source.activityRunStatus ?? shell.source.status ?? null;
+  switch (status) {
+    case "preparing":
+    case "starting":
+      return { label: resolve(msg({ context: "agent status" })`Starting`), needsUser: false };
+    case "running":
+      return { label: resolve(msg({ context: "agent status" })`Running`), needsUser: false };
+    case "queued":
+      return { label: resolve(msg({ context: "agent status" })`Queued`), needsUser: false };
+    case "waiting":
+      return { label: resolve(msg({ context: "agent status" })`Waiting`), needsUser: false };
+    case "completed":
+      return { label: resolve(msg({ context: "agent status" })`Done`), needsUser: false };
+    case "failed":
+      return { label: resolve(msg({ context: "agent status" })`Failed`), needsUser: false };
+    case "cancelled":
+    case "interrupted":
+      return { label: resolve(msg({ context: "agent status" })`Stopped`), needsUser: false };
+    case "idle":
+      return { label: resolve(msg({ context: "agent status" })`Idle`), needsUser: false };
+    default:
+      return null;
+  }
 }
 
 export function presentPendingBackgroundWork(

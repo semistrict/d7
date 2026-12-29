@@ -1,4 +1,8 @@
 import { useAuth } from "@clerk/react";
+import {
+  createSharedThreadProjectLookup,
+  type ResolvedSharedThreadProject,
+} from "@t3tools/client-runtime/shared-threads";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
@@ -27,8 +31,10 @@ import { CloudEnvironmentConnectRows } from "./cloud/CloudEnvironmentConnectList
 import { DockyardMemberAvatar } from "./cloud/DockyardMemberAvatar";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
 import {
+  getThreadAccessSnapshot,
   startFollowingPeer,
   stopFollowingPeer,
+  useCloudProjects,
   useFollowingUserId,
   useOnlineOrgPeers,
   useOrgPickupTasks,
@@ -43,9 +49,9 @@ import type {
   WorkstreamSummary,
 } from "./cloud/multiplayer/multiplayerApi";
 import { PeerAvatarStack } from "./cloud/multiplayer/PeerAvatarStack";
-import { RichMentionText } from "./cloud/multiplayer/RichMentionText";
 import { useBeginWorkstreamTask } from "./cloud/multiplayer/taskExecution";
 import { TaskProvenanceDetails } from "./cloud/multiplayer/TaskProvenanceDetails";
+import { WorkstreamMarkdown } from "./cloud/multiplayer/WorkstreamMarkdown";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -53,8 +59,17 @@ import { ScrollArea } from "./ui/scroll-area";
 import { SidebarInset } from "./ui/sidebar";
 import { Spinner } from "./ui/spinner";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
+import { RemoteProjectIcon } from "./ProjectFavicon";
+import { useProjects } from "~/state/entities";
+import type { Project } from "~/types";
 
-function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummary }) {
+function OrgHubSharedThreadRow({
+  thread,
+  resolvedProject,
+}: {
+  readonly thread: ThreadAccessSummary;
+  readonly resolvedProject: ResolvedSharedThreadProject<Project>;
+}) {
   const peers = useThreadPeers(thread.threadId);
   const title = thread.title?.trim() || null;
 
@@ -66,6 +81,13 @@ function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummar
           avatarUrl={thread.ownerAvatarUrl ?? null}
           size="sm"
           tone="info"
+        />
+        <RemoteProjectIcon
+          projectIcon={resolvedProject.projectIcon}
+          faviconDataUrl={resolvedProject.projectFaviconDataUrl}
+          localProject={resolvedProject.localProject}
+          projectTitle={resolvedProject.projectTitle}
+          className="size-4 shrink-0"
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -152,7 +174,7 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
         </div>
         {workstream.goal ? (
           <p className="line-clamp-2 text-2xs text-muted-foreground">
-            <RichMentionText text={workstream.goal} />
+            <WorkstreamMarkdown text={workstream.goal} inline inert />
           </p>
         ) : null}
       </div>
@@ -275,11 +297,11 @@ function OrgHubPickupTaskRow({
           ) : null}
         </div>
         <p className="font-medium text-foreground">
-          <RichMentionText text={task.item.title} />
+          <WorkstreamMarkdown text={task.item.title} inline />
         </p>
         {task.item.body ? (
           <p className="line-clamp-2 text-2xs text-muted-foreground">
-            <RichMentionText text={task.item.body} />
+            <WorkstreamMarkdown text={task.item.body} inline />
           </p>
         ) : null}
         {task.item.provenance ? (
@@ -328,12 +350,15 @@ function OrgLiveHub({
 }) {
   const onlinePeers = useOnlineOrgPeers();
   const sharedThreads = useSharedThreads();
+  const cloudProjects = useCloudProjects();
+  const localProjects = useProjects();
   const workstreams = useWorkstreams();
   const pickupTasks = useOrgPickupTasks();
   const followingUserId = useFollowingUserId();
   const [showAllThreads, setShowAllThreads] = useState(false);
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
 
+  const projectLookup = createSharedThreadProjectLookup(cloudProjects, localProjects);
   const activeWorkstreams = workstreams.filter((item) => item.status !== "archived");
   const visiblePickupTasks = pickupTasks.filter(
     (task) =>
@@ -345,7 +370,6 @@ function OrgLiveHub({
   );
   const visibleSharedThreads = showAllThreads ? sharedThreads : sharedThreads.slice(0, 6);
   const workstreamsById = new Map(workstreams.map((ws) => [ws.id, ws] as const));
-  const sharedThreadsById = new Map(sharedThreads.map((t) => [t.threadId, t] as const));
 
   return (
     <ScrollArea className="min-h-0 flex-1">
@@ -385,7 +409,9 @@ function OrgLiveHub({
                 const peerWorkstream = peer.workstreamId
                   ? workstreamsById.get(peer.workstreamId)
                   : undefined;
-                const peerThread = peer.threadId ? sharedThreadsById.get(peer.threadId) : undefined;
+                const peerThread = peer.threadId
+                  ? (getThreadAccessSnapshot(peer.threadId) ?? undefined)
+                  : undefined;
                 const locationLabel = peerWorkstream
                   ? peerWorkstream.title
                   : peerThread?.title?.trim() || null;
@@ -534,7 +560,11 @@ function OrgLiveHub({
           ) : (
             <div className="flex flex-col gap-2">
               {visibleSharedThreads.map((thread) => (
-                <OrgHubSharedThreadRow key={thread.threadId} thread={thread} />
+                <OrgHubSharedThreadRow
+                  key={thread.threadId}
+                  thread={thread}
+                  resolvedProject={projectLookup.resolve(thread)}
+                />
               ))}
             </div>
           )}

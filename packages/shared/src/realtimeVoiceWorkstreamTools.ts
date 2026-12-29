@@ -86,8 +86,19 @@ const TOOLS = {
   d7_watch_workstream: {
     status: "Watching workstream…",
     description:
-      "Wake the active thread on workstream changes without sharing it. Returns the current workstream.",
-    properties: { workstreamId: WORKSTREAM_ID },
+      "Wake the active thread on cross-user and cross-machine workstream changes (PR opened/merged/closed/ready, plus checks/reviews once the owning thread settles; thread settled/unsettled/archived/deleted; run results, notes, tasks, checks) without sharing it. Optionally filter by threadIds and/or events. Returns the current workstream.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      threadIds: list(
+        "Optional linked thread ids in this workstream to watch. Omit for all visible threads and workstream items.",
+      ),
+      events: {
+        type: "array",
+        items: { type: "string", enum: ["pr", "lifecycle", "status", "items"] },
+        description:
+          "Optional event categories to wake on (pr: opened/merged/closed/ready and settled-thread checks/reviews; lifecycle; status; items). Omit for all.",
+      },
+    },
     required: ["workstreamId"],
   },
   d7_unwatch_workstream: {

@@ -1,5 +1,10 @@
 import { runSqlMigrations } from "../db/migrate.ts";
-import { CloudFrameJson, MachineFrameJson } from "@t3tools/contracts/dockyardProtocol";
+import {
+  type CloudFrame,
+  CloudFrameJson,
+  DOCKYARD_THREAD_TOOLS_PATH,
+  MachineFrameJson,
+} from "@t3tools/contracts/dockyardProtocol";
 import * as Schema from "effect/Schema";
 import * as NodeSqlite from "node:sqlite";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -9,6 +14,7 @@ import { handleDockyardRoutes } from "../http/dockyard-routes.ts";
 import {
   authenticateMachineSession,
   machineAccount,
+  requestingMachineId,
   resolveOwnerMachine,
 } from "../http/machines.ts";
 import {
@@ -17,6 +23,7 @@ import {
   upgradeSocket,
 } from "../testing/durableObject.ts";
 import { encryptJson } from "./crypto.ts";
+import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
 import { buildMentionSnippet, extractMentionHandles } from "./mentions.ts";
 import {
   formatCollaboratorPromptText,
@@ -112,6 +119,50 @@ function createMachineAuthEnv(options: {
   readonly registryOrgs?: Readonly<
     Record<string, { readonly orgId: string; readonly slug: string; readonly name: string } | null>
   >;
+  readonly threadBindings?: Readonly<
+    Record<
+      string,
+      {
+        readonly localProjectId: string | null;
+        readonly repoCanonicalKey: string | null;
+        readonly repoFullName: string | null;
+        readonly projectKnown?: boolean;
+      } | null
+    >
+  >;
+  readonly rejectMachineBindingRpc?: boolean;
+  readonly rejectMachineHistoryRpc?: boolean;
+  readonly rejectMachineListBindingsRpc?: boolean;
+  readonly machineShell?: ArrayBuffer | null;
+  readonly machineListBindings?: ReadonlyArray<{
+    readonly threadId: string;
+    readonly localProjectId: string | null;
+    readonly repoCanonicalKey: string | null;
+    readonly repoFullName: string | null;
+  }>;
+  readonly routingByOrg?: Readonly<
+    Record<
+      string,
+      {
+        readonly workstreamIds?: ReadonlyArray<string>;
+        readonly activeThreadIds?: ReadonlyArray<string>;
+        readonly nonArchivedThreadIds?: ReadonlyArray<string>;
+        readonly isPersonal?: boolean | null;
+        readonly forgeLogin?: string | null;
+        readonly projectRepoKeys?: ReadonlyArray<string>;
+        readonly manualLocalProjectIds?: ReadonlyArray<string>;
+        readonly rejectRoutingRpc?: boolean;
+        readonly legacyV1RoutingRpc?: boolean;
+        readonly rejectAccessRpc?: boolean;
+        readonly rejectScopeRpc?: boolean;
+        readonly rejectWorkstreamRpc?: boolean;
+        readonly rejectThreadContextRpc?: boolean;
+        readonly legacyThreadContexts?: Readonly<
+          Record<string, ReadonlyArray<{ readonly workstreamId: string; readonly status: string }>>
+        >;
+      }
+    >
+  >;
 }): AppEnv {
   return {
     SESSION_SECRET: "test-secret",
@@ -119,6 +170,49 @@ function createMachineAuthEnv(options: {
     MACHINE_DO: {
       getByName: () => ({
         linkedOwner: async () => options.linkedOwner ?? null,
+        resolveThreadProjectBinding: async (
+          _owner: string,
+          input: { readonly threadId?: string | null; readonly localProjectId?: string | null },
+        ) => {
+          if (options.rejectMachineBindingRpc) {
+            throw new Error("RPC method not found on older MachineDO");
+          }
+          if (
+            input.threadId &&
+            options.threadBindings &&
+            input.threadId in options.threadBindings
+          ) {
+            return options.threadBindings[input.threadId] ?? null;
+          }
+          if (
+            input.localProjectId &&
+            options.threadBindings &&
+            `project:${input.localProjectId}` in options.threadBindings
+          ) {
+            return options.threadBindings[`project:${input.localProjectId}`] ?? null;
+          }
+          return null;
+        },
+        ...(options.machineShell !== undefined || options.rejectMachineHistoryRpc
+          ? {
+              history: async () => {
+                if (options.rejectMachineHistoryRpc) {
+                  throw new Error("MachineDO history unavailable");
+                }
+                return options.machineShell ?? null;
+              },
+            }
+          : {}),
+        ...(options.machineListBindings !== undefined || options.rejectMachineListBindingsRpc
+          ? {
+              listThreadProjectBindings: async () => {
+                if (options.rejectMachineListBindingsRpc) {
+                  throw new Error("MachineDO listThreadProjectBindings unavailable");
+                }
+                return { bindings: options.machineListBindings ?? [] };
+              },
+            }
+          : {}),
       }),
     },
     USER_PROFILE_DO: {
@@ -129,7 +223,93 @@ function createMachineAuthEnv(options: {
     },
     ORG_DO: {
       getByName: (orgId: string) => ({
-        getActiveMemberAccess: async () => options.activeAccessByOrg?.[orgId] ?? null,
+        getActiveMemberAccess: async () => {
+          if (options.routingByOrg?.[orgId]?.rejectAccessRpc) {
+            throw new Error("OrgDO unavailable");
+          }
+          return options.activeAccessByOrg?.[orgId] ?? null;
+        },
+        ...(options.routingByOrg
+          ? {
+              getWorkstream: async (workstreamId: string) => {
+                const routing = options.routingByOrg?.[orgId];
+                if (routing?.rejectWorkstreamRpc) {
+                  throw new Error("getWorkstream failed");
+                }
+                return routing?.workstreamIds?.includes(workstreamId)
+                  ? { workstream: { id: workstreamId } }
+                  : null;
+              },
+              getThreadWorkstreamContext: async (threadId: string) => {
+                const routing = options.routingByOrg?.[orgId];
+                if (routing?.rejectThreadContextRpc) {
+                  throw new Error("getThreadWorkstreamContext failed");
+                }
+                if (routing?.legacyThreadContexts && threadId in routing.legacyThreadContexts) {
+                  return [...(routing.legacyThreadContexts[threadId] ?? [])];
+                }
+                const entries: Array<{ workstreamId: string; status: string }> = [];
+                if (routing?.activeThreadIds?.includes(threadId)) {
+                  entries.push({ workstreamId: `ws_active_${orgId}`, status: "active" });
+                } else if (routing?.nonArchivedThreadIds?.includes(threadId)) {
+                  entries.push({ workstreamId: `ws_completed_${orgId}`, status: "completed" });
+                }
+                return entries;
+              },
+              getMachineProjectScope: async () => {
+                const routing = options.routingByOrg?.[orgId];
+                if (routing?.rejectScopeRpc) {
+                  throw new Error("Scope RPC failed");
+                }
+                const access = options.activeAccessByOrg?.[orgId] ?? null;
+                if (!access) return null;
+                return {
+                  isPersonal: routing?.isPersonal === true,
+                  forgeLogin: routing?.forgeLogin ?? null,
+                  projectRepoKeys: routing?.projectRepoKeys ?? [],
+                  manualLocalProjectIds: routing?.manualLocalProjectIds ?? [],
+                  hasAnyCheckoutsForMachine: (routing?.manualLocalProjectIds?.length ?? 0) > 0,
+                };
+              },
+              getMachineRoutingContext: async (input: {
+                readonly threadId?: string | null;
+                readonly workstreamId?: string | null;
+              }) => {
+                const routing = options.routingByOrg?.[orgId];
+                if (routing?.rejectRoutingRpc) {
+                  throw new Error("RPC method not found on older OrgDO");
+                }
+                const access = options.activeAccessByOrg?.[orgId] ?? null;
+                if (!access) return null;
+                const hasActive = Boolean(
+                  input.threadId && routing?.activeThreadIds?.includes(input.threadId),
+                );
+                const hasNonArchived =
+                  hasActive ||
+                  Boolean(
+                    input.threadId && routing?.nonArchivedThreadIds?.includes(input.threadId),
+                  );
+                return {
+                  access,
+                  hasWorkstream: Boolean(
+                    input.workstreamId && routing?.workstreamIds?.includes(input.workstreamId),
+                  ),
+                  // Legacy v1 OrgDO reported every non-archived link in hasActiveThreadWorkstream
+                  // and omitted hasNonArchivedThreadWorkstream.
+                  hasActiveThreadWorkstream: routing?.legacyV1RoutingRpc
+                    ? hasNonArchived
+                    : hasActive,
+                  ...(routing?.legacyV1RoutingRpc
+                    ? {}
+                    : { hasNonArchivedThreadWorkstream: hasNonArchived }),
+                  isPersonal: routing?.isPersonal ?? null,
+                  forgeLogin: routing?.forgeLogin ?? null,
+                  projectRepoKeys: routing?.projectRepoKeys ?? [],
+                  manualLocalProjectIds: routing?.manualLocalProjectIds ?? [],
+                };
+              },
+            }
+          : {}),
       }),
     },
     ORG_REGISTRY_DO: {
@@ -313,6 +493,911 @@ describe("authenticateMachineSession", () => {
 
     expect(session?.orgId).toBe("gt_org_acme");
     expect(session?.displayName).toBe("bob");
+  });
+
+  it("routes thread-scoped requests with strict priority, rolling-deploy fallback, and fail-closed writes", async () => {
+    const memberAccess = {
+      role: "member",
+      roles: ["member"],
+      permissions: ["threads:read", "threads:write"],
+      isAdmin: false,
+    };
+    const baseOrgs = [
+      makeForgeOrg({
+        orgId: "gh_user_349160",
+        slug: "semistrict",
+        login: "semistrict",
+        name: "Ramon",
+        isPersonal: true,
+      }),
+      makeForgeOrg({
+        orgId: "gh_org_langchain",
+        slug: "langchain-ai",
+        login: "langchain-ai",
+        name: "LangChain",
+        isPersonal: false,
+      }),
+      makeForgeOrg({
+        orgId: "gh_org_beta",
+        slug: "beta-corp",
+        login: "beta-corp",
+        name: "Beta Corp",
+        isPersonal: false,
+      }),
+    ];
+    const baseAccess = {
+      gh_user_349160: { ...memberAccess, role: "admin", roles: ["admin"], isAdmin: true },
+      gh_org_langchain: memberAccess,
+      gh_org_beta: memberAccess,
+    };
+    const baseHeaders = {
+      Authorization: `D7-Machine ${VALID_MACHINE_KEY}`,
+      "X-D7-Environment-Id": "env_mac",
+    };
+
+    const env = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      threadBindings: {
+        thr_personal_falsim: {
+          localProjectId: "proj_falsim",
+          repoCanonicalKey: "github.com/semistrict/falsim",
+          repoFullName: "semistrict/falsim",
+          projectKnown: true,
+        },
+        thr_leaked_both: {
+          localProjectId: "proj_cladefs",
+          repoCanonicalKey: "github.com/semistrict/cladefs",
+          repoFullName: "semistrict/cladefs",
+          projectKnown: true,
+        },
+        thr_langchain_repo: {
+          localProjectId: "proj_openswe",
+          repoCanonicalKey: "github.com/langchain-ai/open-swe",
+          repoFullName: "langchain-ai/open-swe",
+          projectKnown: true,
+        },
+        thr_ambiguous: {
+          localProjectId: "proj_shared_both",
+          repoCanonicalKey: null,
+          repoFullName: null,
+          projectKnown: true,
+        },
+        thr_completed_in_shared: {
+          localProjectId: "proj_falsim",
+          repoCanonicalKey: "github.com/semistrict/falsim",
+          repoFullName: "semistrict/falsim",
+          projectKnown: true,
+        },
+        "project:proj_falsim": {
+          localProjectId: "proj_falsim",
+          repoCanonicalKey: "github.com/semistrict/falsim",
+          repoFullName: "semistrict/falsim",
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: {
+          workstreamIds: ["ws_personal_l1"],
+          activeThreadIds: ["thr_personal_falsim", "thr_leaked_both"],
+          isPersonal: true,
+          forgeLogin: "semistrict",
+          projectRepoKeys: ["github.com/semistrict/falsim", "github.com/semistrict/cladefs"],
+        },
+        gh_org_langchain: {
+          workstreamIds: ["ws_langchain_only", "ws_leaked_wave2"],
+          activeThreadIds: ["thr_leaked_both", "thr_langchain_repo"],
+          nonArchivedThreadIds: ["thr_completed_in_shared"],
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          // Even if a stale project row exists in the shared org, personal forge login wins.
+          projectRepoKeys: ["github.com/langchain-ai/open-swe", "github.com/semistrict/falsim"],
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+        gh_org_beta: {
+          workstreamIds: ["ws_beta_only"],
+          activeThreadIds: [],
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          projectRepoKeys: [],
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+      },
+    });
+
+    // 1. Explicit workstreamId in path beats caller project, caller thread link, AND activeOrgId.
+    const wsGet = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams/ws_personal_l1/events", {
+        headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_langchain_repo" },
+      }),
+      env,
+    );
+    expect(wsGet?.orgId).toBe("gh_user_349160");
+
+    // 2. Explicit workstreamId in thread-tools body beats caller project, link, AND activeOrgId.
+    const threadTool = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_langchain_repo",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "d7_get_workstream",
+          arguments: { workstreamId: "ws_personal_l1" },
+        }),
+      }),
+      env,
+    );
+    expect(threadTool?.orgId).toBe("gh_user_349160");
+
+    // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
+    // destination workstream's org rather than the thread's own org.
+    const scopedMoveLookup = await authenticateMachineSession(
+      new Request(
+        "https://d7.example/api/dockyard/threads/thr_langchain_repo/access?workstreamId=ws_beta_only",
+        { headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_langchain_repo" } },
+      ),
+      env,
+    );
+    expect(scopedMoveLookup?.orgId).toBe("gh_org_beta");
+
+    // 4. Creating a workstream from a personal-repo thread (even if previously leaked into LangChain)
+    // routes to the personal org instead of creating a duplicate inside LangChain.
+    const createWs = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_leaked_both",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Falsim Wave 2",
+          projectRepos: ["semistrict/cladefs"],
+        }),
+      }),
+      env,
+    );
+    expect(createWs?.orgId).toBe("gh_user_349160");
+
+    // 5. workstream-context without X-D7-Thread-Id (legacy running local servers) still routes
+    // by known projectId fallback for brand-new unsynced threads.
+    const wsContext = await authenticateMachineSession(
+      new Request(
+        "https://d7.example/api/dockyard/threads/thr_brand_new/workstream-context?projectId=proj_falsim",
+        { headers: baseHeaders },
+      ),
+      env,
+    );
+    expect(wsContext?.orgId).toBe("gh_user_349160");
+
+    // 6. Unknown bare localProjectId (not in shell yet) does NOT falsely claim personal ownership;
+    // it falls back to activeOrgId (LangChain) rather than leaking personal memories.
+    const unknownProjectContext = await authenticateMachineSession(
+      new Request(
+        "https://d7.example/api/dockyard/threads/thr_brand_new/workstream-context?projectId=proj_unsynced_shared",
+        { headers: baseHeaders },
+      ),
+      env,
+    );
+    expect(unknownProjectContext?.orgId).toBe("gh_org_langchain");
+
+    // 7. Canonical repo query hint (host/owner/repo) routes to the matching shared org, not personal.
+    const canonicalRepoContext = await authenticateMachineSession(
+      new Request(
+        "https://d7.example/api/dockyard/threads/thr_unsynced/workstream-context?repo=github.com/langchain-ai/open-swe",
+        { headers: baseHeaders },
+      ),
+      createMachineAuthEnv({
+        linkedOwner: "gh:349160",
+        profile: {
+          displayName: "Ramon",
+          avatarUrl: null,
+          login: "semistrict",
+          profileUrl: null,
+          activeOrgId: "gh_user_349160",
+          verifiedEmails: [],
+          updatedAt: 100,
+        },
+        cachedOrgs: baseOrgs,
+        activeAccessByOrg: baseAccess,
+        routingByOrg: {
+          gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+          gh_org_langchain: {
+            isPersonal: false,
+            forgeLogin: "langchain-ai",
+            projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+          },
+          gh_org_beta: { isPersonal: false, forgeLogin: "beta-corp" },
+        },
+      }),
+    );
+    expect(canonicalRepoContext?.orgId).toBe("gh_org_langchain");
+
+    // 8. A thread in a LangChain repo routes to LangChain even when activeOrgId is personal.
+    const personalActiveEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_user_349160",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      threadBindings: {
+        thr_langchain_repo: {
+          localProjectId: "proj_openswe",
+          repoCanonicalKey: "github.com/langchain-ai/open-swe",
+          repoFullName: "langchain-ai/open-swe",
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: {
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+        },
+        gh_org_beta: { isPersonal: false, forgeLogin: "beta-corp" },
+      },
+    });
+    const langchainList = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams?include=threads", {
+        headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_langchain_repo" },
+      }),
+      personalActiveEnv,
+    );
+    expect(langchainList?.orgId).toBe("gh_org_langchain");
+
+    // 9. A completed/paused workstream link in a shared org does NOT redirect unscoped task
+    // suggestions away from the personal project org into the shared org's Team Backlog.
+    const implicitSuggest = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/tasks/suggest", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_completed_in_shared",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: "Follow up", prompt: "Do X" }),
+      }),
+      env,
+    );
+    expect(implicitSuggest?.orgId).toBe("gh_user_349160");
+
+    // 10. Ambiguous shared-org project matches fail closed on implicit writes instead of writing to
+    // an unrelated active org.
+    const ambiguousWriteEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_user_349160",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      threadBindings: {
+        thr_ambiguous: {
+          localProjectId: "proj_shared_both",
+          repoCanonicalKey: null,
+          repoFullName: null,
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: {
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+        gh_org_beta: {
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+      },
+    });
+    const ambiguousCreate = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_ambiguous",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: "Ambiguous" }),
+      }),
+      ambiguousWriteEnv,
+    );
+    expect(ambiguousCreate).toBeNull();
+
+    // 11. Mixed rolling deployment: legacy OrgDOs resolve explicit workstreams and thread links
+    // via legacy RPCs, and fail closed on implicit writes when any probe fails.
+    const mixedRolloutEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      rejectMachineBindingRpc: true,
+      machineShell: new TextEncoder().encode(
+        JSON.stringify({
+          projects: [
+            {
+              id: "proj_falsim",
+              title: "falsim",
+              workspaceRoot: "/work/falsim",
+              repositoryIdentity: {
+                canonicalKey: "github.com/semistrict/falsim",
+              },
+            },
+            {
+              id: "proj_openswe",
+              title: "open-swe",
+              workspaceRoot: "/work/open-swe",
+              repositoryIdentity: {
+                canonicalKey: "github.com/langchain-ai/open-swe",
+              },
+            },
+          ],
+          threads: [
+            { id: "thr_personal_falsim", projectId: "proj_falsim" },
+            { id: "thr_langchain_repo", projectId: "proj_openswe" },
+            { id: "thr_v1_completed", projectId: "proj_falsim" },
+            { id: "thr_legacy_active_in_beta", projectId: "proj_falsim" },
+          ],
+        }),
+      ).buffer,
+      routingByOrg: {
+        gh_user_349160: {
+          rejectRoutingRpc: true,
+          isPersonal: true,
+          forgeLogin: "semistrict",
+          projectRepoKeys: ["github.com/semistrict/falsim"],
+        },
+        gh_org_langchain: {
+          legacyV1RoutingRpc: true,
+          nonArchivedThreadIds: ["thr_v1_completed"],
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+        },
+        gh_org_beta: {
+          rejectRoutingRpc: true,
+          workstreamIds: ["ws_on_old_beta"],
+          activeThreadIds: ["thr_legacy_active_in_beta"],
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          projectRepoKeys: [],
+        },
+      },
+    });
+    const mixedCreate = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_personal_falsim",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: "During rollout" }),
+      }),
+      mixedRolloutEnv,
+    );
+    expect(mixedCreate?.orgId).toBe("gh_user_349160");
+
+    // Explicit workstream owned by legacy org Beta beats caller project (LangChain) and activeOrgId.
+    const mixedExplicitWs = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams/ws_on_old_beta", {
+        headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_langchain_repo" },
+      }),
+      mixedRolloutEnv,
+    );
+    expect(mixedExplicitWs?.orgId).toBe("gh_org_beta");
+
+    // Legacy v1 OrgDO with a completed link does not redirect suggestTask into LangChain's backlog.
+    const v1CompletedSuggest = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/tasks/suggest", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_v1_completed",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: "Personal task" }),
+      }),
+      mixedRolloutEnv,
+    );
+    expect(v1CompletedSuggest?.orgId).toBe("gh_user_349160");
+
+    // Legacy OrgDO rejecting getMachineRoutingContext still recovers an active link for suggestTask.
+    const legacyActiveSuggest = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/tasks/suggest", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_legacy_active_in_beta",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: "Beta task" }),
+      }),
+      mixedRolloutEnv,
+    );
+    expect(legacyActiveSuggest?.orgId).toBe("gh_org_beta");
+
+    // When a legacy OrgDO fails getThreadWorkstreamContext, getMachineProjectScope, or
+    // getActiveMemberAccess, implicit writes fail closed instead of leaking to another org.
+    for (const failureFlag of [
+      { rejectThreadContextRpc: true },
+      { rejectScopeRpc: true },
+      { rejectAccessRpc: true },
+    ] as const) {
+      const brokenOrgEnv = createMachineAuthEnv({
+        linkedOwner: "gh:349160",
+        profile: {
+          displayName: "Ramon",
+          avatarUrl: null,
+          login: "semistrict",
+          profileUrl: null,
+          activeOrgId: "gh_org_langchain",
+          verifiedEmails: [],
+          updatedAt: 100,
+        },
+        cachedOrgs: baseOrgs.slice(0, 2),
+        activeAccessByOrg: {
+          gh_user_349160: baseAccess.gh_user_349160,
+          gh_org_langchain: baseAccess.gh_org_langchain,
+        },
+        threadBindings: {
+          thr_personal_falsim: {
+            localProjectId: "proj_falsim",
+            repoCanonicalKey: "github.com/semistrict/falsim",
+            repoFullName: "semistrict/falsim",
+            projectKnown: true,
+          },
+        },
+        routingByOrg: {
+          gh_user_349160: {
+            isPersonal: true,
+            forgeLogin: "semistrict",
+            projectRepoKeys: ["github.com/semistrict/falsim"],
+          },
+          gh_org_langchain: {
+            rejectRoutingRpc: true,
+            ...failureFlag,
+            isPersonal: false,
+            forgeLogin: "langchain-ai",
+          },
+        },
+      });
+      const failedSuggest = await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_personal_falsim",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Should fail closed" }),
+        }),
+        brokenOrgEnv,
+      );
+      expect(failedSuggest).toBeNull();
+    }
+
+    // Failed active-link probe on one org must fail closed on implicit memory writes instead of
+    // routing to a completed link in the project-owning org.
+    const failedActiveMemoryEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs.slice(0, 2),
+      activeAccessByOrg: {
+        gh_user_349160: baseAccess.gh_user_349160,
+        gh_org_langchain: baseAccess.gh_org_langchain,
+      },
+      threadBindings: {
+        thr_shared_completed: {
+          localProjectId: "proj_openswe",
+          repoCanonicalKey: "github.com/langchain-ai/open-swe",
+          repoFullName: "langchain-ai/open-swe",
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: {
+          rejectRoutingRpc: true,
+          rejectThreadContextRpc: true,
+          isPersonal: true,
+          forgeLogin: "semistrict",
+        },
+        gh_org_langchain: {
+          nonArchivedThreadIds: ["thr_shared_completed"],
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+        },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/memories", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_shared_completed",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Must not route to completed link" }),
+        }),
+        failedActiveMemoryEnv,
+      ),
+    ).toBeNull();
+
+    // Capped legacy getThreadWorkstreamContext page (10 completed entries) cannot prove absence
+    // of an 11th active link during v1 rollout, so implicit suggestTask fails closed.
+    const cappedLegacyContextEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs.slice(0, 2),
+      activeAccessByOrg: {
+        gh_user_349160: baseAccess.gh_user_349160,
+        gh_org_langchain: baseAccess.gh_org_langchain,
+      },
+      threadBindings: {
+        thr_many_completed: {
+          localProjectId: "proj_openswe",
+          repoCanonicalKey: "github.com/langchain-ai/open-swe",
+          repoFullName: "langchain-ai/open-swe",
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: {
+          legacyV1RoutingRpc: true,
+          nonArchivedThreadIds: ["thr_many_completed"],
+          legacyThreadContexts: {
+            thr_many_completed: Array.from({ length: 10 }, (_, idx) => ({
+              workstreamId: `ws_old_${idx}`,
+              status: "completed",
+            })),
+          },
+          isPersonal: true,
+          forgeLogin: "semistrict",
+        },
+        gh_org_langchain: {
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+        },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_many_completed",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Must fail closed on capped context page" }),
+        }),
+        cappedLegacyContextEnv,
+      ),
+    ).toBeNull();
+
+    // 12. Ambiguous active thread links without a unique project winner fail closed on implicit
+    // writes (task suggest and memory writes) regardless of browser activeOrgId.
+    const ambiguousLinksEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      threadBindings: {
+        thr_dual_active: {
+          localProjectId: "proj_shared_both",
+          repoCanonicalKey: null,
+          repoFullName: null,
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: {
+          activeThreadIds: ["thr_dual_active"],
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+        gh_org_beta: {
+          activeThreadIds: ["thr_dual_active"],
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_dual_active",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Ambiguous link suggest" }),
+        }),
+        ambiguousLinksEnv,
+      ),
+    ).toBeNull();
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/memories", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_dual_active",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Ambiguous memory write" }),
+        }),
+        ambiguousLinksEnv,
+      ),
+    ).toBeNull();
+
+    // 13. All MachineDO binding RPCs failing fails closed on implicit writes instead of falling
+    // back to the browser activeOrgId.
+    const failedBindingEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs.slice(0, 2),
+      activeAccessByOrg: {
+        gh_user_349160: baseAccess.gh_user_349160,
+        gh_org_langchain: baseAccess.gh_org_langchain,
+      },
+      rejectMachineBindingRpc: true,
+      rejectMachineHistoryRpc: true,
+      rejectMachineListBindingsRpc: true,
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: { isPersonal: false, forgeLogin: "langchain-ai" },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/workstreams", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_personal_unlinked",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Must fail closed when binding lookup fails" }),
+        }),
+        failedBindingEnv,
+      ),
+    ).toBeNull();
+
+    // 14. Legacy listThreadProjectBindings returning a bare localProjectId without repo info
+    // does not claim personal ownership (stays unmatched for shared activeOrgId reads) while still
+    // honoring manual local project bindings.
+    const legacyListBareEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      rejectMachineBindingRpc: true,
+      rejectMachineHistoryRpc: true,
+      machineListBindings: [
+        {
+          threadId: "thr_bare_unsynced",
+          localProjectId: "proj_unsynced_bare",
+          repoCanonicalKey: null,
+          repoFullName: null,
+        },
+        {
+          threadId: "thr_bare_manual_beta",
+          localProjectId: "proj_manual_beta",
+          repoCanonicalKey: null,
+          repoFullName: null,
+        },
+      ],
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: { isPersonal: false, forgeLogin: "langchain-ai" },
+        gh_org_beta: {
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          manualLocalProjectIds: ["proj_manual_beta"],
+        },
+      },
+    });
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request(
+            "https://d7.example/api/dockyard/threads/thr_bare_unsynced/workstream-context",
+            {
+              headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_bare_unsynced" },
+            },
+          ),
+          legacyListBareEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_langchain");
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request(
+            "https://d7.example/api/dockyard/threads/thr_bare_manual_beta/workstream-context",
+            {
+              headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_bare_manual_beta" },
+            },
+          ),
+          legacyListBareEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_beta");
+
+    // 15. Short 2-segment repo hints match canonical shared projectRepoKeys (and stay ambiguous
+    // when multiple orgs track the slug), while canonical 3-segment hints enforce exact host match.
+    const shortRepoHintEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_user_349160",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: {
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/upstream/widgets", "github.com/shared/dual"],
+        },
+        gh_org_beta: {
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          projectRepoKeys: ["gitlab.com/shared/dual"],
+        },
+      },
+    });
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request("https://d7.example/api/dockyard/workstreams", {
+            method: "POST",
+            headers: {
+              ...baseHeaders,
+              "X-D7-Thread-Id": "thr_unsynced_short_hint",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ title: "Widgets", projectRepos: ["upstream/widgets"] }),
+          }),
+          shortRepoHintEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_langchain");
+    // Short slug tracked by two orgs on different hosts is ambiguous on write (fails closed).
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/workstreams", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_unsynced_ambiguous_slug",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Dual", projectRepos: ["shared/dual"] }),
+        }),
+        shortRepoHintEnv,
+      ),
+    ).toBeNull();
+    // Canonical hint with explicit host matches only the org tracking that host (Beta).
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request("https://d7.example/api/dockyard/workstreams", {
+            method: "POST",
+            headers: {
+              ...baseHeaders,
+              "X-D7-Thread-Id": "thr_unsynced_canonical_host",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              title: "GitLab Dual",
+              projectRepos: ["https://gitlab.com/shared/dual.git"],
+            }),
+          }),
+          shortRepoHintEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_beta");
+
+    // 16. Desktop/local UI proxy requests without X-D7-Thread-Id stay strictly scoped to activeOrgId.
+    const uiProxy = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams/ws_personal_l1", {
+        headers: baseHeaders,
+      }),
+      env,
+    );
+    expect(uiProxy?.orgId).toBe("gh_org_langchain");
   });
 });
 
@@ -1012,6 +2097,7 @@ describe("collaborator live ws and prompt endpoints", () => {
         "X-D7-Role": "view",
         "X-D7-User-Id": "gt:bob",
         "X-D7-Org-Id": "gt_org_acme",
+        "X-D7-Session-Id": bobSession.sessionId,
       },
     });
 
@@ -1077,23 +2163,34 @@ describe("collaborator live ws and prompt endpoints", () => {
 
 interface MockLiveSocket {
   readyState: number;
+  closed: boolean;
+  closeCode: number | undefined;
   readonly sent: Array<MultiplayerLiveServerEvent>;
   accept(): void;
   send(data: string): void;
+  close(code?: number): void;
   addEventListener(type: string, handler: (...args: unknown[]) => void): void;
 }
 
 function createMockSocket(): MockLiveSocket {
   const sent: MultiplayerLiveServerEvent[] = [];
-  return {
+  const socket: MockLiveSocket = {
     readyState: 1,
+    closed: false,
+    closeCode: undefined,
     sent,
     accept() {},
     send(data: string) {
       sent.push(JSON.parse(data) as MultiplayerLiveServerEvent);
     },
+    close(code?: number) {
+      socket.readyState = 3;
+      socket.closed = true;
+      socket.closeCode = code;
+    },
     addEventListener() {},
   };
+  return socket;
 }
 
 async function createTestOrgHarness(
@@ -1297,6 +2394,7 @@ async function createTestOrgHarness(
     readonly userId: string;
     readonly login: string;
     readonly displayName: string;
+    readonly sessionId?: string;
   }): Promise<MockLiveSocket> => {
     const serverSocket = createMockSocket();
     const clientSocket = createMockSocket();
@@ -1320,7 +2418,7 @@ async function createTestOrgHarness(
           headers: {
             Upgrade: "websocket",
             "X-D7-User-Id": user.userId,
-            "X-D7-Session-Id": `ws_${user.login}`,
+            "X-D7-Session-Id": user.sessionId ?? `ws_${user.login}`,
             "X-D7-User-Login": encodeURIComponent(user.login),
             "X-D7-Display-Name": encodeURIComponent(user.displayName),
             "X-D7-Can-Write": "1",
@@ -2002,7 +3100,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     });
     expect(ws.projectRepos).toEqual(["semistrict/d7", "semistrict/web"]);
 
-    // 1. Linking any thread to a workstream ALWAYS shares it with all workstream participants
+    // 1. Linking a private thread to a workstream ALWAYS shares it with all workstream participants
     const linkUnshared = await handleDockyardRoutes(
       new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
         method: "POST",
@@ -2011,6 +3109,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
           threadId: "thr_unshared",
           environmentId: "env_alice",
           title: "Private Scratchpad",
+          accessMode: "private",
         }),
       }),
       env,
@@ -2240,7 +3339,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     await flush();
     const first = await connect();
     expect(first.deliveries).toHaveLength(1);
-    expect(first.deliveries[0]).toMatchObject({ threadId: "coordinator", mode: "queue" });
+    expect(first.deliveries[0]).toMatchObject({ threadId: "coordinator", mode: "auto" });
     expect(first.deliveries[0]?.text).toContain('"threadId":"ui"');
     expect(first.deliveries[0]?.text).toContain("needs-user");
     expect(first.deliveries[0]?.text).not.toContain("passive");
@@ -2486,6 +3585,1086 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(retired.map(({ threadId }) => threadId)).toEqual(["coord-1", "coord-2", "coord-3"]);
   });
 
+  it("leaves coordinator unassigned on workstream creation until explicitly assigned separately", async () => {
+    const { orgDo, orgEnv, env, alice } = await createTestOrgHarness();
+    const autoStarted: Array<{ owner: string; workstreamId: string; threadId: string }> = [];
+    const machineDo = {
+      getByName: () => ({
+        describe: async () => ({ environmentId: "env_alice", label: "Alice", online: true }),
+        workstreamsChanged: async () => undefined,
+        retireWorkstreamCoordinator: async () => undefined,
+        queueWorkstreamNotice: () => true,
+        startWorkstreamCoordinator: async (
+          owner: string,
+          payload: { workstreamId: string; threadId: string },
+        ) => {
+          autoStarted.push({
+            owner,
+            workstreamId: payload.workstreamId,
+            threadId: payload.threadId,
+          });
+          return { started: true as const, environmentId: "env_alice" };
+        },
+      }),
+    };
+    Object.assign(orgEnv, { MACHINE_DO: machineDo });
+    const envWithMachines = { ...env, MACHINE_DO: machineDo } as unknown as typeof env;
+    const machineKey = "a".repeat(43);
+    const machineSession: CloudSession = { ...alice, sessionMethod: "machine-proxy" };
+
+    // A thread creating a workstream does NOT automatically become its coordinator.
+    const fromThreadRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": "thread-starter",
+          "X-D7-Environment-Id": "env_alice",
+        },
+        body: JSON.stringify({
+          title: "Falsim coverage",
+          goal: "Optimize coverage tracking.",
+        }),
+      }),
+      envWithMachines,
+      machineSession,
+    );
+    expect(fromThreadRes?.status).toBe(201);
+    const fromThread = (await fromThreadRes!.json()) as { workstream: WorkstreamSummary };
+    expect(fromThread.workstream.coordinator ?? null).toBeNull();
+    expect(autoStarted).toHaveLength(0);
+
+    // Linking the thread and then opting in via d7_set_workstream_coordinator preserves its metadata.
+    await orgDo.linkWorkstreamThread(
+      fromThread.workstream.id,
+      {
+        threadId: "thread-starter",
+        environmentId: "env_alice",
+        title: "Making better use of Falsim",
+        branch: "t3/falsim-harness-perf",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      },
+      { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    );
+    const becomeCoordRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": "thread-starter",
+          "X-D7-Environment-Id": "env_alice",
+        },
+        body: JSON.stringify({
+          name: "d7_set_workstream_coordinator",
+          arguments: { workstreamId: fromThread.workstream.id, active: true },
+        }),
+      }),
+      envWithMachines,
+      machineSession,
+    );
+    expect(becomeCoordRes?.status).toBe(200);
+    const becomeCoord = (await becomeCoordRes!.json()) as {
+      coordinator: WorkstreamSummary["coordinator"];
+    };
+    expect(becomeCoord.coordinator).toMatchObject({
+      threadId: "thread-starter",
+      environmentId: "env_alice",
+      ownerUserId: alice.userId,
+      leaseState: "active",
+    });
+    const detail = await orgDo.getWorkstream(fromThread.workstream.id, {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(detail?.threads).toContainEqual(
+      expect.objectContaining({
+        threadId: "thread-starter",
+        title: "Making better use of Falsim",
+        branch: "t3/falsim-harness-perf",
+      }),
+    );
+
+    // Creating a workstream from the web UI (no thread header) leaves coordinator unassigned.
+    const fromUiRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        body: JSON.stringify({ title: "Manual stream" }),
+      }),
+      envWithMachines,
+      alice,
+    );
+    expect(fromUiRes?.status).toBe(201);
+    const fromUi = (await fromUiRes!.json()) as { workstream: WorkstreamSummary };
+    expect(fromUi.workstream.coordinator ?? null).toBeNull();
+  });
+
+  it("records unified workstream events, debounces steering wakes with a max-wait cap, auto-starts coordinators on tasks, and routes PR events to open threads", async () => {
+    const { orgDo, orgEnv, env, alice, bob, carol, getScheduledAlarm } =
+      await createTestOrgHarness();
+    const state = createDurableObjectState();
+    const machine = new MachineDO(state, env);
+    machine.enroll(alice.userId);
+    Object.assign(orgEnv, { MACHINE_DO: { getByName: () => machine } });
+    const envWithMachine = {
+      ...env,
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id: "m_alice", linked_at: "2026-01-01T00:00:00Z" }],
+        }),
+      },
+      MACHINE_DO: { getByName: () => machine },
+    } as unknown as typeof env;
+    Object.assign(orgEnv, {
+      USER_PROFILE_DO: envWithMachine.USER_PROFILE_DO,
+      MACHINE_DO: envWithMachine.MACHINE_DO,
+    });
+
+    const hostSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://host.internal/?id=env_alice&label=Mac")),
+    );
+    const threadsSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://threads.internal/?id=env_alice")),
+    );
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+    const frames = () => threadsSocket.sent.map((raw) => decodeCloudFrame(raw));
+    const acked = new Set<string>();
+    let seq = 0;
+    const ackAll = () => {
+      for (;;) {
+        let progressed = false;
+        for (const frame of frames()) {
+          const id =
+            frame.type === "deliver"
+              ? frame.delivery.id
+              : frame.type === "start-coordinator"
+                ? frame.id
+                : null;
+          if (!id || acked.has(id)) continue;
+          acked.add(id);
+          progressed = true;
+          seq += 1;
+          machine.webSocketMessage(
+            threadsSocket as unknown as WebSocket,
+            encodeMachineFrame({
+              type: "delivered",
+              deliveryId: id,
+              outcome: { type: "accepted", sequence: seq },
+            }),
+          );
+        }
+        if (!progressed) break;
+      }
+    };
+
+    const baseNow = 1_700_000_000_000;
+    let clock = baseNow;
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+    const ws = await orgDo.createWorkstream({
+      title: "Unified Events",
+      goal: "Ship event-driven coordination",
+      projectRepos: ["semistrict/d7"],
+      createdByUserId: alice.userId,
+      participantUserIds: [bob.userId],
+    });
+
+    // Posting a note does NOT auto-start a coordinator when none is running.
+    const noteRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+        method: "POST",
+        headers: { "X-D7-Environment-Id": "env_alice" },
+        body: JSON.stringify({ kind: "note", title: "Context note" }),
+      }),
+      envWithMachine,
+      alice,
+    );
+    expect(noteRes?.status).toBe(201);
+    expect(
+      ((await noteRes!.json()) as { workstream: WorkstreamSummary }).workstream.coordinator,
+    ).toBeNull();
+    expect(frames().filter((f) => f.type === "start-coordinator")).toHaveLength(0);
+
+    // Adding a task auto-starts a coordinator on Alice's online v3 machine.
+    const taskRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+        method: "POST",
+        headers: { "X-D7-Environment-Id": "env_alice" },
+        body: JSON.stringify({ kind: "task", title: "test task" }),
+      }),
+      envWithMachine,
+      alice,
+    );
+    expect(taskRes?.status).toBe(201);
+    const taskBody = (await taskRes!.json()) as { workstream: WorkstreamSummary };
+    const coordThreadId = taskBody.workstream.coordinator?.threadId;
+    expect(coordThreadId).toMatch(/^d7:coordinator:/);
+    const startFrames = frames().filter((f) => f.type === "start-coordinator");
+    expect(startFrames).toHaveLength(1);
+    expect(startFrames[0]).toMatchObject({
+      type: "start-coordinator",
+      workstreamId: ws.id,
+      threadId: coordThreadId,
+      projectRepos: ["semistrict/d7"],
+      prompt: expect.stringContaining('Task created: "test task"'),
+    });
+
+    // Subsequent events slide the 15s debounce forward but cap at 60s max wait.
+    for (let i = 1; i <= 6; i++) {
+      clock = baseNow + i * 10_000;
+      await orgDo.addWorkstreamItem(ws.id, {
+        kind: "note",
+        title: `Burst note ${i}`,
+        author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+      });
+      const due = getScheduledAlarm();
+      if (i <= 5) {
+        // Still sliding forward by 15s (baseNow + 10s + 15s = 25s, ..., baseNow + 50s + 15s = 65s)
+        expect(due).toBe(baseNow + i * 10_000 + 15_000);
+      } else {
+        // Capped at first_change_at (baseNow + 10_000) + 60_000 = baseNow + 70_000
+        expect(due).toBe(baseNow + 70_000);
+      }
+    }
+
+    clock = baseNow + 70_000;
+    await orgDo.alarm();
+    const coordDeliveries = frames().filter(
+      (f) => f.type === "deliver" && f.delivery.threadId === coordThreadId,
+    );
+    expect(coordDeliveries).toHaveLength(1);
+    expect(coordDeliveries[0]).toMatchObject({
+      type: "deliver",
+      delivery: {
+        threadId: coordThreadId,
+        mode: "auto",
+        notice: { summary: "Workstream update", outcome: "updated" },
+      },
+    });
+
+    // Link an open thread with a PR: PR check failure delivers to the open thread, NOT the coordinator.
+    await orgDo.linkWorkstreamThread(ws.id, {
+      threadId: "feature-thread",
+      environmentId: "env_alice",
+      title: "Feature PR",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    const pr = {
+      url: "https://github.com/semistrict/d7/pull/123",
+      repository: "semistrict/d7",
+      number: 123,
+      title: "Add feature",
+      state: "open" as const,
+      isDraft: false,
+      checks: "pending" as const,
+      review: null,
+    };
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "idle",
+        finishedAt: clock,
+        about: { title: "Feature PR", branch: "feat/x", pullRequests: [pr] },
+      },
+      "m_alice",
+    );
+    // Flush the thread.linked / initial status wake to clear coordinator queue.
+    clock += 20_000;
+    await orgDo.alarm();
+    ackAll();
+    const beforePrCount = frames().length;
+
+    // Now PR checks fail while feature-thread is still open and unsettled.
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 21_000,
+        about: {
+          title: "Feature PR",
+          branch: "feat/x",
+          pullRequests: [{ ...pr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 16_000;
+    await orgDo.alarm();
+    const newDeliveries = frames()
+      .slice(beforePrCount)
+      .filter((f) => f.type === "deliver");
+    expect(newDeliveries).toHaveLength(1);
+    expect(newDeliveries[0]).toMatchObject({
+      type: "deliver",
+      delivery: {
+        threadId: "feature-thread",
+        mode: "auto",
+        notice: { summary: "Pull request update", outcome: "failed" },
+        text: expect.stringContaining("semistrict/d7#123 checks: failing"),
+      },
+    });
+
+    // Now settle feature-thread, then PR review requests changes -> routes to coordinator instead!
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "settled",
+        finishedAt: clock,
+        about: {
+          title: "Feature PR",
+          branch: "feat/x",
+          pullRequests: [{ ...pr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    ackAll();
+    const afterSettleCount = frames().length;
+
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "feature-thread",
+      {
+        status: "settled",
+        finishedAt: clock,
+        about: {
+          title: "Feature PR",
+          branch: "feat/x",
+          pullRequests: [{ ...pr, checks: "failing", review: "changes-requested" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 16_000;
+    await orgDo.alarm();
+    const settledPrDeliveries = frames()
+      .slice(afterSettleCount)
+      .filter((f) => f.type === "deliver");
+    expect(settledPrDeliveries).toHaveLength(1);
+    expect(settledPrDeliveries[0]).toMatchObject({
+      type: "deliver",
+      delivery: {
+        threadId: coordThreadId,
+        mode: "auto",
+        notice: { summary: "Workstream update", outcome: "failed" },
+        text: expect.stringContaining("pr.review_changed"),
+      },
+    });
+
+    // Unified event log is queryable over HTTP and respects private thread visibility.
+    const aliceEventsRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/events`),
+      envWithMachine,
+      alice,
+    );
+    expect(aliceEventsRes?.status).toBe(200);
+    const aliceEvents = (await aliceEventsRes!.json()) as {
+      events: Array<{ type: string; seq: number }>;
+      latestSeq: number;
+    };
+    const types = aliceEvents.events.map((e) => e.type);
+    expect(types).toContain("workstream.created");
+    expect(types).toContain("task.created");
+    expect(types).toContain("pr.checks_changed");
+    expect(types).toContain("pr.review_changed");
+    expect(aliceEvents.latestSeq).toBeGreaterThan(0);
+
+    // Bob is a workstream participant, so he can see feature-thread's events; Carol is not, so she cannot.
+    const bobEventsRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/events`),
+      envWithMachine,
+      bob,
+    );
+    expect(bobEventsRes?.status).toBe(200);
+    const bobEvents = (await bobEventsRes!.json()) as {
+      events: Array<{ type: string; threadId: string | null }>;
+    };
+    expect(bobEvents.events.some((e) => e.threadId === "feature-thread")).toBe(true);
+    expect(bobEvents.events.some((e) => e.type === "task.created")).toBe(true);
+
+    const carolEventsRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/events`),
+      envWithMachine,
+      carol,
+    );
+    expect(carolEventsRes?.status).toBe(200);
+    const carolEvents = (await carolEventsRes!.json()) as {
+      events: Array<{ type: string; threadId: string | null }>;
+    };
+    expect(carolEvents.events.some((e) => e.threadId === "feature-thread")).toBe(false);
+    expect(carolEvents.events.some((e) => e.type === "task.created")).toBe(true);
+
+    hostSocket.close();
+    threadsSocket.close();
+  });
+
+  it("hardens event privacy, watch recap loops, refused coordinator cleanup, multi-workstream PR dedupe, and superseded PR wakes", async () => {
+    const { orgDo, orgEnv, env, db, alice, carol } = await createTestOrgHarness();
+    const state = createDurableObjectState();
+    let machine!: InstanceType<typeof MachineDO>;
+    const machineEnv = {
+      ...env,
+      ORG_DO: { getByName: () => orgDo },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id: "m_alice", linked_at: "2026-01-01T00:00:00Z" }],
+          listCachedOrgs: async () => [{ orgId: "org_acme" }],
+        }),
+      },
+      MACHINE_DO: { getByName: () => machine },
+    } as unknown as typeof env;
+    machine = new MachineDO(state, machineEnv);
+    machine.enroll(alice.userId);
+    Object.assign(orgEnv, {
+      USER_PROFILE_DO: machineEnv.USER_PROFILE_DO,
+      MACHINE_DO: machineEnv.MACHINE_DO,
+    });
+
+    const hostSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://host.internal/?id=env_alice&label=Mac")),
+    );
+    const threadsSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://threads.internal/?id=env_alice")),
+    );
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+    const frames = () => threadsSocket.sent.map((raw) => decodeCloudFrame(raw));
+    const baseNow = 1_700_100_000_000;
+    let clock = baseNow;
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+    // 1. Refused start-coordinator cleans up provisional coordinator assignment, link, and access.
+    const wsRefuse = await orgDo.createWorkstream({
+      title: "Refused Coord",
+      createdByUserId: alice.userId,
+    });
+    const refuseTaskRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsRefuse.id}/items`, {
+        method: "POST",
+        headers: { "X-D7-Environment-Id": "env_alice" },
+        body: JSON.stringify({ kind: "task", title: "Trigger refused start" }),
+      }),
+      machineEnv,
+      alice,
+    );
+    expect(refuseTaskRes?.status).toBe(201);
+    const startFrame = frames().find(
+      (f) => f.type === "start-coordinator" && f.workstreamId === wsRefuse.id,
+    );
+    expect(startFrame?.type).toBe("start-coordinator");
+    if (startFrame?.type === "start-coordinator") {
+      machine.webSocketMessage(
+        threadsSocket as unknown as WebSocket,
+        encodeMachineFrame({
+          type: "delivered",
+          deliveryId: startFrame.id,
+          outcome: { type: "refused", reason: "No matching checkout" },
+        }),
+      );
+      await state.background();
+      const afterRefuse = await orgDo.getWorkstream(wsRefuse.id);
+      expect(afterRefuse?.workstream.coordinator).toBeNull();
+      expect(afterRefuse?.threads.some((t) => t.threadId === startFrame.threadId)).toBe(false);
+      expect(
+        await orgDo.getThreadAccess(startFrame.threadId, alice.userId, true, alice.githubLogin),
+      ).toBeNull();
+    }
+
+    // 2. sourceThreadId is redacted for viewers without access to the private source thread.
+    const ws1 = await orgDo.createWorkstream({
+      title: "Primary Stream",
+      createdByUserId: alice.userId,
+    });
+    const ws2 = await orgDo.createWorkstream({
+      title: "Secondary Stream",
+      createdByUserId: alice.userId,
+    });
+    const wsArchived = await orgDo.createWorkstream({
+      title: "Archived Stream",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.linkWorkstreamThread(ws1.id, {
+      threadId: "private-source",
+      environmentId: "env_alice",
+      title: "Private Source",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    await orgDo.addWorkstreamItem(
+      ws1.id,
+      {
+        kind: "note",
+        title: "Public note from private thread",
+        author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+      },
+      {
+        owner: alice.userId,
+        machine: "m_alice",
+        watcher: "private-source",
+        login: alice.githubLogin,
+      },
+    );
+    const carolEvents = orgDo.listWorkstreamEvents(ws1.id, {
+      userId: carol.userId,
+      userLogin: carol.githubLogin,
+      canWrite: false,
+    });
+    const noteEvent = carolEvents?.events.find((e) => e.type === "note.created");
+    expect(noteEvent).toBeDefined();
+    expect(noteEvent?.sourceThreadId).toBeNull();
+    const aliceEvents = orgDo.listWorkstreamEvents(ws1.id, {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(aliceEvents?.events.find((e) => e.type === "note.created")?.sourceThreadId).toBe(
+      "private-source",
+    );
+
+    // 3. Watch-originated recaps (fromWatch: true) do not ping-pong watchers,
+    // and unlinking a thread still wakes the watcher.
+    await orgDo.setWorkstreamWatch(
+      ws1.id,
+      {
+        owner: alice.userId,
+        machine: "m_alice",
+        watcher: "watcher-1",
+        login: alice.githubLogin,
+      },
+      true,
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    const beforeFromWatchCount = frames().length;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "idle",
+        finishedAt: clock,
+        fromWatch: true,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-from-watch",
+            done: "Checked status.",
+            next: null,
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeFromWatchCount)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "watcher-1"),
+    ).toHaveLength(0);
+    // Watch-originated routine recaps do not pollute the workstream event log either.
+    expect(
+      orgDo
+        .listWorkstreamEvents(ws1.id, {
+          userId: alice.userId,
+          userLogin: alice.githubLogin,
+          canWrite: true,
+        })
+        ?.events.some(
+          (e) =>
+            e.type === "thread.recap_updated" &&
+            (e.payload as { recap?: { turnId?: string } } | null)?.recap?.turnId ===
+              "turn-from-watch",
+        ),
+    ).toBe(false);
+
+    // Same-turn synthetic recap clearing/reversion and in-flight working progress recaps
+    // update the stored snapshot without emitting bogus events or waking watchers.
+    const beforeWorkingRecapCount = frames().length;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "working",
+        finishedAt: clock,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-working-1",
+            done: "Still uploading artifacts.",
+            next: "Wait for upload to finish.",
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    // Same-turn cleared recap (as sent while awaiting the next turn's recap) must not emit or wake.
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "working",
+        finishedAt: clock + 1_000,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-working-1",
+            done: "Still uploading artifacts.",
+            next: null,
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeWorkingRecapCount)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "watcher-1"),
+    ).toHaveLength(0);
+    const workingRecapEvents =
+      orgDo
+        .listWorkstreamEvents(ws1.id, {
+          userId: alice.userId,
+          userLogin: alice.githubLogin,
+          canWrite: true,
+        })
+        ?.events.filter(
+          (e) =>
+            e.type === "thread.recap_updated" &&
+            (e.payload as { recap?: { turnId?: string } } | null)?.recap?.turnId ===
+              "turn-working-1",
+        ) ?? [];
+    expect(workingRecapEvents).toHaveLength(1);
+
+    // A new blocker surfaced while still working DOES wake watchers.
+    const beforeBlockerRecapCount = frames().length;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "working",
+        finishedAt: clock + 2_000,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-working-2",
+            done: "Upload failed with 502.",
+            next: null,
+            blocked: "Upstream bridge returned HTTP 502.",
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    const blockerWakes = frames()
+      .slice(beforeBlockerRecapCount)
+      .filter(
+        (f): f is Extract<CloudFrame, { type: "deliver" }> =>
+          f.type === "deliver" && f.delivery.threadId === "watcher-1",
+      );
+    expect(blockerWakes).toHaveLength(1);
+    const blockerWake = blockerWakes[0]!;
+    const parsedWakeSeq = parseWatchDeliverySeq(blockerWake.delivery.id);
+    expect(parsedWakeSeq).toEqual({
+      workstreamId: ws1.id,
+      maxSeq: expect.any(Number),
+    });
+    expect(parsedWakeSeq!.maxSeq).toBeGreaterThan(0);
+    // Acknowledge delivery so MachineLink releases the thread for subsequent watch deliveries.
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({
+        type: "delivered",
+        deliveryId: blockerWake.delivery.id,
+        outcome: { type: "accepted", sequence: 1 },
+      }),
+    );
+    await state.background();
+
+    // Unlinking private-source wakes watcher-1.
+    const beforeUnlinkCount = frames().length;
+    await orgDo.unlinkWorkstreamThread(ws1.id, "private-source");
+    clock += 20_000;
+    await orgDo.alarm();
+    const unlinkWakes = frames()
+      .slice(beforeUnlinkCount)
+      .filter((f) => f.type === "deliver" && f.delivery.threadId === "watcher-1");
+    expect(unlinkWakes).toHaveLength(1);
+
+    // 4. Multi-workstream thread gets ONE direct PR notice and superseded failures drop.
+    const sharedPr = {
+      url: "https://github.com/semistrict/d7/pull/777",
+      repository: "semistrict/d7",
+      number: 777,
+      title: "Shared PR",
+      state: "open" as const,
+      isDraft: false,
+      checks: "pending" as const,
+      review: null,
+    };
+    for (const target of [ws1, ws2, wsArchived]) {
+      await orgDo.linkWorkstreamThread(target.id, {
+        threadId: "multi-ws-thread",
+        environmentId: "env_alice",
+        title: "Multi WS",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      });
+    }
+    await orgDo.updateWorkstream(wsArchived.id, { status: "archived" });
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock,
+        about: { title: "Multi WS", branch: "feat/multi", pullRequests: [sharedPr] },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+
+    // PR checks fail -> then quickly return to pending before debounce fires -> dropped.
+    const beforeSuperseded = frames().length;
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 20_000,
+        about: {
+          title: "Multi WS",
+          branch: "feat/multi",
+          pullRequests: [{ ...sharedPr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 5_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 25_000,
+        about: {
+          title: "Multi WS",
+          branch: "feat/multi",
+          pullRequests: [{ ...sharedPr, checks: "pending" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeSuperseded)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "multi-ws-thread"),
+    ).toHaveLength(0);
+
+    // PR checks fail and stay failing -> only ONE direct PR delivery across ws1 + ws2 + archived.
+    const beforeDedupe = frames().length;
+    clock += 1_000;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "multi-ws-thread",
+      {
+        status: "idle",
+        finishedAt: clock - 45_000,
+        about: {
+          title: "Multi WS",
+          branch: "feat/multi",
+          pullRequests: [{ ...sharedPr, checks: "failing" }],
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeDedupe)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "multi-ws-thread"),
+    ).toHaveLength(1);
+
+    // 5. Merging workstreams deletes orphan event rows from the merged source.
+    const merged = await orgDo.mergeWorkstreams(ws1.id, [ws2.id], {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+      displayName: alice.displayName,
+      avatarUrl: null,
+    });
+    expect(merged).not.toBeNull();
+    const orphanEvents = db
+      .prepare("SELECT COUNT(*) as c FROM org_workstream_events WHERE workstream_id = ?")
+      .get(ws2.id) as { c: number };
+    expect(orphanEvents.c).toBe(0);
+
+    hostSocket.close();
+    threadsSocket.close();
+  });
+
+  it("manages coordinator leases across machine disconnects, expires after 5m grace, fences stale owners, and delivers hybrid handoff state + unread events on takeover", async () => {
+    const { orgDo, orgEnv, env, alice, bob, getScheduledAlarm } = await createTestOrgHarness();
+    const state = createDurableObjectState();
+    let machine!: InstanceType<typeof MachineDO>;
+    const machineEnv = {
+      ...env,
+      ORG_DO: { getByName: () => orgDo },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id: "m_alice", linked_at: "2026-01-01T00:00:00Z" }],
+          listCachedOrgs: async () => [{ orgId: "org_acme" }],
+        }),
+      },
+      MACHINE_DO: { getByName: () => machine },
+    } as unknown as typeof env;
+    machine = new MachineDO(state, machineEnv);
+    machine.enroll(alice.userId);
+    Object.assign(orgEnv, {
+      USER_PROFILE_DO: machineEnv.USER_PROFILE_DO,
+      MACHINE_DO: machineEnv.MACHINE_DO,
+    });
+
+    const hostSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://host.internal/?id=env_alice&label=AliceMac")),
+    );
+    const threadsSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://threads.internal/?id=env_alice")),
+    );
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+    const frames = () => threadsSocket.sent.map((raw) => decodeCloudFrame(raw));
+    const baseNow = 1_700_200_000_000;
+    let clock = baseNow;
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+    const ws = await orgDo.createWorkstream({
+      title: "Leased Agent Stream",
+      goal: "Verify seamless failover",
+      createdByUserId: alice.userId,
+      participantUserIds: [bob.userId],
+    });
+
+    // Alice starts the coordinator and saves a running-state checkpoint + synced thread snapshot.
+    const assigned = await orgDo.setWorkstreamCoordinator(
+      ws.id,
+      {
+        threadId: "coord-alice",
+        environmentId: "env_alice",
+        title: "Leased Agent Stream Coordinator",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+        ownerAvatarUrl: null,
+        ownerLogin: alice.githubLogin,
+        machineId: "m_alice",
+      },
+      { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    );
+    expect(assigned?.workstream.coordinator).toMatchObject({
+      threadId: "coord-alice",
+      leaseState: "active",
+      leaseGeneration: 1,
+    });
+
+    const aliceCaller = {
+      owner: alice.userId,
+      machine: "m_alice",
+      watcher: "coord-alice",
+      login: alice.githubLogin,
+    };
+    const saved = await orgDo.saveCoordinatorCheckpoint(
+      ws.id,
+      {
+        summary: "Triaging CI flakes on worker build.",
+        currentFocus: "Waiting on PR #42 checks",
+        nextSteps: ["Merge PR #42 once green", "Deploy staging"],
+        openQuestions: ["Should we enable canary?"],
+      },
+      aliceCaller,
+    );
+    expect(saved.ok).toBe(true);
+
+    // Sync a cloud thread history snapshot and a mid-turn working report with prior recap.
+    machine.save(
+      "env_alice",
+      "thread:coord-alice",
+      "rev-1",
+      new TextEncoder().encode(
+        JSON.stringify({
+          messages: [
+            { role: "user", text: "Kick off workstream", createdAt: "2026-12-28T10:00:00Z" },
+            {
+              role: "assistant",
+              text: "Started reviewing PR #42 and filed follow-up task.",
+              createdAt: "2026-12-28T10:01:00Z",
+            },
+          ],
+        }),
+      ).buffer,
+    );
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "coord-alice",
+      {
+        status: "working",
+        finishedAt: clock,
+        about: {
+          title: "Leased Agent Stream Coordinator",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-1",
+            done: "Triaged initial tasks.",
+            next: "Watch PR #42.",
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+
+    // Brief disconnect enters offline_grace for 5 minutes; reconnecting cancels expiry.
+    await orgDo.handleMachineConnectivityChanged(alice.userId, "m_alice", false);
+    const inGrace = (await orgDo.getWorkstream(ws.id))?.workstream.coordinator;
+    expect(inGrace).toMatchObject({
+      leaseState: "offline_grace",
+      offlineSince: baseNow,
+      leaseExpiresAt: baseNow + 5 * 60 * 1000,
+    });
+    expect(getScheduledAlarm()).toBeLessThanOrEqual(baseNow + 5 * 60 * 1000);
+
+    clock += 60_000;
+    await orgDo.handleMachineConnectivityChanged(alice.userId, "m_alice", true);
+    expect((await orgDo.getWorkstream(ws.id))?.workstream.coordinator).toMatchObject({
+      leaseState: "active",
+      offlineSince: null,
+      leaseExpiresAt: null,
+    });
+
+    // Now Alice's machine goes away for >5 minutes while two new events arrive unread.
+    hostSocket.close();
+    threadsSocket.close();
+    await orgDo.handleMachineConnectivityChanged(alice.userId, "m_alice", false);
+    const offlineAt = clock;
+
+    clock += 30_000;
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "task",
+      title: "Fix offline regression",
+      author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+    });
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "check",
+      title: "Staging smoke test",
+      status: "failing",
+      author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+    });
+
+    // Advance past 5m offline grace and fire alarm -> lease releases and old coordinator is fenced.
+    clock = offlineAt + 5 * 60 * 1000 + 1;
+    await orgDo.alarm();
+
+    const released = (await orgDo.getWorkstream(ws.id))?.workstream.coordinator;
+    expect(released).toMatchObject({
+      threadId: null,
+      leaseState: "released",
+      leaseGeneration: 2,
+      previousOwnerDisplayName: alice.displayName,
+      checkpoint: {
+        summary: "Triaging CI flakes on worker build.",
+        currentFocus: "Waiting on PR #42 checks",
+      },
+    });
+    expect(released?.unreadEventCount).toBeGreaterThanOrEqual(2);
+
+    // Stale fenced coordinator cannot overwrite checkpoint anymore.
+    const fencedSave = await orgDo.saveCoordinatorCheckpoint(
+      ws.id,
+      { summary: "Stale write" },
+      aliceCaller,
+    );
+    expect(fencedSave).toMatchObject({ ok: false, status: 409 });
+
+    // Bob takes over on his machine and receives full hybrid handoff (checkpoint + recap + history + unread events).
+    const takeover = await orgDo.setWorkstreamCoordinator(
+      ws.id,
+      {
+        threadId: "coord-bob",
+        environmentId: "env_bob",
+        title: "Leased Agent Stream Coordinator",
+        ownerUserId: bob.userId,
+        ownerDisplayName: bob.displayName,
+        ownerAvatarUrl: null,
+        ownerLogin: bob.githubLogin,
+        machineId: "m_bob",
+      },
+      { userId: bob.userId, userLogin: bob.githubLogin, canWrite: true },
+    );
+    expect(takeover?.workstream.coordinator).toMatchObject({
+      threadId: "coord-bob",
+      leaseState: "active",
+      leaseGeneration: 3,
+      checkpoint: { currentFocus: "Waiting on PR #42 checks" },
+    });
+    expect(takeover?.handoff).toMatchObject({
+      previousThreadId: "coord-alice",
+      previousOwnerDisplayName: alice.displayName,
+      disconnectedMidTurn: true,
+      checkpoint: { summary: "Triaging CI flakes on worker build." },
+      recap: { done: "Triaged initial tasks.", next: "Watch PR #42." },
+    });
+    expect(takeover?.handoff?.recentMessages.map((m) => m.text)).toContain(
+      "Started reviewing PR #42 and filed follow-up task.",
+    );
+    const unreadTypes = takeover?.handoff?.unreadEvents.map((e) => e.type) ?? [];
+    expect(unreadTypes).toContain("task.created");
+    expect(unreadTypes).toContain("check.created");
+    expect(
+      frames().some((f) => f.type === "retire-coordinator" && f.threadId === "coord-alice"),
+    ).toBe(false);
+  });
+
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {
     const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
     const request = (path: string, viewer: typeof alice, body?: unknown) =>
@@ -2508,9 +4687,17 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       createdByUserId: alice.userId,
       participantUserIds: [bob.userId],
     });
-    await request(`workstreams/${target.id}/threads`, alice, { threadId: "ui", title: "Old" });
+    await request(`workstreams/${target.id}/threads`, alice, {
+      threadId: "ui",
+      title: "Old",
+      accessMode: "private",
+    });
     await request(`workstreams/${source.id}/threads`, alice, { threadId: "ui" });
-    await request(`workstreams/${source.id}/threads`, alice, { threadId: "api", title: "API" });
+    await request(`workstreams/${source.id}/threads`, alice, {
+      threadId: "api",
+      title: "API",
+      accessMode: "private",
+    });
     await request(`workstreams/${source.id}/items`, alice, { kind: "task", title: "Add tests" });
 
     const carolSocket = await connectLiveSocket({ ...carol, login: "carol" });
@@ -4899,4 +7086,1335 @@ it("imports existing workstreams once, retaining claims, private reports and pen
   expect(db.prepare("SELECT title FROM org_workstreams_pre_lunora").get()).toEqual({
     title: "Launch",
   });
+});
+
+it("defaults new threads to org_collaborate via ensureDefaultThreadAccess and workstream linking, preserves explicit Private, and persists workstream threadDefaults", async () => {
+  const { orgDo, env, alice, carol } = await createTestOrgHarness();
+
+  // Explicit private choice is preserved by ensureDefaultThreadAccess
+  await orgDo.updateThreadAccess({
+    threadId: "thr_explicit_private",
+    environmentId: "env_alice",
+    title: "Secret Draft",
+    actingUserId: alice.userId,
+    actingDisplayName: alice.displayName,
+    actingCanWrite: true,
+    accessMode: "private",
+  });
+
+  const inserted = await orgDo.ensureDefaultThreadAccess({
+    environmentId: "env_alice",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+    threads: [
+      { threadId: "thr_explicit_private", title: "Secret Draft" },
+      { threadId: "thr_auto_public", title: "Auto Public Thread" },
+    ],
+  });
+  expect(inserted).toBe(1);
+
+  const privateForCarol = await orgDo.getThreadAccess(
+    "thr_explicit_private",
+    carol.userId,
+    true,
+    carol.githubLogin,
+  );
+  expect(privateForCarol?.myRole).toBe("none");
+
+  const publicForCarol = await orgDo.getThreadAccess(
+    "thr_auto_public",
+    carol.userId,
+    true,
+    carol.githubLogin,
+  );
+  expect(publicForCarol).toMatchObject({
+    threadId: "thr_auto_public",
+    accessMode: "org_collaborate",
+    myRole: "collaborate",
+  });
+
+  // Workstream creation & PATCH persist sanitized threadDefaults and allow clearing back to null
+  const createRes = await handleDockyardRoutes(
+    new Request("https://acme.d7.example/api/dockyard/workstreams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Public Launch",
+        threadDefaults: {
+          accessMode: "org_view",
+          envMode: "worktree",
+          runtimeMode: "auto-accept-edits",
+          modelSelection: {
+            instanceId: "codex",
+            model: "gpt-5.3-codex",
+            effort: "high",
+          },
+          baseBranch: "main",
+          startFromOrigin: true,
+        },
+      }),
+    }),
+    env,
+    alice,
+  );
+  expect(createRes?.status).toBe(201);
+  const createdBody = (await createRes!.json()) as { workstream: WorkstreamSummary };
+  expect(createdBody.workstream.threadDefaults).toEqual({
+    accessMode: "org_view",
+    envMode: "worktree",
+    runtimeMode: "auto-accept-edits",
+    modelSelection: {
+      instanceId: "codex",
+      model: "gpt-5.3-codex",
+      effort: "high",
+    },
+    baseBranch: "main",
+    startFromOrigin: true,
+  });
+
+  // Linking a thread without an explicit access row defaults it to org_collaborate
+  const linkRes = await handleDockyardRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/workstreams/${createdBody.workstream.id}/threads`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: "thr_ws_default_public",
+          environmentId: "env_alice",
+          title: "Default Public Link",
+        }),
+      },
+    ),
+    env,
+    alice,
+  );
+  expect(linkRes?.status).toBe(200);
+  const wsDefaultAccess = await orgDo.getThreadAccess(
+    "thr_ws_default_public",
+    carol.userId,
+    true,
+    carol.githubLogin,
+  );
+  expect(wsDefaultAccess).toMatchObject({
+    accessMode: "org_collaborate",
+    myRole: "collaborate",
+  });
+
+  // Clearing threadDefaults with null resets it cleanly
+  const patchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${createdBody.workstream.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadDefaults: null }),
+    }),
+    env,
+    alice,
+  );
+  expect(patchRes?.status).toBe(200);
+  const patchedBody = (await patchRes!.json()) as { workstream: WorkstreamSummary };
+  expect(patchedBody.workstream.threadDefaults).toBeNull();
+});
+
+it("tracks server-side machine online/offline status strictly per owner without cross-user broadcast", async () => {
+  const { orgDo, orgEnv, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+
+  const aliceInitialSocket = await connectLiveSocket({
+    userId: alice.userId,
+    login: alice.githubLogin,
+    displayName: alice.displayName,
+  });
+  const bobSocket = await connectLiveSocket({
+    userId: bob.userId,
+    login: bob.githubLogin,
+    displayName: bob.displayName,
+  });
+
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", true, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+    seq: 2,
+  });
+
+  // Alice receives her own machine status; Bob never sees Alice's machines.
+  expect(aliceInitialSocket.sent).toContainEqual({
+    type: "machine.status",
+    machine: expect.objectContaining({
+      machineId: "m_mac",
+      environmentId: "env_mac",
+      ownerUserId: alice.userId,
+      label: "Ramon's MacBook Pro",
+      online: true,
+    }),
+  });
+  expect(
+    bobSocket.sent.some(
+      (event) =>
+        (event as { type?: string; machine?: { ownerUserId?: string } }).type ===
+          "machine.status" &&
+        (event as { machine?: { ownerUserId?: string } }).machine?.ownerUserId === alice.userId,
+    ),
+  ).toBe(false);
+
+  // Out-of-order lower sequence number is ignored.
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", false, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+    seq: 1,
+  });
+  expect(await orgDo.listMachineStatuses(alice.userId)).toContainEqual(
+    expect.objectContaining({
+      machineId: "m_mac",
+      ownerUserId: alice.userId,
+      online: true,
+    }),
+  );
+
+  // Newer sequence applies cleanly and goes only to Alice.
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", false, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+    seq: 3,
+  });
+
+  expect(aliceInitialSocket.sent).toContainEqual({
+    type: "machine.status",
+    machine: expect.objectContaining({
+      machineId: "m_mac",
+      environmentId: "env_mac",
+      ownerUserId: alice.userId,
+      label: "Ramon's MacBook Pro",
+      online: false,
+    }),
+  });
+
+  // Two org members with the same environmentId do not collide, and each sees only their own.
+  await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", true, {
+    environmentId: "env_mac",
+    label: "Bob's MacBook Pro",
+    kind: "host",
+    seq: 1,
+  });
+  const aliceOnlyStatuses = await orgDo.listMachineStatuses(alice.userId);
+  expect(aliceOnlyStatuses?.every((m) => m.ownerUserId === alice.userId)).toBe(true);
+  const bobOnlyStatuses = await orgDo.listMachineStatuses(bob.userId);
+  expect(bobOnlyStatuses?.every((m) => m.ownerUserId === bob.userId)).toBe(true);
+
+  const bothStatuses = await orgDo.listMachineStatuses();
+  expect(bothStatuses).toContainEqual(
+    expect.objectContaining({
+      machineId: "m_mac",
+      ownerUserId: alice.userId,
+      online: false,
+    }),
+  );
+  expect(bothStatuses).toContainEqual(
+    expect.objectContaining({
+      machineId: "m_bob_mac",
+      ownerUserId: bob.userId,
+      online: true,
+    }),
+  );
+
+  // Connecting with live USER_PROFILE_DO + MACHINE_DO bindings reconciles before registering
+  // the socket so frame 0 is always `snapshot`, never a `machine.status` delta.
+  Object.assign(orgEnv, {
+    USER_PROFILE_DO: {
+      getByName: () => ({
+        machineList: async () => [
+          { id: "m_mac", linked_at: "2026-12-28T00:00:00Z" },
+          { id: "m_alice_new", linked_at: "2026-12-28T00:00:01Z" },
+        ],
+      }),
+    },
+    MACHINE_DO: {
+      getByName: (id: string) => ({
+        describe: async () =>
+          id === "m_alice_new"
+            ? {
+                environmentId: "env_alice_new",
+                label: "Alice Studio",
+                online: true,
+                protocol: 3,
+                statusSeq: 1,
+              }
+            : {
+                environmentId: "env_mac",
+                label: "Ramon's MacBook Pro",
+                online: false,
+                protocol: 3,
+                statusSeq: 3,
+              },
+      }),
+    },
+  });
+
+  const aliceSocket = await connectLiveSocket({
+    userId: alice.userId,
+    login: alice.githubLogin,
+    displayName: alice.displayName,
+  });
+  const initialSnapshot = aliceSocket.sent[0] as {
+    type: string;
+    machineStatuses?: Array<{
+      machineId: string;
+      environmentId: string;
+      ownerUserId: string;
+      online: boolean;
+      label: string | null;
+    }>;
+  };
+  expect(initialSnapshot.type).toBe("snapshot");
+  expect(initialSnapshot.machineStatuses?.every((m) => m.ownerUserId === alice.userId)).toBe(true);
+  expect(initialSnapshot.machineStatuses).toContainEqual(
+    expect.objectContaining({
+      machineId: "m_alice_new",
+      environmentId: "env_alice_new",
+      label: "Alice Studio",
+      online: true,
+    }),
+  );
+
+  // Unlink removes the row and notifies only the owner, and preserves a tombstone
+  // so stale notifications with older sequence numbers cannot resurrect the machine.
+  await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", false, {
+    environmentId: "env_mac",
+    kind: "both",
+    seq: 2,
+    removed: true,
+  });
+  expect(bobSocket.sent).toContainEqual({
+    type: "machine.removed",
+    machineId: "m_bob_mac",
+    ownerUserId: bob.userId,
+    environmentId: "env_mac",
+  });
+  await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", true, {
+    environmentId: "env_mac",
+    label: "Bob's MacBook Pro",
+    kind: "host",
+    seq: 1,
+  });
+  expect((await orgDo.listMachineStatuses())?.some((m) => m.machineId === "m_bob_mac")).toBe(false);
+
+  // Removing a member retires their machine statuses, closes their live sockets, and denies status GET.
+  await orgDo.setMemberStatus(alice.userId, "removed");
+  expect(aliceSocket.closed).toBe(true);
+  // Inactive/removed member cannot re-insert machine status.
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", true, {
+    environmentId: "env_mac",
+    label: "Ramon's MacBook Pro",
+    kind: "host",
+    seq: 10,
+  });
+  expect((await orgDo.listMachineStatuses())?.some((m) => m.ownerUserId === alice.userId)).toBe(
+    false,
+  );
+
+  const removedAliceStatusRes = await handleDockyardRoutes(
+    new Request("https://acme.d7.example/api/dockyard/machines/status", { method: "GET" }),
+    env,
+    alice,
+  );
+  expect(removedAliceStatusRes?.status).toBe(403);
+
+  const statusRes = await handleDockyardRoutes(
+    new Request("https://acme.d7.example/api/dockyard/machines/status", { method: "GET" }),
+    env,
+    bob,
+  );
+  expect(statusRes?.status).toBe(200);
+  const bobStatusBody = (await statusRes!.json()) as {
+    machines: Array<{ ownerUserId: string }>;
+  };
+  expect(bobStatusBody.machines.every((m) => m.ownerUserId === bob.userId)).toBe(true);
+
+  // MachineDO statusSeq survives shell upload pruning and stays monotonic across disconnect.
+  const machineState = createDurableObjectState();
+  const machineDo = new MachineDO(machineState, env);
+  machineDo.enroll(bob.userId);
+  const hostWs = await upgradeSocket(() =>
+    machineDo.fetch(new Request("https://host.internal/?id=env_bob_seq&label=Bob%20Mac")),
+  );
+  const seqAfterConnect = machineDo.describe(bob.userId)?.statusSeq ?? 0;
+  expect(seqAfterConnect).toBeGreaterThan(0);
+  const shellBody = new TextEncoder().encode(
+    JSON.stringify({ projects: [], threads: [], archivedThreads: [] }),
+  ).buffer;
+  machineDo.save("env_bob_seq", "shell", "1", shellBody, []);
+  expect(machineDo.describe(bob.userId)?.statusSeq).toBe(seqAfterConnect);
+  machineDo.webSocketClose(hostWs as unknown as WebSocket);
+  expect(machineDo.describe(bob.userId)?.statusSeq).toBeGreaterThan(seqAfterConnect);
+});
+
+it("does not reactivate removed members during forge sync, supports >100 members, evicts cached orgs, and reconciles domain-mapped orgs", async () => {
+  const removedCachedOrgs: Array<{ userId: string; orgId: string }> = [];
+  const verifiedEmailsByUser = new Map<string, ReadonlyArray<string>>([
+    ["gh:domain_user", ["dev@company.example"]],
+    ["gh:former_employee", ["former@gmail.com"]],
+  ]);
+  const { orgDo, orgEnv } = await createTestOrgHarness();
+  Object.assign(orgEnv, {
+    WAITLIST_ALLOWED_DOMAINS: "company.example",
+    WAITLIST_DOMAIN_ORGS: "company.example=acme",
+    USER_PROFILE_DO: {
+      getByName: (userId: string) => ({
+        getVerifiedEmails: async () => verifiedEmailsByUser.get(userId) ?? [],
+        removeCachedOrg: async (orgId: string) => {
+          removedCachedOrgs.push({ userId, orgId });
+        },
+      }),
+    },
+  });
+
+  await orgDo.upsertMember({
+    userId: "gh:removed_caller",
+    githubLogin: "removed_caller",
+    displayName: "Removed Caller",
+    role: "member",
+    roles: ["member"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+  await orgDo.upsertMember({
+    userId: "gh:domain_user",
+    githubLogin: "domain_user",
+    displayName: "Domain User",
+    role: "member",
+    roles: ["member"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+  await orgDo.upsertMember({
+    userId: "gh:former_employee",
+    githubLogin: "former_employee",
+    displayName: "Former Employee",
+    role: "member",
+    roles: ["member"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+
+  // Complete forge list with 120 members (>100) that omits gh:removed_caller and gh:former_employee.
+  const forgeMembers = Array.from({ length: 120 }, (_, i) => ({
+    externalId: String(1000 + i),
+    userId: `gh:${1000 + i}`,
+    login: `member_${i}`,
+    displayName: `Member ${i}`,
+    avatarUrl: null,
+    profileUrl: `https://github.com/member_${i}`,
+    role: "member" as const,
+  }));
+
+  await orgDo.syncMembersFromForge(forgeMembers, {
+    complete: true,
+    preserveExisting: false,
+    domainMappedOrgLogin: "acme",
+  });
+
+  expect(await orgDo.isActiveMember("gh:removed_caller")).toBe(false);
+  expect(await orgDo.isActiveMember("gh:former_employee")).toBe(false);
+  // Verified @company.example member is retained in the domain-mapped org.
+  expect(await orgDo.isActiveMember("gh:domain_user")).toBe(true);
+  expect(await orgDo.isActiveMember("gh:1119")).toBe(true);
+  // Removed users had the org evicted from their UserProfileDO cache.
+  expect(removedCachedOrgs.map((entry) => entry.userId)).toEqual(
+    expect.arrayContaining(["gh:former_employee", "gh:removed_caller"]),
+  );
+  expect(removedCachedOrgs.some((entry) => entry.userId === "gh:domain_user")).toBe(false);
+});
+
+it("revokes logout sessions across all organizations and closes live WebSockets in every org", async () => {
+  const { handleAuthRoutes } = await import("../http/auth-routes.ts");
+  const { readSessionFromRequest, sealSessionCookie } = await import("./session.ts");
+  const { UserProfileDO } = await import("../durable-objects/user-profile-do.ts");
+
+  const harnessA = await createTestOrgHarness();
+  harnessA.db.exec("UPDATE org_profile SET org_id = 'org_a', slug = 'orga', name = 'Org A'");
+  const harnessB = await createTestOrgHarness();
+  harnessB.db.exec("UPDATE org_profile SET org_id = 'org_b', slug = 'orgb', name = 'Org B'");
+  const profileState = createDurableObjectState();
+  let profileReady: Promise<void> = Promise.resolve();
+  Object.assign(profileState, {
+    blockConcurrencyWhile(fn: () => Promise<void> | void) {
+      profileReady = Promise.resolve(fn());
+      return profileReady;
+    },
+  });
+  const profileDo = new UserProfileDO(profileState, {} as AppEnv);
+  await profileReady;
+
+  const sharedSessionId = "ses_multi_org_logout";
+  const orgMap = new Map([
+    ["org_a", harnessA.orgDo],
+    ["org_b", harnessB.orgDo],
+  ]);
+
+  const sharedEnv = {
+    SESSION_SECRET: "test-session-secret-at-least-32-bytes!!",
+    CREDENTIAL_ENCRYPTION_KEY: "test-cred-key-at-least-32-bytes-long!!",
+    BASE_DOMAIN: "d7.example",
+    ORG_DO: { getByName: (id: string) => orgMap.get(id)! },
+    USER_PROFILE_DO: { getByName: () => profileDo },
+  } as unknown as AppEnv;
+
+  Object.assign(harnessA.orgEnv, { USER_PROFILE_DO: sharedEnv.USER_PROFILE_DO });
+  Object.assign(harnessB.orgEnv, { USER_PROFILE_DO: sharedEnv.USER_PROFILE_DO });
+
+  const wsA = await harnessA.connectLiveSocket({
+    userId: harnessA.alice.userId,
+    login: harnessA.alice.githubLogin,
+    displayName: harnessA.alice.displayName,
+    sessionId: sharedSessionId,
+  });
+  const wsB = await harnessB.connectLiveSocket({
+    userId: harnessB.alice.userId,
+    login: harnessB.alice.githubLogin,
+    displayName: harnessB.alice.displayName,
+    sessionId: sharedSessionId,
+  });
+  await profileDo.recordSessionOrg(sharedSessionId, "org_a");
+  await profileDo.recordSessionOrg(sharedSessionId, "org_b");
+
+  const { cookie } = await sealSessionCookie(
+    sharedEnv,
+    {
+      sessionId: sharedSessionId,
+      userId: harnessA.alice.userId,
+      orgId: "org_a",
+      orgSlug: "orga",
+      orgName: "Org A",
+      role: "admin",
+      githubLogin: harnessA.alice.githubLogin,
+      displayName: harnessA.alice.displayName,
+      avatarUrl: null,
+      email: null,
+      authProvider: "github",
+    },
+    true,
+  );
+
+  const orgARecord = {
+    orgId: "org_a",
+    slug: "orga",
+    name: "Org A",
+    isPersonal: false,
+    ownerUserId: harnessA.alice.userId,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const orgBRecord = {
+    orgId: "org_b",
+    slug: "orgb",
+    name: "Org B",
+    isPersonal: false,
+    ownerUserId: harnessB.alice.userId,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  // Before logout, session cookie is valid in both Org A and Org B.
+  expect(
+    await readSessionFromRequest(
+      new Request("https://orga.d7.example/api/dockyard/context", { headers: { Cookie: cookie } }),
+      sharedEnv,
+      orgARecord,
+    ),
+  ).not.toBeNull();
+  expect(
+    await readSessionFromRequest(
+      new Request("https://orgb.d7.example/api/dockyard/context", { headers: { Cookie: cookie } }),
+      sharedEnv,
+      orgBRecord,
+    ),
+  ).not.toBeNull();
+
+  // Logging out in Org A must revoke the session and close live sockets in BOTH Org A and Org B.
+  const logoutRes = await handleAuthRoutes(
+    new Request("https://orga.d7.example/api/auth/logout", {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: "https://orga.d7.example",
+      },
+    }),
+    sharedEnv,
+    orgARecord,
+  );
+  expect(logoutRes?.status).toBe(303);
+  expect(wsA.closed).toBe(true);
+  expect(wsB.closed).toBe(true);
+  expect(await profileDo.isSessionRevoked(sharedSessionId)).toBe(true);
+
+  expect(
+    await readSessionFromRequest(
+      new Request("https://orgb.d7.example/api/dockyard/context", { headers: { Cookie: cookie } }),
+      sharedEnv,
+      orgBRecord,
+    ),
+  ).toBeNull();
+});
+
+it("wakes cross-user workstream watchers on PR state changes, thread settled/unsettled, enforces visibility and thread/event filters, and coalesces updates", async () => {
+  const { orgDo, orgEnv, env, alice, bob, carol } = await createTestOrgHarness();
+  await orgDo.upsertMember({ userId: bob.userId, role: bob.role, permissions: bob.permissions });
+  await orgDo.upsertMember({
+    userId: carol.userId,
+    role: carol.role,
+    permissions: carol.permissions,
+  });
+  const aliceKey = "A".repeat(43);
+  const bobKey = "B".repeat(43);
+  const carolKey = "C".repeat(43);
+  const aliceMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${aliceKey}` },
+    }),
+  ))!;
+  const bobMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${bobKey}` },
+    }),
+  ))!;
+  const carolMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${carolKey}` },
+    }),
+  ))!;
+
+  const aliceState = createDurableObjectState();
+  const bobState = createDurableObjectState();
+  const carolState = createDurableObjectState();
+  let aliceMachine!: InstanceType<typeof MachineDO>;
+  let bobMachine!: InstanceType<typeof MachineDO>;
+  let carolMachine!: InstanceType<typeof MachineDO>;
+
+  const machinesByName: Record<string, () => InstanceType<typeof MachineDO>> = {
+    [aliceMachineId]: () => aliceMachine,
+    [bobMachineId]: () => bobMachine,
+    [carolMachineId]: () => carolMachine,
+  };
+  const sharedEnv = {
+    ...env,
+    ORG_DO: { getByName: () => orgDo },
+    USER_PROFILE_DO: {
+      getByName: (userId: string) => ({
+        machineList: async () =>
+          userId === alice.userId
+            ? [{ id: aliceMachineId, linked_at: "2026-01-01T00:00:00Z" }]
+            : userId === bob.userId
+              ? [{ id: bobMachineId, linked_at: "2026-01-01T00:00:00Z" }]
+              : [{ id: carolMachineId, linked_at: "2026-01-01T00:00:00Z" }],
+        listCachedOrgs: async () => [{ orgId: "org_acme" }],
+      }),
+    },
+    MACHINE_DO: {
+      getByName: (name: string) => {
+        const getter = machinesByName[name];
+        if (!getter) throw new Error(`Unknown machine ${name}`);
+        return getter();
+      },
+    },
+  } as unknown as typeof env;
+
+  aliceMachine = new MachineDO(aliceState, sharedEnv);
+  bobMachine = new MachineDO(bobState, sharedEnv);
+  carolMachine = new MachineDO(carolState, sharedEnv);
+  aliceMachine.enroll(alice.userId);
+  bobMachine.enroll(bob.userId);
+  carolMachine.enroll(carol.userId);
+  Object.assign(orgEnv, {
+    USER_PROFILE_DO: sharedEnv.USER_PROFILE_DO,
+    MACHINE_DO: sharedEnv.MACHINE_DO,
+  });
+
+  const aliceHost = await upgradeSocket(() =>
+    aliceMachine.fetch(new Request("https://host.internal/?id=env_alice&label=AliceMac")),
+  );
+  const bobHost = await upgradeSocket(() =>
+    bobMachine.fetch(new Request("https://host.internal/?id=env_bob&label=BobMac")),
+  );
+  const carolHost = await upgradeSocket(() =>
+    carolMachine.fetch(new Request("https://host.internal/?id=env_carol&label=CarolMac")),
+  );
+  const aliceSocket = await upgradeSocket(() =>
+    aliceMachine.fetch(new Request("https://threads.internal/?id=env_alice")),
+  );
+  const bobSocket = await upgradeSocket(() =>
+    bobMachine.fetch(new Request("https://threads.internal/?id=env_bob")),
+  );
+  const carolSocket = await upgradeSocket(() =>
+    carolMachine.fetch(new Request("https://threads.internal/?id=env_carol")),
+  );
+  for (const [m, sock] of [
+    [aliceMachine, aliceSocket],
+    [bobMachine, bobSocket],
+    [carolMachine, carolSocket],
+  ] as const) {
+    m.webSocketMessage(
+      sock as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+  }
+
+  const deliveriesFor = (sock: typeof bobSocket, threadId?: string) =>
+    sock.sent
+      .map((raw) => decodeCloudFrame(raw))
+      .filter(
+        (frame): frame is Extract<ReturnType<typeof decodeCloudFrame>, { type: "deliver" }> =>
+          frame.type === "deliver" &&
+          (threadId === undefined || frame.delivery.threadId === threadId),
+      );
+
+  const ackDeliveries = (machine: InstanceType<typeof MachineDO>, sock: typeof bobSocket) => {
+    for (const raw of sock.sent) {
+      const frame = decodeCloudFrame(raw);
+      if (frame.type === "deliver") {
+        machine.webSocketMessage(
+          sock as unknown as WebSocket,
+          encodeMachineFrame({
+            type: "delivered",
+            deliveryId: frame.delivery.id,
+            outcome: { type: "accepted", sequence: 1 },
+          }),
+        );
+      }
+    }
+  };
+
+  let clock = 1_700_500_000_000;
+  using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+  const ws = await orgDo.createWorkstream({
+    title: "Cross-Repo Release",
+    goal: "Track sibling PRs across repos until merged",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId, bob.userId],
+  });
+  // Alice links two threads on aliceMachineId; Bob is a participant and can see them, Carol cannot.
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "alice-pr-thread",
+    environmentId: "env_alice",
+    title: "Backend PR",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "alice-other-thread",
+    environmentId: "env_alice",
+    title: "Unrelated Thread",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+
+  // Establish initial working baseline on alice-pr-thread with no PRs yet.
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "working",
+      finishedAt: null,
+      about: { title: "Backend PR", branch: "feat/backend", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-other-thread",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: { title: "Unrelated Thread", branch: "chore/other", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+
+  // Bob subscribes via d7_watch_workstream on bobMachineId filtered to alice-pr-thread and PR/lifecycle events.
+  const callTool = async (
+    body: Record<string, unknown>,
+    viewer: typeof bob,
+    threadId: string,
+    machineKey: string,
+  ) =>
+    handleDockyardRoutes(
+      new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": threadId,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+      sharedEnv,
+      { ...viewer, sessionMethod: "machine-proxy" },
+    );
+
+  // Invalid filter values are rejected with 400 on BOTH MCP thread tools and HTTP PUT /watch.
+  const badEventsRes = await callTool(
+    {
+      name: "d7_watch_workstream",
+      arguments: { workstreamId: ws.id, events: ["invalid-category"] },
+    },
+    bob,
+    "bob-coord",
+    bobKey,
+  );
+  expect(badEventsRes?.status).toBe(400);
+
+  const putWatch = (body: string, viewer = bob, threadId = "bob-coord", machineKey = bobKey) =>
+    handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/watch`, {
+        method: "PUT",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": threadId,
+          "Content-Type": "application/json",
+        },
+        body,
+      }),
+      sharedEnv,
+      { ...viewer, sessionMethod: "machine-proxy" },
+    );
+  expect((await putWatch("{invalid json"))?.status).toBe(400);
+  expect((await putWatch(JSON.stringify({ events: ["bogus"] })))?.status).toBe(400);
+  expect((await putWatch(JSON.stringify({ extra: true })))?.status).toBe(400);
+  // Empty body preserves backwards-compatible watch-all.
+  expect((await putWatch(""))?.status).toBe(200);
+
+  // Queue a note on Bob's unfiltered watch, then narrow the watch before flush:
+  // the pending note must be reconciled away and NOT delivered!
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Queued before narrowing",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  });
+
+  // Narrow Bob's watch to alice-pr-thread and PR/lifecycle events (cross-user, cross-machine).
+  const bobWatchRes = await callTool(
+    {
+      name: "d7_watch_workstream",
+      arguments: {
+        workstreamId: ws.id,
+        threadIds: ["alice-pr-thread"],
+        events: ["pr", "lifecycle"],
+      },
+    },
+    bob,
+    "bob-coord",
+    bobKey,
+  );
+  expect(bobWatchRes?.status).toBe(200);
+  expect(await bobWatchRes!.json()).toMatchObject({
+    watching: true,
+    watchThreadIds: ["alice-pr-thread"],
+    watchEvents: ["pr", "lifecycle"],
+  });
+
+  // Carol (not a participant) also watches the workstream — she must NEVER see Alice's private thread wakes.
+  await orgDo.setWorkstreamWatch(
+    ws.id,
+    {
+      machine: carolMachineId,
+      watcher: "carol-coord",
+      owner: carol.userId,
+      login: carol.githubLogin,
+    },
+    true,
+  );
+
+  // 1. Workstream item note (both queued-before-narrowing & new) & unrelated thread completion must NOT wake Bob.
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Routine note",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  });
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-other-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: { title: "Unrelated Thread", branch: "chore/other", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  // Routine run finish on alice-pr-thread is category "status", NOT in Bob's ["pr", "lifecycle"].
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: { title: "Backend PR", branch: "feat/backend", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(0);
+
+  // 2. PR opened (draft) -> ready for review -> MERGED while alice-pr-thread is STILL OPEN!
+  const prBase = {
+    url: "https://github.com/semistrict/d7/pull/456",
+    repository: "semistrict/d7",
+    number: 456,
+    title: "Cross-repo backend",
+    state: "open" as const,
+    isDraft: true,
+    checks: "pending" as const,
+    review: null,
+  };
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 21_000,
+      about: { title: "Backend PR", branch: "feat/backend", pullRequests: [prBase] },
+    },
+    aliceMachineId,
+  );
+  // Rapidly convert draft -> ready and merge within the same 15s debounce window -> coalesced into one wake!
+  clock += 2_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 23_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 2_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 25_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+
+  const bobPrWakes = deliveriesFor(bobSocket, "bob-coord");
+  expect(bobPrWakes).toHaveLength(1);
+  expect(bobPrWakes[0]!.delivery.text).toContain("pr.opened");
+  expect(bobPrWakes[0]!.delivery.text).toContain("pr.state_changed");
+  // Queued offline wake stays opaque (no private PR state/title/URL embedded); Bob reads full detail via events API.
+  expect(bobPrWakes[0]!.delivery.text).not.toContain('"prState"');
+  expect(bobPrWakes[0]!.delivery.text).not.toContain("Cross-repo backend");
+  const bobEvents = orgDo.listWorkstreamEvents(ws.id, {
+    userId: bob.userId,
+    userLogin: bob.githubLogin,
+    canWrite: true,
+  });
+  expect(
+    bobEvents?.events.some((e) => e.type === "pr.state_changed" && e.payload?.state === "merged"),
+  ).toBe(true);
+  ackDeliveries(bobMachine, bobSocket);
+
+  // If Alice's machine refuses the direct PR merge notice after local settlement, Bob must NOT get a duplicate wake!
+  const alicePrDeliveries = deliveriesFor(aliceSocket, "alice-pr-thread");
+  expect(alicePrDeliveries.length).toBeGreaterThanOrEqual(1);
+  const mergedDirect = alicePrDeliveries.at(-1)!;
+  aliceMachine.webSocketMessage(
+    aliceSocket as unknown as WebSocket,
+    encodeMachineFrame({
+      type: "delivered",
+      deliveryId: mergedDirect.delivery.id,
+      outcome: { type: "refused", reason: "it is no longer waiting." },
+    }),
+  );
+  await aliceState.background();
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(1);
+
+  // Carol never sees wakes for Alice's private thread.
+  const carolThreadWakes = deliveriesFor(carolSocket, "carol-coord").filter((f) =>
+    f.delivery.text.includes("alice-pr-thread"),
+  );
+  expect(carolThreadWakes).toHaveLength(0);
+
+  // 3. Thread settled -> archived -> unarchived (archived -> settled) -> unsettled (even with fromWatch: true!).
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "settled",
+      finishedAt: clock - 42_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterSettle = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterSettle).toHaveLength(2);
+  expect(afterSettle[1]!.delivery.text).toContain('"topic":"settled"');
+  ackDeliveries(bobMachine, bobSocket);
+
+  // Archive while settled, then unarchive (reports archived -> settled) -> must report "unarchived", not "settled"!
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "archived",
+      finishedAt: clock - 59_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterArchive = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterArchive).toHaveLength(3);
+  expect(afterArchive[2]!.delivery.text).toContain('"topic":"archived"');
+  ackDeliveries(bobMachine, bobSocket);
+
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "settled",
+      finishedAt: clock - 76_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterUnarchiveSettled = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterUnarchiveSettled).toHaveLength(4);
+  expect(afterUnarchiveSettled[3]!.delivery.text).toContain('"topic":"unarchived"');
+  ackDeliveries(bobMachine, bobSocket);
+
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 93_000,
+      fromWatch: true,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterUnsettle = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterUnsettle).toHaveLength(5);
+  expect(afterUnsettle[4]!.delivery.text).toContain('"topic":"unsettled"');
+  ackDeliveries(bobMachine, bobSocket);
+
+  // 4. Visibility revoked during debounce window suppresses delivery at flush, AND recalls queued offline deliveries!
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "archived",
+      finishedAt: clock - 110_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  await orgDo.updateWorkstreamParticipants(ws.id, { removeUserIds: [bob.userId] });
+  clock += 16_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(5);
+
+  // 5. Unwatching cleans up the watch row cleanly.
+  const unwatchRes = await callTool(
+    { name: "d7_unwatch_workstream", arguments: { workstreamId: ws.id } },
+    bob,
+    "bob-coord",
+    bobKey,
+  );
+  expect(unwatchRes?.status).toBe(200);
+  expect(await unwatchRes!.json()).toEqual({ workstreamId: ws.id, watching: false });
+
+  // 6. PR closure on an open thread that settles during debounce still triggers coordinator auto-start!
+  const wsClosed = await orgDo.createWorkstream({
+    title: "Closed PR Auto-Start",
+    createdByUserId: alice.userId,
+  });
+  await orgDo.linkWorkstreamThread(wsClosed.id, {
+    threadId: "alice-close-thread",
+    environmentId: "env_alice",
+    title: "Close PR Thread",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  const closePr = {
+    url: "https://github.com/semistrict/d7/pull/999",
+    repository: "semistrict/d7",
+    number: 999,
+    title: "Will be closed",
+    state: "open" as const,
+    isDraft: false,
+    checks: "passing" as const,
+    review: null,
+  };
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-close-thread",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: { title: "Close PR Thread", branch: "feat/close", pullRequests: [closePr] },
+    },
+    aliceMachineId,
+  );
+  clock += 1_000;
+  // PR closes while thread is still open -> direct PR notice queued, coordinator not started yet.
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-close-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 1_000,
+      about: {
+        title: "Close PR Thread",
+        branch: "feat/close",
+        pullRequests: [{ ...closePr, state: "closed" }],
+      },
+    },
+    aliceMachineId,
+  );
+  // Thread settles during the 15s debounce window before flush.
+  clock += 2_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-close-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: {
+        title: "Close PR Thread",
+        branch: "feat/close",
+        pullRequests: [{ ...closePr, state: "closed" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const startCoordFrames = aliceSocket.sent
+    .map((raw) => decodeCloudFrame(raw))
+    .filter((f) => f.type === "start-coordinator" && f.workstreamId === wsClosed.id);
+  expect(startCoordFrames).toHaveLength(1);
+
+  // 7. Refused "closed → open" (reopen) PR notice must NOT trigger coordinator auto-start.
+  const wsReopen = await orgDo.createWorkstream({
+    title: "Reopen PR No Auto-Start",
+    createdByUserId: alice.userId,
+  });
+  await orgDo.linkWorkstreamThread(wsReopen.id, {
+    threadId: "alice-reopen-thread",
+    environmentId: "env_alice",
+    title: "Reopen PR Thread",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.handlePrNoticeRefused(
+    wsReopen.id,
+    "alice-reopen-thread",
+    `Pull request update for workstream "${wsReopen.id}":\n- [https://github.com/semistrict/d7/pull/1000] PR semistrict/d7#1000 closed → open\n`,
+    false,
+  );
+  const reopenCoordFrames = aliceSocket.sent
+    .map((raw) => decodeCloudFrame(raw))
+    .filter((f) => f.type === "start-coordinator" && f.workstreamId === wsReopen.id);
+  expect(reopenCoordFrames).toHaveLength(0);
+
+  // 8. Re-registering the same threadIds filter before debounce preserves pending unlink wakes.
+  const wsUnlink = await orgDo.createWorkstream({
+    title: "Unlink Filter Re-register",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId, bob.userId],
+  });
+  await orgDo.linkWorkstreamThread(wsUnlink.id, {
+    threadId: "unlink-target",
+    environmentId: "env_alice",
+    title: "Unlink Target",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.setWorkstreamWatch(
+    wsUnlink.id,
+    {
+      machine: bobMachineId,
+      watcher: "bob-unlink-coord",
+      owner: bob.userId,
+      login: bob.githubLogin,
+    },
+    true,
+    { threadIds: ["unlink-target"], events: ["lifecycle"] },
+  );
+  await orgDo.unlinkWorkstreamThread(wsUnlink.id, "unlink-target");
+  // Re-register the identical watch before debounce expires -> unlink wake must still deliver.
+  await orgDo.setWorkstreamWatch(
+    wsUnlink.id,
+    {
+      machine: bobMachineId,
+      watcher: "bob-unlink-coord",
+      owner: bob.userId,
+      login: bob.githubLogin,
+    },
+    true,
+    { threadIds: ["unlink-target"], events: ["lifecycle"] },
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-unlink-coord")).toHaveLength(1);
+  expect(deliveriesFor(bobSocket, "bob-unlink-coord")[0]!.delivery.text).toContain(
+    "thread.unlinked",
+  );
+
+  // 9. Cross-workstream team removal recalls affected offline notice on B without dropping unaffected owner wakes on B.
+  const wsShareA = await orgDo.createWorkstream({
+    title: "Shared A",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+    participantTeamIds: ["gt_team_core_eng"], // includes alice & bob
+  });
+  const wsShareB = await orgDo.createWorkstream({
+    title: "Shared B",
+    createdByUserId: carol.userId,
+    participantUserIds: [carol.userId],
+  });
+  await orgDo.linkWorkstreamThread(wsShareA.id, {
+    threadId: "shared-ab-thread",
+    environmentId: "env_alice",
+    title: "Shared AB",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.linkWorkstreamThread(wsShareB.id, {
+    threadId: "shared-ab-thread",
+    environmentId: "env_alice",
+    title: "Shared AB",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  // Bob watches B (access to shared-ab-thread comes ONLY from gt_team_core_eng on A).
+  // Alice (thread owner, not a participant of B) also watches B.
+  await orgDo.setWorkstreamWatch(
+    wsShareB.id,
+    { machine: bobMachineId, watcher: "bob-b-watch", owner: bob.userId, login: bob.githubLogin },
+    true,
+    { events: ["pr"] },
+  );
+  await orgDo.setWorkstreamWatch(
+    wsShareB.id,
+    {
+      machine: aliceMachineId,
+      watcher: "alice-b-watch",
+      owner: alice.userId,
+      login: alice.githubLogin,
+    },
+    true,
+    { events: ["pr"] },
+  );
+  // Disconnect Bob's and Alice's sockets so flushed notices queue offline in MachineDO.
+  bobSocket.close();
+  aliceSocket.close();
+  const sharedAbPr = {
+    url: "https://github.com/semistrict/d7/pull/1001",
+    repository: "semistrict/d7",
+    number: 1001,
+    title: "Shared AB PR",
+    state: "open" as const,
+    isDraft: false,
+    checks: "pending" as const,
+    review: null,
+  };
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "shared-ab-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: { title: "Shared AB", branch: "feat/ab", pullRequests: [sharedAbPr] },
+    },
+    aliceMachineId,
+  );
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "shared-ab-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: {
+        title: "Shared AB",
+        branch: "feat/ab",
+        pullRequests: [{ ...sharedAbPr, checks: "failing" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const queuedNoticeIds = (st: ReturnType<typeof createDurableObjectState>, threadId: string) =>
+    st.storage.sql
+      .exec<{ id: string }>("SELECT id FROM deliveries WHERE thread_id = ?", threadId)
+      .toArray();
+  expect(queuedNoticeIds(bobState, "bob-b-watch")).toHaveLength(1);
+  expect(queuedNoticeIds(aliceState, "alice-b-watch")).toHaveLength(1);
+
+  // Removing gt_team_core_eng from A must recall Bob's queued notice on B, while preserving Alice's!
+  await orgDo.updateWorkstreamParticipants(wsShareA.id, { removeTeamIds: ["gt_team_core_eng"] });
+  expect(queuedNoticeIds(bobState, "bob-b-watch")).toHaveLength(0);
+  expect(queuedNoticeIds(aliceState, "alice-b-watch")).toHaveLength(1);
+
+  aliceHost.close();
+  bobHost.close();
+  carolHost.close();
+  aliceSocket.close();
+  bobSocket.close();
+  carolSocket.close();
 });

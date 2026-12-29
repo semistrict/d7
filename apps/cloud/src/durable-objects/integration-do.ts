@@ -17,6 +17,10 @@ import {
 type Grant = {
   id: string;
   source: string;
+  source_name: string | null;
+  requested_by: string | null;
+  confirmation_code_hash: string | null;
+  require_confirmation: number;
   expires: number;
   proof: string | null;
   org: string | null;
@@ -85,6 +89,15 @@ export class IntegrationDO extends DurableObject<AppEnv> {
           "ALTER TABLE receipts ADD COLUMN validated_until INTEGER",
         ],
       },
+      {
+        id: "003_link_confirmation",
+        statements: [
+          "ALTER TABLE grant_record ADD COLUMN source_name TEXT",
+          "ALTER TABLE grant_record ADD COLUMN requested_by TEXT",
+          "ALTER TABLE grant_record ADD COLUMN confirmation_code_hash TEXT",
+          "ALTER TABLE grant_record ADD COLUMN require_confirmation INTEGER NOT NULL DEFAULT 0",
+        ],
+      },
     ]);
   }
   private get sql() {
@@ -97,12 +110,28 @@ export class IntegrationDO extends DurableObject<AppEnv> {
     return this.sql.exec<Row>("SELECT * FROM receipts WHERE id=?", id).toArray()[0];
   }
 
-  propose(id: string, source: string, proof: string) {
+  propose(
+    id: string,
+    source: string,
+    proof: string,
+    meta?: {
+      readonly sourceName?: string | null;
+      readonly requestedBy?: string | null;
+      readonly confirmationCodeHash?: string | null;
+      readonly requireConfirmation?: boolean;
+    },
+  ) {
     if (this.grant) return false;
     this.sql.exec(
-      "INSERT INTO grant_record(id,source,expires,proof) VALUES(?,?,?,?)",
+      `INSERT INTO grant_record(
+         id, source, source_name, requested_by, confirmation_code_hash, require_confirmation, expires, proof
+       ) VALUES(?,?,?,?,?,?,?,?)`,
       id,
       source,
+      meta?.sourceName ?? null,
+      meta?.requestedBy ?? null,
+      meta?.confirmationCodeHash ?? null,
+      meta?.requireConfirmation ? 1 : 0,
       Date.now() + 600_000,
       proof,
     );
@@ -121,6 +150,9 @@ export class IntegrationDO extends DurableObject<AppEnv> {
     return {
       id: g.id,
       source: g.source,
+      sourceName: g.source_name ?? null,
+      requestedBy: g.requested_by ?? null,
+      requireConfirmation: Boolean(g.require_confirmation),
       status,
       organizationId: g.org,
       owner: g.owner,
@@ -128,18 +160,38 @@ export class IntegrationDO extends DurableObject<AppEnv> {
       launches: !!g.launches,
     };
   }
-  approve(proof: string, dest: Destination) {
-    return (
-      this.sql
-        .exec(
-          "UPDATE grant_record SET org=?,owner=?,proof=NULL WHERE proof=? AND org IS NULL AND revoked=0 AND expires>? RETURNING id",
-          dest.orgId,
-          dest.owner,
-          proof,
-          Date.now(),
-        )
-        .toArray().length === 1
-    );
+  approve(
+    proof: string,
+    dest: Destination,
+    confirmation?: {
+      readonly confirmText?: string | null;
+      readonly confirmCodeHash?: string | null;
+    },
+  ): "approved" | "invalid_confirmation" | "conflict" {
+    const g = this.grant;
+    if (!g || g.org !== null || g.revoked !== 0 || g.expires <= Date.now() || g.proof !== proof) {
+      return "conflict";
+    }
+    const trimmedConfirm = confirmation?.confirmText?.trim() ?? "";
+    const matchesCode =
+      Boolean(g.confirmation_code_hash) &&
+      Boolean(confirmation?.confirmCodeHash) &&
+      confirmation?.confirmCodeHash === g.confirmation_code_hash;
+    const matchesOrgId =
+      !g.require_confirmation && trimmedConfirm.length > 0 && trimmedConfirm === g.source;
+    if (!matchesCode && !matchesOrgId) {
+      return "invalid_confirmation";
+    }
+    const updated = this.sql
+      .exec(
+        "UPDATE grant_record SET org=?,owner=?,proof=NULL,confirmation_code_hash=NULL WHERE proof=? AND org IS NULL AND revoked=0 AND expires>? RETURNING id",
+        dest.orgId,
+        dest.owner,
+        proof,
+        Date.now(),
+      )
+      .toArray().length;
+    return updated === 1 ? "approved" : "conflict";
   }
   enable(dest: Destination, scope: "notifications" | "launches") {
     const grant = this.grant;
@@ -186,6 +238,21 @@ export class IntegrationDO extends DurableObject<AppEnv> {
     if (policy?.event === "ci_failure" && policy.expiresAt > Date.now() + 300_000) return 400;
     const target = resolved.target;
     const id = "del_" + crypto.randomUUID();
+    if (policy?.event === "memory") {
+      // Legacy Hotbed memory notices are disabled in favor of native Dockyard 7 Cloud memories.
+      this.sql.exec(
+        "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,status,reason,retry_at,policy) VALUES(?,?,?,?,?,?,NULL,'cancelled',?,NULL,?)",
+        id,
+        key,
+        digest,
+        target.threadId,
+        target.machineId,
+        target.environmentId,
+        "Replaced by native Dockyard 7 Cloud memories",
+        JSON.stringify(policy),
+      );
+      return receipt(this.row(id)!);
+    }
     this.sql.exec(
       "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,retry_at,policy) VALUES(?,?,?,?,?,?,?,?,?)",
       id,

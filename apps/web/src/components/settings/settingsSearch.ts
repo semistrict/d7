@@ -332,6 +332,14 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("model workspace environments projects inheritance checkout")],
   },
   {
+    id: "cloud-memories",
+    title: msg("Cloud memories"),
+    to: "/settings/threads",
+    searchTerms: [
+      msg("memories org team teammate shared guidance hotbed import rules preferences injection"),
+    ],
+  },
+  {
     id: "project-overview",
     title: msg("Project overview"),
     to: "/settings/projects",
@@ -1190,6 +1198,15 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "prompt-idle-agents-for-guidance",
+    title: msg("Prompt idle agents for guidance"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("idle agent stop nudge question ask user question continue next steps guidance"),
+    ],
+  },
+  {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",
@@ -1886,6 +1903,10 @@ const SETTINGS_SUBSECTIONS = {
   "new-projects": {
     title: msg("New projects"),
     rows: ["add-project-starts-in", "ghq-clone-layout"],
+  },
+  "agent-guidance": {
+    title: msg("Agent guidance"),
+    rows: ["prompt-idle-agents-for-guidance"],
   },
   "usage-limits": {
     title: msg("Usage limits"),

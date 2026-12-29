@@ -1,8 +1,26 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  findHotbedPreviewTab,
+  hotbedCommandExternalUrl,
+  hotbedCommandProgressBar,
+  hotbedCommandSubtitle,
+  hotbedCommandTitle,
+  hotbedSessionExternalUrl,
+  sortHotbedThreadCommands,
+} from "@t3tools/client-runtime/hotbed-commands";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
-import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  presentPendingBackgroundWork,
+  watchedThreadStatusSummary,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   subagentThreadTarget,
   type SubagentThreadTarget,
@@ -10,27 +28,39 @@ import {
 import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
   isPullRequestWatchTask,
   pullRequestWatchTaskId,
+  watchedThreadDisplayTitle,
+  watchedThreadIdFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Haptics from "expo-haptics";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import * as Dialog from "../../components/ui/Dialog";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { cn } from "../../lib/cn";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useChildThreadInputs } from "../../state/entities";
 import { useLinkedThreadReach } from "../../state/linkedThread";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
+import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { PullRequestDiffStats } from "../pull-requests/PullRequestPresentation";
 import { pullRequestListReviewStatus } from "../pull-requests/pullRequestList";
 import {
@@ -60,6 +90,30 @@ function AgentElapsed({
 
 type BackgroundWorkTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 
+const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
+  AsyncResult.initial<HotbedThreadCommandsResult, never>(),
+).pipe(Atom.withLabel("mobile:background-work:hotbed:idle"));
+
+function HotbedCommandSubtitle({
+  environmentId,
+  command,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly command: HotbedThreadCommand;
+}) {
+  const m = useMessages();
+  const live = command.state === "running" || command.state === "queued";
+  const tickMs = useVisibleSecondClock(live);
+  const nowMs = live ? toServerClock(environmentId, tickMs) : null;
+  const subtitle = hotbedCommandSubtitle(command, nowMs, m, { includeProgressValue: false });
+  if (!subtitle) return null;
+  return (
+    <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+      {subtitle}
+    </Text>
+  );
+}
+
 export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<BackgroundWorkTarget>) {
   const navigation = useNavigation();
   const openLinkedRead = useOpenLinkedThreadRead();
@@ -70,6 +124,42 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const threadRef = scopeThreadRef(target.environmentId, target.threadId);
   const thread = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
   const detail = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef));
+  const supportsHotbed = useAtomValue(
+    serverEnvironment.configValueAtom(target.environmentId),
+    (config) => config?.environment.capabilities.hotbedCommands === true,
+  );
+  const serverBrowserEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(target.environmentId),
+    (config) => config?.environment.capabilities.serverBrowser === true,
+  );
+  const canOpenPreview = useAtomValue(previewEnvironment.open.permissionAtom(target.environmentId));
+  const openPreview = useAtomCommand(previewEnvironment.open, {
+    reportFailure: false,
+  });
+  const hotbedAtom = serverEnvironment.hotbedThreadCommands({
+    environmentId: target.environmentId,
+    input: { threadId: target.threadId },
+  });
+  const activeHotbedAtom = supportsHotbed ? hotbedAtom : IDLE_HOTBED_COMMANDS_ATOM;
+  const hotbedResult = useAtomValue(activeHotbedAtom);
+  const refreshHotbedCommands = useAtomRefresh(activeHotbedAtom);
+  const hotbedData = supportsHotbed ? Option.getOrNull(AsyncResult.value(hotbedResult)) : null;
+  const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
+  const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
+  const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
+    environmentId: target.environmentId,
+    threadId: target.threadId,
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
+  });
+  const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
+  const canStopHotbed = useAtomValue(
+    serverEnvironment.stopHotbedCommand.permissionAtom(target.environmentId),
+  );
+  const stopHotbed = useAtomCommand(serverEnvironment.stopHotbedCommand, {
+    reportFailure: false,
+  });
+  const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
   const pendingTasks = thread?.pendingBackgroundTasks ?? [];
   const turnItems = detail?.projection.turnItems ?? [];
   const presentation = presentPendingBackgroundWork(pendingTasks, m);
@@ -95,8 +185,20 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     .sort((a, b) => a.priority - b.priority);
   const count = watches.length;
   const showRepository = new Set(watches.map(({ link }) => link?.repository)).size > 1;
+  const watchedThreads = items.flatMap((item) => {
+    const watchedThreadId = watchedThreadIdFromTask(item);
+    if (watchedThreadId === null) return [];
+    const pending = byTask.get(item.taskId);
+    return [
+      {
+        item,
+        watchedThreadId,
+        fallbackTitle: watchedThreadDisplayTitle(pending ?? item) ?? watchedThreadId,
+      },
+    ];
+  });
   const rows = items
-    .filter((item) => !isPullRequestWatchTask(item))
+    .filter((item) => !isPullRequestWatchTask(item) && watchedThreadIdFromTask(item) === null)
     .map((item) => {
       const pending = byTask.get(item.taskId);
       const itemKey = pending?.nativeItemId ?? item.taskId;
@@ -135,6 +237,67 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
       }),
     );
   };
+  const openHotbedUrl = async (url: string) => {
+    void Haptics.selectionAsync();
+    if (!serverBrowserEnabled || !canOpenPreview) {
+      void tryOpenExternalUrl(url);
+      return;
+    }
+    const existingTab = findHotbedPreviewTab(serverBrowserTabs, url);
+    if (existingTab !== null) {
+      navigation.dispatch(
+        StackActions.replace("ThreadBrowserPreview", {
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          tabId: existingTab.tabId,
+        }),
+      );
+      return;
+    }
+    const result = await openPreview({
+      environmentId: target.environmentId,
+      input: {
+        threadId: target.threadId,
+        url,
+        runtime: "server",
+      },
+    });
+    if (result._tag === "Success") {
+      navigation.dispatch(
+        StackActions.replace("ThreadBrowserPreview", {
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          tabId: result.value.tabId,
+        }),
+      );
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      void tryOpenExternalUrl(url);
+    }
+  };
+  const stopHotbedCommand = async (command: HotbedThreadCommand) => {
+    if (stoppingHotbedId !== null) return;
+    void Haptics.selectionAsync();
+    setStoppingHotbedId(command.id);
+    const result = await stopHotbed({
+      environmentId: target.environmentId,
+      input: {
+        commandId: command.id,
+        ...(hotbedData?.sessionId ? { sessionId: hotbedData.sessionId } : {}),
+      },
+    });
+    setStoppingHotbedId(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        gt`Could not stop Hotbed command`,
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ??
+          gt`Could not stop Hotbed command`,
+      );
+      return;
+    }
+    refreshHotbedCommands();
+  };
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <SheetHeader title={gt`Background work`} onClose={() => navigation.goBack()} />
@@ -146,9 +309,22 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           contentContainerClassName="px-4 pt-2"
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
         >
-          {presentation === null ? (
+          {presentation === null &&
+          hotbedCommands.length === 0 &&
+          !hotbedLoading &&
+          !hotbedFailed ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Nothing running in the background.</T>
+            </Text>
+          ) : null}
+          {presentation === null && hotbedLoading ? (
+            <Text className="pt-6 text-center text-sm text-foreground-muted">
+              <T>Checking Hotbed…</T>
+            </Text>
+          ) : null}
+          {presentation === null && hotbedFailed && hotbedCommands.length === 0 ? (
+            <Text className="pt-6 text-center text-sm text-foreground-muted">
+              <T>Could not load Hotbed commands.</T>
             </Text>
           ) : null}
           {agents.length > 0 ? (
@@ -273,8 +449,38 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               })}
             </View>
           ) : null}
-          {count > 0 ? (
+          {watchedThreads.length > 0 ? (
             <View className={cn(rows.length > 0 && "border-t border-border pt-1")}>
+              <View className="min-h-11 flex-row items-center justify-between gap-2">
+                <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
+                  {gt`${plural({ count: watchedThreads.length }, { one: part`Watching ${{ count: watchedThreads.length }} thread`, other: part`Watching ${{ count: watchedThreads.length }} threads` })}`}
+                </Text>
+              </View>
+              {watchedThreads.map(({ item, watchedThreadId, fallbackTitle }) => (
+                <WatchedThreadRow
+                  key={item.taskId}
+                  environmentId={target.environmentId}
+                  watchedThreadId={watchedThreadId}
+                  fallbackTitle={fallbackTitle}
+                  onOpen={() => {
+                    void Haptics.selectionAsync();
+                    navigation.dispatch(
+                      StackActions.replace("Thread", {
+                        environmentId: target.environmentId,
+                        threadId: watchedThreadId,
+                      }),
+                    );
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+          {count > 0 ? (
+            <View
+              className={cn(
+                (rows.length > 0 || watchedThreads.length > 0) && "border-t border-border pt-1",
+              )}
+            >
               <View className="min-h-11 flex-row items-center justify-between gap-2">
                 <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
                   {gt`${plural({ count }, { one: part`Watching ${{ count }} pull request`, other: part`Watching ${{ count }} pull requests` })}`}
@@ -308,9 +514,167 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               )}
             </View>
           ) : null}
+          {hotbedCommands.length > 0 ? (
+            <View
+              className={cn(
+                (rows.length > 0 || watchedThreads.length > 0 || count > 0) &&
+                  "border-t border-border pt-1",
+              )}
+            >
+              <View className="min-h-11 flex-row items-center justify-between gap-2">
+                <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
+                  {gt`Hotbed`}
+                </Text>
+                {hotbedData?.sessionId && hotbedSessionUrl ? (
+                  <Pressable
+                    accessibilityRole="link"
+                    onPress={() => void openHotbedUrl(hotbedSessionUrl)}
+                    className="min-h-11 flex-row items-center gap-1 justify-center active:opacity-60"
+                  >
+                    <Text className="text-xs text-foreground-muted">{hotbedData.sessionId}</Text>
+                    <SymbolView
+                      name="arrow.up.right"
+                      size={11}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
+              {hotbedCommands.map((command) => {
+                const title = hotbedCommandTitle(command);
+                const url = hotbedCommandExternalUrl(command);
+                const progressBar = hotbedCommandProgressBar(command.progress);
+                return (
+                  <View key={command.id} className="min-h-14 flex-row items-center gap-2 py-1.5">
+                    <Pressable
+                      accessibilityRole={url ? "link" : "text"}
+                      disabled={!url}
+                      onPress={() => {
+                        if (url) void openHotbedUrl(url);
+                      }}
+                      className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-60"
+                    >
+                      <SymbolView
+                        name="terminal"
+                        size={16}
+                        tintColorClassName={
+                          command.state === "running"
+                            ? "accent-success"
+                            : command.state === "queued"
+                              ? "accent-warning"
+                              : "accent-foreground-muted"
+                        }
+                      />
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <Text className="font-t3-medium text-sm" numberOfLines={2}>
+                          {title}
+                        </Text>
+                        <HotbedCommandSubtitle
+                          environmentId={target.environmentId}
+                          command={command}
+                        />
+                        {progressBar ? (
+                          <View className="mt-1 flex-row items-center gap-2">
+                            <View
+                              importantForAccessibility="no-hide-descendants"
+                              accessibilityElementsHidden
+                              className="h-1 min-w-0 flex-1 flex-row overflow-hidden rounded-full bg-subtle"
+                            >
+                              {progressBar.percent > 0 ? (
+                                <View
+                                  className={cn(
+                                    "h-full rounded-full",
+                                    command.state === "running"
+                                      ? "bg-adaptive-emerald-600-400"
+                                      : command.state === "queued"
+                                        ? "bg-amber-500"
+                                        : "bg-foreground-muted",
+                                  )}
+                                  style={{ flex: progressBar.percent }}
+                                />
+                              ) : null}
+                              {progressBar.percent < 100 ? (
+                                <View style={{ flex: 100 - progressBar.percent }} />
+                              ) : null}
+                            </View>
+                            <Text className="shrink-0 text-3xs tabular-nums text-foreground-muted">
+                              {progressBar.label}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                    {canStopHotbed ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt`Stop Hotbed command ${{ id: command.id }}`}
+                        disabled={stoppingHotbedId !== null}
+                        onPress={() => void stopHotbedCommand(command)}
+                        className="min-h-11 min-w-11 items-center justify-center active:opacity-60"
+                      >
+                        <SymbolView name="stop.fill" size={14} tintColorClassName="accent-danger" />
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })}
+              {hotbedFailed ? (
+                <Text className="pt-1 text-2xs text-foreground-muted">
+                  <T>Could not refresh Hotbed status.</T>
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+          {presentation !== null && hotbedFailed && hotbedCommands.length === 0 ? (
+            <View className="border-t border-border pt-2">
+              <Text className="text-xs text-foreground-muted">
+                <T>Could not load Hotbed commands.</T>
+              </Text>
+            </View>
+          ) : null}
         </ScrollView>
       </ScreenContent>
     </View>
+  );
+}
+
+function WatchedThreadRow({
+  environmentId,
+  watchedThreadId,
+  fallbackTitle,
+  onOpen,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly watchedThreadId: ThreadId;
+  readonly fallbackTitle: string;
+  readonly onOpen: () => void;
+}) {
+  const m = useMessages();
+  const shell = useAtomValue(
+    environmentThreadShells.threadShellAtom(scopeThreadRef(environmentId, watchedThreadId)),
+  );
+  const title = shell?.title?.trim() || fallbackTitle;
+  const status = watchedThreadStatusSummary(shell, m);
+  return (
+    <Pressable
+      accessibilityRole="link"
+      onPress={onOpen}
+      className="min-h-14 flex-row items-center gap-2 py-1.5 active:opacity-60"
+    >
+      <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">
+        {title}
+      </Text>
+      {status ? (
+        <Text
+          className={cn(
+            "text-xs",
+            status.needsUser ? "text-adaptive-sky-600-400" : "text-foreground-muted",
+          )}
+        >
+          {status.label}
+        </Text>
+      ) : null}
+    </Pressable>
   );
 }
 

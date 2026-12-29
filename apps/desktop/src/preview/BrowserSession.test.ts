@@ -362,6 +362,105 @@ describe("BrowserSession", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect(
+    "attaches ambient Hotbed bearer auth on persistent sessions only, scoped to the Hotbed origin",
+    () =>
+      Effect.gen(function* () {
+        const browserSessions = yield* BrowserSession.BrowserSession;
+        const persistentPartition = yield* browserSessions.getPartition("hotbed-scope", true);
+        const incognitoPartition = yield* browserSessions.getPartition("hotbed-scope", false);
+        yield* browserSessions.getSession("hotbed-scope", true);
+        yield* browserSessions.getSession("hotbed-scope", false);
+
+        const persistentListener =
+          sessions.get(persistentPartition)?.webRequest.onBeforeSendHeaders.mock.calls[0]?.[1];
+        const incognitoListener =
+          sessions.get(incognitoPartition)?.webRequest.onBeforeSendHeaders.mock.calls[0]?.[1];
+
+        const send = (
+          listener: (...args: Array<unknown>) => void,
+          details: Record<string, unknown>,
+        ) =>
+          new Promise<{ requestHeaders?: Record<string, string> }>((resolve) => {
+            listener(details, resolve);
+          });
+
+        const navResult = yield* Effect.promise(() =>
+          send(persistentListener, {
+            url: "https://hotbed.semistrict.com/commands/lsij7ydueh",
+            method: "GET",
+            resourceType: "mainFrame",
+            requestHeaders: { "Sec-Fetch-Site": "none", "Sec-CH-UA": '"Chromium";v="1"' },
+          }),
+        );
+        assert.strictEqual(navResult.requestHeaders?.Authorization, "Bearer hbo_test_token");
+
+        const rpcResult = yield* Effect.promise(() =>
+          send(persistentListener, {
+            url: "https://hotbed.semistrict.com/hotbed.v1.WorkspaceService/GetCommand",
+            method: "POST",
+            resourceType: "xhr",
+            frame: { url: "https://hotbed.semistrict.com/commands/lsij7ydueh" },
+            requestHeaders: {
+              Origin: "https://hotbed.semistrict.com",
+              "Sec-Fetch-Site": "same-origin",
+            },
+          }),
+        );
+        assert.strictEqual(rpcResult.requestHeaders?.Authorization, "Bearer hbo_test_token");
+
+        // Cross-site request from another page must never receive the bearer token.
+        const crossSiteResult = yield* Effect.promise(() =>
+          send(persistentListener, {
+            url: "https://hotbed.semistrict.com/hotbed.v1.WorkspaceService/StopCommand",
+            method: "POST",
+            resourceType: "xhr",
+            frame: { url: "https://evil.example/" },
+            requestHeaders: {
+              Origin: "https://evil.example",
+              "Sec-Fetch-Site": "cross-site",
+            },
+          }),
+        );
+        assert.isUndefined(crossSiteResult.requestHeaders?.Authorization);
+
+        // Other origins and incognito sessions never receive ambient Hotbed auth.
+        const otherOriginResult = yield* Effect.promise(() =>
+          send(persistentListener, {
+            url: "https://example.com/",
+            method: "GET",
+            resourceType: "xhr",
+            requestHeaders: {},
+          }),
+        );
+        assert.isUndefined(otherOriginResult.requestHeaders?.Authorization);
+
+        const incognitoResult = yield* Effect.promise(() =>
+          send(incognitoListener, {
+            url: "https://hotbed.semistrict.com/commands/lsij7ydueh",
+            method: "GET",
+            resourceType: "mainFrame",
+            requestHeaders: { "Sec-Fetch-Site": "none", "Sec-CH-UA": '"Chromium";v="1"' },
+          }),
+        );
+        assert.isUndefined(incognitoResult.requestHeaders?.Authorization);
+      }).pipe(
+        Effect.provide(
+          layer.pipe(
+            Layer.provide(
+              Layer.succeed(
+                BrowserSession.DesktopHotbedAuthProvider,
+                Effect.succeed({
+                  origin: "https://hotbed.semistrict.com",
+                  token: "hbo_test_token",
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+  );
+
   it.effect("grants preview permissions through both the request and check handlers", () =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;

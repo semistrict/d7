@@ -14,6 +14,11 @@ const link = {
       format: "uri",
       description: "Private one-use URL. Only returned on creation. Expires after ten minutes.",
     },
+    confirmationCode: {
+      type: "string",
+      description:
+        "Short confirmation code displayed in the originating Hotbed session and entered on the approval page.",
+    },
   },
 };
 const receipt = {
@@ -72,7 +77,7 @@ function noticeShape(wake: string, extra: Record<string, object> = {}) {
 }
 const notice = {
   description:
-    "Omit event for a review. Other events require notifications consent and a compatible desktop. Questions and interventions wait for idle. Memory and agent changes require the same active run.",
+    "Omit event for a review. Other events require notifications consent and a compatible desktop. Questions and interventions wait for idle. Agent changes require the same active run. Legacy memory notices are cancelled in favor of native Dockyard 7 Cloud memories.",
   oneOf: [
     noticeShape("always"),
     noticeShape("always", { event: { const: "agent_message" } }),

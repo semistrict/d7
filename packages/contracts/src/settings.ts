@@ -1761,6 +1761,10 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Claude and Codex predict the next prompt after completed turns. On unless stored false; see `ServerSettingsFullWire`. Codex follows a change at once; open Claude threads after they restart. */
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** When a thread stops with no open PR, active work, or open question, prompt the agent once with a recommendation to continue or use `ask_user_question`. */
+  promptIdleAgentsForGuidance: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   /** Beta: harnesses compact a thread's context beside the turn. Codex threads follow a change at their next turn. */
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -1817,7 +1821,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Empty uses the machine's name. */
   environmentName: EnvironmentName.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  /** Null inherits t3.json, then local; omit it on the wire for older clients requiring a literal. */
+  /** Null inherits t3.json, then worktree; omit it on the wire for older clients requiring a literal. */
   defaultThreadEnvMode: OmittedWhenNull(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -1923,6 +1927,9 @@ export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerS
 export const ServerSettingsFullWire = ServerSettings.mapFields((fields) => ({
   ...fields,
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  promptIdleAgentsForGuidance: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
 }));
 
 export const SparseServerSettings = Schema.Record(Schema.String, Schema.Unknown);
@@ -2072,6 +2079,7 @@ function hydrateSparseEncodedServerSettings(sparse: SparseServerSettings): Recor
   // Sparse replies decode through `ServerSettingsFullWire`, whose missing key means an old server.
   const hydrated: Record<string, unknown> = {
     promptSuggestionsEnabled: DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled,
+    promptIdleAgentsForGuidance: DEFAULT_SERVER_SETTINGS.promptIdleAgentsForGuidance,
     ...sparse,
   };
   for (const key of LEGACY_PROJECT_OVERRIDE_KEYS) {
@@ -2546,6 +2554,7 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
+  promptIdleAgentsForGuidance: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setMcpServerEager: Schema.optionalKey(

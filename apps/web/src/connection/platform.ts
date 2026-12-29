@@ -51,7 +51,7 @@ import { getClientLabs, getClientTelemetryTier } from "../cloud/publicConfig";
 import { requestSessionStateEffect } from "../environments/primary/auth";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
-import { subscribePageReturn } from "../lib/documentActivity";
+import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { primaryHttpLayer } from "../lib/runtime";
 import {
   readPrimaryEnvironmentTarget,
@@ -131,6 +131,19 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
+const WEB_LONG_HIDDEN_AFTER_MS = 10_000;
+
+export function webPageReturnWakeup(
+  hiddenAtMs: number | null,
+  activeAtMs: number,
+  persisted = false,
+): "application-active" | "application-active-long" {
+  if (persisted) return "application-active-long";
+  return hiddenAtMs !== null && activeAtMs - hiddenAtMs >= WEB_LONG_HIDDEN_AFTER_MS
+    ? "application-active-long"
+    : "application-active";
+}
+
 const layerWakeups = Layer.effect(
   Wakeups.ConnectionWakeups,
   Stream.mergeAll(
@@ -146,13 +159,48 @@ const layerWakeups = Layer.effect(
           (unsubscribe) => Effect.sync(() => unsubscribe?.()),
         ).pipe(Effect.asVoid),
       ),
-      Stream.callback<"application-active">((queue) =>
+      Stream.callback<"application-active" | "application-active-long">((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() =>
-            subscribePageReturn(() => {
-              Queue.offerUnsafe(queue, "application-active");
-            }),
-          ),
+          Effect.gen(function* () {
+            if (typeof window === "undefined") return () => {};
+            const nowMs = yield* Clock.currentTimeMillis;
+            let hiddenAtMs: number | null = isPageInView(window) ? null : nowMs;
+            let wasInView = isPageInView(window);
+            const emitReturn = (persisted: boolean) => {
+              const reason = webPageReturnWakeup(hiddenAtMs, Date.now(), persisted);
+              hiddenAtMs = null;
+              Queue.offerUnsafe(queue, reason);
+            };
+            const unsubscribeVisibility = subscribePageInView(() => {
+              const inView = isPageInView(window);
+              if (!inView) {
+                if (hiddenAtMs === null) hiddenAtMs = Date.now();
+                wasInView = false;
+                return;
+              }
+              if (!wasInView) {
+                wasInView = true;
+                emitReturn(false);
+              }
+            }, window);
+            const onPageHide = () => {
+              if (hiddenAtMs === null) hiddenAtMs = Date.now();
+              wasInView = false;
+            };
+            const onPageShow = (event: PageTransitionEvent) => {
+              if (event.persisted && isPageInView(window)) {
+                wasInView = true;
+                emitReturn(true);
+              }
+            };
+            window.addEventListener("pagehide", onPageHide);
+            window.addEventListener("pageshow", onPageShow);
+            return () => {
+              unsubscribeVisibility();
+              window.removeEventListener("pagehide", onPageHide);
+              window.removeEventListener("pageshow", onPageShow);
+            };
+          }),
           (unsubscribe) => Effect.sync(() => unsubscribe()),
         ).pipe(Effect.asVoid),
       ),

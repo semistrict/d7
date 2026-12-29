@@ -4,6 +4,10 @@ import type {
   OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
+import {
+  hydrateHistoryPageNotificationDetails,
+  hydrateSnapshotNotificationDetails,
+} from "@t3tools/shared/orchestrationV2NotificationDetail";
 
 import {
   applyOrchestrationV2ProjectionEvent,
@@ -51,7 +55,7 @@ export function applyThreadStreamItem(
 ): ThreadStreamState {
   if (item.kind === "snapshot") {
     return {
-      projection: boundedSnapshotProjection(item),
+      projection: hydrateSnapshotNotificationDetails(boundedSnapshotProjection(item)),
       sequence: item.snapshotSequence,
       partial:
         item.hasMoreHistory === true || (item.historyCursor ?? null) !== null
@@ -114,17 +118,18 @@ export function prependThreadHistory(
   nextCursor: string | null,
 ): ThreadStreamState {
   if (state.projection === null) return state;
+  const hydrated = hydrateHistoryPageNotificationDetails(history);
   return {
     ...state,
     projection: mergeRestoredHistoryMessagesIntoProjection(
       mergeOlderMessagesIntoProjection(
         mergeOlderSubagentsIntoProjection(
-          mergeOlderHistoryIntoProjection(state.projection, history.items),
-          history.subagents,
+          mergeOlderHistoryIntoProjection(state.projection, hydrated.items),
+          hydrated.subagents,
         ),
-        history.messages,
+        hydrated.messages,
       ),
-      history.items,
+      hydrated.items,
     ),
     historyCursor: nextCursor,
   };

@@ -29,6 +29,7 @@ import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveHotbedCommand } from "../hotbed/HotbedCommands.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
@@ -298,6 +299,7 @@ export const make = Effect.gen(function* () {
       threadStop: true,
       threadWorkspaceMoves: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
+      ...((yield* resolveHotbedCommand) !== undefined ? { hotbedCommands: true } : {}),
       previewTunnelSetting: true,
       environmentIcon: true,
       environmentName: true,

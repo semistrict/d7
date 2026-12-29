@@ -109,7 +109,19 @@ it("shows workstreams and shared threads as a way to sign in while signed out", 
   };
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({ error: "Not linked" }, { status: 401 })),
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/.well-known/t3/environment")) {
+        return Response.json({
+          environmentId: owner,
+          label: "Office Mac",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.1",
+          capabilities: {},
+        });
+      }
+      return Response.json({ error: "Not linked" }, { status: 401 });
+    }),
   );
   try {
     await using screen = await render(
@@ -126,12 +138,17 @@ it("shows workstreams and shared threads as a way to sign in while signed out", 
       </RegistryProvider>,
     );
     await expect.element(screen.getByRole("button", { name: "Workstreams" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Shared Threads" })).toBeVisible();
+    const sharedThreadsToggle = screen.getByRole("button", { name: /Shared Threads/i });
+    await expect.element(sharedThreadsToggle).toBeVisible();
+    await expect.element(sharedThreadsToggle).toHaveAttribute("aria-expanded", "false");
     const links = screen.getByRole("link", { name: "Sign in to Dockyard 7" });
     await expect
       .element(links.first())
       .toHaveAttribute("href", "/settings/connections#d7-machines");
-    expect(links.elements()).toHaveLength(2);
+    expect(links.elements()).toHaveLength(1);
+    await userEvent.click(sharedThreadsToggle);
+    await expect.element(sharedThreadsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "Sign in to Dockyard 7" }).elements()).toHaveLength(2);
   } finally {
     vi.unstubAllGlobals();
   }

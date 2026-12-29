@@ -858,7 +858,15 @@ it.effect(
       const http = makeMockHttpClient((request) => {
         const parsed = new URL(request.url);
         if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "POST") {
-          return { status: 201, body: { workstream: { id: "ws_1", title: "Polish" } } };
+          return {
+            status: 201,
+            body: {
+              workstream: {
+                id: "ws_1",
+                title: "Polish",
+              },
+            },
+          };
         }
         if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "GET") {
           return { status: 200, body: { workstreams: [{ id: "ws_1" }] } };
@@ -887,7 +895,10 @@ it.effect(
       const testLayer = makeHandlerTestLayer({
         credentials: makeCredentials(),
         httpLayer: http.layer,
-        threadShell: makeThreadShell({ providerInstanceId: codexInstanceId }),
+        threadShell: makeThreadShell({
+          providerInstanceId: codexInstanceId,
+          persistentIdentity: null,
+        }),
         scope: {
           thread: {
             threadId: TEST_THREAD_ID,
@@ -969,6 +980,53 @@ it.effect(
         threadId: TEST_THREAD_ID,
         environmentId: TEST_ENV_ID,
       });
+    }),
+);
+
+it.effect(
+  "d7_create_workstream links current thread only when linkCurrentThread is true without setting coordinator",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient(({ method, url }) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === "/api/dockyard/workstreams" && method === "POST") {
+          return {
+            status: 201,
+            body: { workstream: { id: "ws_linked", title: "Linked" } },
+          };
+        }
+        if (
+          parsed.pathname === "/api/dockyard/workstreams/ws_linked/threads" &&
+          method === "POST"
+        ) {
+          return { status: 200, body: { threads: [{ threadId: TEST_THREAD_ID }] } };
+        }
+        return { status: 404, body: { error: "not found" } };
+      });
+      const testLayer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+        },
+      });
+      const created = yield* callTool("d7_create_workstream", {
+        title: "Linked",
+        linkCurrentThread: true,
+      }).pipe(Effect.provide(testLayer));
+      expect(created).toEqual({
+        workstream: { id: "ws_linked", title: "Linked" },
+        linkedCurrentThread: true,
+      });
+      expect(http.requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+        "POST /api/dockyard/workstreams",
+        "POST /api/dockyard/workstreams/ws_linked/threads",
+      ]);
+      expect(http.requests[0]?.body).toEqual({ title: "Linked" });
     }),
 );
 

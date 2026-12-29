@@ -1,6 +1,5 @@
 import {
   CommandId,
-  MessageId,
   NodeId,
   ProjectId,
   RunId,
@@ -8,6 +7,10 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import {
+  buildUserQuestionFollowUpMessageId,
+  formatUserQuestionFollowUpMessage,
+} from "@t3tools/shared/questionAnswers";
 import {
   OrchestrationV2UserInputQuestion,
   type OrchestrationV2DomainEvent,
@@ -184,12 +187,6 @@ function normalizeAnswerRecord(
   return result;
 }
 
-function formatAnswerValue(value: UserQuestionAnswerValue | undefined): string {
-  if (value === undefined) return "(no answer)";
-  if (typeof value === "string") return value.trim() || "(no answer)";
-  return value.length > 0 ? value.join(", ") : "(none selected)";
-}
-
 function formatQuestionFollowUpMessage(
   record: UserQuestionRecord,
   answers: UserQuestionAnswersRecord,
@@ -198,36 +195,13 @@ function formatQuestionFollowUpMessage(
     readonly previousAnswers: UserQuestionAnswersRecord | null;
   },
 ): string {
-  const { overturnedAssumption, previousAnswers } = options;
-  const header =
-    previousAnswers !== null
-      ? "The user updated their answer to an earlier question:"
-      : overturnedAssumption
-        ? "The user reviewed your recorded assumption and changed the answer:"
-        : "The user answered your earlier question:";
-  const lines = record.questions.map((question) => {
-    const userAnswer = formatAnswerValue(answers[question.id]);
-    const previousAnswer = previousAnswers?.[question.id];
-    const assumed = record.assumption?.selections[question.id];
-    const details: Array<string> = [];
-    if (overturnedAssumption && assumed !== undefined) {
-      details.push(`- Previously assumed: ${formatAnswerValue(assumed)}`);
-    }
-    if (previousAnswer !== undefined) {
-      details.push(`- Previously answered: ${formatAnswerValue(previousAnswer)}`);
-    }
-    details.push(
-      previousAnswers !== null || overturnedAssumption
-        ? `- New user answer: ${userAnswer}`
-        : `- User's answer: ${userAnswer}`,
-    );
-    return `**${question.header}**: ${question.question}\n${details.join("\n")}`;
+  return formatUserQuestionFollowUpMessage({
+    questions: record.questions,
+    answers,
+    previousAnswers: options.previousAnswers,
+    assumption: record.assumption,
+    overturnedAssumption: options.overturnedAssumption,
   });
-  const reasoningNote =
-    overturnedAssumption && record.assumption?.reasoning
-      ? `\n\n(Previous assumption reasoning: ${record.assumption.reasoning})`
-      : "";
-  return `${header}\n\n${lines.join("\n\n")}${reasoningNote}`;
 }
 
 export class UserQuestions extends Context.Service<
@@ -1104,11 +1078,19 @@ const make = Effect.gen(function* () {
           (run) => !ThreadManagementService.isTerminalRunStatus(run.status),
         );
         const primaryCommandId = CommandId.make(`cmd:user-question-followup:${yield* nextUuid()}`);
-        const primaryMessageId = MessageId.make(`user-question-answer:${yield* nextUuid()}`);
+        const primaryMessageId = buildUserQuestionFollowUpMessageId(
+          record.id,
+          yield* nextUuid(),
+          false,
+        );
         const fallbackCommandId = CommandId.make(
           `cmd:user-question-followup-q:${yield* nextUuid()}`,
         );
-        const fallbackMessageId = MessageId.make(`user-question-answer-q:${yield* nextUuid()}`);
+        const fallbackMessageId = buildUserQuestionFollowUpMessageId(
+          record.id,
+          yield* nextUuid(),
+          true,
+        );
         yield* threadManagement
           .dispatch({
             type: "message.dispatch",

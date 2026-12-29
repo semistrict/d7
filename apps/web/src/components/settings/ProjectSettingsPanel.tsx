@@ -41,7 +41,15 @@ import {
   canPickExternalProjectFavicon,
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
+import { reconcileCloudAndLocalProjects } from "@t3tools/client-runtime/cloud-projects";
+import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
+import {
+  updateCloudProjectOptimistic,
+  useCloudProjects,
+} from "../cloud/multiplayer/multiplayerLiveStore";
+import { CloudMemoriesSection } from "./CloudMemoriesSection";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { ProjectCloudSection } from "./ProjectCloudSection";
 import { SidePanelsSettings } from "./SidePanelsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
@@ -294,6 +302,18 @@ function ProjectDetail({
       : undefined;
 
   const { updateProjectGroup, canOrganizeProjectGroup } = useProjectGroupUpdate();
+  const dockyardContext = useDockyardContext();
+  const cloudProjects = useCloudProjects();
+  const canWriteCloudProject =
+    dockyardContext?.activeOrg.permissions.includes("threads:write") ?? false;
+  const linkedCloudProject =
+    dockyardContext && !group.isScratch
+      ? (allMembers
+          .map((member) =>
+            reconcileCloudAndLocalProjects(cloudProjects, allMembers).forLocal(member),
+          )
+          .find((project) => project !== null) ?? null)
+      : null;
   const updateAllMembers = (
     input: ProjectGroupUpdate | ((member: SidebarProjectGroupMember) => ProjectGroupUpdate),
     failureTitle: string,
@@ -316,7 +336,10 @@ function ProjectDetail({
       return;
     }
     if (!projectGroupTitleNeedsUpdate(group.memberProjects, title, wasEdited)) return;
-    await updateAllMembers({ title }, gt`Failed to rename project`);
+    const result = await updateAllMembers({ title }, gt`Failed to rename project`);
+    if (result._tag === "Success" && linkedCloudProject && canWriteCloudProject) {
+      void updateCloudProjectOptimistic(linkedCloudProject.id, { title });
+    }
   };
 
   const [faviconPickerOpen, setFaviconPickerOpen] = useComposerMenuState(!canEditGroup);
@@ -327,7 +350,15 @@ function ProjectDetail({
     if (savingFaviconRef.current) return;
     savingFaviconRef.current = true;
     setIsSavingFavicon(true);
-    await updateAllMembers(input, gt`Failed to update project icon`);
+    const result = await updateAllMembers(input, gt`Failed to update project icon`);
+    if (result._tag === "Success" && linkedCloudProject && canWriteCloudProject) {
+      const sampleUpdate = typeof input === "function" ? input(group.memberProjects[0]!) : input;
+      if (sampleUpdate.projectIcon !== undefined) {
+        void updateCloudProjectOptimistic(linkedCloudProject.id, {
+          projectIcon: sampleUpdate.projectIcon,
+        });
+      }
+    }
     for (const member of group.memberProjects) {
       const update = typeof input === "function" ? input(member) : input;
       if (update.faviconPath === undefined || update.projectIcon) continue;
@@ -635,6 +666,10 @@ function ProjectDetail({
           ) : null}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
+        <ProjectCloudSection group={group} allMembers={allMembers} />
+        {linkedCloudProject ? (
+          <CloudMemoriesSection cloudProjectId={linkedCloudProject.id} />
+        ) : null}
         <ProjectActionsSettings />
         <SidePanelsSettings />
         <ProjectRepositoriesSettings members={group.memberProjects} />

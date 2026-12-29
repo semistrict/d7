@@ -5,6 +5,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { ForgeListRow } from "../forge/ForgeListRow.tsx";
 import type { EnvironmentPullRequestListEntry } from "./pullRequestList.ts";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton.tsx";
 import {
   pullRequestHasConflict,
   pullRequestListChecks,
@@ -78,7 +79,6 @@ export const PullRequestListRow = memo(function PullRequestListRow(props: {
   const status = pullRequestStatus(entry);
   const checks = pullRequestListChecks(entry.checksState);
   const review = pullRequestListReview(entry);
-  const diff = entry.additions > 0 || entry.deletions > 0;
   const isPrivate = entry.visibility === "private";
   return (
     <ForgeListRow
@@ -119,9 +119,10 @@ export const PullRequestListRow = memo(function PullRequestListRow(props: {
       title={entry.title}
       labels={entry.labels}
       reserveFooter
-      hasTrailing={Boolean(checks || review || diff)}
+      hasTrailing
       trailing={
         <View layout={TRAILING_ROW_LAYOUT}>
+          <PullRequestOpenThreadButton target={entry} />
           <Icon
             name={checks ? checks.icon : ""}
             size={checks ? 13 : 0}

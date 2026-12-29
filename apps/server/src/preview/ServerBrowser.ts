@@ -59,6 +59,7 @@ import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
+import { safeUrlOrigin, shouldAttachHotbedAuthHeader } from "@t3tools/shared/hotbedAuth";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import { resolvePreviewViewport } from "@t3tools/shared/previewViewport";
 import * as NodeCrypto from "node:crypto";
@@ -80,12 +81,20 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import type { CDPSession, Download, FileChooser, Frame, Page } from "playwright-core";
+import type {
+  BrowserContext,
+  CDPSession,
+  Download,
+  FileChooser,
+  Frame,
+  Page,
+} from "playwright-core";
 
 import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as HotbedCommands from "../hotbed/HotbedCommands.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -636,6 +645,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+  const hotbedCommands = yield* Effect.serviceOption(HotbedCommands.HotbedCommands);
   const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -1287,6 +1297,48 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const hotbedRoutedOrigins = new WeakMap<BrowserContext, Set<string>>();
+  const readHotbedAuth = () =>
+    Option.isNone(hotbedCommands)
+      ? Promise.resolve(null)
+      : runPromise(hotbedCommands.value.getControllerAuth).catch(() => null);
+  const ensureHotbedAuthRoute = async (context: BrowserContext) => {
+    const initialAuth = await readHotbedAuth();
+    if (initialAuth === null) return;
+    let origins = hotbedRoutedOrigins.get(context);
+    if (origins === undefined) {
+      origins = new Set();
+      hotbedRoutedOrigins.set(context, origins);
+    }
+    if (origins.has(initialAuth.origin)) return;
+    origins.add(initialAuth.origin);
+    const origin = initialAuth.origin;
+    await context.route(`${origin}/**`, async (route) => {
+      const auth = await readHotbedAuth();
+      const request = route.request();
+      const headers = request.headers();
+      if (
+        auth !== null &&
+        auth.origin === origin &&
+        shouldAttachHotbedAuthHeader({
+          requestUrl: request.url(),
+          controllerOrigin: auth.origin,
+          method: request.method(),
+          isMainFrameNavigation:
+            request.isNavigationRequest() && request.frame().parentFrame() === null,
+          frameOrigin: safeUrlOrigin(request.frame().url()),
+          headers,
+        })
+      ) {
+        await route.continue({
+          headers: { ...headers, authorization: `Bearer ${auth.token}` },
+        });
+        return;
+      }
+      await route.continue();
+    });
+  };
+
   const setUpTab = async (
     snapshot: PreviewSessionSnapshot,
     opened: Array<() => Promise<void>>,
@@ -1326,6 +1378,9 @@ const make = Effect.gen(function* () {
     const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
     if (!desktop) opened.push(() => page.close());
     if (!desktop) await contextsProvider.grantPreviewPermissions(context, page);
+    if (!desktop && snapshot.profileId !== INCOGNITO_BROWSER_PROFILE_ID) {
+      await ensureHotbedAuthRoute(context).catch(Function.constVoid);
+    }
     const cdp = await context.newCDPSession(page);
     // Tried on Linux only. A page that does not draw again after a stop is lost to everyone.
     const setPainting = desktop || host.platform !== "linux" ? undefined : await pagePainting(page);

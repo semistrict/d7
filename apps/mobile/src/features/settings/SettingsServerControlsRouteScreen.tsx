@@ -124,7 +124,7 @@ const WORKSPACE_CHOICES: ReadonlyArray<{
   {
     mode: null,
     label: msg({ context: "use the inherited value" })`Inherit`,
-    description: msg("Use the repository's t3.json, or the current checkout."),
+    description: msg("Use the repository's t3.json, or a new worktree."),
   },
   {
     mode: "local",
@@ -426,6 +426,17 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       value={uniform("promptSuggestionsEnabled")}
                       disabled={disabledFor("promptSuggestionsEnabled")}
                       onValueChange={(value) => write({ promptSuggestionsEnabled: value })}
+                    />
+                    <SettingsSwitchRow
+                      icon="questionmark.bubble"
+                      label={gt`Prompt idle agents for guidance`}
+                      subtitle={managedSubtitle(
+                        "promptIdleAgentsForGuidance",
+                        gt`When a thread stops with no open pull request, active work, or open question, prompt the agent once with an optional reminder to continue or ask a question.`,
+                      )}
+                      value={uniform("promptIdleAgentsForGuidance")}
+                      disabled={disabledFor("promptIdleAgentsForGuidance")}
+                      onValueChange={(value) => write({ promptIdleAgentsForGuidance: value })}
                     />
                   </SettingsSection>
                 )}

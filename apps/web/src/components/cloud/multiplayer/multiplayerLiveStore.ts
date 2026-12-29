@@ -1,14 +1,47 @@
 import { useSyncExternalStore } from "react";
 import {
+  CloudMemoriesCache,
+  cloudMemoriesStorage,
+} from "@t3tools/client-runtime/cloud-memories-cache";
+import {
+  CloudProjectsCache,
+  cloudProjectsStorage,
+} from "@t3tools/client-runtime/cloud-projects-cache";
+import { isOwnSharedThread } from "@t3tools/client-runtime/shared-threads";
+import type {
+  CloudMemory,
+  CloudMemoryCreateInput,
+  CloudMemoryImportEntry,
+  CloudMemoryUpdatePatch,
+} from "@t3tools/contracts/cloudMemories";
+import {
+  cloudProjectCheckoutId,
+  type CloudProject,
+  type CloudProjectCheckoutBindInput,
+  type CloudProjectCreateInput,
+  type CloudProjectUpdatePatch,
+} from "@t3tools/contracts/cloudProjects";
+import {
   WorkstreamCache,
   workstreamStorage,
+  type OptimisticWorkstreamHandle,
   type WorkstreamDetailState,
 } from "@t3tools/client-runtime/workstream-cache";
 import { getDockyardContextSnapshot, subscribeDockyardContext } from "~/lib/dockyardApi";
 import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
+  archiveCloudMemory,
+  bindCloudProjectCheckout,
+  createCloudMemory,
+  createCloudProject,
+  deleteCloudMemory,
   getThreadAccess,
   getWorkstreamDetail,
+  importCloudMemories,
+  listCloudMemories,
+  listCloudProjects,
+  listOrgMachineStatuses,
   syncWorkstreams,
   listAccessRequests,
   listMentions,
@@ -16,14 +49,21 @@ import {
   listPromptSuggestions,
   listThreadPromptSuggestions,
   listWorkstreams,
+  restoreCloudMemory,
+  unbindCloudProjectCheckout,
+  updateCloudMemory,
+  updateCloudProject,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
+  type OrgMachineStatus,
   type OrgMentionNotification,
   type OrgPickupableTask,
   type OrgPresencePeer,
   type OrgThreadAccessRequest,
   type OrgThreadPromptSuggestion,
+  type ThreadAccessMode,
   type ThreadAccessSummary,
+  type WorkstreamDetail,
   type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
@@ -38,20 +78,32 @@ export interface PresenceEntry {
 }
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
+const EMPTY_CLOUD_PROJECTS: ReadonlyArray<CloudProject> = [];
+const EMPTY_CLOUD_MEMORIES: ReadonlyArray<CloudMemory> = [];
 const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
 const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
 const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
 const EMPTY_ACCESS_REQUESTS: ReadonlyArray<OrgThreadAccessRequest> = [];
 const EMPTY_PROMPT_SUGGESTIONS: ReadonlyArray<OrgThreadPromptSuggestion> = [];
 const EMPTY_ORG_TASKS: ReadonlyArray<OrgPickupableTask> = [];
+const EMPTY_MACHINE_STATUSES: ReadonlyMap<string, OrgMachineStatus> = new Map();
+const EMPTY_OWN_MACHINE_ONLINE: ReadonlyMap<string, boolean> = new Map();
+const EMPTY_THREAD_ACCESS_MAP: ReadonlyMap<string, ThreadAccessSummary | null> = new Map();
+const EMPTY_PENDING_DRAFT_WORKSTREAMS: ReadonlyMap<
+  string,
+  { readonly id: string; readonly title: string }
+> = new Map();
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
   error: null,
 };
+const EMPTY_WORKSTREAM_DETAILS_MAP: ReadonlyMap<string, WorkstreamDetailState> = new Map();
 
 const PRESENCE_COALESCE_MS = 150;
 const HEARTBEAT_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 5_000;
+const LONG_HIDDEN_RECONNECT_MS = 10_000;
 const TYPING_TTL_MS = 4_000;
 const INITIAL_RECONNECT_DELAY_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 15_000;
@@ -71,6 +123,18 @@ let workstreamCache = new WorkstreamCache({
   notify: notifyListeners,
 });
 let workstreamsFetchInFlight = false;
+let cloudProjectsCache = new CloudProjectsCache({
+  userId: null,
+  orgId: null,
+  notify: notifyListeners,
+});
+let cloudProjectsFetchInFlight = false;
+let cloudMemoriesCache = new CloudMemoriesCache({
+  userId: null,
+  orgId: null,
+  notify: notifyListeners,
+});
+let cloudMemoriesFetchInFlight = false;
 /** Which workstream took over from one that was merged away while this client watched. */
 const mergedInto = new Map<string, string>();
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
@@ -105,20 +169,28 @@ let pendingSuggestionsBySourceThreadId = new Map<string, ReadonlyArray<OrgPickup
 let activeClaimedTaskByThreadId = new Map<string, OrgPickupableTask>();
 let orgTasksHydrated = false;
 let orgTasksFetchInFlight = false;
+let machineStatusesByKey: ReadonlyMap<string, OrgMachineStatus> = EMPTY_MACHINE_STATUSES;
+let ownMachineOnlineByEnvironmentId: ReadonlyMap<string, boolean> = EMPTY_OWN_MACHINE_ONLINE;
+let machineStatusesFetchInFlight = false;
 
 const presenceStack: PresenceStackFrame[] = [];
 let typingThreadId: string | null = null;
 let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 const listeners = new Set<() => void>();
+const machineStatusListeners = new Set<() => void>();
+const machineOnlineListeners = new Set<(environmentId: string) => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
 const taskDueListeners = new Set<(task: OrgPickupableTask) => void>();
 let unsubscribeContext: (() => void) | null = null;
+let unsubscribeLifecycle: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
 let ws: WebSocket | null = null;
+let pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+let hiddenAtMs: number | null = null;
 /** The connection attempt still waiting for its address. */
 let pendingConnect: symbol | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -137,8 +209,105 @@ function notifyListeners(): void {
   }
 }
 
+function notifyMachineStatusListeners(): void {
+  for (const listener of machineStatusListeners) {
+    listener();
+  }
+}
+
+function machineStatusKey(ownerUserId: string, machineId: string): string {
+  return `${ownerUserId}:${machineId}`;
+}
+
+function buildOwnMachineOnlineMap(
+  statuses: ReadonlyMap<string, OrgMachineStatus>,
+): ReadonlyMap<string, boolean> {
+  const selfUserId = currentSelfUserId();
+  if (!selfUserId) return EMPTY_OWN_MACHINE_ONLINE;
+  const next = new Map<string, boolean>();
+  for (const machine of statuses.values()) {
+    if (machine.ownerUserId !== selfUserId) continue;
+    // If multiple links exist for the same environmentId, treat it as online if any link is live.
+    if (machine.online || !next.has(machine.environmentId)) {
+      next.set(machine.environmentId, machine.online);
+    }
+  }
+  return next.size === 0 ? EMPTY_OWN_MACHINE_ONLINE : next;
+}
+
+function ownMachineOnlineMapsEqual(
+  left: ReadonlyMap<string, boolean>,
+  right: ReadonlyMap<string, boolean>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (right.get(key) !== value) return false;
+  }
+  return true;
+}
+
+function commitMachineStatuses(next: ReadonlyMap<string, OrgMachineStatus>): boolean {
+  const previous = machineStatusesByKey;
+  const unchanged =
+    previous.size === next.size &&
+    Array.from(next.entries()).every(([key, value]) => {
+      const prior = previous.get(key);
+      return (
+        prior !== undefined &&
+        prior.environmentId === value.environmentId &&
+        prior.online === value.online &&
+        prior.label === value.label &&
+        prior.ownerUserId === value.ownerUserId
+      );
+    });
+  if (unchanged) return false;
+  const previousOwn = ownMachineOnlineByEnvironmentId;
+  const nextOwn = buildOwnMachineOnlineMap(next);
+  machineStatusesByKey = next;
+  if (!ownMachineOnlineMapsEqual(previousOwn, nextOwn)) {
+    ownMachineOnlineByEnvironmentId = nextOwn;
+  }
+  notifyMachineStatusListeners();
+  for (const [environmentId, online] of nextOwn) {
+    if (online && previousOwn.get(environmentId) === false) {
+      for (const cb of machineOnlineListeners) {
+        cb(environmentId);
+      }
+    }
+  }
+  return true;
+}
+
+function applyMachineStatusesSnapshot(machines: ReadonlyArray<OrgMachineStatus>): void {
+  const next = new Map<string, OrgMachineStatus>();
+  for (const machine of machines) {
+    next.set(machineStatusKey(machine.ownerUserId, machine.machineId), machine);
+  }
+  commitMachineStatuses(next);
+}
+
+function applyMachineStatusUpdate(machine: OrgMachineStatus): void {
+  const next = new Map(machineStatusesByKey);
+  next.set(machineStatusKey(machine.ownerUserId, machine.machineId), machine);
+  if (commitMachineStatuses(next)) {
+    notifyListeners();
+  }
+}
+
+function applyMachineRemoved(ownerUserId: string, machineId: string): void {
+  const key = machineStatusKey(ownerUserId, machineId);
+  if (!machineStatusesByKey.has(key)) return;
+  const next = new Map(machineStatusesByKey);
+  next.delete(key);
+  if (commitMachineStatuses(next)) {
+    notifyListeners();
+  }
+}
+
 function shouldBeActive(): boolean {
-  return listeners.size > 0 && getDockyardContextSnapshot() !== null;
+  return (
+    (listeners.size > 0 || machineStatusListeners.size > 0) && getDockyardContextSnapshot() !== null
+  );
 }
 
 function currentSelfUserId(): string | null {
@@ -150,12 +319,7 @@ function rebuildSharedThreadsSnapshot(): void {
   const visible: ThreadAccessSummary[] = [];
   for (const access of threadAccessById.values()) {
     if (!access || access.myRole === "none" || !access.environmentId) continue;
-    const isSharedWithOthers =
-      access.ownerUserId !== selfUserId ||
-      access.accessMode !== "private" ||
-      access.collaboratorUserIds.length > 0 ||
-      access.collaboratorTeamIds.length > 0;
-    if (!isSharedWithOthers) continue;
+    if (isOwnSharedThread(access, selfUserId)) continue;
     visible.push(access);
   }
   if (visible.length === 0) {
@@ -464,6 +628,10 @@ function stopTimers(): void {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
+  if (pongTimeoutTimer !== null) {
+    clearTimeout(pongTimeoutTimer);
+    pongTimeoutTimer = null;
+  }
   if (presenceThrottleTimer !== null) {
     clearTimeout(presenceThrottleTimer);
     presenceThrottleTimer = null;
@@ -502,6 +670,28 @@ function clearCachedData(): void {
     notify: notifyListeners,
     storage: activeUserId ? workstreamStorage(activeUserId) : undefined,
   });
+  cloudProjectsFetchInFlight = false;
+  if (!activeUserId) {
+    cloudProjectsCache.clearPersisted();
+  }
+  cloudProjectsCache.close();
+  cloudProjectsCache = new CloudProjectsCache({
+    userId: activeUserId,
+    orgId: activeOrgId,
+    notify: notifyListeners,
+    storage: activeUserId ? cloudProjectsStorage(activeUserId) : undefined,
+  });
+  cloudMemoriesFetchInFlight = false;
+  if (!activeUserId) {
+    cloudMemoriesCache.clearPersisted();
+  }
+  cloudMemoriesCache.close();
+  cloudMemoriesCache = new CloudMemoriesCache({
+    userId: activeUserId,
+    orgId: activeOrgId,
+    notify: notifyListeners,
+    storage: activeUserId ? cloudMemoriesStorage(activeUserId) : undefined,
+  });
   mergedInto.clear();
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
@@ -522,6 +712,10 @@ function clearCachedData(): void {
   pendingTaskSuggestions = EMPTY_ORG_TASKS;
   orgTasksHydrated = false;
   orgTasksFetchInFlight = false;
+  machineStatusesByKey = EMPTY_MACHINE_STATUSES;
+  ownMachineOnlineByEnvironmentId = EMPTY_OWN_MACHINE_ONLINE;
+  machineStatusesFetchInFlight = false;
+  notifyMachineStatusListeners();
   rebuildPeerIndexes();
   rebuildSharedThreadsSnapshot();
   rebuildAccessRequestIndexes();
@@ -550,6 +744,15 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
             .map((access) => access.threadId),
         ),
       );
+      if (event.projects !== undefined) {
+        cloudProjectsCache.snapshot(event.projects);
+      }
+      if (event.memories !== undefined) {
+        cloudMemoriesCache.snapshot(event.memories);
+      }
+      if (event.machineStatuses !== undefined) {
+        applyMachineStatusesSnapshot(event.machineStatuses);
+      }
       rawPeers = event.peers;
       const nextAccess = new Map(threadAccessById);
       for (const access of event.threadAccess) {
@@ -591,6 +794,30 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       rawPeers = event.peers;
       rebuildPeerIndexes();
       notifyListeners();
+      return;
+    }
+    case "machine.status": {
+      applyMachineStatusUpdate(event.machine);
+      return;
+    }
+    case "machine.removed": {
+      applyMachineRemoved(event.ownerUserId, event.machineId);
+      return;
+    }
+    case "project.upserted": {
+      cloudProjectsCache.upsert(event.project);
+      return;
+    }
+    case "project.deleted": {
+      cloudProjectsCache.remove(event.projectId);
+      return;
+    }
+    case "memory.upserted": {
+      cloudMemoriesCache.upsert(event.memory);
+      return;
+    }
+    case "memory.deleted": {
+      cloudMemoriesCache.remove(event.memoryId);
       return;
     }
     case "workstream.upserted": {
@@ -731,10 +958,31 @@ function trackLoad(): () => boolean {
   return () => epoch === storeEpoch && snapshots === snapshotsReceived;
 }
 
+function loadOrgMachineStatuses(options?: { readonly force?: boolean }): Promise<void> {
+  if (machineStatusesFetchInFlight) return Promise.resolve();
+  if (!options?.force && machineStatusesByKey.size > 0) return Promise.resolve();
+  machineStatusesFetchInFlight = true;
+  const stillValid = trackLoad();
+  return listOrgMachineStatuses()
+    .then((result) => {
+      if (!stillValid()) return;
+      if (result.ok) {
+        applyMachineStatusesSnapshot(result.data.machines);
+        notifyListeners();
+      }
+    })
+    .finally(() => {
+      machineStatusesFetchInFlight = false;
+    });
+}
+
 /** Loads what the live socket would have sent, except presence, which only it has. */
 function loadOverHttp(options?: { readonly force?: boolean }): void {
   if (!shouldBeActive()) return;
   void loadWorkstreams(options);
+  void loadCloudProjects(options);
+  void loadCloudMemories(options);
+  void loadOrgMachineStatuses(options);
   void loadMentions(options);
   void loadAccessRequests(options);
   void loadPromptSuggestions(options);
@@ -777,6 +1025,28 @@ function ensureConnected(): void {
   });
 }
 
+function clearPongTimeout(): void {
+  if (pongTimeoutTimer !== null) {
+    clearTimeout(pongTimeoutTimer);
+    pongTimeoutTimer = null;
+  }
+}
+
+function sendPingWithTimeout(socket: WebSocket, epoch: number): void {
+  if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!sendWsMessage({ type: "ping" })) return;
+  if (pongTimeoutTimer !== null) return;
+  pongTimeoutTimer = setTimeout(() => {
+    pongTimeoutTimer = null;
+    if (ws !== socket || epoch !== storeEpoch) return;
+    closeSocket();
+    if (shouldBeActive()) {
+      reconnectAttempt = 0;
+      ensureConnected();
+    }
+  }, PONG_TIMEOUT_MS);
+}
+
 function openLiveSocket(url: string | null): void {
   let socket: WebSocket;
   try {
@@ -794,16 +1064,18 @@ function openLiveSocket(url: string | null): void {
 
   socket.onopen = () => {
     if (ws !== socket || epoch !== storeEpoch) return;
+    clearPongTimeout();
     lastSentPresenceJson = null;
     flushPresenceNow(true);
     if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
-      sendWsMessage({ type: "ping" });
+      sendPingWithTimeout(socket, epoch);
     }, HEARTBEAT_INTERVAL_MS);
   };
 
   socket.onmessage = (messageEvent) => {
     if (ws !== socket || epoch !== storeEpoch) return;
+    clearPongTimeout();
     if (typeof messageEvent.data !== "string") return;
     live = true;
     reconnectAttempt = 0;
@@ -851,19 +1123,114 @@ function handleDockyardContextChange(): void {
   ensureConnected();
 }
 
-export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
-  listeners.add(listener);
-  if (listeners.size === 1) {
+function handlePageResume(forceReplace: boolean): void {
+  if (!shouldBeActive()) return;
+  if (forceReplace && ws !== null) {
+    // iOS Safari silently drops suspended WebSockets without delivering onclose; replace after long suspension.
+    closeSocket();
+    reconnectAttempt = 0;
+    ensureConnected();
+    return;
+  }
+  if (ws === null || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectAttempt = 0;
+    ensureConnected();
+    return;
+  }
+  if (ws.readyState === WebSocket.OPEN) {
+    sendPingWithTimeout(ws, storeEpoch);
+  }
+}
+
+function attachLifecycleListeners(): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAtMs = Date.now();
+      return;
+    }
+    if (document.visibilityState === "visible") {
+      const longHidden = hiddenAtMs !== null && Date.now() - hiddenAtMs >= LONG_HIDDEN_RECONNECT_MS;
+      hiddenAtMs = null;
+      handlePageResume(longHidden);
+    }
+  };
+  const onPageHide = () => {
+    hiddenAtMs = Date.now();
+  };
+  const onPageShow = (event: PageTransitionEvent) => {
+    const longHidden =
+      event.persisted ||
+      (hiddenAtMs !== null && Date.now() - hiddenAtMs >= LONG_HIDDEN_RECONNECT_MS);
+    hiddenAtMs = null;
+    if (document.visibilityState === "visible") {
+      handlePageResume(longHidden);
+    }
+  };
+  const onOnline = () => {
+    handlePageResume(false);
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
+  window.addEventListener("online", onOnline);
+  return () => {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("pageshow", onPageShow);
+    window.removeEventListener("online", onOnline);
+  };
+}
+
+function ensureStoreStarted(): void {
+  if (unsubscribeContext === null) {
     unsubscribeContext = subscribeDockyardContext(handleDockyardContextChange);
+    unsubscribeLifecycle = attachLifecycleListeners();
     handleDockyardContextChange();
   }
+}
+
+function maybeStopStore(): void {
+  if (listeners.size === 0 && machineStatusListeners.size === 0) {
+    unsubscribeContext?.();
+    unsubscribeContext = null;
+    unsubscribeLifecycle?.();
+    unsubscribeLifecycle = null;
+    hiddenAtMs = null;
+    closeSocket();
+  }
+}
+
+export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
+  listeners.add(listener);
+  ensureStoreStarted();
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) {
-      unsubscribeContext?.();
-      unsubscribeContext = null;
-      closeSocket();
-    }
+    maybeStopStore();
+  };
+}
+
+export function subscribeOrgMachineStatuses(listener: () => void): () => void {
+  machineStatusListeners.add(listener);
+  ensureStoreStarted();
+  return () => {
+    machineStatusListeners.delete(listener);
+    maybeStopStore();
+  };
+}
+
+export function getOwnOrgMachineOnlineSnapshot(): ReadonlyMap<string, boolean> {
+  return ownMachineOnlineByEnvironmentId;
+}
+
+export function onOrgMachineOnline(listener: (environmentId: string) => void): () => void {
+  machineOnlineListeners.add(listener);
+  return () => {
+    machineOnlineListeners.delete(listener);
   };
 }
 
@@ -871,8 +1238,184 @@ export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
 }
 
-export function getWorkstreamDetailSnapshot(workstreamId: string): WorkstreamDetailState {
+function getWorkstreamsHydratedSnapshot(): boolean {
+  return workstreamCache.hydrated;
+}
+
+function getWorkstreamByIdSnapshot(workstreamId: string | null): WorkstreamSummary | null {
+  if (!workstreamId) return null;
+  return workstreamCache.list.find((workstream) => workstream.id === workstreamId) ?? null;
+}
+
+function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
+  return cloudProjectsCache.list;
+}
+
+function getCloudMemoriesSnapshot(): ReadonlyArray<CloudMemory> {
+  return cloudMemoriesCache.list;
+}
+
+export async function createCloudMemoryOptimistic(input: CloudMemoryCreateInput) {
+  const ctx = getDockyardContextSnapshot();
+  const actorUserId = ctx?.user.userId ?? activeUserId ?? "";
+  const actorDisplayName = ctx?.user.displayName ?? ctx?.user.githubLogin ?? actorUserId;
+  const actorAvatarUrl = ctx?.user.avatarUrl ?? null;
+  const targetMember = input.targetUserId
+    ? ctx?.members.find((member) => member.userId === input.targetUserId)
+    : undefined;
+  const handle = cloudMemoriesCache.beginOptimisticCreate(input, {
+    userId: actorUserId,
+    displayName: actorDisplayName,
+    avatarUrl: actorAvatarUrl,
+    targetUserDisplayName: targetMember?.displayName ?? targetMember?.login ?? null,
+  });
+  const result = await createCloudMemory(input);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function updateCloudMemoryOptimistic(memoryId: string, patch: CloudMemoryUpdatePatch) {
+  const ctx = getDockyardContextSnapshot();
+  const actorUserId = ctx?.user.userId ?? activeUserId ?? "";
+  const actorDisplayName = ctx?.user.displayName ?? ctx?.user.githubLogin ?? actorUserId;
+  const handle = cloudMemoriesCache.beginOptimisticUpdate(memoryId, patch, {
+    userId: actorUserId,
+    displayName: actorDisplayName,
+  });
+  const result = await updateCloudMemory(memoryId, patch);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function archiveCloudMemoryOptimistic(memoryId: string, reason?: string) {
+  const handle = cloudMemoriesCache.beginOptimisticArchive(memoryId, reason ?? null);
+  const result = await archiveCloudMemory(memoryId, reason);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function restoreCloudMemoryOptimistic(memoryId: string) {
+  const handle = cloudMemoriesCache.beginOptimisticRestore(memoryId);
+  const result = await restoreCloudMemory(memoryId);
+  if (result.ok) {
+    handle.commit(result.data.memory);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function deleteCloudMemoryOptimistic(memoryId: string) {
+  const handle = cloudMemoriesCache.beginOptimisticDelete(memoryId);
+  const result = await deleteCloudMemory(memoryId);
+  if (result.ok) {
+    handle.commit();
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function importCloudMemoriesAndApply(entries: ReadonlyArray<CloudMemoryImportEntry>) {
+  const result = await importCloudMemories(entries);
+  if (result.ok && result.data.imported.length > 0) {
+    cloudMemoriesCache.applyDelta(result.data.imported);
+  }
+  return result;
+}
+export async function createCloudProjectOptimistic(input: CloudProjectCreateInput) {
+  const handle = cloudProjectsCache.beginOptimisticCreate(input);
+  const result = await createCloudProject(input);
+  if (result.ok) {
+    handle.commit(result.data.project);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function updateCloudProjectOptimistic(
+  projectId: string,
+  patch: CloudProjectUpdatePatch,
+) {
+  const handle = cloudProjectsCache.beginOptimisticUpdate(projectId, patch);
+  const result = await updateCloudProject(projectId, patch);
+  if (result.ok) {
+    handle.commit(result.data.project);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function bindCloudProjectCheckoutOptimistic(
+  projectId: string,
+  input: CloudProjectCheckoutBindInput,
+) {
+  const ctx = getDockyardContextSnapshot();
+  const ownerUserId = ctx?.user.userId ?? activeUserId ?? "";
+  const ownerDisplayName = ctx?.user.displayName ?? ctx?.user.githubLogin ?? ownerUserId;
+  const handle = cloudProjectsCache.beginOptimisticBindCheckout(projectId, {
+    id: cloudProjectCheckoutId(projectId, input.environmentId, input.localProjectId),
+    cloudProjectId: projectId,
+    environmentId: input.environmentId,
+    localProjectId: input.localProjectId,
+    ownerUserId,
+    ownerDisplayName,
+    machineLabel: input.machineLabel ?? null,
+    workspaceRoot: input.workspaceRoot ?? null,
+    repoCanonicalKey: input.repoCanonicalKey ?? null,
+    repoFullName: input.repoFullName ?? null,
+    defaultBranch: input.defaultBranch ?? null,
+    bindingSource: "manual",
+    updatedAt: Date.now(),
+  });
+  const result = await bindCloudProjectCheckout(projectId, input);
+  if (result.ok) {
+    handle.commit(result.data.project, result.data.previousProject);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export async function unbindCloudProjectCheckoutOptimistic(
+  projectId: string,
+  input: { readonly environmentId: string; readonly localProjectId: string },
+) {
+  const handle = cloudProjectsCache.beginOptimisticUnbindCheckout(
+    projectId,
+    input.environmentId,
+    input.localProjectId,
+  );
+  const result = await unbindCloudProjectCheckout(projectId, input);
+  if (result.ok) {
+    handle.commit(result.data.project);
+  } else {
+    handle.rollback();
+  }
+  return result;
+}
+
+export function getWorkstreamDetailSnapshot(workstreamId: string | null): WorkstreamDetailState {
+  if (!workstreamId) return EMPTY_WORKSTREAM_DETAIL_STATE;
   return workstreamCache.details.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
+}
+
+function getWorkstreamDetailsSnapshot(): ReadonlyMap<string, WorkstreamDetailState> {
+  return workstreamCache.detailsSnapshot;
 }
 
 export function getOnlineOrgPeersSnapshot(): ReadonlyArray<OrgPresencePeer> {
@@ -1198,6 +1741,63 @@ async function loadWorkstreams(options?: { readonly force?: boolean }): Promise<
   }
 }
 
+async function loadCloudProjects(options?: { readonly force?: boolean }): Promise<void> {
+  if ((!options?.force && cloudProjectsCache.hydrated) || cloudProjectsFetchInFlight) return;
+  const isCurrent = trackLoad();
+  cloudProjectsFetchInFlight = true;
+  const cache = cloudProjectsCache;
+  const sinceRevision =
+    !options?.force && cache.hydrated && cache.maxSyncRevision > 0
+      ? cache.maxSyncRevision
+      : undefined;
+  const result = await listCloudProjects(
+    sinceRevision !== undefined ? { sinceRevision } : undefined,
+  );
+  if (cache !== cloudProjectsCache) return;
+  cloudProjectsFetchInFlight = false;
+  if (!isCurrent()) return;
+  if (result.ok) {
+    if (sinceRevision !== undefined) {
+      cloudProjectsCache.applyDelta(result.data.projects);
+    } else {
+      cloudProjectsCache.snapshot(result.data.projects);
+    }
+  }
+}
+
+export async function loadCloudMemories(options?: {
+  readonly force?: boolean;
+  readonly includeArchived?: boolean;
+}): Promise<void> {
+  if (
+    (!options?.force && !options?.includeArchived && cloudMemoriesCache.hydrated) ||
+    cloudMemoriesFetchInFlight
+  ) {
+    return;
+  }
+  const isCurrent = trackLoad();
+  cloudMemoriesFetchInFlight = true;
+  const cache = cloudMemoriesCache;
+  const sinceRevision =
+    !options?.force && !options?.includeArchived && cache.hydrated && cache.maxSyncRevision > 0
+      ? cache.maxSyncRevision
+      : undefined;
+  const result = await listCloudMemories({
+    ...(options?.includeArchived ? { includeArchived: true } : {}),
+    ...(sinceRevision !== undefined ? { sinceRevision } : {}),
+  });
+  if (cache !== cloudMemoriesCache) return;
+  cloudMemoriesFetchInFlight = false;
+  if (!isCurrent()) return;
+  if (result.ok) {
+    if (sinceRevision !== undefined) {
+      cloudMemoriesCache.applyDelta(result.data.memories);
+    } else {
+      cloudMemoriesCache.snapshot(result.data.memories);
+    }
+  }
+}
+
 export async function loadMentions(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && mentionsHydrated) || mentionsFetchInFlight) return;
   const isCurrent = trackLoad();
@@ -1362,6 +1962,25 @@ export function applyWorkstreamDeleted(workstreamId: string): void {
     rebuildSharedThreadsSnapshot();
   }
   notifyListeners();
+}
+
+export function beginOptimisticWorkstreamUpdate(
+  workstreamId: string,
+  update: (detail: WorkstreamDetail) => WorkstreamDetail,
+): OptimisticWorkstreamHandle {
+  const cache = workstreamCache;
+  const epoch = storeEpoch;
+  const handle = cache.beginOptimistic(workstreamId, update);
+  return {
+    commit: (applyAuthoritative) => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.commit(applyAuthoritative);
+    },
+    rollback: () => {
+      if (cache !== workstreamCache || epoch !== storeEpoch) return;
+      handle.rollback();
+    },
+  };
 }
 
 export function applyWorkstreamItemUpserted(
@@ -1547,7 +2166,23 @@ export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
   );
 }
 
-export function useWorkstreamDetail(workstreamId: string): WorkstreamDetailState {
+export function useWorkstreamsHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamsHydratedSnapshot,
+    () => false,
+  );
+}
+
+export function useWorkstreamById(workstreamId: string | null): WorkstreamSummary | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamByIdSnapshot(workstreamId),
+    () => null,
+  );
+}
+
+export function useWorkstreamDetail(workstreamId: string | null): WorkstreamDetailState {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
     () => getWorkstreamDetailSnapshot(workstreamId),
@@ -1555,11 +2190,35 @@ export function useWorkstreamDetail(workstreamId: string): WorkstreamDetailState
   );
 }
 
-export function getWorkstreamMergedIntoSnapshot(workstreamId: string): string | null {
+export function useWorkstreamDetails(): ReadonlyMap<string, WorkstreamDetailState> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamDetailsSnapshot,
+    () => EMPTY_WORKSTREAM_DETAILS_MAP,
+  );
+}
+
+export function useCloudProjects(): ReadonlyArray<CloudProject> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getCloudProjectsSnapshot,
+    () => EMPTY_CLOUD_PROJECTS,
+  );
+}
+
+export function useCloudMemories(): ReadonlyArray<CloudMemory> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getCloudMemoriesSnapshot,
+    () => EMPTY_CLOUD_MEMORIES,
+  );
+}
+export function getWorkstreamMergedIntoSnapshot(workstreamId: string | null): string | null {
+  if (!workstreamId) return null;
   return mergedInto.get(workstreamId) ?? null;
 }
 
-export function useWorkstreamMergedInto(workstreamId: string): string | null {
+export function useWorkstreamMergedInto(workstreamId: string | null): string | null {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
     () => getWorkstreamMergedIntoSnapshot(workstreamId),
@@ -1596,6 +2255,16 @@ export function useThreadAccess(threadId: string): ThreadAccessSummary | null | 
     subscribeMultiplayerLiveStore,
     () => getThreadAccessSnapshot(threadId),
     () => undefined,
+  );
+}
+
+export function useThreadAccessById(
+  enabled = true,
+): ReadonlyMap<string, ThreadAccessSummary | null> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? threadAccessById : EMPTY_THREAD_ACCESS_MAP),
+    () => EMPTY_THREAD_ACCESS_MAP,
   );
 }
 
@@ -1697,16 +2366,20 @@ export function useActiveClaimedTaskForThread(
   );
 }
 
-const pendingDraftWorkstreamByThreadId = new Map<
+let pendingDraftWorkstreamByThreadId: ReadonlyMap<
   string,
   { readonly id: string; readonly title: string }
->();
+> = EMPTY_PENDING_DRAFT_WORKSTREAMS;
 
 export function setPendingDraftWorkstream(
   threadId: string,
   workstream: { readonly id: string; readonly title: string },
 ): void {
-  pendingDraftWorkstreamByThreadId.set(threadId, workstream);
+  const existing = pendingDraftWorkstreamByThreadId.get(threadId);
+  if (existing && existing.id === workstream.id && existing.title === workstream.title) return;
+  const next = new Map(pendingDraftWorkstreamByThreadId);
+  next.set(threadId, workstream);
+  pendingDraftWorkstreamByThreadId = next;
   notifyListeners();
 }
 
@@ -1718,7 +2391,10 @@ export function getPendingDraftWorkstream(
 }
 
 export function clearPendingDraftWorkstream(threadId: string): void {
-  if (!pendingDraftWorkstreamByThreadId.delete(threadId)) return;
+  if (!pendingDraftWorkstreamByThreadId.has(threadId)) return;
+  const next = new Map(pendingDraftWorkstreamByThreadId);
+  next.delete(threadId);
+  pendingDraftWorkstreamByThreadId = next.size === 0 ? EMPTY_PENDING_DRAFT_WORKSTREAMS : next;
   notifyListeners();
 }
 
@@ -1732,15 +2408,61 @@ export function usePendingDraftWorkstream(
   );
 }
 
+export function usePendingDraftWorkstreams(
+  enabled = true,
+): ReadonlyMap<string, { readonly id: string; readonly title: string }> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? pendingDraftWorkstreamByThreadId : EMPTY_PENDING_DRAFT_WORKSTREAMS),
+    () => EMPTY_PENDING_DRAFT_WORKSTREAMS,
+  );
+}
+
+const pendingDraftAccessModeByThreadId = new Map<string, ThreadAccessMode>();
+
+export function setPendingDraftAccessMode(threadId: string, accessMode: ThreadAccessMode): void {
+  if (accessMode === DEFAULT_THREAD_ACCESS_MODE) {
+    if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
+  } else {
+    if (pendingDraftAccessModeByThreadId.get(threadId) === accessMode) return;
+    pendingDraftAccessModeByThreadId.set(threadId, accessMode);
+  }
+  notifyListeners();
+}
+
+export function getPendingDraftAccessMode(threadId: string | null | undefined): ThreadAccessMode {
+  if (!threadId) return DEFAULT_THREAD_ACCESS_MODE;
+  return pendingDraftAccessModeByThreadId.get(threadId) ?? DEFAULT_THREAD_ACCESS_MODE;
+}
+
+export function clearPendingDraftAccessMode(threadId: string): void {
+  if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
+  notifyListeners();
+}
+
+export function usePendingDraftAccessMode(threadId: string | null | undefined): ThreadAccessMode {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getPendingDraftAccessMode(threadId),
+    () => DEFAULT_THREAD_ACCESS_MODE,
+  );
+}
+
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
+  unsubscribeLifecycle?.();
+  unsubscribeLifecycle = null;
+  hiddenAtMs = null;
   listeners.clear();
+  machineStatusListeners.clear();
+  machineOnlineListeners.clear();
   mentionCreatedListeners.clear();
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
-  pendingDraftWorkstreamByThreadId.clear();
+  pendingDraftWorkstreamByThreadId = EMPTY_PENDING_DRAFT_WORKSTREAMS;
+  pendingDraftAccessModeByThreadId.clear();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

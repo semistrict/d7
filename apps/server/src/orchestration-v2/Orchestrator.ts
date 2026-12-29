@@ -4630,12 +4630,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   // A launch without a message prepares its worktree with no run to queue behind. A message
-  // waits for it, outside the thread lock the bind needs, rather than start in the checkout.
+  // waits for it, outside the thread lock the bind needs, rather than start in the checkout
+  // or before a blocking setup script finishes.
   const awaitLaunchWorktree = Effect.fn("Orchestrator.awaitLaunchWorktree")(
     function* (threadId: ThreadId) {
       if (!(yield* worktreeSetupTracker.workspaceIsHeld(threadId))) return;
-      const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-      if (thread.worktreePath !== null || runs.some(isActiveRun)) return;
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      if (runs.some(isActiveRun)) return;
       yield* worktreeSetupTracker.awaitWorkspaceRelease(threadId);
     },
     (effect) => Effect.ignore(effect),
@@ -4654,11 +4655,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
         ),
       );
-    if (thread.worktreePath !== null) return;
     return yield* new OrchestratorCommandRejectedError({
       commandId: command.commandId,
       commandType: command.type,
-      cause: `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${failure}`,
+      cause:
+        thread.worktreePath === null
+          ? `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${failure}`
+          : `This thread's worktree setup failed, so it will not run until its workspace is ready. Launch a new thread or move its workspace to try again. ${failure}`,
     });
   });
 
@@ -9056,7 +9059,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnStartedModes(input.projection.attempts, targetRun),
       );
       // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
-      if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
+      if (
+        input.command.type === "message.dispatch" &&
+        (input.creationSource === "mcp" || input.notification !== undefined)
+      ) {
         const requestIds = liveQuestionRequestIds({
           runtimeRequests: input.projection.runtimeRequests,
           providerTurns: [providerTurn],
@@ -10291,9 +10297,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "start_immediately" };
     }
-    // A scheduled steer-or-start send never stops, restarts or skips the turn it would join.
+    // A scheduled or automatic notification steer-or-start send never stops, restarts or skips the turn it would join.
     // Decided under the thread lock, so a request or model switch since the scheduler's read counts.
-    const unattended = command.scheduledTaskId !== undefined && command.deliveryIntent === "auto";
+    const unattended =
+      (command.scheduledTaskId !== undefined || command.notification !== undefined) &&
+      command.deliveryIntent === "auto";
     if (
       unattended &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
@@ -10386,15 +10394,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.createdBy !== "agent" ||
         (command.creationSource !== "server" && command.creationSource !== "provider") ||
         (dispatchMode.type !== "queue_after_active" &&
-          !(
-            command.restartContinuationOfRunId !== undefined &&
-            dispatchMode.type === "start_immediately"
-          )))
+          dispatchMode.type !== "steer_active" &&
+          dispatchMode.type !== "start_immediately"))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "Notifications must be server- or provider-created queued messages.",
+        cause: "Notifications must be server- or provider-created messages.",
       });
     }
     let delegatedCompletion: OrchestrationV2ConversationMessage["delegatedCompletion"] | undefined;

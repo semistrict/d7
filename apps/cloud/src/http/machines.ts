@@ -2,9 +2,14 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
+  normalizeCloudProjectRepoKey,
+  normalizeCloudProjectRepoSlug,
+} from "@t3tools/contracts/cloudProjects";
+import {
   CloudCall,
   DOCKYARD_CALL_PATH,
   DOCKYARD_THREADS_PATH,
+  DOCKYARD_THREAD_TOOLS_PATH,
 } from "@t3tools/contracts/dockyardProtocol";
 import {
   RelayAccessTokenType,
@@ -21,7 +26,14 @@ import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.
 import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
-import { syncedThreadRepository } from "../lib/synced-shell.ts";
+import { MACHINE_HISTORY_MAX_THREAD_BYTES } from "../lib/machine-history.ts";
+import {
+  resolveThreadTargetOrgDecision,
+  syncedShellThreadOrProjectBinding,
+  syncedThreadRepository,
+  type OrgThreadProjectScope,
+  type ThreadProjectRepoBinding,
+} from "../lib/synced-shell.ts";
 
 const MACHINE_PROXY_BLOCKED_PATHS = new Set([
   "/api/dockyard/machines",
@@ -37,6 +49,41 @@ const missing = () => new Response(null, { status: 404 });
 const json = (data: unknown) =>
   Response.json(data, { headers: { "Cache-Control": "private, no-store" } });
 const machineId = async (key: string) => (await sha256Hex(key)).slice(0, 48);
+
+async function readBoundedHistoryBody(request: Request, maxBytes: number): Promise<ArrayBuffer> {
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await request.body?.cancel().catch(() => undefined);
+    return new ArrayBuffer(0);
+  }
+  const stream = request.body;
+  if (!stream) return new ArrayBuffer(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return new ArrayBuffer(0);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
 type Grant = { owner: string; origin: string; expires: number; proof?: string; scope?: string };
 type LocalBrowserGrant = {
   id: string;
@@ -239,9 +286,10 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
   }
   const profile = userProfileStub(env, owner);
   if (url.pathname.endsWith("/history")) {
-    const machine = (await machines(env, owner, url)).find(
+    const matching = (await machines(env, owner, url)).filter(
       (item) => item.environmentId === url.searchParams.get("environment"),
     );
+    const machine = matching.find((item) => item.online) ?? matching[0];
     if (!machine) return missing();
     const thread = url.searchParams.get("thread");
     const data = await env.MACHINE_DO.getByName(machine.id).history(
@@ -296,6 +344,112 @@ export async function requestingMachineId(request: Request) {
   return key ? machineId(key) : null;
 }
 
+function safeDecodePathSegment(value: string): string | null {
+  try {
+    const decoded = decodeURIComponent(value).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+interface MachineThreadScopeHints {
+  readonly headerThreadId: string | null;
+  readonly targetThreadId: string | null;
+  readonly requestedWorkstreamId: string | null;
+  readonly localProjectId: string | null;
+  readonly fallbackRepoHint: string | null;
+  readonly isCreateWorkstream: boolean;
+  readonly isImplicitTaskSuggest: boolean;
+  readonly isImplicitWrite: boolean;
+}
+
+async function extractMachineThreadScopeHints(
+  request: Request,
+  url: URL,
+): Promise<MachineThreadScopeHints | null> {
+  const headerThreadId = request.headers.get("X-D7-Thread-Id")?.trim() || null;
+  const threadRouteMatch = /^\/api\/dockyard\/threads\/([^/]+)\/(workstream-context|access)$/.exec(
+    url.pathname,
+  );
+  const pathThreadId = threadRouteMatch?.[1] ? safeDecodePathSegment(threadRouteMatch[1]) : null;
+  const isWorkstreamContextRoute = threadRouteMatch?.[2] === "workstream-context";
+  if (!headerThreadId && !isWorkstreamContextRoute) {
+    return null;
+  }
+
+  const queryThreadId = url.searchParams.get("threadId")?.trim() || null;
+  const targetThreadId = pathThreadId ?? queryThreadId ?? headerThreadId;
+  const wsPathMatch = /^\/api\/dockyard\/workstreams\/([^/]+)(?:\/|$)/.exec(url.pathname);
+  let requestedWorkstreamId =
+    (wsPathMatch?.[1] ? safeDecodePathSegment(wsPathMatch[1]) : null) ??
+    (url.searchParams.get("workstreamId")?.trim() || null);
+  const localProjectId = url.searchParams.get("projectId")?.trim() || null;
+  let fallbackRepoHint = url.searchParams.get("repo")?.trim() || null;
+  const method = request.method.toUpperCase();
+  const isCreateWorkstream = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+
+  if (
+    method === "POST" &&
+    (isCreateWorkstream ||
+      url.pathname === "/api/dockyard/tasks/suggest" ||
+      url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
+  ) {
+    const body = (await request
+      .clone()
+      .json()
+      .catch(() => null)) as Record<string, unknown> | null;
+    if (body && typeof body === "object") {
+      if (!requestedWorkstreamId && url.pathname === "/api/dockyard/tasks/suggest") {
+        if (typeof body.workstreamId === "string" && body.workstreamId.trim()) {
+          requestedWorkstreamId = body.workstreamId.trim();
+        }
+        if (!fallbackRepoHint && body.provenance && typeof body.provenance === "object") {
+          const checkouts = (body.provenance as { checkouts?: unknown }).checkouts;
+          if (Array.isArray(checkouts) && checkouts[0] && typeof checkouts[0] === "object") {
+            const repo = (checkouts[0] as { repoFullName?: unknown }).repoFullName;
+            if (typeof repo === "string" && repo.trim()) fallbackRepoHint = repo.trim();
+          }
+        }
+      } else if (!requestedWorkstreamId && url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
+        const args = body.arguments;
+        if (args && typeof args === "object") {
+          const wsId = (args as { workstreamId?: unknown }).workstreamId;
+          if (typeof wsId === "string" && wsId.trim()) requestedWorkstreamId = wsId.trim();
+        }
+      } else if (!fallbackRepoHint && isCreateWorkstream && Array.isArray(body.projectRepos)) {
+        const firstRepo = body.projectRepos.find(
+          (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+        );
+        if (firstRepo) fallbackRepoHint = firstRepo.trim();
+      }
+    }
+  }
+
+  const isImplicitTaskSuggest =
+    method === "POST" && url.pathname === "/api/dockyard/tasks/suggest" && !requestedWorkstreamId;
+  const isImplicitWrite =
+    isCreateWorkstream ||
+    isImplicitTaskSuggest ||
+    (method !== "GET" &&
+      method !== "HEAD" &&
+      !requestedWorkstreamId &&
+      (url.pathname === "/api/dockyard/memories" ||
+        url.pathname === "/api/dockyard/memories/import" ||
+        url.pathname === "/api/dockyard/projects"));
+
+  return {
+    headerThreadId,
+    targetThreadId,
+    requestedWorkstreamId,
+    localProjectId,
+    fallbackRepoHint,
+    isCreateWorkstream,
+    isImplicitTaskSuggest,
+    isImplicitWrite,
+  };
+}
+
 export async function authenticateMachineSession(
   request: Request,
   env: AppEnv,
@@ -309,13 +463,15 @@ export async function authenticateMachineSession(
   const environmentId = request.headers.get("X-D7-Environment-Id")?.trim();
   if (!id || !environmentId) return null;
 
-  const owner = await env.MACHINE_DO.getByName(id).linkedOwner(environmentId);
+  const machineStub = env.MACHINE_DO.getByName(id);
+  const owner = await machineStub.linkedOwner(environmentId);
   if (!owner) return null;
 
   const profileStub = userProfileStub(env, owner);
-  const [profile, cachedOrgs] = await Promise.all([
+  const [profile, cachedOrgs, threadScope] = await Promise.all([
     profileStub.getProfile().catch(() => null),
     profileStub.listCachedOrgs().catch(() => [] as Array<ForgeOrg>),
+    extractMachineThreadScopeHints(request, url),
   ]);
 
   const orderedCandidates: ForgeOrg[] = [];
@@ -338,14 +494,474 @@ export async function authenticateMachineSession(
 
   let chosen: ForgeOrg | null = null;
   let chosenAccess: ActiveMemberAccess | null = null;
-  for (const candidate of orderedCandidates) {
-    const access = await orgStub(env, candidate.orgId)
-      .getActiveMemberAccess(owner)
-      .catch(() => null);
-    if (access) {
-      chosen = candidate;
-      chosenAccess = access;
-      break;
+
+  if (threadScope) {
+    type MachineBindingLookupResult =
+      | { readonly status: "ok"; readonly binding: ThreadProjectRepoBinding | null }
+      | { readonly status: "failed" };
+
+    const resolveBindingFromMachine = async (
+      threadId: string | null,
+      localProjectId: string | null,
+    ): Promise<MachineBindingLookupResult> => {
+      if (!threadId && !localProjectId) {
+        return { status: "ok", binding: null };
+      }
+      if (typeof machineStub.resolveThreadProjectBinding === "function") {
+        try {
+          const binding = await machineStub.resolveThreadProjectBinding(owner, {
+            threadId,
+            localProjectId,
+          });
+          return { status: "ok", binding };
+        } catch {
+          // Fall back to older MachineDO RPCs during rolling deploys.
+        }
+      }
+      if (typeof machineStub.history === "function") {
+        try {
+          const shell = await machineStub.history(owner, "shell");
+          return {
+            status: "ok",
+            binding: shell
+              ? syncedShellThreadOrProjectBinding(shell, { threadId, localProjectId })
+              : null,
+          };
+        } catch {
+          // Fall through to listThreadProjectBindings.
+        }
+      }
+      if (threadId && typeof machineStub.listThreadProjectBindings === "function") {
+        try {
+          const listed = await machineStub.listThreadProjectBindings(owner);
+          const match = listed?.bindings.find((entry) => entry.threadId === threadId);
+          return {
+            status: "ok",
+            binding: match
+              ? {
+                  localProjectId: match.localProjectId,
+                  repoCanonicalKey: match.repoCanonicalKey,
+                  repoFullName: match.repoFullName,
+                  // listThreadProjectBindings copies thread.projectId even when the project
+                  // is missing from the shell, so require repo evidence for projectKnown.
+                  projectKnown: Boolean(match.repoCanonicalKey || match.repoFullName),
+                }
+              : null,
+          };
+        } catch {
+          // All MachineDO binding RPCs failed.
+        }
+      }
+      return { status: "failed" };
+    };
+
+    const resolveBinding = async (): Promise<{
+      readonly binding: ThreadProjectRepoBinding | null;
+      readonly lookupFailed: boolean;
+    }> => {
+      const primary = await resolveBindingFromMachine(
+        threadScope.targetThreadId,
+        threadScope.localProjectId,
+      );
+      let binding = primary.status === "ok" ? primary.binding : null;
+      let lookupFailed = primary.status === "failed";
+      if (
+        !binding &&
+        threadScope.headerThreadId &&
+        threadScope.headerThreadId !== threadScope.targetThreadId
+      ) {
+        const secondary = await resolveBindingFromMachine(
+          threadScope.headerThreadId,
+          threadScope.localProjectId,
+        );
+        if (secondary.status === "ok") {
+          binding = secondary.binding;
+        } else {
+          lookupFailed = true;
+        }
+      }
+      const fallbackRepoCanonicalKey = threadScope.fallbackRepoHint
+        ? normalizeCloudProjectRepoKey(threadScope.fallbackRepoHint)
+        : null;
+      const fallbackRepoFullName = threadScope.fallbackRepoHint
+        ? normalizeCloudProjectRepoSlug(threadScope.fallbackRepoHint)
+        : null;
+      if (
+        !binding &&
+        !fallbackRepoCanonicalKey &&
+        !fallbackRepoFullName &&
+        !threadScope.localProjectId
+      ) {
+        return { binding: null, lookupFailed };
+      }
+      return {
+        binding: {
+          localProjectId: binding?.localProjectId ?? threadScope.localProjectId,
+          repoCanonicalKey: binding?.repoCanonicalKey ?? fallbackRepoCanonicalKey,
+          repoFullName: binding?.repoFullName ?? fallbackRepoFullName,
+          projectKnown:
+            binding?.projectKnown ?? Boolean(fallbackRepoCanonicalKey || fallbackRepoFullName),
+        },
+        lookupFailed,
+      };
+    };
+
+    type ActiveRoutingEntry = {
+      readonly org: ForgeOrg;
+      readonly access: ActiveMemberAccess;
+      readonly hasWorkstream: boolean;
+      readonly hasActiveThreadWorkstream: boolean;
+      readonly hasNonArchivedThreadWorkstream: boolean;
+      readonly isPersonal: boolean;
+      readonly forgeLogin: string | null;
+      readonly projectRepoKeys: ReadonlyArray<string>;
+      readonly manualLocalProjectIds: ReadonlyArray<string>;
+      readonly workstreamProbeUnavailable: boolean;
+      readonly threadLinkProbeUnavailable: boolean;
+      readonly scopeUnavailable: boolean;
+    };
+
+    type OrgProbeResult =
+      | { readonly status: "active"; readonly entry: ActiveRoutingEntry }
+      | { readonly status: "inactive" }
+      | { readonly status: "failed" };
+
+    const probeThreadLinksLegacy = async (
+      stub: ReturnType<typeof orgStub>,
+      threadId: string | null,
+    ): Promise<{
+      readonly hasActiveThreadWorkstream: boolean;
+      readonly hasNonArchivedThreadWorkstream: boolean;
+      readonly unavailable: boolean;
+    }> => {
+      if (!threadId) {
+        return {
+          hasActiveThreadWorkstream: false,
+          hasNonArchivedThreadWorkstream: false,
+          unavailable: false,
+        };
+      }
+      if (typeof stub.getThreadWorkstreamContext !== "function") {
+        return {
+          hasActiveThreadWorkstream: false,
+          hasNonArchivedThreadWorkstream: false,
+          unavailable: true,
+        };
+      }
+      try {
+        const contexts = await stub.getThreadWorkstreamContext(threadId, {
+          userId: owner,
+          canWrite: true,
+        });
+        const hasActiveThreadWorkstream = contexts.some((entry) => entry.status === "active");
+        // OrgDO.getThreadWorkstreamContext caps at MAX_LINKED_WORKSTREAMS_PER_THREAD (10) oldest
+        // non-archived links, so a full page with no active entry cannot prove absence.
+        return {
+          hasActiveThreadWorkstream,
+          hasNonArchivedThreadWorkstream: contexts.length > 0,
+          unavailable: !hasActiveThreadWorkstream && contexts.length >= 10,
+        };
+      } catch {
+        return {
+          hasActiveThreadWorkstream: false,
+          hasNonArchivedThreadWorkstream: false,
+          unavailable: true,
+        };
+      }
+    };
+
+    const [bindingResult, probeResults] = await Promise.all([
+      resolveBinding(),
+      Promise.all(
+        orderedCandidates.map(async (candidate): Promise<OrgProbeResult> => {
+          const stub = orgStub(env, candidate.orgId);
+          if (typeof stub.getMachineRoutingContext === "function") {
+            try {
+              const routing = await stub.getMachineRoutingContext({
+                environmentId,
+                ownerUserId: owner,
+                threadId: threadScope.targetThreadId,
+                workstreamId: threadScope.requestedWorkstreamId,
+              });
+              if (!routing) return { status: "inactive" };
+              let hasActiveThreadWorkstream = routing.hasActiveThreadWorkstream;
+              let hasNonArchivedThreadWorkstream: boolean;
+              let threadLinkProbeUnavailable = false;
+              if (typeof routing.hasNonArchivedThreadWorkstream === "boolean") {
+                hasNonArchivedThreadWorkstream = routing.hasNonArchivedThreadWorkstream;
+              } else if (!routing.hasActiveThreadWorkstream) {
+                hasNonArchivedThreadWorkstream = false;
+              } else {
+                // Previous OrgDO reported every non-archived link in hasActiveThreadWorkstream;
+                // recover exact active status via getThreadWorkstreamContext during rollout.
+                const legacyLinks = await probeThreadLinksLegacy(stub, threadScope.targetThreadId);
+                hasActiveThreadWorkstream = legacyLinks.hasActiveThreadWorkstream;
+                hasNonArchivedThreadWorkstream = legacyLinks.unavailable
+                  ? true
+                  : legacyLinks.hasNonArchivedThreadWorkstream;
+                threadLinkProbeUnavailable = legacyLinks.unavailable;
+              }
+              return {
+                status: "active",
+                entry: {
+                  org: candidate,
+                  access: routing.access,
+                  hasWorkstream: routing.hasWorkstream,
+                  hasActiveThreadWorkstream,
+                  hasNonArchivedThreadWorkstream,
+                  isPersonal: routing.isPersonal ?? candidate.isPersonal,
+                  forgeLogin: (routing.forgeLogin ?? candidate.login)?.trim().toLowerCase() || null,
+                  projectRepoKeys: routing.projectRepoKeys,
+                  manualLocalProjectIds: routing.manualLocalProjectIds,
+                  workstreamProbeUnavailable: false,
+                  threadLinkProbeUnavailable,
+                  scopeUnavailable: false,
+                },
+              };
+            } catch {
+              // Fall back to older OrgDO RPCs during rolling deploys or transient errors.
+            }
+          }
+
+          let access: ActiveMemberAccess | null;
+          try {
+            access = await stub.getActiveMemberAccess(owner);
+          } catch {
+            return { status: "failed" };
+          }
+          if (!access) return { status: "inactive" };
+
+          const [scopeResult, workstreamResult, threadLinksResult] = await Promise.all([
+            (async () => {
+              if (typeof stub.getMachineProjectScope !== "function") {
+                return { scope: null, unavailable: true };
+              }
+              try {
+                const scope = await stub.getMachineProjectScope(environmentId, owner);
+                return { scope, unavailable: false };
+              } catch {
+                return { scope: null, unavailable: true };
+              }
+            })(),
+            (async () => {
+              if (!threadScope.requestedWorkstreamId) {
+                return { hasWorkstream: false, unavailable: false };
+              }
+              if (typeof stub.getWorkstream !== "function") {
+                return { hasWorkstream: false, unavailable: true };
+              }
+              try {
+                const ws = await stub.getWorkstream(threadScope.requestedWorkstreamId);
+                return { hasWorkstream: ws !== null, unavailable: false };
+              } catch {
+                return { hasWorkstream: false, unavailable: true };
+              }
+            })(),
+            probeThreadLinksLegacy(stub, threadScope.targetThreadId),
+          ]);
+          return {
+            status: "active",
+            entry: {
+              org: candidate,
+              access,
+              hasWorkstream: workstreamResult.hasWorkstream,
+              hasActiveThreadWorkstream: threadLinksResult.hasActiveThreadWorkstream,
+              hasNonArchivedThreadWorkstream: threadLinksResult.hasNonArchivedThreadWorkstream,
+              isPersonal: scopeResult.scope?.isPersonal ?? candidate.isPersonal,
+              forgeLogin:
+                (scopeResult.scope?.forgeLogin ?? candidate.login)?.trim().toLowerCase() || null,
+              projectRepoKeys: scopeResult.scope?.projectRepoKeys ?? [],
+              manualLocalProjectIds: scopeResult.scope?.manualLocalProjectIds ?? [],
+              workstreamProbeUnavailable: workstreamResult.unavailable,
+              threadLinkProbeUnavailable: threadLinksResult.unavailable,
+              scopeUnavailable: scopeResult.unavailable,
+            },
+          };
+        }),
+      ),
+    ]);
+
+    const effectiveBinding = bindingResult.binding;
+    const bindingLookupFailed = bindingResult.lookupFailed;
+    const activeEntries = probeResults
+      .filter(
+        (result): result is { readonly status: "active"; readonly entry: ActiveRoutingEntry } =>
+          result.status === "active",
+      )
+      .map((result) => result.entry);
+    const hadFailedScopeProbe =
+      probeResults.some((result) => result.status === "failed") ||
+      activeEntries.some((entry) => entry.scopeUnavailable);
+    const hadFailedThreadLinkProbe =
+      probeResults.some((result) => result.status === "failed") ||
+      activeEntries.some((entry) => entry.threadLinkProbeUnavailable);
+    const unknownWorkstreamEntries = activeEntries.filter(
+      (entry) => entry.workstreamProbeUnavailable,
+    );
+    const activeScopes: OrgThreadProjectScope[] = activeEntries.map((entry) => ({
+      orgId: entry.org.orgId,
+      isPersonal: entry.isPersonal,
+      forgeLogin: entry.forgeLogin,
+      projectRepoKeys: new Set(entry.projectRepoKeys),
+      manualLocalProjectIds: new Set(entry.manualLocalProjectIds),
+    }));
+    const projectDecision = effectiveBinding
+      ? resolveThreadTargetOrgDecision(effectiveBinding, activeScopes)
+      : { kind: "unmatched" as const };
+    const projectRoutedOrgId = projectDecision.kind === "matched" ? projectDecision.orgId : null;
+    const trustedProjectRoutedOrgId =
+      !bindingLookupFailed && !hadFailedScopeProbe ? projectRoutedOrgId : null;
+    const ambiguousOrgIds =
+      projectDecision.kind === "ambiguous" ? new Set(projectDecision.orgIds) : null;
+
+    const pickPreferred = (
+      entries: ReadonlyArray<ActiveRoutingEntry>,
+    ): ActiveRoutingEntry | null => {
+      if (entries.length === 0) return null;
+      if (projectRoutedOrgId) {
+        const byProject = entries.find((entry) => entry.org.orgId === projectRoutedOrgId);
+        if (byProject) return byProject;
+      }
+      return entries[0] ?? null;
+    };
+
+    type UniqueMatch =
+      | { readonly kind: "matched"; readonly entry: ActiveRoutingEntry }
+      | { readonly kind: "ambiguous" }
+      | { readonly kind: "empty" };
+
+    const pickUniquePreferred = (entries: ReadonlyArray<ActiveRoutingEntry>): UniqueMatch => {
+      if (entries.length === 0) return { kind: "empty" };
+      if (entries.length === 1) return { kind: "matched", entry: entries[0]! };
+      if (trustedProjectRoutedOrgId) {
+        const byProject = entries.find((entry) => entry.org.orgId === trustedProjectRoutedOrgId);
+        if (byProject) return { kind: "matched", entry: byProject };
+      }
+      return { kind: "ambiguous" };
+    };
+
+    const workstreamMatches = threadScope.requestedWorkstreamId
+      ? activeEntries.filter((entry) => entry.hasWorkstream)
+      : [];
+    const activeThreadWorkstreamMatches = activeEntries.filter(
+      (entry) => entry.hasActiveThreadWorkstream,
+    );
+    const nonArchivedThreadWorkstreamMatches = activeEntries.filter(
+      (entry) => entry.hasNonArchivedThreadWorkstream,
+    );
+    const projectMatch = projectRoutedOrgId
+      ? (activeEntries.find((entry) => entry.org.orgId === projectRoutedOrgId) ?? null)
+      : null;
+    const ambiguousFallback = ambiguousOrgIds
+      ? (activeEntries.find((entry) => ambiguousOrgIds.has(entry.org.orgId)) ?? null)
+      : null;
+
+    const resolveUniqueThreadWriteMatch = (
+      entries: ReadonlyArray<ActiveRoutingEntry>,
+    ): UniqueMatch => {
+      const match = pickUniquePreferred(entries);
+      if (match.kind !== "matched") return match;
+      if (hadFailedThreadLinkProbe && trustedProjectRoutedOrgId !== match.entry.org.orgId) {
+        return { kind: "ambiguous" };
+      }
+      return match;
+    };
+
+    let chosenEntry: ActiveRoutingEntry | null = null;
+    if (threadScope.isCreateWorkstream) {
+      if (hadFailedScopeProbe || bindingLookupFailed || projectDecision.kind === "ambiguous") {
+        chosenEntry = null;
+      } else if (projectMatch) {
+        chosenEntry = projectMatch;
+      } else if (hadFailedThreadLinkProbe) {
+        chosenEntry = null;
+      } else {
+        const activeMatch = pickUniquePreferred(activeThreadWorkstreamMatches);
+        if (activeMatch.kind === "matched") {
+          chosenEntry = activeMatch.entry;
+        } else if (activeMatch.kind === "ambiguous") {
+          chosenEntry = null;
+        } else {
+          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
+          chosenEntry =
+            nonArchivedMatch.kind === "matched"
+              ? nonArchivedMatch.entry
+              : nonArchivedMatch.kind === "ambiguous"
+                ? null
+                : (activeEntries[0] ?? null);
+        }
+      }
+    } else if (threadScope.isImplicitTaskSuggest) {
+      const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
+      if (activeMatch.kind === "matched") {
+        chosenEntry = activeMatch.entry;
+      } else if (
+        activeMatch.kind === "ambiguous" ||
+        hadFailedScopeProbe ||
+        hadFailedThreadLinkProbe ||
+        bindingLookupFailed ||
+        projectDecision.kind === "ambiguous"
+      ) {
+        chosenEntry = null;
+      } else {
+        chosenEntry = projectMatch ?? activeEntries[0] ?? null;
+      }
+    } else {
+      const explicitWorkstreamMatch =
+        pickPreferred(workstreamMatches) ??
+        (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
+          ? (pickPreferred(unknownWorkstreamEntries) ?? null)
+          : null);
+      if (explicitWorkstreamMatch) {
+        chosenEntry = explicitWorkstreamMatch;
+      } else if (threadScope.isImplicitWrite) {
+        const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
+        if (activeMatch.kind === "matched") {
+          chosenEntry = activeMatch.entry;
+        } else if (activeMatch.kind === "ambiguous" || hadFailedThreadLinkProbe) {
+          // If another org's active-link probe failed, that org could hold the sole active link,
+          // which takes precedence over completed/paused links and project fallback.
+          chosenEntry = null;
+        } else {
+          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
+          if (nonArchivedMatch.kind === "matched") {
+            chosenEntry = nonArchivedMatch.entry;
+          } else if (
+            nonArchivedMatch.kind === "ambiguous" ||
+            hadFailedScopeProbe ||
+            bindingLookupFailed ||
+            projectDecision.kind === "ambiguous"
+          ) {
+            chosenEntry = null;
+          } else {
+            chosenEntry = projectMatch ?? activeEntries[0] ?? null;
+          }
+        }
+      } else {
+        const threadWorkstreamMatch =
+          pickPreferred(activeThreadWorkstreamMatches) ??
+          pickPreferred(nonArchivedThreadWorkstreamMatches);
+        chosenEntry =
+          threadWorkstreamMatch ??
+          projectMatch ??
+          (projectDecision.kind === "ambiguous" ? ambiguousFallback : (activeEntries[0] ?? null));
+      }
+    }
+
+    if (chosenEntry) {
+      chosen = chosenEntry.org;
+      chosenAccess = chosenEntry.access;
+    }
+  } else {
+    for (const candidate of orderedCandidates) {
+      const access = await orgStub(env, candidate.orgId)
+        .getActiveMemberAccess(owner)
+        .catch(() => null);
+      if (access) {
+        chosen = candidate;
+        chosenAccess = access;
+        break;
+      }
     }
   }
 
@@ -398,7 +1014,15 @@ export async function resolveOwnerMachine(
     readonly environmentId: string | null;
     readonly label: string | null;
     readonly online: boolean;
+    readonly protocol: number | null;
   }> = [];
+
+  const toPublic = (candidate: (typeof candidates)[number]) => ({
+    machineId: candidate.machineId,
+    environmentId: candidate.environmentId,
+    label: candidate.label,
+    online: candidate.online,
+  });
 
   for (const row of rows) {
     const desc = await env.MACHINE_DO.getByName(row.id).describe(ownerUserId);
@@ -408,9 +1032,10 @@ export async function resolveOwnerMachine(
       environmentId: desc.environmentId,
       label: desc.label,
       online: desc.online,
+      protocol: "protocol" in desc && typeof desc.protocol === "number" ? desc.protocol : null,
     };
     if (cleanEnvId) {
-      if (desc.environmentId === cleanEnvId) return candidate;
+      if (desc.environmentId === cleanEnvId) return toPublic(candidate);
       continue;
     }
     candidates.push(candidate);
@@ -426,14 +1051,19 @@ export async function resolveOwnerMachine(
         .history(ownerUserId, historyKey)
         .catch(() => null);
       if (data) {
-        if (candidate.online) return candidate;
+        if (candidate.online) return toPublic(candidate);
         offlineWithHistory ??= candidate;
       }
     }
-    if (offlineWithHistory) return offlineWithHistory;
+    if (offlineWithHistory) return toPublic(offlineWithHistory);
   }
 
-  return candidates.find((candidate) => candidate.online) ?? candidates[0] ?? null;
+  const picked =
+    candidates.find((candidate) => candidate.online && (candidate.protocol ?? 0) >= 3) ??
+    candidates.find((candidate) => candidate.online) ??
+    candidates[0] ??
+    null;
+  return picked ? toPublic(picked) : null;
 }
 
 /** A thread's whole synced history and its repository: what a teammate's fork starts from. */
@@ -527,9 +1157,10 @@ async function relay(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   const environmentId = decodeURIComponent(match[1]!);
-  const machine = (await machines(env, grant.owner, url)).find(
+  const matching = (await machines(env, grant.owner, url)).filter(
     (m) => m.environmentId === environmentId,
   );
+  const machine = matching.find((m) => m.online) ?? matching[0];
   if (!machine) return missing();
   const endpoint = machine.endpoint;
   if (match[2] === "status")
@@ -607,7 +1238,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     if (url.pathname.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)) {
       return sidePanelPage(request, env, id);
     }
-    if (!["GET", "POST", "OPTIONS"].includes(request.method)) return denied();
+    if (!["GET", "HEAD", "POST", "OPTIONS"].includes(request.method)) return denied();
     if (
       url.pathname !== "/.well-known/t3/environment" &&
       url.pathname !== "/oauth/token" &&
@@ -615,12 +1246,20 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       !url.pathname.startsWith("/api/")
     )
       return missing();
+    // Asset downloads and attachment uploads authenticate via HMAC-signed URL tokens because
+    // browser media elements and upload XHRs cannot attach DPoP headers.
+    const isSignedAsset =
+      (request.method === "GET" || request.method === "HEAD") &&
+      url.pathname.startsWith("/api/assets/");
+    const isSignedAttachmentUpload =
+      request.method === "POST" && url.pathname.startsWith("/api/attachments/upload/");
+    const isSignedUrlRoute = isSignedAsset || isSignedAttachmentUpload;
     const headers = new Headers({
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
       "Access-Control-Allow-Headers":
-        "authorization, content-type, content-encoding, dpop, if-none-match, if-modified-since, x-t3-orchestration-protocol, traceparent, b3",
-      "Access-Control-Expose-Headers": "etag",
+        "authorization, content-type, content-encoding, dpop, if-none-match, if-modified-since, if-range, range, x-t3-orchestration-protocol, traceparent, b3",
+      "Access-Control-Expose-Headers": "etag, content-length, content-range, accept-ranges",
       "Content-Security-Policy": "default-src 'none'; sandbox",
       "X-Content-Type-Options": "nosniff",
     });
@@ -631,12 +1270,14 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     )
       return denied();
     if (
+      !isSignedUrlRoute &&
       (url.pathname.startsWith("/api/") || url.pathname === "/oauth/token") &&
       !request.headers.has("DPoP")
     )
       return denied();
-    if (request.headers.get("Sec-Fetch-Mode") === "navigate") return denied();
+    if (!isSignedAsset && request.headers.get("Sec-Fetch-Mode") === "navigate") return denied();
     if (
+      !isSignedUrlRoute &&
       url.pathname.startsWith("/api/") &&
       !request.headers.get("Authorization")?.startsWith("DPoP ")
     )
@@ -645,11 +1286,32 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     forwarded.headers.delete("Cookie");
     const response = await env.MACHINE_DO.getByName(id).fetch(forwarded);
     if (response.webSocket) return response;
-    for (const key of ["content-type", "etag", "cache-control", "www-authenticate"]) {
+    for (const key of [
+      "content-type",
+      "content-length",
+      "content-disposition",
+      "etag",
+      "last-modified",
+      "cache-control",
+      "accept-ranges",
+      "content-range",
+      "referrer-policy",
+      "vary",
+      "www-authenticate",
+    ]) {
       const value = response.headers.get(key);
       if (value) headers.set(key, value);
     }
-    return new Response(response.body, { status: response.status, headers });
+    if (isSignedAsset) {
+      const upstreamCsp = response.headers.get("content-security-policy");
+      if (upstreamCsp && /\bsandbox\b/i.test(upstreamCsp)) {
+        headers.set("Content-Security-Policy", upstreamCsp);
+      }
+    }
+    return new Response(request.method === "HEAD" ? null : response.body, {
+      status: response.status,
+      headers,
+    });
   }
   if (
     (url.pathname === "/_d7/browser-auth" || url.pathname === "/_d7/browser-auth/verify") &&
@@ -800,7 +1462,9 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     if (request.method !== "PUT") return denied();
     const name = url.searchParams.get("name");
     if (!name || (name !== "shell" && !name.startsWith("thread:"))) return denied();
-    const body = await request.arrayBuffer();
+    const body = name.startsWith("thread:")
+      ? await readBoundedHistoryBody(request, MACHINE_HISTORY_MAX_THREAD_BYTES)
+      : await request.arrayBuffer();
     const shell =
       name === "shell"
         ? (JSON.parse(new TextDecoder().decode(body)) as {

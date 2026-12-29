@@ -12,6 +12,30 @@ import { integrationSpec } from "./integration-spec.ts";
 const issuer = "https://bouncer.semistrict.com";
 const clientId = "https://hotbed.semistrict.com";
 const linkPattern = /^link_[a-f0-9-]{36}$/;
+const CONFIRMATION_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function generateConfirmationCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let raw = "";
+  for (const byte of bytes) {
+    raw += CONFIRMATION_ALPHABET[byte % CONFIRMATION_ALPHABET.length]!;
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+}
+
+function normalizeConfirmationCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, "").toUpperCase();
+}
+
+function sanitizeDisplayLabel(value: unknown, maxLen = 120): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(/[\r\n\t\x00-\x1f\x7f]/g, " ")
+    .trim()
+    .slice(0, maxLen);
+  return cleaned.length > 0 ? cleaned : null;
+}
 const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const errors = {
@@ -48,6 +72,7 @@ async function approval(
   if (!info) return error(404);
   if (info.organizationId && info.organizationId !== session.orgId) return error(403);
   const admin = session.isAdmin;
+  let approvalError: string | null = null;
   if (request.method === "POST") {
     if (
       !admin ||
@@ -60,18 +85,30 @@ async function approval(
     if ((action === "notifications" || action === "launches") && info.status === "active") {
       if (!(await link.enable({ owner: session.userId, orgId: session.orgId }, action)))
         return error(403);
-    } else if (url.searchParams.get("action") === "disconnect" && info.status === "active") {
+      return Response.redirect(new URL(url.pathname, url).href, 303);
+    } else if (action === "disconnect" && info.status === "active") {
       await link.revoke();
-    } else if (url.searchParams.get("action") === "approve" && info.status === "pending" && code) {
-      if (
-        !(await link.approve(proof, {
-          orgId: session.orgId,
-          owner: session.userId,
-        }))
-      )
-        return error(409);
+      return Response.redirect(new URL(url.pathname, url).href, 303);
+    } else if (action === "approve" && info.status === "pending" && code) {
+      const formData = await request.formData().catch(() => null);
+      const rawConfirm = formData?.get("confirm");
+      const confirmText = typeof rawConfirm === "string" ? rawConfirm.trim() : "";
+      const confirmCodeHash = confirmText
+        ? await sha256Hex(normalizeConfirmationCode(confirmText))
+        : null;
+      const outcome = await link.approve(
+        proof,
+        { orgId: session.orgId, owner: session.userId },
+        { confirmText, confirmCodeHash },
+      );
+      if (outcome === "approved") {
+        return Response.redirect(new URL(url.pathname, url).href, 303);
+      }
+      if (outcome === "conflict") return error(409);
+      approvalError = info.requireConfirmation
+        ? "Confirmation code did not match. Enter the code shown in your Hotbed session."
+        : "Confirmation did not match. Enter the confirmation code from your Hotbed session or the exact Hotbed organization ID shown above.";
     } else return error(409);
-    return Response.redirect(new URL(url.pathname, url).href, 303);
   }
   const profile = userProfileStub(env, session.userId);
   const registry = orgRegistryStub(env);
@@ -98,8 +135,12 @@ async function approval(
   action.searchParams.set("org", session.orgId);
   action.searchParams.set("user", session.userId);
   action.searchParams.set("action", info.status === "active" ? "disconnect" : "approve");
-  return renderLinkApproval({
+  const rendered = renderLinkApproval({
     source: info.source,
+    sourceName: info.sourceName,
+    requestedBy: info.requestedBy,
+    requireConfirmation: info.requireConfirmation,
+    error: approvalError,
     organization: org.name,
     login: session.githubLogin,
     personal: org.isPersonal,
@@ -110,6 +151,9 @@ async function approval(
     launches: info.launches,
     canEnable: admin && session.userId === info.owner,
   });
+  return approvalError
+    ? new Response(rendered.body, { status: 400, headers: rendered.headers })
+    : rendered;
 }
 
 const identifier = (value: unknown): value is string =>
@@ -239,12 +283,39 @@ export async function integrationApi(
   }
   if (pathname === "/api/v1/links") {
     if (method !== "POST") return error(405);
+    const claimsRecord = claims as unknown as Record<string, unknown>;
+    const body =
+      request.headers.get("Content-Type")?.split(";")[0]?.trim() === "application/json"
+        ? ((await request.json().catch(() => null)) as Record<string, unknown> | null)
+        : null;
+    const sourceName =
+      sanitizeDisplayLabel(claimsRecord.org_name) ?? sanitizeDisplayLabel(body?.organizationName);
+    const requestedBy =
+      sanitizeDisplayLabel(claimsRecord.actor) ??
+      sanitizeDisplayLabel(claimsRecord.sub) ??
+      sanitizeDisplayLabel(body?.requestedBy);
+    const requireConfirmation = body?.requireConfirmation === true;
     const id = "link_" + crypto.randomUUID();
     const code = randomToken();
+    const confirmationCode = generateConfirmationCode();
+    const confirmationCodeHash = await sha256Hex(normalizeConfirmationCode(confirmationCode));
     const link = env.INTEGRATION_DO.getByName(id);
-    if (!(await link.propose(id, source, await sha256Hex(code)))) return error(409);
+    if (
+      !(await link.propose(id, source, await sha256Hex(code), {
+        sourceName,
+        requestedBy,
+        confirmationCodeHash,
+        requireConfirmation,
+      }))
+    )
+      return error(409);
     return json(
-      { id, status: "pending", approvalUrl: `${resource}/links/${id}/approve?code=${code}` },
+      {
+        id,
+        status: "pending",
+        approvalUrl: `${resource}/links/${id}/approve?code=${code}`,
+        confirmationCode,
+      },
       201,
     );
   }

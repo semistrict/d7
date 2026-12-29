@@ -34,6 +34,7 @@ import { singlePullRequestMergeAllowed } from "@t3tools/client-runtime/pull-requ
 import { labelColor, TextButton } from "../forge/ForgeUI.tsx";
 import { updatedAgo } from "@t3tools/client-runtime/relative-time";
 import { PullRequestBody, PullRequestBodyToggle } from "./PullRequestBody.tsx";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton.tsx";
 import {
   changeRequestTermKind,
   PR_ACTION_ICONS,
@@ -944,31 +945,47 @@ export function PullRequestStackCard(props: { readonly number: number }) {
                 isDraft: layer.isDraft === true,
               });
               return (
-                <CardRow
+                <View
                   key={`layer:${layer.number}`}
-                  title={layer.title ?? layer.headBranch}
-                  icon={status.icon}
-                  tint={toneColor(theme, status.tone)}
-                  value={
-                    selected ? m(msg({ context: "current stack layer" })`Current`) : m(status.label)
-                  }
-                  detail={`#${layer.number} · ${m(
-                    msg`${{ position: index + 1 }} of ${{ total: stack.layers.length }}`,
-                  )}`}
-                  {...(selected
-                    ? {}
-                    : {
-                        onPress: () =>
-                          navigation.push("PullRequest", {
-                            environmentId: params.environmentId,
-                            projectId: params.projectId,
-                            ...(params.host ? { host: params.host } : {}),
-                            repository: params.repository,
-                            number: layer.number,
-                            title: layer.title ?? `#${layer.number}`,
-                          }),
-                      })}
-                />
+                  layout={{ flexDirection: "row", alignItems: "center", paddingRight: 8 }}
+                >
+                  <View layout={{ flex: 1 }}>
+                    <CardRow
+                      title={layer.title ?? layer.headBranch}
+                      icon={status.icon}
+                      tint={toneColor(theme, status.tone)}
+                      value={
+                        selected
+                          ? m(msg({ context: "current stack layer" })`Current`)
+                          : m(status.label)
+                      }
+                      detail={`#${layer.number} · ${m(
+                        msg`${{ position: index + 1 }} of ${{ total: stack.layers.length }}`,
+                      )}`}
+                      {...(selected
+                        ? {}
+                        : {
+                            onPress: () =>
+                              navigation.push("PullRequest", {
+                                environmentId: params.environmentId,
+                                projectId: params.projectId,
+                                ...(params.host ? { host: params.host } : {}),
+                                repository: params.repository,
+                                number: layer.number,
+                                title: layer.title ?? `#${layer.number}`,
+                              }),
+                          })}
+                    />
+                  </View>
+                  <PullRequestOpenThreadButton
+                    target={{
+                      host: params.host,
+                      repository: params.repository,
+                      number: layer.number,
+                      environmentId: params.environmentId,
+                    }}
+                  />
+                </View>
               );
             })
           : null}

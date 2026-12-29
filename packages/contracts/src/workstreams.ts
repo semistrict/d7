@@ -1,6 +1,160 @@
 import type { ReportedPullRequest, ThreadRecap } from "./dockyardProtocol.ts";
 
 export const WORKSTREAM_SYNC_BATCH = 8;
+/** Sliding debounce window for coalescing workstream events before steering a coordinator or thread. */
+export const WORKSTREAM_EVENT_DEBOUNCE_MS = 15_000;
+/** Hard upper bound from the first un-flushed event so continuous bursts never starve delivery. */
+export const WORKSTREAM_EVENT_MAX_WAIT_MS = 60_000;
+/** Grace period after a coordinator's machine disconnects before its lease is released for takeover. */
+export const WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS = 5 * 60 * 1000;
+
+export const WORKSTREAM_WATCH_EVENT_CATEGORIES = ["pr", "lifecycle", "status", "items"] as const;
+export type WorkstreamWatchEventCategory = (typeof WORKSTREAM_WATCH_EVENT_CATEGORIES)[number];
+export const WORKSTREAM_WATCH_MAX_FILTER_THREADS = 50;
+
+export interface WorkstreamWatchFilter {
+  readonly threadIds?: ReadonlyArray<string> | undefined;
+  readonly events?: ReadonlyArray<WorkstreamWatchEventCategory> | undefined;
+}
+
+export function isWorkstreamWatchEventCategory(
+  value: unknown,
+): value is WorkstreamWatchEventCategory {
+  return value === "pr" || value === "lifecycle" || value === "status" || value === "items";
+}
+
+export function parseWorkstreamWatchFilter(
+  raw: Readonly<Record<string, unknown>>,
+  allowedKeys: ReadonlySet<string> = new Set(["threadIds", "events"]),
+):
+  | { readonly ok: true; readonly filter: WorkstreamWatchFilter | undefined }
+  | { readonly ok: false; readonly error: string } {
+  for (const key of Object.keys(raw)) {
+    if (!allowedKeys.has(key)) {
+      return { ok: false, error: `Unexpected argument: ${key}.` };
+    }
+  }
+  let threadIds: ReadonlyArray<string> | undefined;
+  if (raw.threadIds !== undefined) {
+    if (
+      !Array.isArray(raw.threadIds) ||
+      raw.threadIds.length === 0 ||
+      raw.threadIds.length > WORKSTREAM_WATCH_MAX_FILTER_THREADS ||
+      raw.threadIds.some((id) => typeof id !== "string" || id.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: `threadIds must be a non-empty array of up to ${WORKSTREAM_WATCH_MAX_FILTER_THREADS} thread id strings.`,
+      };
+    }
+    threadIds = [...new Set(raw.threadIds.map((id: string) => id.trim()))];
+  }
+  let events: WorkstreamWatchFilter["events"];
+  if (raw.events !== undefined) {
+    if (
+      !Array.isArray(raw.events) ||
+      raw.events.length === 0 ||
+      raw.events.some((item) => !isWorkstreamWatchEventCategory(item))
+    ) {
+      return {
+        ok: false,
+        error: `events must be a non-empty subset of: ${WORKSTREAM_WATCH_EVENT_CATEGORIES.join(", ")}.`,
+      };
+    }
+    events = [...new Set(raw.events.filter(isWorkstreamWatchEventCategory))];
+  }
+  const filter: WorkstreamWatchFilter | undefined =
+    threadIds || events
+      ? { ...(threadIds ? { threadIds } : {}), ...(events ? { events } : {}) }
+      : undefined;
+  return { ok: true, filter };
+}
+
+export function sanitizeWorkstreamWatchFilter(raw: unknown): WorkstreamWatchFilter | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const threadIds = Array.isArray(obj.threadIds)
+    ? [
+        ...new Set(
+          obj.threadIds
+            .filter((item): item is string => typeof item === "string")
+            .map((id) => id.trim())
+            .filter(Boolean),
+        ),
+      ].slice(0, WORKSTREAM_WATCH_MAX_FILTER_THREADS)
+    : undefined;
+  const events = Array.isArray(obj.events)
+    ? [...new Set(obj.events.filter(isWorkstreamWatchEventCategory))]
+    : undefined;
+  const result: WorkstreamWatchFilter = {
+    ...(threadIds && threadIds.length > 0 ? { threadIds } : {}),
+    ...(events && events.length > 0 ? { events } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+export type WorkstreamEventType =
+  | "workstream.created"
+  | "workstream.updated"
+  | "workstream.participants_updated"
+  | "workstream.merged"
+  | "workstream.coordinator_assigned"
+  | "workstream.coordinator_cleared"
+  | "workstream.coordinator_lease_released"
+  | "workstream.coordinator_checkpoint_updated"
+  | "task.created"
+  | "task.updated"
+  | "task.claimed"
+  | "task.released"
+  | "task.completed"
+  | "task.ready"
+  | "task.snoozed"
+  | "task.paused"
+  | "task.resumed"
+  | "task.deleted"
+  | "check.created"
+  | "check.updated"
+  | "check.deleted"
+  | "note.created"
+  | "note.updated"
+  | "note.deleted"
+  | "thread.linked"
+  | "thread.unlinked"
+  | "thread.status_changed"
+  | "thread.recap_updated"
+  | "pr.opened"
+  | "pr.state_changed"
+  | "pr.checks_changed"
+  | "pr.review_changed"
+  | "pr.updated";
+
+export type WorkstreamEventPayloadPrimitive = string | number | boolean | null | undefined;
+export type WorkstreamEventPayloadValue =
+  | WorkstreamEventPayloadPrimitive
+  | ReadonlyArray<WorkstreamEventPayloadPrimitive>
+  | {
+      readonly [key: string]:
+        | WorkstreamEventPayloadPrimitive
+        | ReadonlyArray<WorkstreamEventPayloadPrimitive>;
+    };
+
+export type WorkstreamEventPayload = { readonly [key: string]: WorkstreamEventPayloadValue };
+
+export interface WorkstreamEventRecord {
+  readonly id: string;
+  readonly workstreamId: string;
+  readonly seq: number;
+  readonly type: WorkstreamEventType;
+  readonly summary: string;
+  readonly actorUserId: string | null;
+  readonly actorDisplayName: string | null;
+  readonly sourceThreadId: string | null;
+  readonly itemId: string | null;
+  readonly threadId: string | null;
+  readonly prUrl: string | null;
+  readonly payload: WorkstreamEventPayload | null;
+  readonly createdAt: number;
+}
 
 export interface WorkstreamRevision {
   readonly syncRevision?: number;
@@ -10,7 +164,39 @@ export interface WorkstreamRevision {
 export const workstreamCoordinatorAvatarSeed = (workstreamId: string): string =>
   `workstream-coordinator:${workstreamId}`;
 
-/** The active coordinator thread assigned to keep a workstream's state accurate and moving. */
+export type WorkstreamCoordinatorLeaseState = "active" | "offline_grace" | "released";
+
+/** Structured running-state checkpoint persisted by a coordinator for seamless takeover. */
+export interface WorkstreamCoordinatorCheckpoint {
+  readonly summary: string;
+  readonly currentFocus: string | null;
+  readonly nextSteps: ReadonlyArray<string>;
+  readonly openQuestions: ReadonlyArray<string>;
+  readonly updatedAt: number;
+  readonly updatedByThreadId: string | null;
+}
+
+export interface WorkstreamCoordinatorHandoffMessage {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string | null;
+}
+
+/** Hybrid handoff snapshot delivered to a newly started or taking-over coordinator. */
+export interface WorkstreamCoordinatorHandoff {
+  readonly previousThreadId: string | null;
+  readonly previousOwnerDisplayName: string | null;
+  readonly previousStatus: WorkstreamThreadStatus | null;
+  readonly disconnectedMidTurn: boolean;
+  readonly checkpoint: WorkstreamCoordinatorCheckpoint | null;
+  readonly recap: ThreadRecap | null;
+  readonly recentMessages: ReadonlyArray<WorkstreamCoordinatorHandoffMessage>;
+  readonly unreadEvents: ReadonlyArray<WorkstreamEventRecord>;
+  readonly lastAckedEventSeq: number;
+  readonly latestEventSeq: number;
+}
+
+/** The active (or recently released) coordinator persistent agent lease for a workstream. */
 export interface WorkstreamCoordinator {
   readonly avatarSeed: string;
   readonly threadId: string | null;
@@ -19,6 +205,98 @@ export interface WorkstreamCoordinator {
   readonly ownerDisplayName: string | null;
   readonly ownerAvatarUrl: string | null;
   readonly assignedAt: number | null;
+  readonly leaseState?: WorkstreamCoordinatorLeaseState;
+  readonly leaseGeneration?: number;
+  readonly offlineSince?: number | null;
+  readonly leaseExpiresAt?: number | null;
+  readonly lastAckedEventSeq?: number;
+  readonly unreadEventCount?: number;
+  readonly previousOwnerDisplayName?: string | null;
+  readonly checkpoint?: WorkstreamCoordinatorCheckpoint | null;
+}
+
+/** How a thread is shared within its Dockyard 7 organization. */
+export type ThreadAccessMode = "private" | "org_view" | "org_collaborate";
+export type ThreadAccessRole = "owner" | "collaborate" | "view" | "none";
+/** New threads are visible and open to prompt suggestions across the org unless set otherwise. */
+export const DEFAULT_THREAD_ACCESS_MODE: ThreadAccessMode = "org_collaborate";
+
+export type WorkstreamThreadEnvMode = "local" | "worktree";
+export type WorkstreamThreadRuntimeMode = "approval-required" | "auto-accept-edits" | "full-access";
+
+export interface WorkstreamThreadDefaultsModelSelection {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly effort?: string | undefined;
+}
+
+/** Per-workstream defaults applied when starting new threads or running workstream tasks. */
+export interface WorkstreamThreadDefaults {
+  readonly accessMode?: ThreadAccessMode | undefined;
+  readonly envMode?: WorkstreamThreadEnvMode | undefined;
+  readonly runtimeMode?: WorkstreamThreadRuntimeMode | undefined;
+  readonly modelSelection?: WorkstreamThreadDefaultsModelSelection | undefined;
+  readonly baseBranch?: string | null | undefined;
+  readonly startFromOrigin?: boolean | undefined;
+}
+
+export function sanitizeWorkstreamThreadDefaults(raw: unknown): WorkstreamThreadDefaults | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const accessMode =
+    obj.accessMode === "private" ||
+    obj.accessMode === "org_view" ||
+    obj.accessMode === "org_collaborate"
+      ? obj.accessMode
+      : undefined;
+  const envMode = obj.envMode === "local" || obj.envMode === "worktree" ? obj.envMode : undefined;
+  const runtimeMode =
+    obj.runtimeMode === "approval-required" ||
+    obj.runtimeMode === "auto-accept-edits" ||
+    obj.runtimeMode === "full-access"
+      ? obj.runtimeMode
+      : undefined;
+  let modelSelection: WorkstreamThreadDefaultsModelSelection | undefined;
+  if (
+    obj.modelSelection &&
+    typeof obj.modelSelection === "object" &&
+    !Array.isArray(obj.modelSelection)
+  ) {
+    const rawSelection = obj.modelSelection as Record<string, unknown>;
+    const instanceId =
+      typeof rawSelection.instanceId === "string"
+        ? rawSelection.instanceId.trim().slice(0, 256)
+        : "";
+    const model =
+      typeof rawSelection.model === "string" ? rawSelection.model.trim().slice(0, 256) : "";
+    const effort =
+      typeof rawSelection.effort === "string" && rawSelection.effort.trim().length > 0
+        ? rawSelection.effort.trim().slice(0, 64)
+        : undefined;
+    if (instanceId && model) {
+      modelSelection = {
+        instanceId,
+        model,
+        ...(effort !== undefined ? { effort } : {}),
+      };
+    }
+  }
+  const baseBranch =
+    typeof obj.baseBranch === "string" && obj.baseBranch.trim().length > 0
+      ? obj.baseBranch.trim().slice(0, 256)
+      : undefined;
+  const startFromOrigin =
+    typeof obj.startFromOrigin === "boolean" ? obj.startFromOrigin : undefined;
+
+  const result: WorkstreamThreadDefaults = {
+    ...(accessMode !== undefined ? { accessMode } : {}),
+    ...(envMode !== undefined ? { envMode } : {}),
+    ...(runtimeMode !== undefined ? { runtimeMode } : {}),
+    ...(modelSelection !== undefined ? { modelSelection } : {}),
+    ...(baseBranch !== undefined ? { baseBranch } : {}),
+    ...(startFromOrigin !== undefined ? { startFromOrigin } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : null;
 }
 
 /** What a thread in a workstream is doing. The last four are threads nobody works in anymore. */

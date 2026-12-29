@@ -3,14 +3,17 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import { watchedThreadStatusSummary } from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
+  watchedThreadDisplayTitle,
+  watchedThreadIdFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
-import { T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import { useId, useState, type ComponentProps } from "react";
 
 import { cn } from "~/lib/utils";
@@ -64,7 +67,7 @@ function buildBackgroundSections(
     }
   };
   return tasks
-    .filter((task) => !isPullRequestWatchTask(task))
+    .filter((task) => !isPullRequestWatchTask(task) && watchedThreadIdFromTask(task) === null)
     .map((task) => {
       const itemKey = task.nativeItemId ?? task.taskId;
       const item = turnItems.findLast((candidate) =>
@@ -176,6 +179,51 @@ function PendingSubagentRow({
   );
 }
 
+function WatchedThreadRow({
+  environmentId,
+  watchedThreadId,
+  fallbackTitle,
+  onOpenThread,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly watchedThreadId: ThreadId;
+  readonly fallbackTitle: string;
+  readonly onOpenThread: ComponentProps<typeof SubagentTurnItemLink>["onOpenThread"];
+}) {
+  const m = useMessages();
+  const trigger = useSideThreadTrigger();
+  const shell = useQuietThreadShell(scopeThreadRef(environmentId, watchedThreadId));
+  const title = shell?.title?.trim() || fallbackTitle;
+  const status = watchedThreadStatusSummary(shell, m);
+  return (
+    <ThreadDetailsControl
+      part="backgroundAgent"
+      {...trigger((intent) => {
+        onOpenThread(watchedThreadId, environmentId, intent);
+      })}
+    >
+      <span
+        dir={textDirection(title)}
+        className="min-w-0 flex-1 truncate text-left text-xs font-normal text-muted-foreground transition-colors group-hover/subagent:text-foreground"
+      >
+        {title}
+      </span>
+      {status ? (
+        <span
+          className={cn(
+            "shrink-0 text-xs font-normal",
+            status.needsUser
+              ? "text-info-foreground group-hover/subagent:underline underline-offset-2"
+              : "text-muted-foreground/70",
+          )}
+        >
+          {status.label}
+        </span>
+      ) : null}
+    </ThreadDetailsControl>
+  );
+}
+
 export function BackgroundWorkDetailsTrigger(props: BackgroundWorkCommonProps) {
   const gt = useGT();
   const { open, setOpen, panelId } = useThreadNowDisclosure();
@@ -229,10 +277,23 @@ function BackgroundWorkDetailsContent(
 ) {
   const gt = useGT();
   const subagentsId = useId();
+  const watchedThreadsId = useId();
   const streamsOutput = useCommandOutputStreaming(props.environmentId);
   const parentRef = scopeThreadRef(props.environmentId, props.threadId);
   const requests = useChildThreadInputs(parentRef);
   const watches = props.tasks.filter(isPullRequestWatchTask);
+  const watchedThreads = props.tasks.flatMap((task) => {
+    const watchedThreadId = watchedThreadIdFromTask(task);
+    return watchedThreadId === null
+      ? []
+      : [
+          {
+            task,
+            watchedThreadId,
+            fallbackTitle: watchedThreadDisplayTitle(task) ?? watchedThreadId,
+          },
+        ];
+  });
   const sections = buildBackgroundSections(
     props.tasks,
     props.turnItems,
@@ -258,7 +319,8 @@ function BackgroundWorkDetailsContent(
     })
     .sort((a, b) => Number(!!b.action) - Number(!!a.action));
   const other = sections.filter((row) => row.task.kind !== "subagent");
-  const showSubagentsHeading = other.length > 0 || watches.length > 0;
+  const showSubagentsHeading = other.length > 0 || watchedThreads.length > 0 || watches.length > 0;
+  const showWatchedThreadsHeading = agents.length > 0 || other.length > 0 || watches.length > 0;
   return (
     <div
       id={props.panelId}
@@ -281,7 +343,10 @@ function BackgroundWorkDetailsContent(
               </h3>
               {agents.map(({ task, agent, title, childThreadId, action }, index) => {
                 const isLast =
-                  index === agents.length - 1 && other.length === 0 && watches.length === 0;
+                  index === agents.length - 1 &&
+                  other.length === 0 &&
+                  watchedThreads.length === 0 &&
+                  watches.length === 0;
                 const row = !agent ? (
                   <PendingSubagentRow
                     environmentId={props.environmentId}
@@ -317,7 +382,8 @@ function BackgroundWorkDetailsContent(
               }
             >
               {other.map(({ task, title, command, commandAsTitle, outputItemId, item }, index) => {
-                const isLast = index === other.length - 1 && watches.length === 0;
+                const isLast =
+                  index === other.length - 1 && watchedThreads.length === 0 && watches.length === 0;
                 const waiting = item?.status === "waiting" || backgroundWorkHoldsCompletion([task]);
                 const status = (
                   <BackgroundWorkStatus
@@ -368,6 +434,38 @@ function BackgroundWorkDetailsContent(
                   </BackgroundWorkBranchRow>
                 );
               })}
+            </section>
+          ) : null}
+          {watchedThreads.length > 0 ? (
+            <section aria-labelledby={watchedThreadsId}>
+              <h3
+                id={watchedThreadsId}
+                className={cn(
+                  "flex min-h-5 items-center ps-6 text-xs font-medium text-muted-foreground/75",
+                  !showWatchedThreadsHeading && "sr-only",
+                )}
+              >
+                {gt`${plural(
+                  { count: watchedThreads.length },
+                  {
+                    one: part`Watching ${{ count: watchedThreads.length }} thread`,
+                    other: part`Watching ${{ count: watchedThreads.length }} threads`,
+                  },
+                )}`}
+              </h3>
+              {watchedThreads.map(({ task, watchedThreadId, fallbackTitle }, index) => (
+                <BackgroundWorkBranchRow
+                  key={task.taskId}
+                  isLast={index === watchedThreads.length - 1 && watches.length === 0}
+                >
+                  <WatchedThreadRow
+                    environmentId={props.environmentId}
+                    watchedThreadId={watchedThreadId}
+                    fallbackTitle={fallbackTitle}
+                    onOpenThread={props.onOpenThread}
+                  />
+                </BackgroundWorkBranchRow>
+              ))}
             </section>
           ) : null}
           {watches.length > 0 ? (

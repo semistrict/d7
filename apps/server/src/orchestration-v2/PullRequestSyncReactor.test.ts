@@ -1189,4 +1189,67 @@ describe("PullRequestSyncReactor", () => {
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
+
+  it.effect(
+    "keeps polling open pull requests on settled threads when watched locally or externally followed",
+    () =>
+      Effect.gen(function* () {
+        const settledLocal = ThreadId.make("settled-local-watched");
+        const settledWorkstream = ThreadId.make("settled-workstream-followed");
+        const settledUnwatched = ThreadId.make("settled-unwatched");
+        const watcherId = ThreadId.make("active-watcher");
+        const settledAt = DateTime.makeUnsafe("2026-08-27T00:00:00.000Z");
+
+        const fixture = yield* makeHarness({
+          threads: [
+            makeSyncThread(settledLocal, {
+              settledOverride: "settled",
+              settledAt,
+              pullRequests: [makeLink(301, { state: "open", updatedAt: NOW, syncedAt: NOW })],
+            }),
+            makeSyncThread(settledWorkstream, {
+              settledOverride: "settled",
+              settledAt,
+              pullRequests: [makeLink(302, { state: "open", updatedAt: NOW, syncedAt: NOW })],
+            }),
+            makeSyncThread(settledUnwatched, {
+              settledOverride: "settled",
+              settledAt,
+              pullRequests: [makeLink(303, { state: "open", updatedAt: NOW, syncedAt: NOW })],
+            }),
+            makeSyncThread(watcherId, {
+              threadWatches: [
+                {
+                  startedAt: NOW,
+                  target: { kind: "thread", threadId: settledLocal },
+                  observed: [],
+                },
+              ],
+            }),
+          ],
+          summary: (input) =>
+            Effect.succeed(
+              makeSummary(input, {
+                state: "merged",
+                mergedAt: NOW,
+              }),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+          yield* reactor.setExternalWatchedThreads!(new Set([settledWorkstream]));
+          yield* startAndSweep(fixture);
+
+          const synced = yield* Ref.get(fixture.syncCommands);
+          assert.deepStrictEqual(
+            synced.map((cmd) => [cmd.threadId, cmd.number, cmd.snapshot.state]).toSorted(),
+            [
+              [settledLocal, 301, "merged"],
+              [settledWorkstream, 302, "merged"],
+            ],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
 });

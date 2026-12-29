@@ -458,6 +458,13 @@ const make = Effect.gen(function* () {
           }
           case "thread.settled": {
             reindexWatcher(event.threadId, []);
+            const watchers = watchersInterestedIn(event.threadId, event.payload.group?.id);
+            if (watchers.length > 0) yield* scheduleWatchers(watchers);
+            return;
+          }
+          case "thread.unsettled": {
+            const watchers = watchersInterestedIn(event.threadId, event.payload.group?.id);
+            if (watchers.length > 0) yield* scheduleWatchers(watchers);
             return;
           }
           case "run.updated": {

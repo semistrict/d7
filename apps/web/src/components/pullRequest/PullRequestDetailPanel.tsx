@@ -1862,6 +1862,7 @@ export function PullRequestDetailPanel({
                   onRetry={nativeStackQuery.error ? nativeStackQuery.refresh : undefined}
                   reference={reference}
                   environmentId={environmentId}
+                  excludeThreadId={threadRef?.threadId}
                   shownHeadSha={shownHeadSha}
                   onSelect={onSelectPullRequest}
                   mergeMethod={selectedMergeMethod}

@@ -40,6 +40,10 @@ import {
   workEntryRowLabel,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
+  normalizeRawQuestionAnswers,
+  resolveAnsweredQuestionMessage,
+} from "@t3tools/client-runtime/user-question";
+import {
   getQuestionAnswerHistory,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
@@ -55,6 +59,7 @@ import type { ReviewCommentContextRecord } from "@t3tools/contracts/composerCont
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import {
   assistantCitationLabel,
@@ -84,7 +89,15 @@ import type { DraftAttachment } from "../../state/composerAttachments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useScheduledTaskTitle } from "../../state/server.ts";
+import { useScheduledTaskTitle, useEnvironmentScope } from "../../state/server.ts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import {
+  NitroAnsweredQuestionCard,
+  NitroAnsweredQuestionEntries,
+  openAnsweredQuestionSheet,
+  type NitroQuestionSheetTarget,
+  type NitroUserInputItemsByRequestId,
+} from "./AnsweredQuestionSheet.tsx";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -154,6 +167,8 @@ export interface TimelineActions {
   readonly openAgents: () => void;
   readonly toggleFold: (runId: RunId, deferredWorkItemIds?: ReadonlyArray<string>) => void;
   readonly loadEarlier: () => void;
+  readonly threadUserQuestions: ReadonlyArray<UserQuestionRecord>;
+  readonly userInputItemsByRequestId: NitroUserInputItemsByRequestId;
 }
 
 export const TimelineContext = createContext<TimelineActions | null>(null);
@@ -787,7 +802,7 @@ const UserMessage = memo(function UserMessage(props: {
   const theme = useTheme();
   const styles = getTimelineThemeStyles(theme);
   const m = useMessages();
-  const { threadRef } = useActions();
+  const { threadRef, threadUserQuestions, userInputItemsByRequestId } = useActions();
   const cloudAccount = useAtomValue(cloudAccountAtom);
   const managedRelaySession = useAtomValue(managedRelaySessionAtom);
   const currentUserId = cloudAccount?.userId ?? managedRelaySession?.accountId ?? null;
@@ -819,6 +834,41 @@ const UserMessage = memo(function UserMessage(props: {
     );
   }
   const presentation = resolveUserMessagePresentation(message, { currentUserId });
+  const answeredQuestion =
+    presentation.attribution !== "automation"
+      ? resolveAnsweredQuestionMessage({
+          message,
+          userQuestions: threadUserQuestions,
+          userInputItemsByRequestId,
+          resolve: m,
+        })
+      : null;
+  if (answeredQuestion !== null) {
+    return (
+      <View>
+        <View layout={USER_OUTER_LAYOUT}>
+          <NitroAnsweredQuestionCard
+            environmentId={threadRef.environmentId}
+            threadId={threadRef.threadId}
+            presentation={answeredQuestion}
+          />
+          {modelSwitch ? (
+            <ThreadModelSwitchNote
+              environmentId={threadRef.environmentId}
+              modelSwitch={modelSwitch}
+            />
+          ) : null}
+          <View layout={USER_META_LAYOUT}>
+            <DeliveryBadge message={message} continuesSteer={props.continuesSteer} />
+            <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+              {formatMessageTime(message.createdAt)}
+            </Text>
+            {message.text.trim().length > 0 ? <CopyButton text={message.text} /> : null}
+          </View>
+        </View>
+      </View>
+    );
+  }
   const body = splitUserMessageFileQuotes(
     withSecretNames(
       withoutVoiceReferences(presentation.text, message.context, message.attachments ?? []),
@@ -1398,33 +1448,71 @@ function WorkRowDetail(props: {
 }) {
   const { row } = props;
   const m = useMessages();
-  const { threadRef, workspaceRoot } = useActions();
+  const { threadRef, workspaceRoot, threadUserQuestions } = useActions();
+  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const theme = useTheme();
   const answer = row.workEntry.questionAnswer;
   if (answer) {
     const questions = userInputRequestQuestions(row.projectedItem.item);
     const { entries } = getQuestionAnswerHistory(answer, questions, m);
+    const mappedEntries = entries.map((entry) => ({
+      id: entry.id,
+      header: entry.header,
+      question: entry.question ?? "",
+      answerText: entry.text,
+      selectedOptionLabels: entry.selectedOptionLabels,
+      customAnswerText: entry.customAnswerText,
+      noneSelected: entry.noneSelected,
+      attachments: entry.attachments,
+    }));
+    const requestId =
+      row.projectedItem.item.type === "user_input_request"
+        ? row.projectedItem.item.requestId
+        : answer.requestId;
+    const matchedRecord = threadUserQuestions.find(
+      (candidate) => candidate.requestId === requestId,
+    );
+    const sheetTarget: NitroQuestionSheetTarget | null = matchedRecord
+      ? {
+          kind: "record",
+          environmentId: threadRef.environmentId,
+          question: matchedRecord,
+        }
+      : questions && questions.length > 0
+        ? {
+            kind: "native",
+            environmentId: threadRef.environmentId,
+            threadId: threadRef.threadId,
+            questions,
+            currentAnswers: normalizeRawQuestionAnswers(questions, answer.answers),
+          }
+        : null;
     return (
-      <View layout={{ paddingLeft: 26, paddingTop: 8, paddingBottom: 4, gap: 8 }}>
-        {entries.map(({ id, question, text, attachments }) => (
-          <View key={id} layout={{ gap: 4 }}>
-            {question ? (
-              <Text fontSize={14} color={theme.muted}>
-                {question}
-              </Text>
-            ) : null}
-            {text ? (
-              <Text fontSize={14} color={theme.foreground} layout={{ marginLeft: 12 }}>
-                {text}
-              </Text>
-            ) : null}
-            {attachments.map((attachment) => (
-              <Text key={attachment.id} fontSize={14} color={theme.foreground}>
-                {attachment.name}
-              </Text>
-            ))}
+      <View
+        layout={{
+          marginLeft: 26,
+          marginTop: 8,
+          marginBottom: 4,
+          padding: 12,
+          gap: 10,
+          borderWidth: 1,
+        }}
+        style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 14 }}
+      >
+        <NitroAnsweredQuestionEntries entries={mappedEntries} />
+        {sheetTarget !== null ? (
+          <View layout={{ gap: 8 }}>
+            <View layout={{ height: 1 }} style={{ background: theme.borderSubtle }} />
+            <View layout={{ alignItems: "flex-start" }}>
+              <Button
+                tone="secondary"
+                compact
+                label={canOperate ? m(msg("Reopen or change answer")) : m(msg("View question"))}
+                onPress={() => openAnsweredQuestionSheet(sheetTarget)}
+              />
+            </View>
           </View>
-        ))}
+        ) : null}
       </View>
     );
   }

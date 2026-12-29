@@ -4,8 +4,7 @@ import {
   AVAILABLE_CONNECTION_STATE,
   type ConnectionDiagnosis,
   connectionDiagnosisText,
-  connectionRoutes,
-  hasRelayRoute,
+  isRelayOnlyEntry,
   presentConnectionDiagnosis,
 } from "@t3tools/client-runtime/connection";
 import * as Option from "effect/Option";
@@ -37,9 +36,13 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
     () => AVAILABLE_CONNECTION_STATE,
   );
   const relayStatus = useRelayEnvironmentDiscovery().environments.get(environmentId)?.status;
-  const routes = connectionRoutes(environment.entry);
-  const relayOnly = routes.length === 1 && hasRelayRoute(environment.entry);
+  const relayOnly = isRelayOnlyEntry(environment.entry);
   const phase = environment.connection.phase;
+  const discoveredStatus = Option.getOrNull(relayStatus ?? Option.none());
+  const effectiveRelayStatus =
+    environment.connection.hostOffline === true && discoveredStatus?.status !== "offline"
+      ? { status: "offline" as const, endpointFailure: "tunnel_down" as const }
+      : discoveredStatus;
   const diagnosis =
     environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
       ? presentConnectionDiagnosis(
@@ -48,7 +51,7 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
             state,
             via: relayOnly ? "relay" : "direct",
             // With a direct route as well, the relay's health says nothing about the route in use.
-            relayStatus: relayOnly ? Option.getOrNull(relayStatus ?? Option.none()) : null,
+            relayStatus: relayOnly ? effectiveRelayStatus : null,
             clientVersion: APP_VERSION,
             serverVersion: environment.serverConfig?.environment.serverVersion,
           },

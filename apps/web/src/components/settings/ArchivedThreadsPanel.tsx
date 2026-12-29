@@ -336,6 +336,7 @@ export function ArchivedThreadsPanel() {
       <SettingsRow
         key={`${thread.environmentId}:${thread.id}`}
         className="rounded-none"
+        data-touch-menu
         onContextMenu={(event) => {
           event.preventDefault();
           void handleContextMenu(

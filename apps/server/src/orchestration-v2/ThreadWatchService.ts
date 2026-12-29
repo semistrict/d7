@@ -46,17 +46,21 @@ function mcpThreadStatus(shell: OrchestrationV2ThreadShell): OrchestratorMcpThre
 function targetPullRequests(
   links: OrchestrationV2ThreadShell["pullRequests"],
 ): ReadonlyArray<OrchestratorMcpThreadPullRequest> | undefined {
-  const open = visibleThreadPullRequests(links ?? []).filter(
-    (link) => link.snapshot === null || link.snapshot.state === "open",
-  );
-  if (open.length === 0) return undefined;
-  return open.slice(0, MAX_LISTED_PRS).map((link) => ({
+  const visible = visibleThreadPullRequests(links ?? []);
+  if (visible.length === 0) return undefined;
+  // Surface already-completed (merged/closed) PRs first so capping at MAX_LISTED_PRS never hides them on registration.
+  const ordered = [
+    ...visible.filter((link) => link.snapshot !== null && link.snapshot.state !== "open"),
+    ...visible.filter((link) => link.snapshot === null || link.snapshot.state === "open"),
+  ];
+  return ordered.slice(0, MAX_LISTED_PRS).map((link) => ({
     host: link.host,
     repository: link.repository,
     number: link.number,
     url: link.url,
     source: link.source,
     state: link.snapshot?.state ?? null,
+    ...(link.snapshot !== null ? { isDraft: link.snapshot.isDraft } : {}),
     watching: link.watch !== undefined,
     watchStartedAt: link.watch?.startedAt ?? null,
   }));
@@ -85,6 +89,7 @@ function targetStatusFromShell(
     title: shell.title,
     link: formatThreadLink({ environmentId: scope.environmentId, threadId: shell.id }, shell.title),
     status: mcpThreadStatus(shell),
+    settled: shell.settledOverride === "settled" || shell.settledAt !== null,
     latestRunId: shell.latestRunId,
     waitingForInput: shell.pendingRuntimeRequest !== null,
     ...(shell.pendingRuntimeRequest === null
@@ -281,6 +286,7 @@ const make = Effect.gen(function* () {
       const upsert: Array<ThreadWatch> = [];
       const targetStatuses: Array<OrchestratorMcpThreadWatchTargetStatus> = [];
       const reportedTargetIds = new Set<ThreadId>();
+      let hasCompletedPrOnTarget = false;
 
       if (explicitIds.length > 0) {
         const snapshot = yield* threads
@@ -331,6 +337,13 @@ const make = Effect.gen(function* () {
                 };
           upsert.push(watchEntry);
           reportedTargetIds.add(targetId);
+          if (
+            visibleThreadPullRequests(shell.pullRequests ?? []).some(
+              (link) => link.snapshot?.state === "merged" || link.snapshot?.state === "closed",
+            )
+          ) {
+            hasCompletedPrOnTarget = true;
+          }
           targetStatuses.push(targetStatusFromShell(scope, shell, alreadyWatching, latestMessage));
         }
       }
@@ -399,6 +412,13 @@ const make = Effect.gen(function* () {
         for (const shell of groupShells) {
           if (reportedTargetIds.has(shell.id)) continue;
           reportedTargetIds.add(shell.id);
+          if (
+            visibleThreadPullRequests(shell.pullRequests ?? []).some(
+              (link) => link.snapshot?.state === "merged" || link.snapshot?.state === "closed",
+            )
+          ) {
+            hasCompletedPrOnTarget = true;
+          }
           const latestMessage = yield* latestMessageFor(shell);
           targetStatuses.push(targetStatusFromShell(scope, shell, alreadyWatching, latestMessage));
         }
@@ -429,17 +449,20 @@ const make = Effect.gen(function* () {
 
       const updated = yield* resolveWatcherThread(scope, watcher.id, "t3_thread_watch");
       const watchingCount = updated.threadWatches?.length ?? 0;
-      const needsImmediateAttention = targetStatuses.some(
-        (target) =>
-          target.status === "completed" ||
-          target.status === "failed" ||
-          target.status === "interrupted" ||
-          target.status === "cancelled" ||
-          target.waitingForInput,
-      );
+      const needsImmediateAttention =
+        hasCompletedPrOnTarget ||
+        targetStatuses.some(
+          (target) =>
+            target.status === "completed" ||
+            target.status === "failed" ||
+            target.status === "interrupted" ||
+            target.status === "cancelled" ||
+            target.waitingForInput ||
+            target.settled === true,
+        );
       const next = needsImmediateAttention
         ? "Check the finished or blocked targets now. Watches wake you only on later changes. Unwatch when done."
-        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, or new PRs. Call t3_thread_unwatch before handing back to the user.";
+        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, PR links/state changes (merged, closed, ready), or thread settlement. Call t3_thread_unwatch before handing back to the user.";
 
       return {
         watcherThreadId: watcher.id,

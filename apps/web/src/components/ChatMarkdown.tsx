@@ -1931,6 +1931,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           onKeyDown={(event) => {
             if (href && faviconHost) openContextMenuFromKeyboard(event);
           }}
+          data-touch-menu={href && faviconHost ? "" : undefined}
           onContextMenu={(event) => {
             if (!href || !faviconHost) return;
             event.preventDefault();

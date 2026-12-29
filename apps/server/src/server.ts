@@ -13,6 +13,7 @@ import * as AgentPullRequestEnds from "./orchestration-v2/AgentPullRequestEnds.t
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as ThreadWatchReactor from "./orchestration-v2/ThreadWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as IdleGuidanceReactor from "./orchestration-v2/IdleGuidanceReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -46,6 +47,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as HostTimeZone from "./scheduling/HostTimeZone.ts";
+import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
 import * as ServerConfig from "./config.ts";
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -906,6 +908,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
+      const service = yield* IdleGuidanceReactor.IdleGuidanceReactor;
+      yield* service.start();
+    }),
+  ).pipe(Layer.provide(IdleGuidanceReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
@@ -1041,6 +1049,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
   Layer.provideMerge(ThreadViewers.layer),
   Layer.provideMerge(layerResourceDiagnostics),
+  Layer.provideMerge(HotbedCommands.layer.pipe(Layer.provide(ProcessRunner.layer))),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
   // Layers memoize by reference, so this is the same policy the settings layer reads.
@@ -1189,6 +1198,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(
         DockyardThreads.layer.pipe(
           Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),
+          Layer.provide(ProjectStore.layer),
           Layer.provide(Layer.merge(ProjectionStoreV2.layer, EventStoreV2.layer)),
         ),
       ),

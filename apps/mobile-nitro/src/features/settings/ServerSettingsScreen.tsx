@@ -101,7 +101,7 @@ const WORKSPACE_CHOICES: ReadonlyArray<Choice<ThreadEnvMode | null>> = [
   {
     value: null,
     title: msg({ context: "use the inherited value" })`Inherit`,
-    description: msg("Use the repository's t3.json, or the current checkout."),
+    description: msg("Use the repository's t3.json, or a new worktree."),
   },
   {
     value: "local",
@@ -727,6 +727,15 @@ export function ServerSettingsScreen() {
                   m(
                     msg(
                       "Show a predicted next message in the empty composer after a turn, for providers that support it. Tab uses it on web and desktop, Space on mobile. Each is an extra cached request on your plan. Open threads may need a restart to pick up a change.",
+                    ),
+                  ),
+                )}
+                {toggle(
+                  "promptIdleAgentsForGuidance",
+                  m(msg("Prompt idle agents for guidance")),
+                  m(
+                    msg(
+                      "When a thread stops with no open pull request, active work, or open question, prompt the agent once with an optional reminder to continue or ask a question.",
                     ),
                   ),
                 )}

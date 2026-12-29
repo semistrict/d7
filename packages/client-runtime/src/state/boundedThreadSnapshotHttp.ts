@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
+import { hydrateSnapshotNotificationDetails } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -57,7 +58,9 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
   }).pipe(
     Effect.map(({ turnItemsOmitLocalVisible, ...snapshot }) => ({
       ...snapshot,
-      projection: boundedSnapshotProjection({ ...snapshot, turnItemsOmitLocalVisible }),
+      projection: hydrateSnapshotNotificationDetails(
+        boundedSnapshotProjection({ ...snapshot, turnItemsOmitLocalVisible }),
+      ),
     })),
   );
 });

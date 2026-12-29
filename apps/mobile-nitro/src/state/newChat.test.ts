@@ -107,6 +107,7 @@ vi.mock("./threads.ts", () => ({
 import * as drafts from "./composerDrafts.ts";
 import {
   beginNewChatFromPullRequest,
+  defaultWorkspaceMode,
   moveUnsentNewChats,
   newChatDraftAtom,
   newChatSent,
@@ -302,4 +303,34 @@ it("starts a new chat on the model and options the last one was sent with", asyn
   await send({ threadId: "unpicked" });
   expect(enqueueNewChat.mock.calls[0]?.[0].modelSelection).toEqual(lastUsed);
   expect(enqueueNewChat.mock.calls[1]?.[0].modelSelection).toEqual(lastUsed);
+});
+
+it("defaults new chats to a new worktree unless overridden at the project level", () => {
+  const project = {
+    environmentId: EnvironmentId.make("env"),
+    id: ProjectId.make("project"),
+    title: "Project",
+    workspaceRoot: "/repo",
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    defaultThreadEnvMode: null,
+    scripts: [],
+    createdAt: "2026-10-26T00:00:00Z",
+    updatedAt: "2026-10-26T00:00:00Z",
+  };
+  expect(defaultWorkspaceMode(null, project)).toBe("worktree");
+  expect(defaultWorkspaceMode({ settings: DEFAULT_SERVER_SETTINGS } as never, project)).toBe(
+    "worktree",
+  );
+  expect(
+    defaultWorkspaceMode(
+      {
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          projectSettingsOverrides: { [project.id]: { defaultThreadEnvMode: "local" } },
+        },
+      } as never,
+      project,
+    ),
+  ).toBe("local");
 });

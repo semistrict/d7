@@ -341,6 +341,7 @@ export function WorkflowRunFeed({
     <WorkflowReferenceChip
       key={`${reference.kind}:${reference.key}`}
       reference={reference}
+      environmentId={environmentId}
       small={small}
       open={
         shownTab !== null &&

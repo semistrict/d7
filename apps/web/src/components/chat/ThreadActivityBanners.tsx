@@ -19,11 +19,16 @@ import {
 } from "@t3tools/client-runtime/state/thread-execution";
 import { childThreadInputsTitle } from "@t3tools/client-runtime/state/threads";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
+import {
+  watchedThreadDisplayTitle,
+  watchedThreadIdFromTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, T, Var } from "gt-react";
 import {
   CircleDashedIcon,
   CircleStopIcon,
+  EyeIcon,
   GitBranchIcon,
   MessageCircleIcon,
   ShieldQuestionIcon,
@@ -279,17 +284,22 @@ function backgroundWorkNowItem(
   const presentation = presentPendingBackgroundWork(input.tasks, resolve);
   if (presentation === null) return null;
   const rows = presentation.items.map((task) => {
-    const itemKey =
-      input.tasks.find((pending) => pending.taskId === task.taskId)?.nativeItemId ?? task.taskId;
+    const pending = input.tasks.find((candidate) => candidate.taskId === task.taskId);
+    const itemKey = pending?.nativeItemId ?? task.taskId;
     // Same key derivePendingBackgroundWork gives turn-item tasks; subagent items carry progress.
     const item = input.turnItems.findLast(
       (candidate) => (candidate.nativeItemRef?.nativeId || candidate.id) === itemKey,
     );
     const subagent = item?.type === "subagent" ? item : undefined;
+    const watchedThreadId = watchedThreadIdFromTask(task);
+    const watchedThreadTitle =
+      watchedThreadId !== null ? watchedThreadDisplayTitle(pending ?? task) : null;
     return {
       task,
       taskId: task.taskId,
       kind: task.kind,
+      watchedThreadId,
+      watchedThreadTitle,
       label:
         item?.type === "command_execution" && commandDisplayText(item.input) === task.label ? (
           <span className="font-mono in-data-[slot=popover-popup]:whitespace-pre-wrap">
@@ -310,11 +320,16 @@ function backgroundWorkNowItem(
     .filter((row) => row.activity)
     .toSorted((left, right) => right.updatedAtMs - left.updatedAtMs)[0];
   const isCommand = (row: (typeof rows)[number]) => row.task.kind !== "subagent";
+  const allMonitors = rows.every((row) => row.task.kind === "monitor");
   const startedAtMs = only?.startedAtMs ?? null;
+  const watchedThreadId = only?.watchedThreadId ?? null;
+  const watchedThreadTitle = only?.watchedThreadTitle ?? null;
   return {
     id: `${forUser ? "user-action" : "background-work"}:${input.threadId}`,
     icon: forUser ? (
       <UserExclamationIcon className="text-info-foreground" />
+    ) : allMonitors ? (
+      <EyeIcon />
     ) : rows.every(isCommand) ? (
       <TerminalIcon />
     ) : (
@@ -322,6 +337,24 @@ function backgroundWorkNowItem(
     ),
     title: forUser ? (
       <T>Waiting on you</T>
+    ) : watchedThreadId !== null && watchedThreadTitle !== null ? (
+      <T>
+        Waiting · Watching thread{" "}
+        <Var>
+          <InlineButton
+            tone="muted"
+            onClick={(event) =>
+              onOpenThread(
+                watchedThreadId,
+                input.environmentId,
+                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+              )
+            }
+          >
+            {watchedThreadTitle}
+          </InlineButton>
+        </Var>
+      </T>
     ) : only && typeof only.label !== "string" && only.task.label !== only.task.kind ? (
       <>
         {presentation.waiting ? (

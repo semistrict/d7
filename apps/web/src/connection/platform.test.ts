@@ -28,6 +28,7 @@ import {
   provisionDesktopSshEnvironment,
   resolveDesktopPrimaryBearerToken,
   secondaryRegistrationsToRetainAfterTopologyRead,
+  webPageReturnWakeup,
 } from "./platform.ts";
 import { APP_VERSION } from "../branding.ts";
 
@@ -560,4 +561,14 @@ describe("desktop primary bearer refresh", () => {
       expect(signal.aborted).toBe(true);
     }),
   );
+});
+
+describe("webPageReturnWakeup", () => {
+  it("emits application-active-long after long suspension or bfcache restore", () => {
+    expect(webPageReturnWakeup(null, 50_000)).toBe("application-active");
+    expect(webPageReturnWakeup(45_000, 50_000)).toBe("application-active");
+    expect(webPageReturnWakeup(40_000, 50_000)).toBe("application-active-long");
+    expect(webPageReturnWakeup(10_000, 50_000)).toBe("application-active-long");
+    expect(webPageReturnWakeup(null, 50_000, true)).toBe("application-active-long");
+  });
 });

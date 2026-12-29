@@ -42,4 +42,15 @@ describe("partitionThreadList", () => {
       "late",
     ]);
   });
+
+  it("filters visible threads by scopedThreadIds when provided", () => {
+    const partition = partitionThreadList({
+      threads: [shell("thr-1", null), shell("thr-2", null), shell("thr-3", null)],
+      now: "2026-04-10T12:00:00.000Z",
+      scopedThreadIds: new Set(["thr-2"]),
+    });
+
+    expect(partition.visibleThreads.map((thread) => thread.id)).toEqual(["thr-2"]);
+    expect(partition.activeThreads.map((thread) => thread.id)).toEqual(["thr-2"]);
+  });
 });

@@ -24,6 +24,7 @@ import {
 } from "./multiplayerLiveStore";
 import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
+import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 
 const AUTO_FILE_WINDOW_MS = 6_000;
 const COUNTDOWN_TICK_MS = 100;
@@ -322,9 +323,13 @@ function SuggestedTaskCard({
                 )}
               </span>
             </div>
-            <p className="text-xs font-medium text-foreground">{task.item.title}</p>
+            <p className="text-xs font-medium text-foreground">
+              <WorkstreamMarkdown text={task.item.title} inline />
+            </p>
             {task.item.body ? (
-              <p className="line-clamp-2 text-2xs text-muted-foreground">{task.item.body}</p>
+              <p className="line-clamp-2 text-2xs text-muted-foreground">
+                <WorkstreamMarkdown text={task.item.body} inline />
+              </p>
             ) : null}
             {task.item.provenance ? (
               <TaskProvenanceDetails provenance={task.item.provenance} compact />

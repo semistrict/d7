@@ -1314,4 +1314,54 @@ describe("GiteaForgeProvider", () => {
     expect(orgs[51]?.orgId).toBe("gt_org_52");
     expect(orgs[52]?.isPersonal).toBe(true);
   });
+
+  it("paginates GitHub and GitLab listOrgMembers past 100 members", async () => {
+    const ghPage1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1,
+      login: `gh_user_${i + 1}`,
+      name: `GH User ${i + 1}`,
+    }));
+    const ghPage2 = [{ id: 101, login: "gh_user_101", name: "GH User 101" }];
+    const gh = new GitHubForgeProvider({
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("role=admin")) {
+          return Response.json([{ id: 1, login: "gh_user_1", name: "GH User 1" }]);
+        }
+        if (url.includes("page=2")) {
+          return Response.json(ghPage2);
+        }
+        return Response.json(ghPage1, {
+          headers: {
+            Link: '<https://api.github.com/orgs/acme/members?per_page=100&page=2>; rel="next"',
+          },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const ghMembers = await gh.listOrgMembers("tok", { login: "acme", isPersonal: false });
+    expect(ghMembers).toHaveLength(101);
+    expect(ghMembers.find((m) => m.userId === "gh:101")?.login).toBe("gh_user_101");
+
+    const glPage1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1,
+      username: `gl_user_${i + 1}`,
+      name: `GL User ${i + 1}`,
+      access_level: 30,
+    }));
+    const glPage2 = [{ id: 101, username: "gl_user_101", name: "GL User 101", access_level: 40 }];
+    const gl = new GitLabForgeProvider({
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("page=2")) {
+          return Response.json(glPage2, { headers: { "X-Next-Page": "" } });
+        }
+        return Response.json(glPage1, { headers: { "X-Next-Page": "2" } });
+      }) as unknown as typeof fetch,
+    });
+    const glMembers = await gl.listOrgMembers("tok", { login: "acme", isPersonal: false });
+    expect(glMembers).toHaveLength(101);
+    expect(glMembers.find((m) => m.userId === "gl:101")?.role).toBe("admin");
+  });
 });

@@ -547,6 +547,28 @@ describe("threads in workstreams", () => {
     await machine.record.workstreamsChanged(OWNER);
     await vi.waitFor(() => expect(beta.news.get("t")).toMatchObject({ about: { recap } }));
 
+    // Local thread-watch turns carry fromWatch: true without a Dockyard deliveryId.
+    machine.report(
+      "t",
+      {
+        type: "idle",
+        lastTurn: {
+          id: "run-2",
+          outcome: "completed",
+          endedAt: "2026-12-25T12:05:00.000Z",
+          fromWatch: true,
+        },
+      },
+      about,
+    );
+    await vi.waitFor(() =>
+      expect(acme.news.get("t")).toMatchObject({
+        status: "idle",
+        fromWatch: true,
+        finishedAt: Date.parse("2026-12-25T12:05:00Z"),
+      }),
+    );
+
     acme.linked = [];
     beta.linked = [];
     await machine.record.workstreamsChanged(OWNER);
@@ -667,9 +689,18 @@ describe("Hotbed deliveries", () => {
       clientId: "https://hotbed.semistrict.com",
       organizationId: "hotbed-org",
     });
-    const start = await send(api + "/links", { method: "POST", headers });
+    const start = await send(api + "/links", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ organizationName: "Semistrict Hotbed", requestedBy: "alice" }),
+    });
     expect(start.status).toBe(201);
-    const { id, approvalUrl } = (await start.json()) as { id: string; approvalUrl: string };
+    const { id, approvalUrl, confirmationCode } = (await start.json()) as {
+      id: string;
+      approvalUrl: string;
+      confirmationCode: string;
+    };
+    expect(confirmationCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     const { cookie } = await sealSessionCookie(
       cloud.env,
       {
@@ -689,15 +720,25 @@ describe("Hotbed deliveries", () => {
     );
     expect((await send(approvalUrl + "wrong", { headers: { cookie } })).status).toBe(404);
     const read = await send(approvalUrl, { headers: { cookie } });
-    const form = (await read.text())
+    const html = await read.text();
+    expect(html).toContain("Semistrict Hotbed");
+    expect(html).toContain("hotbed-org");
+    expect(html).toContain("alice");
+    const form = html
       .match(/<form\b(?=[^>]*\bmethod="post")[^>]*\baction="([^"]+)"/)?.[1]
       ?.replaceAll("&amp;", "&");
     if (!form) throw new Error("Missing consent form");
-    const approve = (from: string) =>
-      send(form, { method: "POST", headers: { Origin: from, cookie } });
-    expect((await approve("https://other.d7.semistrict.com")).status).toBe(403);
-    expect((await approve(origin)).status).toBe(303);
-    expect((await approve(origin)).status).toBe(409);
+    const approve = (from: string, confirm?: string) => {
+      const body = new FormData();
+      if (confirm !== undefined) body.set("confirm", confirm);
+      return send(form, { method: "POST", headers: { Origin: from, cookie }, body });
+    };
+    expect((await approve("https://other.d7.semistrict.com", confirmationCode)).status).toBe(403);
+    // Missing or wrong confirmation is rejected without activating the link.
+    expect((await approve(origin)).status).toBe(400);
+    expect((await approve(origin, "WRONG-CODE")).status).toBe(400);
+    expect((await approve(origin, confirmationCode)).status).toBe(303);
+    expect((await approve(origin, confirmationCode)).status).toBe(409);
     const thread = api + "/threads/reviewed";
     const linkHeaders = { ...headers, "D7-Link-Id": id, "Idempotency-Key": "batch" };
     expect(
@@ -866,6 +907,31 @@ describe("Hotbed deliveries", () => {
     await machine.state.background();
   });
 
+  it("cancels legacy Hotbed memory notices instead of dispatching them", async () => {
+    const { cloud, machine, send, linkHeaders, thread, enable } = await approvedLink();
+    await enable("notifications");
+    await machine.connect(2);
+    const response = await send(thread + "/messages", {
+      method: "POST",
+      headers: { ...linkHeaders, "Idempotency-Key": "memory:legacy:1" },
+      body: JSON.stringify({
+        kind: "notice",
+        mode: "queue",
+        event: "memory",
+        wake: "running",
+        runId: "run-1",
+        text: "legacy hotbed memory",
+      }),
+    });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      status: "cancelled",
+      reason: "Replaced by native Dockyard 7 Cloud memories",
+    });
+    await cloud.integration.alarm();
+    expect(machine.deliveries()).toEqual([]);
+  });
+
   const address = { threadId: "reviewed" };
   async function linked() {
     const cloud = createCloud();
@@ -874,9 +940,16 @@ describe("Hotbed deliveries", () => {
     machine.disconnect();
     const link = cloud.integration;
     link.propose("link", "hotbed-org", "proof");
-    expect(link.approve("wrong", { orgId: "org", owner: OWNER })).toBe(false);
-    expect(link.approve("proof", { orgId: "org", owner: OWNER })).toBe(true);
-    expect(link.approve("proof", { orgId: "other", owner: "other" })).toBe(false);
+    expect(
+      link.approve("wrong", { orgId: "org", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("conflict");
+    expect(link.approve("proof", { orgId: "org", owner: OWNER })).toBe("invalid_confirmation");
+    expect(
+      link.approve("proof", { orgId: "org", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("approved");
+    expect(
+      link.approve("proof", { orgId: "other", owner: "other" }, { confirmText: "hotbed-org" }),
+    ).toBe("conflict");
     const result = await link.submit("batch", address, "review");
     if (typeof result === "number") throw new Error("Review rejected " + result);
     await link.alarm();
@@ -946,7 +1019,9 @@ describe("Hotbed deliveries", () => {
     machine.disconnect();
     const link = cloud.integration;
     link.propose("link", "hotbed-org", "proof");
-    link.approve("proof", { orgId: "team", owner: OWNER });
+    expect(
+      link.approve("proof", { orgId: "team", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("approved");
     expect(await link.submit("batch", address, "review")).toBe(403);
     team.linked.push("reviewed");
     expect(await link.submit("batch", address, "review")).toMatchObject({ status: "queued" });

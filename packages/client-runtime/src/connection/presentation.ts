@@ -30,6 +30,8 @@ export interface EnvironmentConnectionPresentation {
    */
   readonly awaitingApproval?: true;
   readonly signInMissing?: true;
+  /** True when the server reports this remote host is offline (as opposed to this device losing network). */
+  readonly hostOffline?: true;
 }
 
 /**

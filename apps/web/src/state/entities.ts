@@ -181,6 +181,15 @@ export function useVisibleThreadShells(enabled = true): ReadonlyArray<Environmen
   );
 }
 
+const quietVisibleThreadShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+);
+
+/** Visible thread shells held through streaming ticks so PR rows avoid per-tick re-renders. */
+export function useQuietVisibleThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(enabled ? quietVisibleThreadShellsAtom : EMPTY_THREAD_SHELLS_ATOM);
+}
+
 // Only the scheduled task destination picker reads this, so it reseeds from live rows on each open.
 const destinationThreadShellsAtom = quietThreadShellList(
   environmentThreadShells.visibleThreadShellsAtom,

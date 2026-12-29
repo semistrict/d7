@@ -149,6 +149,37 @@ export class GitHubForgeProvider implements ForgeProvider {
     return (await res.json()) as T;
   }
 
+  private async apiGetPaginated<T>(
+    accessToken: string,
+    path: string,
+    maxPages = 50,
+  ): Promise<ReadonlyArray<T>> {
+    const results: T[] = [];
+    for (let page = 1; page <= maxPages; page += 1) {
+      const pagePath = page === 1 ? path : `${path}${path.includes("?") ? "&" : "?"}page=${page}`;
+      const res = await this.fetchImpl(`${this.apiBase}${pagePath}`, {
+        headers: this.apiHeaders(accessToken),
+      });
+      if (!res.ok) {
+        const err = new Error(`GitHub API GET ${pagePath} failed: HTTP ${res.status}`) as Error & {
+          status?: number;
+        };
+        err.status = res.status;
+        throw err;
+      }
+      const data = (await res.json()) as unknown;
+      if (!Array.isArray(data) || data.length === 0) break;
+      results.push(...(data as ReadonlyArray<T>));
+      const linkHeader = res.headers.get("Link");
+      if (linkHeader !== null) {
+        if (!/rel=["']?next["']?/i.test(linkHeader)) break;
+      } else if (data.length < 100) {
+        break;
+      }
+    }
+    return results;
+  }
+
   private mapRepo(item: GitHubApiRepo): ForgeRepo {
     const owner = item.owner?.login ?? item.full_name.split("/")[0] ?? "";
     return {
@@ -422,7 +453,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     const encOrg = encodeURIComponent(org.login);
     let adminQueryRestricted = false;
     const [admins, allMembers] = await Promise.all([
-      this.apiGet<ReadonlyArray<GitHubApiUser>>(
+      this.apiGetPaginated<GitHubApiUser>(
         accessToken,
         `/orgs/${encOrg}/members?role=admin&per_page=100`,
       ).catch((err: unknown) => {
@@ -436,10 +467,7 @@ export class GitHubForgeProvider implements ForgeProvider {
         }
         throw err;
       }),
-      this.apiGet<ReadonlyArray<GitHubApiUser>>(
-        accessToken,
-        `/orgs/${encOrg}/members?per_page=100`,
-      ),
+      this.apiGetPaginated<GitHubApiUser>(accessToken, `/orgs/${encOrg}/members?per_page=100`),
     ]);
 
     const adminIds = new Set(admins.map((a) => String(a.id)));

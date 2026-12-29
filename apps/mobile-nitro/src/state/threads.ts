@@ -20,6 +20,7 @@ import {
   createOlderSettledThreadAtoms,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
+  quietThreadShellList,
   resolveListedAncestorThreadRef,
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
@@ -249,6 +250,11 @@ const sidebarRowThreadKeyAtom = Atom.family((openThreadKey: string) =>
 );
 
 /** An open subagent, side chat or delegated task has no row; its listed ancestor's row is selected. */
+/** Visible thread shells held through streaming ticks so PR rows avoid per-tick re-renders. */
+export const quietVisibleThreadShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+);
+
 export function useSidebarRowThreadKey(openThreadKey: string | null): string | null {
   return useAtomValue(
     openThreadKey === null ? NULL_ROW_KEY_ATOM : sidebarRowThreadKeyAtom(openThreadKey),

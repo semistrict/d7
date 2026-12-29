@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   buildPersistentAgentRestartPrompt,
   buildWorkstreamCoordinatorPrompt,
+  type WorkstreamCoordinatorHandoff,
 } from "@t3tools/client-runtime/workstreams";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -9,6 +10,7 @@ import { useGT } from "gt-react";
 import { setWorkstreamCoordinator } from "~/components/cloud/multiplayer/multiplayerApi";
 import {
   applyWorkstreamThreadsUpdated,
+  getThreadAccessSnapshot,
   getWorkstreamsSnapshot,
 } from "~/components/cloud/multiplayer/multiplayerLiveStore";
 import {
@@ -46,6 +48,7 @@ export function useRestartPersistentAgent() {
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
+      ...(thread.worktreePath === null ? { workspaceMode: "root" as const } : {}),
     });
     if (!launched.ok) {
       toastManager.add({
@@ -72,10 +75,26 @@ export function useRestartPersistentAgent() {
       return false;
     }
 
-    const coordinatedWorkstreams = getWorkstreamsSnapshot().filter(
+    const allWorkstreams = getWorkstreamsSnapshot();
+    const coordinatedWorkstreams = allWorkstreams.filter(
       (ws) => ws.status !== "archived" && ws.coordinator?.threadId === thread.id,
     );
-    for (const workstream of coordinatedWorkstreams) {
+    const linkedWorkstreamIds = new Set(
+      (getThreadAccessSnapshot(thread.id)?.linkedWorkstreams ?? []).map((ref) => ref.id),
+    );
+    // Unify standalone persistent agents with their linked workstream when that workstream has no active lease.
+    const targetWorkstreams =
+      coordinatedWorkstreams.length > 0
+        ? coordinatedWorkstreams
+        : allWorkstreams.filter(
+            (ws) =>
+              ws.status !== "archived" &&
+              linkedWorkstreamIds.has(ws.id) &&
+              (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
+          );
+
+    let primaryHandoff: WorkstreamCoordinatorHandoff | null = null;
+    for (const workstream of targetWorkstreams) {
       const updated = await setWorkstreamCoordinator(workstream.id, {
         threadId: launched.threadId,
         environmentId: launched.environmentId,
@@ -85,15 +104,19 @@ export function useRestartPersistentAgent() {
       });
       if (updated.ok) {
         applyWorkstreamThreadsUpdated(workstream.id, updated.data.threads, updated.data.workstream);
+        if (primaryHandoff === null && updated.data.handoff) {
+          primaryHandoff = updated.data.handoff;
+        }
       }
     }
 
-    const primaryWorkstream = coordinatedWorkstreams[0] ?? null;
+    const primaryWorkstream = targetWorkstreams[0] ?? null;
     const prompt = primaryWorkstream
       ? buildWorkstreamCoordinatorPrompt({
           workstream: primaryWorkstream,
           mode: "restart",
           previousThreadId: thread.id,
+          handoff: primaryHandoff,
         })
       : buildPersistentAgentRestartPrompt({
           name: identity.name,

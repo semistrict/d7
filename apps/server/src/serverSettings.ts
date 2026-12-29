@@ -859,6 +859,7 @@ const unreadableSettings = (
   sidebarAutoSettleAfterDays: null,
   sidebarAutoSettleOnMerge: false,
   promptSuggestionsEnabled: false,
+  promptIdleAgentsForGuidance: false,
   telemetryTier: "off",
 });
 

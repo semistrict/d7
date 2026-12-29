@@ -15,6 +15,7 @@ import type {
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import {
   type ThreadWatch,
+  type ThreadWatchObservedPullRequestState,
   type ThreadWatchObservedThread,
   threadWatchTargetKey,
 } from "@t3tools/contracts/threadWatch";
@@ -51,7 +52,9 @@ export interface ThreadWatchPullRequestSummary {
   readonly number: number;
   readonly url: string;
   readonly state: PullRequestState | null;
+  readonly isDraft: boolean;
   readonly title: string | null;
+  readonly linkedAt?: string | undefined;
 }
 
 export interface ThreadWatchTargetSnapshot {
@@ -71,6 +74,8 @@ export interface ThreadWatchTargetSnapshot {
   readonly pullRequests: ReadonlyArray<ThreadWatchPullRequestSummary>;
   readonly latestAssistantSnippet: string | null;
   readonly lastActivityAt: string;
+  readonly settled: boolean;
+  readonly settledAt: string | null;
   readonly archivedAt: DateTime.Utc | null;
   readonly deletedAt: DateTime.Utc | null;
   readonly group: ThreadGroup | null;
@@ -110,6 +115,12 @@ export type ThreadWatchChange =
       readonly pullRequests: ReadonlyArray<ThreadWatchPullRequestSummary>;
     }
   | {
+      readonly kind: "pull-request-state-changed";
+      readonly pullRequest: ThreadWatchPullRequestSummary;
+      readonly previousState: PullRequestState | null;
+      readonly previousIsDraft: boolean;
+    }
+  | {
       readonly kind: "run-completed";
       readonly previousStatus: string;
       readonly runId: RunId;
@@ -119,6 +130,12 @@ export type ThreadWatchChange =
   | {
       readonly kind: "background-work-finished";
       readonly runId: RunId;
+    }
+  | {
+      readonly kind: "target-settled";
+    }
+  | {
+      readonly kind: "target-unsettled";
     }
   | {
       readonly kind: "target-archived";
@@ -216,7 +233,9 @@ export function snapshotFromThreadShell(
       number: link.number,
       url: link.url,
       state: link.snapshot?.state ?? null,
+      isDraft: link.snapshot?.isDraft ?? false,
       title: link.snapshot?.title ?? null,
+      linkedAt: link.linkedAt,
     }),
   );
   const latestAssistantSnippet =
@@ -245,10 +264,41 @@ export function snapshotFromThreadShell(
     pullRequests,
     latestAssistantSnippet,
     lastActivityAt: latestShellActivityAt(shell, options?.liveActivityAtIso),
+    settled: shell.settledOverride === "settled" || shell.settledAt !== null,
+    settledAt: shell.settledAt !== null ? DateTime.formatIso(shell.settledAt) : null,
     archivedAt: shell.archivedAt,
     deletedAt: shell.deletedAt,
     group: shell.group ?? null,
   };
+}
+
+function pullRequestStatesOf(
+  pullRequests: ReadonlyArray<ThreadWatchPullRequestSummary>,
+): Record<string, ThreadWatchObservedPullRequestState> {
+  const states: Record<string, ThreadWatchObservedPullRequestState> = {};
+  for (const pr of pullRequests) {
+    states[pr.key] = { state: pr.state, isDraft: pr.isDraft };
+  }
+  return states;
+}
+
+function pullRequestStatesEqual(
+  left: Readonly<Record<string, ThreadWatchObservedPullRequestState>> | undefined,
+  right: Readonly<Record<string, ThreadWatchObservedPullRequestState>> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (a === undefined || b === undefined || a.state !== b.state || a.isDraft !== b.isDraft) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function baselineObservation(
@@ -264,6 +314,8 @@ export function baselineObservation(
     hadPendingBackgroundWork: snapshot.hasPendingBackgroundWork,
     pendingRequestIds: [...snapshot.pendingRequestIds],
     pullRequestKeys: snapshot.pullRequests.map((pr) => pr.key),
+    pullRequestStates: pullRequestStatesOf(snapshot.pullRequests),
+    settled: snapshot.settled,
     lastActivityAt: snapshot.lastActivityAt || nowIso,
   };
 }
@@ -277,6 +329,8 @@ function observedEqual(left: ThreadWatchObservedThread, right: ThreadWatchObserv
     left.hadPendingBackgroundWork === right.hadPendingBackgroundWork &&
     left.pendingRequestIds.join("\n") === right.pendingRequestIds.join("\n") &&
     left.pullRequestKeys.join("\n") === right.pullRequestKeys.join("\n") &&
+    pullRequestStatesEqual(left.pullRequestStates, right.pullRequestStates) &&
+    (left.settled ?? false) === (right.settled ?? false) &&
     left.lastActivityAt === right.lastActivityAt &&
     (left.stallReportedForActivityAt ?? null) === (right.stallReportedForActivityAt ?? null)
   );
@@ -399,6 +453,31 @@ function evaluateObservedThread(
     });
   }
 
+  if (previous.pullRequestStates !== undefined) {
+    for (const pr of snapshot.pullRequests) {
+      if (!previous.pullRequestKeys.includes(pr.key)) continue;
+      const prevPr = previous.pullRequestStates[pr.key];
+      if (prevPr === undefined) continue;
+      if (prevPr.state === pr.state && prevPr.isDraft === pr.isDraft) continue;
+      // Ignore pure initial open hydration (null -> open with unchanged draft) right after linking.
+      if (prevPr.state === null && pr.state === "open" && prevPr.isDraft === pr.isDraft) {
+        continue;
+      }
+      changes.push({
+        kind: "pull-request-state-changed",
+        pullRequest: pr,
+        previousState: prevPr.state,
+        previousIsDraft: prevPr.isDraft,
+      });
+    }
+  }
+
+  if (previous.settled !== undefined && previous.settled !== snapshot.settled) {
+    changes.push({
+      kind: snapshot.settled ? "target-settled" : "target-unsettled",
+    });
+  }
+
   const lastActivityAt = laterIso(previous.lastActivityAt, snapshot.lastActivityAt);
   const activityAdvanced = lastActivityAt !== previous.lastActivityAt;
   let stallReportedForActivityAt: string | null =
@@ -436,6 +515,8 @@ function evaluateObservedThread(
     hadPendingBackgroundWork: snapshot.hasPendingBackgroundWork,
     pendingRequestIds: [...snapshot.pendingRequestIds],
     pullRequestKeys: snapshot.pullRequests.map((pr) => pr.key),
+    pullRequestStates: pullRequestStatesOf(snapshot.pullRequests),
+    settled: snapshot.settled,
     lastActivityAt,
     ...(stallReportedForActivityAt !== null ? { stallReportedForActivityAt } : {}),
   };
@@ -552,22 +633,35 @@ export function evaluateThreadWatch(input: {
       const activityMs = Date.parse(member.lastActivityAt);
       const recentEvent =
         !Number.isNaN(watchStartedMs) && !Number.isNaN(activityMs) && activityMs > watchStartedMs;
-      if (
-        recentEvent &&
-        (member.status === "failed" ||
-          member.status === "interrupted" ||
-          member.status === "cancelled" ||
-          member.status === "completed" ||
-          member.pendingRequestCount > 0)
-      ) {
+      const hasTerminalRun =
+        member.status === "failed" ||
+        member.status === "interrupted" ||
+        member.status === "cancelled" ||
+        member.status === "completed";
+      const runRecent = recentEvent && hasTerminalRun;
+      const requestRecent = recentEvent && member.pendingRequestCount > 0;
+      const settledAtMs = member.settledAt !== null ? Date.parse(member.settledAt) : Number.NaN;
+      const settledRecently =
+        member.settled &&
+        !Number.isNaN(watchStartedMs) &&
+        (!Number.isNaN(settledAtMs) ? settledAtMs > watchStartedMs : recentEvent);
+      const olderPrs = member.pullRequests.filter((pr) => {
+        if (pr.linkedAt === undefined || Number.isNaN(watchStartedMs)) return true;
+        const linkedMs = Date.parse(pr.linkedAt);
+        return Number.isNaN(linkedMs) || linkedMs <= watchStartedMs;
+      });
+      const hasRecentPr = olderPrs.length < member.pullRequests.length;
+      if (runRecent || requestRecent || settledRecently || hasRecentPr) {
         const freshBaseline: ThreadWatchObservedThread = {
           threadId: member.threadId,
-          status: "running",
-          latestRunId: null,
-          reportedRunId: null,
+          status: runRecent ? "running" : member.status,
+          latestRunId: runRecent ? null : member.latestRunId,
+          reportedRunId: runRecent ? null : member.latestRunId,
           hadPendingBackgroundWork: false,
-          pendingRequestIds: [],
-          pullRequestKeys: [],
+          pendingRequestIds: requestRecent ? [] : [...member.pendingRequestIds],
+          pullRequestKeys: olderPrs.map((pr) => pr.key),
+          pullRequestStates: pullRequestStatesOf(olderPrs),
+          settled: member.settled && !settledRecently,
           lastActivityAt: watch.startedAt,
         };
         const { changes, nextObserved } = evaluateObservedThread(
@@ -648,9 +742,12 @@ function changePriority(change: ThreadWatchChange): number {
     case "stalled":
       return 3;
     case "pull-request-linked":
+    case "pull-request-state-changed":
       return 4;
     case "run-completed":
     case "background-work-finished":
+    case "target-settled":
+    case "target-unsettled":
       return 5;
     case "target-deleted":
     case "target-archived":
@@ -702,6 +799,17 @@ function formatChangeLine(change: ThreadWatchChange): string {
           : "";
       return `Linked pull ${change.pullRequests.length === 1 ? "request" : "requests"}: ${prs}${more}`;
     }
+    case "pull-request-state-changed": {
+      const { pullRequest: pr, previousState } = change;
+      if (previousState !== pr.state) {
+        if (pr.state === "merged") return `Pull request #${pr.number} merged (${pr.url}).`;
+        if (pr.state === "closed") return `Pull request #${pr.number} closed (${pr.url}).`;
+        return `Pull request #${pr.number} state changed (${previousState ?? "unknown"} -> ${pr.state ?? "unknown"}) (${pr.url}).`;
+      }
+      return pr.isDraft
+        ? `Pull request #${pr.number} marked draft (${pr.url}).`
+        : `Pull request #${pr.number} marked ready for review (${pr.url}).`;
+    }
     case "run-completed": {
       if (change.hasPendingBackgroundWork) {
         const tasks =
@@ -714,6 +822,10 @@ function formatChangeLine(change: ThreadWatchChange): string {
     }
     case "background-work-finished":
       return "Background tasks finished; thread is now idle.";
+    case "target-settled":
+      return "Thread was settled.";
+    case "target-unsettled":
+      return "Thread was unsettled (reopened).";
     case "target-archived":
       return "Thread was archived; stopped watching it.";
     case "target-deleted":
@@ -735,12 +847,23 @@ function summaryLabel(change: ThreadWatchChange): string {
       return change.pullRequests.length === 1
         ? `linked PR #${change.pullRequests[0]!.number}`
         : `linked ${change.pullRequests.length} PRs`;
+    case "pull-request-state-changed": {
+      const { pullRequest: pr, previousState } = change;
+      if (previousState !== pr.state) {
+        return `PR #${pr.number} ${pr.state ?? "updated"}`;
+      }
+      return pr.isDraft ? `PR #${pr.number} draft` : `PR #${pr.number} ready`;
+    }
     case "run-completed":
       return change.hasPendingBackgroundWork
         ? "turn finished (background work active)"
         : "completed";
     case "background-work-finished":
       return "background work finished";
+    case "target-settled":
+      return "settled";
+    case "target-unsettled":
+      return "unsettled";
     case "target-archived":
       return "archived";
     case "target-deleted":
@@ -798,7 +921,9 @@ export function formatThreadWatchWake(
     }
     if (
       report.pullRequests.length > 0 &&
-      !orderedChanges.some((c) => c.kind === "pull-request-linked")
+      !orderedChanges.some(
+        (c) => c.kind === "pull-request-linked" || c.kind === "pull-request-state-changed",
+      )
     ) {
       const prs = report.pullRequests
         .slice(0, MAX_LISTED_PRS)
@@ -811,6 +936,7 @@ export function formatThreadWatchWake(
     }
   }
 
+  const detail = lines.join("\n");
   lines.push("");
   lines.push(stillWatchingCount > 0 ? WATCH_ACTIVE_CLOSING : WATCH_ENDED_CLOSING);
 
@@ -842,6 +968,7 @@ export function formatThreadWatchWake(
       source: { kind: "monitor" },
       outcome,
       summary: fullSummary,
+      detail,
     },
     watchedThreadIds: reports.map((report) => report.threadId),
   };

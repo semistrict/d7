@@ -571,10 +571,28 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
         />
       ) : null}
       {item.type === "notification" ? (
-        <ToolOutput
-          {...outputState}
-          output={outputState.output ?? (outputState.empty ? item.summary : null)}
-        />
+        item.source.kind === "system" || item.source.kind === "monitor" ? (
+          outputState.output ? (
+            <ChatMarkdown
+              text={outputState.output}
+              cwd={props.cwd}
+              environmentId={props.environmentId}
+              threadRef={{
+                environmentId: props.environmentId,
+                threadId: props.projectedItem.sourceThreadId,
+              }}
+              parseRawHtml={false}
+              className="max-h-80 overflow-auto text-xs leading-relaxed text-muted-foreground"
+            />
+          ) : (
+            <ToolOutput {...outputState} output={outputState.empty ? item.summary : null} />
+          )
+        ) : (
+          <ToolOutput
+            {...outputState}
+            output={outputState.output ?? (outputState.empty ? item.summary : null)}
+          />
+        )
       ) : null}
       {item.type === "system_notice" ? (
         <StructuredValue value={systemNoticeLabel(item.message, m)} />

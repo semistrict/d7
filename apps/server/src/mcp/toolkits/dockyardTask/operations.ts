@@ -30,6 +30,7 @@ export interface WorkstreamCaller {
   readonly provenance: (
     relevantPaths?: ReadonlyArray<string>,
   ) => Effect.Effect<DockyardTaskClient.WorkstreamTaskProvenance>;
+  readonly onWorkstreamCreated?: (workstreamId: string) => Effect.Effect<void>;
 }
 
 const invalidRequest = (message: string) =>
@@ -182,6 +183,9 @@ export const makeWorkstreamOperations = (
       });
       if (caller.threadId === undefined || linkCurrentThread === false) return created;
       const workstreamId = WorkstreamLinks.workstreamIn(created)?.id;
+      if (workstreamId !== undefined && caller.onWorkstreamCreated !== undefined) {
+        yield* caller.onWorkstreamCreated(workstreamId);
+      }
       if (linkCurrentThread === true && workstreamId !== undefined) {
         // The workstream exists either way, so a failed link must not read as a failed create.
         return yield* WorkstreamLinks.linkThread(client, {

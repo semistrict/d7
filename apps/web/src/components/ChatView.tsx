@@ -153,6 +153,7 @@ import {
   useThreadPromptSuggestions,
 } from "./cloud/multiplayer/multiplayerLiveStore";
 import { ThreadTypingIndicator } from "./cloud/multiplayer/ThreadMultiplayerBar";
+import { ComposerDraftMultiplayerControls } from "./cloud/multiplayer/ComposerDraftMultiplayerControls";
 import { ThreadPromptSuggestionsTray } from "./cloud/multiplayer/ThreadPromptSuggestionsTray";
 import { SuggestedTaskBanner } from "./cloud/multiplayer/SuggestedTaskBanner";
 import { ActiveClaimedTaskBanner } from "./cloud/multiplayer/ActiveClaimedTaskBanner";
@@ -5089,21 +5090,37 @@ export default function ChatView(props: ChatViewProps) {
                                     ? {}
                                     : {
                                         trailing: (
-                                          <ComposerContextPermissions
-                                            environmentId={environmentId}
-                                            runtimeMode={runtimeMode}
-                                            supportedRuntimeModes={draftSupportedRuntimeModes(
-                                              activeProviderStatus?.supportedRuntimeModes,
-                                              multipleModelSelections,
-                                              providerStatuses,
+                                          <div
+                                            className={cn(
+                                              "flex min-w-0 shrink-0 items-center gap-1",
+                                              workspaceModesOffered ||
+                                                showComposerEnvironmentIndicator
+                                                ? "ms-auto @xl/composer-surface:ms-0"
+                                                : "ms-auto",
                                             )}
-                                            instanceId={draftRuntimeModeLimitsInstance(
-                                              activeProviderStatus?.instanceId,
-                                              multipleModelSelections,
-                                            )}
-                                            cwd={gitCwd}
-                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
-                                          />
+                                          >
+                                            <ComposerDraftMultiplayerControls
+                                              environmentId={activeThread.environmentId}
+                                              threadId={activeThread.id}
+                                              draftId={routeKind === "draft" ? draftId : undefined}
+                                            />
+                                            <ComposerContextPermissions
+                                              className="ms-0"
+                                              environmentId={environmentId}
+                                              runtimeMode={runtimeMode}
+                                              supportedRuntimeModes={draftSupportedRuntimeModes(
+                                                activeProviderStatus?.supportedRuntimeModes,
+                                                multipleModelSelections,
+                                                providerStatuses,
+                                              )}
+                                              instanceId={draftRuntimeModeLimitsInstance(
+                                                activeProviderStatus?.instanceId,
+                                                multipleModelSelections,
+                                              )}
+                                              cwd={gitCwd}
+                                              onRuntimeModeChange={handleRuntimeModeChangeStable}
+                                            />
+                                          </div>
                                         ),
                                       })}
                                 />

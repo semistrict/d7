@@ -3306,13 +3306,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.deepEqual(before.runs[0]?.modelSelection, savedSelection);
           assert.deepEqual(before.thread.launchedFrom, { threadId: scope.thread!.threadId });
           assert.equal(before.messages.length, 1);
-          const shared: Array<ThreadId> = [];
+          const shared: Array<ThreadId | undefined> = [];
           const emptyRequest = { ...request, clientRequestId: "empty" };
           const createEmpty = service.createThreads(scope, emptyRequest).pipe(
             Effect.provideService(SpawnWorkstreams.SpawnWorkstreams, {
               share: (input) =>
                 Effect.sync(() => {
-                  shared.push(input.parent.id, input.child.threadId);
+                  shared.push(input.parent?.id, input.child.threadId);
                   return { workstream: { id: "ws_1", title: "Checkout", created: true } };
                 }),
             }),

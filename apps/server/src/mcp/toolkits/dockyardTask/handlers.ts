@@ -5,6 +5,7 @@ import { CallingThread } from "../../../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../../../cloud/DockyardTaskClient.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as SpawnWorkstreams from "../../SpawnWorkstreams.ts";
 import {
   makeWorkstreamOperations,
   type WorkstreamOperations,
@@ -20,13 +21,18 @@ const run =
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const client = yield* DockyardTaskClient.DockyardTaskClient;
+      const threadId = scope.thread?.threadId;
       const operations: WorkstreamOperations = makeWorkstreamOperations(client, {
-        threadId: scope.thread?.threadId,
+        threadId,
         provenance: (relevantPaths) => client.collectProvenance(scope, relevantPaths),
+        ...(threadId === undefined
+          ? {}
+          : {
+              onWorkstreamCreated: (workstreamId) =>
+                SpawnWorkstreams.rememberWorkstream(threadId, workstreamId),
+            }),
       });
-      return yield* operations[name](input).pipe(
-        Effect.provideService(CallingThread, scope.thread?.threadId),
-      );
+      return yield* operations[name](input).pipe(Effect.provideService(CallingThread, threadId));
     });
 
 const read = <Name extends WorkstreamToolName>(name: Name) => McpToolAccess.reads(run(name));

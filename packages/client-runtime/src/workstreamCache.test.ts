@@ -1,11 +1,20 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createInMemoryQueryCache } from "@lunora/client";
 import { expect, it, vi } from "vite-plus/test";
-import { WorkstreamCache } from "./workstreamCache.ts";
 import {
+  WorkstreamCache,
+  evictStaleDockyardQueryCaches,
+  purgeAllDockyardQueryCaches,
+} from "./workstreamCache.ts";
+import {
+  buildWorkstreamCoordinatorPrompt,
   overlayLocalWorkstreamThreads,
+  partitionWorkstreamTasks,
+  resolveWorkstreamCoordinatorAvatarSeed,
+  resolveWorkstreamThreadIds,
   type LocalWorkstreamThreadShell,
   type WorkstreamDetail,
+  type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
 } from "./workstreams.ts";
 
@@ -268,4 +277,369 @@ it("overlays live local thread status and drops stale recap blockers on connecte
     needsUser: null,
   });
   expect(overlaid[2]).toEqual(threads[2]);
+});
+
+it("layers optimistic mutations over live workstream updates without persisting unconfirmed items", async () => {
+  const storage = createInMemoryQueryCache();
+  const cache = new WorkstreamCache({
+    userId: "alice",
+    orgId: "team",
+    storage,
+    fetchDetail: async () => ({ ok: true, data: detail }) as const,
+    notify: () => {},
+  });
+  await cache.load(workstream.id);
+
+  const optimisticTask: WorkstreamItemRecord = {
+    id: "optimistic:temp-1",
+    kind: "task",
+    status: "todo",
+    title: "Optimistic task",
+    body: "",
+    author: { userId: "alice", displayName: "Alice" },
+  };
+  const tx = cache.beginOptimistic(workstream.id, (current) => ({
+    ...current,
+    workstream: { ...current.workstream, taskCount: (current.workstream.taskCount ?? 1) + 1 },
+    items: [...current.items, optimisticTask],
+  }));
+
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "optimistic:temp-1",
+  ]);
+  expect(cache.list[0]?.taskCount).toBe(2);
+
+  // A concurrent live update from another peer must not wipe out the pending optimistic item.
+  const peerTask: WorkstreamItemRecord = {
+    id: "peer-task",
+    kind: "task",
+    status: "in_progress",
+    title: "Peer task",
+    body: "",
+    author: { userId: "bob", displayName: "Bob" },
+  };
+  cache.item(workstream.id, peerTask.id, peerTask);
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "peer-task",
+    "optimistic:temp-1",
+  ]);
+
+  // Persistent storage must not contain the unconfirmed optimistic row.
+  const storedRows = await storage.load();
+  const storedDetail = storedRows.find((r) => r.key === JSON.stringify(["team", workstream.id]))
+    ?.value as WorkstreamDetail | undefined;
+  expect(storedDetail?.items.map((i) => i.id)).toEqual(["task", "peer-task"]);
+
+  // Rollback removes only the optimistic layer and keeps authoritative peer updates.
+  tx.rollback();
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "peer-task",
+  ]);
+
+  // Commit atomically swaps the optimistic item with the server-confirmed item.
+  const tx2 = cache.beginOptimistic(workstream.id, (current) => ({
+    ...current,
+    items: [...current.items, optimisticTask],
+  }));
+  const realTask: WorkstreamItemRecord = { ...optimisticTask, id: "wsi_real" };
+  tx2.commit(() => cache.item(workstream.id, realTask.id, realTask));
+  expect(cache.details.get(workstream.id)?.detail?.items.map((i) => i.id)).toEqual([
+    "task",
+    "peer-task",
+    "wsi_real",
+  ]);
+});
+
+it("orders active tasks with in-progress first, then review, then newest todo, and separates done tasks", () => {
+  const makeTask = (
+    id: string,
+    status: "todo" | "in_progress" | "review" | "done",
+    createdAt: number,
+    completedAt?: number,
+  ): WorkstreamItemRecord => ({
+    id,
+    kind: "task",
+    status,
+    title: id,
+    body: "",
+    author: { userId: "alice", displayName: "Alice" },
+    createdAt,
+    updatedAt: createdAt,
+    ...(completedAt !== undefined ? { completedAt } : {}),
+  });
+
+  const { active, done } = partitionWorkstreamTasks([
+    makeTask("done-old", "done", 100, 150),
+    makeTask("todo-old", "todo", 200),
+    makeTask("review-1", "review", 300),
+    makeTask("in-prog-old", "in_progress", 250),
+    makeTask("todo-new", "todo", 500),
+    makeTask("in-prog-new", "in_progress", 400),
+    makeTask("done-new", "done", 120, 600),
+  ]);
+
+  expect(active.map((t) => t.id)).toEqual([
+    "in-prog-new",
+    "in-prog-old",
+    "review-1",
+    "todo-new",
+    "todo-old",
+  ]);
+  expect(done.map((t) => t.id)).toEqual(["done-new", "done-old"]);
+});
+
+it("ignores stale optimistic commits after cache close or workstream removal and rejects older item revisions", async () => {
+  const storage = createInMemoryQueryCache();
+  const baseWorkstream = {
+    ...workstream,
+    syncRevision: 2,
+    updatedAt: "2026-01-01T00:00:02.000Z",
+  } as const;
+  const baseTask: WorkstreamItemRecord = {
+    ...task,
+    updatedAt: 200,
+  };
+  const cache = new WorkstreamCache({
+    userId: "alice",
+    orgId: "team",
+    storage,
+    fetchDetail: async () =>
+      ({
+        ok: true,
+        data: { workstream: baseWorkstream, items: [baseTask], threads: [] },
+      }) as const,
+    notify: () => {},
+  });
+  await cache.load(workstream.id);
+
+  // Stale HTTP response with an older updatedAt / syncRevision must not overwrite newer live state.
+  const newerSummary = {
+    ...baseWorkstream,
+    syncRevision: 4,
+    updatedAt: "2026-01-01T00:00:04.000Z",
+  };
+  const newerTask: WorkstreamItemRecord = { ...baseTask, status: "todo", updatedAt: 400 };
+  cache.item(workstream.id, baseTask.id, newerTask, newerSummary);
+
+  const staleSummary = {
+    ...baseWorkstream,
+    syncRevision: 3,
+    updatedAt: "2026-01-01T00:00:03.000Z",
+  };
+  const staleTask: WorkstreamItemRecord = { ...baseTask, status: "done", updatedAt: 300 };
+  cache.item(workstream.id, baseTask.id, staleTask, staleSummary);
+
+  expect(cache.details.get(workstream.id)?.detail?.items[0]?.status).toBe("todo");
+  expect(cache.details.get(workstream.id)?.detail?.workstream.syncRevision).toBe(4);
+  expect(cache.list[0]?.syncRevision).toBe(4);
+
+  // Removing the workstream invalidates pending optimistic handles so commit cannot resurrect it.
+  const commitSpy = vi.fn();
+  const txRemoved = cache.beginOptimistic(workstream.id, (current) => ({
+    ...current,
+    items: current.items.map((i) => ({ ...i, status: "done" })),
+  }));
+  cache.remove(workstream.id);
+  txRemoved.commit(commitSpy);
+  expect(commitSpy).not.toHaveBeenCalled();
+  expect(cache.details.has(workstream.id)).toBe(false);
+
+  // Closing the cache invalidates pending optimistic handles as well.
+  await cache.load(workstream.id, true);
+  const closeSpy = vi.fn();
+  const txClosed = cache.beginOptimistic(workstream.id, (current) => current);
+  cache.close();
+  txClosed.commit(closeSpy);
+  expect(closeSpy).not.toHaveBeenCalled();
+});
+
+it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent history, and unread events", () => {
+  const prompt = buildWorkstreamCoordinatorPrompt({
+    workstream: { id: "ws_1", title: "Release", goal: "Ship v2" },
+    mode: "takeover",
+    handoff: {
+      previousThreadId: "coord-1",
+      previousOwnerDisplayName: "Alice",
+      previousStatus: "working",
+      disconnectedMidTurn: true,
+      checkpoint: {
+        summary: "Waiting for staging smoke tests.",
+        currentFocus: "PR #99",
+        nextSteps: ["Promote to prod"],
+        openQuestions: ["Rollback window?"],
+        updatedAt: 1000,
+        updatedByThreadId: "coord-1",
+      },
+      recap: {
+        turnId: "t1",
+        done: "Opened PR #99.",
+        next: "Watch CI.",
+        blocked: null,
+        needsUser: null,
+      },
+      recentMessages: [
+        { role: "assistant", text: "CI checks started on PR #99.", createdAt: null },
+      ],
+      unreadEvents: [
+        {
+          id: "evt_1",
+          workstreamId: "ws_1",
+          seq: 5,
+          type: "task.created",
+          summary: 'Task created: "Verify canary"',
+          actorUserId: "bob",
+          actorDisplayName: "Bob",
+          sourceThreadId: null,
+          itemId: "item_1",
+          threadId: null,
+          prUrl: null,
+          payload: null,
+          createdAt: 2000,
+        },
+      ],
+      lastAckedEventSeq: 4,
+      latestEventSeq: 5,
+    },
+  });
+
+  expect(prompt).toContain("<coordinator_handoff>");
+  expect(prompt).toContain("went offline mid-turn");
+  expect(prompt).toContain("Waiting for staging smoke tests.");
+  expect(prompt).toContain("Opened PR #99.");
+  expect(prompt).toContain("CI checks started on PR #99.");
+  expect(prompt).toContain('#5 [task.created] Task created: "Verify canary"');
+  expect(prompt).toContain("d7_save_coordinator_state");
+});
+
+it("evicts removed-org entries and purges all Dockyard query cache databases on lost access", async () => {
+  const storage = createInMemoryQueryCache();
+  await storage.put(JSON.stringify(["u_alice", "org_kept"]), {
+    identity: JSON.stringify(["u_alice", "org_kept"]),
+    version: "1",
+    ts: 1,
+    value: [workstream],
+  });
+  await storage.put(JSON.stringify(["u_alice", "org_removed"]), {
+    identity: JSON.stringify(["u_alice", "org_removed"]),
+    version: "1",
+    ts: 1,
+    value: [workstream],
+  });
+
+  const deletedDbs: string[] = [];
+  const existingDbs = [
+    { name: "d7:workstreams:u_alice" },
+    { name: "d7:projects:u_alice" },
+    { name: "d7:workstreams:u_other" },
+    { name: "unrelated-db" },
+  ];
+  const fakeIndexedDb = {
+    databases: async () => existingDbs,
+    deleteDatabase: (name: string) => {
+      deletedDbs.push(name);
+      const req: { onsuccess?: () => void } = {};
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  };
+  const originalIndexedDb = globalThis.indexedDB;
+  Object.defineProperty(globalThis, "indexedDB", {
+    value: fakeIndexedDb,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    await evictStaleDockyardQueryCaches({
+      activeUserId: "u_alice",
+      allowedOrgIds: new Set(["org_kept"]),
+      storages: [storage],
+    });
+    const remaining = await storage.load();
+    expect(remaining.map((r) => r.key)).toEqual([JSON.stringify(["u_alice", "org_kept"])]);
+    expect(deletedDbs).toEqual(["d7:workstreams:u_other"]);
+
+    deletedDbs.length = 0;
+    // Simulates expired/revoked session on reload with no signed-in userId loaded.
+    await purgeAllDockyardQueryCaches();
+    expect(deletedDbs.sort()).toEqual([
+      "d7:projects:u_alice",
+      "d7:workstreams:u_alice",
+      "d7:workstreams:u_other",
+    ]);
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", {
+      value: originalIndexedDb,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+it("resolves workstream thread ids from detail, coordinator, pending drafts, and access fallback", () => {
+  const fromDetail = resolveWorkstreamThreadIds({
+    workstreamId: "ws_1",
+    workstream: {
+      id: "ws_1",
+      coordinator: {
+        avatarSeed: "custom-seed",
+        threadId: "thr_coord",
+        environmentId: "env_1",
+        ownerUserId: "u1",
+        ownerDisplayName: "Alice",
+        ownerAvatarUrl: null,
+        assignedAt: 1,
+        leaseState: "active",
+      },
+    },
+    detail: {
+      threads: [
+        { threadId: "thr_a", environmentId: "env_1", title: "A", branch: null },
+        { threadId: "thr_b", environmentId: "env_2", title: "B", branch: null },
+      ],
+    },
+    threadAccessList: [{ threadId: "thr_stale", linkedWorkstreams: [{ id: "ws_1" }] }],
+    pendingDraftWorkstreams: new Map([
+      ["draft_1", { id: "ws_1" }],
+      ["draft_other", { id: "ws_2" }],
+    ]),
+  });
+
+  expect([...fromDetail].sort()).toEqual(["draft_1", "thr_a", "thr_b", "thr_coord"]);
+
+  const whileLoading = resolveWorkstreamThreadIds({
+    workstreamId: "ws_1",
+    workstream: {
+      id: "ws_1",
+      coordinator: {
+        avatarSeed: " ",
+        threadId: "thr_released",
+        environmentId: "env_1",
+        ownerUserId: "u1",
+        ownerDisplayName: "Alice",
+        ownerAvatarUrl: null,
+        assignedAt: 1,
+        leaseState: "released",
+      },
+    },
+    detail: null,
+    threadAccessList: [
+      { threadId: "thr_shared", linkedWorkstreams: [{ id: "ws_1" }] },
+      { threadId: "thr_other", linkedWorkstreams: [{ id: "ws_2" }] },
+    ],
+  });
+
+  expect([...whileLoading]).toEqual(["thr_shared"]);
+  expect(resolveWorkstreamCoordinatorAvatarSeed({ id: "ws_1" })).toBe(
+    "workstream-coordinator:ws_1",
+  );
+  expect(
+    resolveWorkstreamCoordinatorAvatarSeed({
+      id: "ws_1",
+      coordinator: { avatarSeed: "custom-seed" },
+    }),
+  ).toBe("custom-seed");
 });

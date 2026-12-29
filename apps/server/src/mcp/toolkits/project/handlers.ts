@@ -500,10 +500,12 @@ const launchesThread = McpToolAccess.startsThreads(
             );
       }
       // An outside caller that names no workspace follows the new-threads-in-a-worktree
-      // default, as the composer does.
+      // default, as the composer does. A forwarded call from a linked environment's agent
+      // carries `senderThread` and keeps the agent's root default unless it asks for a worktree.
       const requestedStrategy =
         workspaceStrategy === undefined &&
         caller === undefined &&
+        scope.client?.senderThread === undefined &&
         project !== undefined &&
         projectSettings !== undefined &&
         (projectSettings.defaultThreadEnvMode ??
@@ -659,17 +661,29 @@ const launchesThread = McpToolAccess.startsThreads(
       // A retry leaves the thread's group to the user. One that raced the first call only
       // shows as resumed.
       let spawned: SpawnWorkstreams.Spawned = {};
-      if (caller !== undefined && !replaying && !result.resumed) {
-        yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
-          SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
-        );
-        spawned = yield* SpawnWorkstreams.shareWorkstream({
-          scope,
-          parent: caller,
-          child: { threadId: thread.id },
-          request: input.workstream,
-          followLaunch: startsRun && input.notifyOnCompletion === undefined,
-        });
+      if (!replaying && !result.resumed) {
+        if (caller !== undefined) {
+          yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
+            SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
+          );
+        }
+        const canShareWorkstream =
+          caller !== undefined ||
+          (scope.client?.linked !== true &&
+            !(linkOrigin !== undefined && linkOriginIsFenced(linkOrigin)) &&
+            input.delegatedFrom === undefined &&
+            input.workflowRun === undefined &&
+            input.workstream?.workstreamId !== undefined);
+        if (canShareWorkstream) {
+          spawned = yield* SpawnWorkstreams.shareWorkstream({
+            scope,
+            ...(caller === undefined ? {} : { parent: caller }),
+            child: { threadId: thread.id },
+            request: input.workstream,
+            followLaunch:
+              caller !== undefined && startsRun && input.notifyOnCompletion === undefined,
+          });
+        }
       }
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
       if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
@@ -713,31 +727,40 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         // A task or a workflow step there belongs to its run here, not to a group.
         if (
-          caller === undefined ||
           Option.isNone(forwarding) ||
           input.delegatedFrom !== undefined ||
           input.workflowRun !== undefined
         )
           return launched;
-        // The machine there refuses while its Thread groups is off, and an older one has no such tool.
-        yield* SpawnGroup.groupSpawnedThread(
-          scope,
-          threads,
-          caller.id,
-          (group) =>
-            forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
-              threadId: launched.threadId,
-              action: "group",
-              group,
-            }),
-          `${environmentId}:${launched.threadId}`,
-        );
+        if (caller !== undefined) {
+          // The machine there refuses while its Thread groups is off, and an older one has no such tool.
+          yield* SpawnGroup.groupSpawnedThread(
+            scope,
+            threads,
+            caller.id,
+            (group) =>
+              forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
+                threadId: launched.threadId,
+                action: "group",
+                group,
+              }),
+            `${environmentId}:${launched.threadId}`,
+          );
+        }
+        if (
+          caller === undefined &&
+          (scope.client?.linked === true || input.workstream?.workstreamId === undefined)
+        )
+          return launched;
         const spawned = yield* SpawnWorkstreams.shareWorkstream({
           scope,
-          parent: caller,
+          ...(caller === undefined ? {} : { parent: caller }),
           child: { threadId: launched.threadId, environmentId, title: input.title },
           request: input.workstream,
-          followLaunch: launched.runId !== null && input.notifyOnCompletion === undefined,
+          followLaunch:
+            caller !== undefined &&
+            launched.runId !== null &&
+            input.notifyOnCompletion === undefined,
         });
         return { ...launched, ...spawned };
       }).pipe(Effect.orElseSucceed(() => launched)),

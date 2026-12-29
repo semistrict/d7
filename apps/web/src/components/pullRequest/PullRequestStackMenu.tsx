@@ -39,6 +39,7 @@ export function PullRequestStackMenu({
   stack,
   reference,
   environmentId,
+  excludeThreadId,
   shownHeadSha,
   stale,
   canMerge,
@@ -60,6 +61,7 @@ export function PullRequestStackMenu({
   stack: PullRequestStack;
   reference: PullRequestRef;
   environmentId: EnvironmentId;
+  excludeThreadId?: string | null | undefined;
   /** The head of `reference` the reader was shown; the stack read can run ahead of it. */
   shownHeadSha: string | undefined;
   stale: boolean;
@@ -254,6 +256,8 @@ export function PullRequestStackMenu({
             <PullRequestStackLayers
               stack={stack}
               reference={reference}
+              environmentId={environmentId}
+              excludeThreadId={excludeThreadId}
               pending={pending}
               onSelect={
                 onSelect

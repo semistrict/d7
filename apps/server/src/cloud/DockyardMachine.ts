@@ -5,16 +5,24 @@ import {
   OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX, SharedSidePanelPages } from "@t3tools/contracts/sidePanel";
+import { mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
+import {
+  isProjectFaviconPath,
+  normalizeProjectFaviconDataUrl,
+} from "@t3tools/shared/projectFavicon";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import { DockyardLink, makeLink, origin } from "./DockyardLink.ts";
 import * as DockyardThreads from "./DockyardThreads.ts";
 import { dockyardCloud } from "./dockyardThreadsSocket.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Stream from "effect/Stream";
 import type * as Undici from "undici";
+import { extractIcnsPng } from "../assets/icns.ts";
 import { ServerConfig } from "../config.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
@@ -22,6 +30,7 @@ import { loadUndici } from "../outboundHttp.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import {
+  buildBoundedThreadProjection,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "../orchestration-v2/threadHistoryPaging.ts";
@@ -35,8 +44,10 @@ import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import { allowsConnect } from "../policy/managedLimits.ts";
 import * as ViewerSidePanels from "../sidePanels/ViewerSidePanels.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 const { Agent, buildConnector, WebSocket, request, fetch } = loadUndici();
 
@@ -52,6 +63,8 @@ const encodeCollabThreadFrame = Schema.encodeEffect(
 const encodeSharedSidePanelPages = Schema.encodeEffect(Schema.fromJsonString(SharedSidePanelPages));
 
 const MAX_COLLAB_STREAMS = 64;
+const PROJECT_FAVICON_ICNS_MIN_SIZE = 96;
+const MAX_REMOTE_FAVICON_SOURCE_BYTES = 2 * 1024 * 1024;
 
 const API_REQUEST_HEADERS = [
   "authorization",
@@ -61,6 +74,8 @@ const API_REQUEST_HEADERS = [
   "x-t3-orchestration-protocol",
   "if-none-match",
   "if-modified-since",
+  "if-range",
+  "range",
   "accept",
 ];
 const decodeHttpMethod = Schema.decodeUnknownOption(
@@ -111,7 +126,7 @@ async function localRequest(
   headers["x-forwarded-proto"] = forwardedProto;
   const method = Option.getOrElse(decodeHttpMethod(call.method), () => "GET" as const);
   const res = await request(url, {
-    method: isSidePanel || method === "POST" ? method : "GET",
+    method: isSidePanel || method === "POST" || method === "HEAD" ? method : "GET",
     headers,
     body: call.body ? Buffer.from(call.body, "base64") : null,
     signal: AbortSignal.timeout(29000),
@@ -317,9 +332,76 @@ export const layer = Layer.effect(
     const threads = yield* ThreadManagementService;
     const projects = yield* ProjectStoreV2;
     const enrichment = yield* ProjectEnrichmentService;
+    const faviconResolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     const events = yield* OrchestrationEventStore;
     const viewerSidePanels = yield* ViewerSidePanels.make;
     const dockyardThreads = yield* DockyardThreads.DockyardThreads;
+    const faviconDataUrlCache = new Map<
+      string,
+      { readonly cacheKey: string; readonly dataUrl: string | null }
+    >();
+    const readProjectFaviconDataUrl = Effect.fn("DockyardMachine.projectFaviconDataUrl")(
+      function* (project: {
+        readonly id: string;
+        readonly workspaceRoot: string;
+        readonly faviconPath?: string | null | undefined;
+        readonly projectIcon?: unknown;
+      }) {
+        if (project.projectIcon != null) {
+          faviconDataUrlCache.delete(project.id);
+          return null;
+        }
+        const resolvedPath = yield* faviconResolver
+          .resolvePath(project.workspaceRoot, project.faviconPath ?? undefined)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!resolvedPath || !isProjectFaviconPath(resolvedPath)) {
+          faviconDataUrlCache.delete(project.id);
+          return null;
+        }
+        const stat = yield* ProjectFaviconResolver.optionOnNotFound(
+          fileSystem.stat(resolvedPath),
+        ).pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(stat) || stat.value.type !== "File") {
+          faviconDataUrlCache.delete(project.id);
+          return null;
+        }
+        const fileSize = Number(stat.value.size);
+        if (
+          !Number.isFinite(fileSize) ||
+          fileSize <= 0 ||
+          fileSize > MAX_REMOTE_FAVICON_SOURCE_BYTES
+        ) {
+          faviconDataUrlCache.delete(project.id);
+          return null;
+        }
+        const mtimeMs = Option.isSome(stat.value.mtime) ? stat.value.mtime.value.getTime() : 0;
+        const cacheKey = `${resolvedPath}:${fileSize}:${mtimeMs}`;
+        const cached = faviconDataUrlCache.get(project.id);
+        if (cached && cached.cacheKey === cacheKey) {
+          return cached.dataUrl;
+        }
+        const rawBytes = yield* WorkspacePaths.projectFileProbe(
+          fileSystem.readFile(resolvedPath),
+        ).pipe(Effect.orElseSucceed(() => null));
+        let dataUrl: string | null = null;
+        if (rawBytes) {
+          const isIcns = resolvedPath.toLowerCase().endsWith(".icns");
+          const bytes = isIcns ? extractIcnsPng(rawBytes, PROJECT_FAVICON_ICNS_MIN_SIZE) : rawBytes;
+          const mimeType = isIcns
+            ? "image/png"
+            : mediaMimeTypeFromExtension(path.extname(resolvedPath));
+          if (bytes && mimeType) {
+            dataUrl = normalizeProjectFaviconDataUrl(
+              `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`,
+            );
+          }
+        }
+        faviconDataUrlCache.set(project.id, { cacheKey, dataUrl });
+        return dataUrl;
+      },
+    );
     const mint = Effect.fn("DockyardMachine.mint")(function* (thumbprint: string) {
       // The policy limits who controls this machine, not signing in or sharing work.
       if (!remoteControlAllowed) return { status: 403 };
@@ -337,21 +419,52 @@ export const layer = Layer.effect(
     const readShell = Effect.fn("DockyardMachine.shell")(function* () {
       const snapshot = yield* threads.getShellSnapshot();
       // A teammate's fork finds its own checkout of the same repository by this identity.
+      const faviconByProjectId = new Map<string, string>();
       const list = yield* Effect.forEach(
         yield* projects.listShells(),
         (project) =>
-          enrichment
-            .readRepositoryIdentity(project.workspaceRoot)
-            .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
+          Effect.all([
+            enrichment.readRepositoryIdentity(project.workspaceRoot),
+            readProjectFaviconDataUrl(project),
+          ]).pipe(
+            Effect.map(([repositoryIdentity, faviconDataUrl]) => {
+              if (faviconDataUrl) faviconByProjectId.set(project.id, faviconDataUrl);
+              return { ...project, repositoryIdentity };
+            }),
+          ),
         { concurrency: 4 },
       );
-      return yield* encodeShell({ ...snapshot, projects: list });
+      const encoded = yield* encodeShell({
+        ...snapshot,
+        eventLogId: events.eventLogId,
+        projects: list,
+      });
+      return {
+        ...encoded,
+        projects: encoded.projects.map((project) => {
+          const faviconDataUrl = faviconByProjectId.get(project.id);
+          return faviconDataUrl ? { ...project, faviconDataUrl } : project;
+        }),
+      };
     });
     const readThread = Effect.fn("DockyardMachine.thread")(function* (id: ThreadId) {
-      const snapshot = yield* threads.getThreadSnapshot(id);
+      const snapshot = yield* threads.getThreadSnapshotWindow(id, {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+        pruneOffWindowMessages: false,
+      });
+      const bounded = buildBoundedThreadProjection({
+        projection: snapshot.projection,
+        snapshotSequence: snapshot.snapshotSequence,
+        pruneOffWindowMessages: false,
+      });
       return {
         snapshotSequence: snapshot.snapshotSequence,
-        projection: yield* encodeProjection(snapshot.projection),
+        eventLogId: events.eventLogId,
+        projection: yield* encodeProjection(bounded.projection),
+        historyCursor: bounded.historyCursor,
+        hasMoreHistory: bounded.hasMoreHistory,
+        latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
       };
     });
     const openCollab = Effect.fn("DockyardMachine.openCollab")(function* (
@@ -489,7 +602,10 @@ export const layer = Layer.effect(
                 try {
                   const shell = await run(readShell(), { signal });
                   await put("shell", String(sequence), shell);
-                  for (const thread of [...shell.threads, ...shell.archivedThreads]) {
+                  const candidates = [...shell.threads, ...shell.archivedThreads].toSorted((a, b) =>
+                    String(b.updatedAt).localeCompare(String(a.updatedAt)),
+                  );
+                  for (const thread of candidates) {
                     const name = "thread:" + thread.id;
                     const revision = String(thread.updatedAt);
                     if (!changed.has(ThreadId.make(thread.id)) && revisions[name] === revision)

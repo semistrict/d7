@@ -120,7 +120,7 @@ const testState = vi.hoisted(() => {
       draftSession = {
         environmentId: "environment-ssh",
         projectId: "project-remote",
-        envMode: "local",
+        envMode: workspaceDefaults.envMode ?? "worktree",
         worktreePath: null,
         branch: null,
         environmentSelection: undefined,
@@ -195,7 +195,7 @@ vi.mock("@t3tools/shared/projectSettings", () => ({
         : {
             ...settings,
             defaultThreadEnvMode:
-              settings.defaultThreadEnvMode ?? projectFile?.defaultThreadEnvMode ?? "local",
+              settings.defaultThreadEnvMode ?? projectFile?.defaultThreadEnvMode ?? "worktree",
           },
     sources: { defaultModelSelection: "environment", defaultThreadEnvMode: "environment" },
     overrides: {},
@@ -326,20 +326,20 @@ describe.each([
       "remote-project",
       expect.anything(),
       opened?.draftId,
-      expect.objectContaining({ envMode: "local" }),
+      expect.objectContaining({ envMode: "worktree" }),
     );
     testState.draftStore.setDraftThreadContext.mockClear();
 
     testState.discoverBranch("main");
     const pendingDefault = readPendingWorkspaceDefault(opened!.draftId);
     expect(pendingDefault).not.toBeNull();
-    testState.completeProjectFileRead({ defaultThreadEnvMode: "worktree" });
+    testState.completeProjectFileRead({ defaultThreadEnvMode: "local" });
     await pendingDefault;
 
     expect(readPendingWorkspaceDefault(opened!.draftId)).toBeNull();
 
     expect(testState.draftStore.setDraftThreadContext).toHaveBeenCalledWith(opened?.draftId, {
-      envMode: "worktree",
+      envMode: "local",
       startFromOrigin: false,
     });
   });

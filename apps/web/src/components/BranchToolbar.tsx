@@ -378,6 +378,7 @@ const RunContextSelector = memo(function RunContextSelector({
           isPanel && "max-w-full",
           isPanel && THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
         )}
+        data-touch-menu
         onContextMenu={handleContextMenu}
         aria-label={panelLabel}
         data-composer-context-control
@@ -392,6 +393,7 @@ const RunContextSelector = memo(function RunContextSelector({
       <MenuTrigger
         render={isPanel ? <ThreadDetailsControl part="select" /> : <ComposerControl size="xs" />}
         className={isPanel ? undefined : "min-w-0 max-w-[48%] flex-initial justify-start"}
+        data-touch-menu
         onContextMenu={handleContextMenu}
         onMouseDownCapture={
           isPanel

@@ -1,4 +1,10 @@
-import { workstreamStorage } from "@t3tools/client-runtime/workstream-cache";
+import { cloudMemoriesStorage } from "@t3tools/client-runtime/cloud-memories-cache";
+import { cloudProjectsStorage } from "@t3tools/client-runtime/cloud-projects-cache";
+import {
+  evictStaleDockyardQueryCaches,
+  purgeAllDockyardQueryCaches,
+  workstreamStorage,
+} from "@t3tools/client-runtime/workstream-cache";
 import { connectionDatabaseName, dockyardRelay } from "../cloud/publicConfig";
 import type { BlockingRpcOperationKind } from "@t3tools/client-runtime/rpc";
 import {
@@ -191,14 +197,28 @@ async function refreshDockyardContext(): Promise<DockyardContext | null> {
       contextError = null;
       nonDockyardHost = false;
       retryCount = 0;
+      const activeUserId = result.data.user.userId;
+      const allowedOrgIds = new Set<string>([
+        result.data.activeOrg.orgId,
+        ...result.data.orgs.map((org) => org.orgId),
+      ]);
+      void evictStaleDockyardQueryCaches({
+        activeUserId,
+        allowedOrgIds,
+        storages: [
+          workstreamStorage(activeUserId),
+          cloudProjectsStorage(activeUserId),
+          cloudMemoriesStorage(activeUserId),
+        ],
+      });
       notifyListeners();
       return cachedContext;
     }
-    // Unauthenticated local/proxied hosts return 401 before sign-in, which is not an error.
-    if (result.status === 401) {
+    // Unauthenticated or revoked hosts return 401/403; purge all cached org query databases.
+    if (result.status === 401 || result.status === 403) {
       void clearWorkstreamStorage();
       cachedContext = null;
-      contextError = null;
+      contextError = result.status === 403 ? result.error : null;
       retryCount = 0;
       notifyListeners();
       return null;
@@ -364,10 +384,23 @@ export async function updateDockyardProfile(
 }
 
 function clearWorkstreamStorage() {
-  if (!cachedContext) return;
-  return workstreamStorage(cachedContext.user.userId)
-    ?.clear()
-    .catch(() => {});
+  const userId = cachedContext?.user.userId;
+  return Promise.all([
+    ...(userId
+      ? [
+          workstreamStorage(userId)
+            ?.clear()
+            .catch(() => {}),
+          cloudProjectsStorage(userId)
+            ?.clear()
+            .catch(() => {}),
+          cloudMemoriesStorage(userId)
+            ?.clear()
+            .catch(() => {}),
+        ]
+      : []),
+    purgeAllDockyardQueryCaches(userId ? [userId] : []).catch(() => {}),
+  ]);
 }
 
 export function clearDockyardContext(): void {

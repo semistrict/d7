@@ -1,3 +1,4 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestSummary } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { graphemeCutIndex } from "@t3tools/shared/String";
@@ -8,6 +9,7 @@ import {
 } from "@t3tools/source-control-core/shared/threadPullRequests";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
+import { threadKey } from "./state/entities.ts";
 
 export {
   threadPullRequestSearchTerms,
@@ -231,4 +233,214 @@ export function truncateEnd(value: string, maxLength: number): string {
   for (let units = characters[0]!.length; units <= limit; units += characters[end]!.length)
     end += 1;
   return `${characters.slice(0, graphemeCutIndex(characters, end)).join("").trimEnd()}…`;
+}
+
+export interface PullRequestThreadCandidate {
+  readonly id: ThreadId;
+  readonly environmentId: EnvironmentId;
+  readonly title: string;
+  readonly archivedAt?: string | null | undefined;
+  readonly settled?: boolean | undefined;
+  readonly updatedAt?: string | undefined;
+  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
+}
+
+export interface PullRequestLinkedThreadMatch {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly title: string;
+  readonly archivedAt?: string | null | undefined;
+  readonly settled?: boolean | undefined;
+  readonly updatedAt?: string | undefined;
+}
+
+export interface PullRequestLookupTarget {
+  readonly url?: string | null | undefined;
+  readonly host?: string | null | undefined;
+  readonly repository?: string | null | undefined;
+  readonly number?: number | null | undefined;
+  readonly environmentId?: string | null | undefined;
+}
+
+interface PullRequestThreadIndex {
+  readonly byFullKey: ReadonlyMap<string, ReadonlyArray<PullRequestLinkedThreadMatch>>;
+  readonly byRepoNumber: ReadonlyMap<string, ReadonlyArray<PullRequestLinkedThreadMatch>>;
+}
+
+const pullRequestThreadIndexByShells = new WeakMap<object, PullRequestThreadIndex>();
+
+function threadActivityRank(thread: PullRequestLinkedThreadMatch): number {
+  if (thread.archivedAt) return 2;
+  if (thread.settled) return 1;
+  return 0;
+}
+
+function compareLinkedThreadMatches(
+  left: PullRequestLinkedThreadMatch,
+  right: PullRequestLinkedThreadMatch,
+): number {
+  const rankDiff = threadActivityRank(left) - threadActivityRank(right);
+  if (rankDiff !== 0) return rankDiff;
+  return (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "");
+}
+
+function repoNumberKey(repository: string, number: number): string {
+  return `${repository.trim().toLowerCase()}#${number}`;
+}
+
+function buildPullRequestThreadIndex(
+  threads: ReadonlyArray<PullRequestThreadCandidate>,
+): PullRequestThreadIndex {
+  const cached = pullRequestThreadIndexByShells.get(threads);
+  if (cached !== undefined) return cached;
+
+  const byFullKey = new Map<string, Array<PullRequestLinkedThreadMatch>>();
+  const byRepoNumber = new Map<string, Array<PullRequestLinkedThreadMatch>>();
+
+  const addMatch = (
+    map: Map<string, Array<PullRequestLinkedThreadMatch>>,
+    key: string,
+    match: PullRequestLinkedThreadMatch,
+  ) => {
+    let list = map.get(key);
+    if (list === undefined) {
+      list = [match];
+      map.set(key, list);
+      return;
+    }
+    if (
+      !list.some(
+        (existing) =>
+          existing.environmentId === match.environmentId && existing.threadId === match.threadId,
+      )
+    ) {
+      list.push(match);
+    }
+  };
+
+  for (const thread of threads) {
+    const links = threadPullRequestsOf(thread);
+    if (links.length === 0) continue;
+    const match: PullRequestLinkedThreadMatch = {
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      title: thread.title.trim() || thread.id,
+      archivedAt: thread.archivedAt ?? null,
+      settled: thread.settled ?? false,
+      updatedAt: thread.updatedAt,
+    };
+    for (const link of links) {
+      if (link.source === "stack-dismissed") continue;
+      addMatch(byFullKey, threadPullRequestKeyOf(link), match);
+      addMatch(byRepoNumber, repoNumberKey(link.repository, link.number), match);
+    }
+  }
+
+  for (const list of byFullKey.values()) list.sort(compareLinkedThreadMatches);
+  for (const list of byRepoNumber.values()) list.sort(compareLinkedThreadMatches);
+
+  const index: PullRequestThreadIndex = { byFullKey, byRepoNumber };
+  pullRequestThreadIndexByShells.set(threads, index);
+  return index;
+}
+
+/**
+ * Resolves local thread shells linked to a pull request using a WeakMap-cached index.
+ * Active threads come first; when `target.environmentId` is set, matches in that environment sort
+ * ahead of other environments.
+ */
+export function findLinkedThreadsForPullRequest(
+  threads: ReadonlyArray<PullRequestThreadCandidate>,
+  target: PullRequestLookupTarget | null | undefined,
+  options?: {
+    readonly excludeThreadId?: string | null | undefined;
+    readonly hiddenThreadKeys?: ReadonlySet<string> | undefined;
+    readonly hidingAnywhere?: boolean | undefined;
+  },
+): ReadonlyArray<PullRequestLinkedThreadMatch> {
+  if (!target || threads.length === 0) return [];
+  const index = buildPullRequestThreadIndex(threads);
+
+  let rawMatches: ReadonlyArray<PullRequestLinkedThreadMatch> | undefined;
+  const parsedFromUrl = target.url
+    ? sourceControlClients.parseChangeRequestUrl(target.url)?.link
+    : undefined;
+  const trimmedHost = target.host?.trim() || null;
+  if (parsedFromUrl) {
+    // URL already carries a host: never fall back across hosts on an exact miss.
+    rawMatches = index.byFullKey.get(threadPullRequestKeyOf(parsedFromUrl));
+  } else if (
+    trimmedHost &&
+    target.repository &&
+    target.number !== undefined &&
+    target.number !== null
+  ) {
+    rawMatches = index.byFullKey.get(
+      threadPullRequestKeyOf({
+        host: trimmedHost,
+        repository: target.repository,
+        number: target.number,
+      }),
+    );
+  } else if (
+    !trimmedHost &&
+    target.repository &&
+    target.number !== undefined &&
+    target.number !== null
+  ) {
+    rawMatches = index.byRepoNumber.get(repoNumberKey(target.repository, target.number));
+  }
+  if (!rawMatches || rawMatches.length === 0) return [];
+
+  const excludeThreadId = options?.excludeThreadId ?? null;
+  const hiddenKeys = options?.hidingAnywhere ? options.hiddenThreadKeys : undefined;
+  const filtered = rawMatches.filter((match) => {
+    if (excludeThreadId && match.threadId === excludeThreadId) return false;
+    if (
+      hiddenKeys &&
+      hiddenKeys.has(
+        threadKey({
+          environmentId: match.environmentId as EnvironmentId,
+          threadId: match.threadId as ThreadId,
+        }),
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  if (filtered.length <= 1 || !target.environmentId) return filtered;
+  const preferredEnv = target.environmentId;
+  return [...filtered].sort((left, right) => {
+    const leftSame = left.environmentId === preferredEnv ? 0 : 1;
+    const rightSame = right.environmentId === preferredEnv ? 0 : 1;
+    return leftSame - rightSame || compareLinkedThreadMatches(left, right);
+  });
+}
+
+/**
+ * Merges explicitly supplied PR threads (e.g. from a workstream brief) with local thread matches,
+ * deduplicating by threadId while preserving order.
+ */
+export function mergePullRequestLinkedThreads(
+  explicit: ReadonlyArray<PullRequestLinkedThreadMatch> | undefined,
+  fromShells: ReadonlyArray<PullRequestLinkedThreadMatch>,
+  excludeThreadId?: string | null | undefined,
+): ReadonlyArray<PullRequestLinkedThreadMatch> {
+  if (!explicit || explicit.length === 0) {
+    return excludeThreadId
+      ? fromShells.filter((match) => match.threadId !== excludeThreadId)
+      : fromShells;
+  }
+  const merged: Array<PullRequestLinkedThreadMatch> = [];
+  const seen = new Set<string>();
+  for (const candidate of [...explicit, ...fromShells]) {
+    if (!candidate.environmentId || !candidate.threadId) continue;
+    if (excludeThreadId && candidate.threadId === excludeThreadId) continue;
+    if (seen.has(candidate.threadId)) continue;
+    seen.add(candidate.threadId);
+    merged.push(candidate);
+  }
+  return merged;
 }

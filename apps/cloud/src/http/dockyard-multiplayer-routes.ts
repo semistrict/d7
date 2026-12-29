@@ -1,6 +1,15 @@
-import { WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
+import {
+  DEFAULT_THREAD_ACCESS_MODE,
+  parseWorkstreamWatchFilter,
+  sanitizeWorkstreamThreadDefaults,
+  WORKSTREAM_SYNC_BATCH,
+  type WorkstreamThreadDefaults,
+  type WorkstreamWatchFilter,
+} from "@t3tools/contracts/workstreams";
 import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { orgStub, type AppEnv } from "../env.ts";
 import { formatCollaboratorPromptText, formatOrgMemberLabel } from "../lib/message-author.ts";
 import {
@@ -25,6 +34,8 @@ import type {
 } from "../lib/multiplayer-types.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
+import { handleDockyardMemoryRoutes } from "./dockyard-memory-routes.ts";
+import { handleDockyardProjectRoutes } from "./dockyard-project-routes.ts";
 import { requestingMachineId, readOwnerThreadForkSource, resolveOwnerMachine } from "./machines.ts";
 
 function json(data: unknown, status = 200): Response {
@@ -138,6 +149,12 @@ export async function handleDockyardMultiplayerRoutes(
   });
   const orgDo = orgStub(env, session.orgId);
 
+  const projectResponse = await handleDockyardProjectRoutes(request, env, session);
+  if (projectResponse) return projectResponse;
+
+  const memoryResponse = await handleDockyardMemoryRoutes(request, env, session);
+  if (memoryResponse) return memoryResponse;
+
   const watcher = request.headers.get("X-D7-Thread-Id")?.trim();
   const machine =
     watcher && watcher.length <= 256 && session.sessionMethod === "machine-proxy"
@@ -147,6 +164,15 @@ export async function handleDockyardMultiplayerRoutes(
     machine && watcher
       ? { machine, watcher, owner: session.userId, login: session.githubLogin }
       : undefined;
+  const triggeringEnvironmentId = request.headers.get("X-D7-Environment-Id")?.trim() || null;
+  const eventOrigin = {
+    userId: session.userId,
+    displayName,
+    avatarUrl: session.avatarUrl,
+    login: session.githubLogin,
+    environmentId: triggeringEnvironmentId,
+    machineId: source?.machine ?? null,
+  };
 
   if (pathname === DOCKYARD_THREAD_TOOLS_PATH) {
     if (!source || !canWrite)
@@ -162,12 +188,61 @@ export async function handleDockyardMultiplayerRoutes(
     if (method !== "PUT" && method !== "DELETE") return json({ error: "Method not allowed." }, 405);
     if (!canWrite || !source)
       return json({ error: "A thread on a linked machine with write access is required." }, 403);
+    let filter: WorkstreamWatchFilter | undefined;
+    if (method === "PUT") {
+      const body = await readOptionalJsonObject(request);
+      if (body === null) {
+        return json({ error: "Expected a JSON object body." }, 400);
+      }
+      const parsed = parseWorkstreamWatchFilter(body);
+      if (!parsed.ok) return json({ error: parsed.error }, 400);
+      filter = parsed.filter;
+    }
     const result = await orgDo.setWorkstreamWatch(
       decodeURIComponent(watchMatch[1]),
       source,
       method === "PUT",
+      filter,
     );
     return result ? json(result) : json({ error: "Active workstream not found." }, 404);
+  }
+
+  // GET /api/dockyard/workstreams/:id/events
+  const eventsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/events$/.exec(pathname);
+  if (eventsMatch?.[1]) {
+    if (method !== "GET") return json({ error: "Method not allowed." }, 405);
+    const wsId = decodeURIComponent(eventsMatch[1]);
+    const rawSinceSeq = url.searchParams.get("sinceSeq");
+    const rawLimit = url.searchParams.get("limit");
+    const parsedSinceSeq = rawSinceSeq !== null ? Number(rawSinceSeq) : undefined;
+    const parsedLimit = rawLimit !== null ? Number(rawLimit) : undefined;
+    const result = await orgDo.listWorkstreamEvents(
+      wsId,
+      { userId: session.userId, userLogin: session.githubLogin, canWrite },
+      {
+        ...(parsedSinceSeq !== undefined && Number.isFinite(parsedSinceSeq)
+          ? { sinceSeq: Math.max(0, Math.floor(parsedSinceSeq)) }
+          : {}),
+        ...(parsedLimit !== undefined && Number.isFinite(parsedLimit)
+          ? { limit: Math.max(1, Math.min(200, Math.floor(parsedLimit))) }
+          : {}),
+      },
+    );
+    return result ? json(result, 200) : json({ error: "Workstream not found." }, 404);
+  }
+
+  // PUT /api/dockyard/workstreams/:id/coordinator/checkpoint
+  const coordinatorCheckpointMatch =
+    /^\/api\/dockyard\/workstreams\/([^/]+)\/coordinator\/checkpoint$/.exec(pathname);
+  if (coordinatorCheckpointMatch?.[1]) {
+    if (method !== "PUT") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(coordinatorCheckpointMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const saved = await orgDo.saveCoordinatorCheckpoint(wsId, body, source);
+    return saved.ok
+      ? json({ workstreamId: wsId, checkpoint: saved.checkpoint }, 200)
+      : json({ error: saved.error }, saved.status);
   }
 
   // PUT / DELETE /api/dockyard/workstreams/:id/coordinator
@@ -222,7 +297,7 @@ export async function handleDockyardMultiplayerRoutes(
         actingAvatarUrl: session.avatarUrl,
         actingCanWrite: canWrite,
         actingUserLogin: session.githubLogin,
-        ...(!existingAccess ? { accessMode: "private" as const } : {}),
+        ...(!existingAccess ? { accessMode: DEFAULT_THREAD_ACCESS_MODE } : {}),
         addCollaboratorUserIds: wsDetail.workstream.participantUserIds,
         addCollaboratorTeamIds: wsDetail.workstream.participantTeamIds,
       })
@@ -246,6 +321,18 @@ export async function handleDockyardMultiplayerRoutes(
       source,
     );
     return assigned ? json(assigned, 200) : json({ error: "Active workstream not found." }, 404);
+  }
+
+  // GET /api/dockyard/machines/status — server-side org machine online/offline statuses
+  if (pathname === "/api/dockyard/machines/status") {
+    if (method !== "GET") {
+      return json({ error: "Method not allowed." }, 405);
+    }
+    const machines = await orgDo.listMachineStatuses(session.userId);
+    if (machines === null) {
+      return json({ error: "Forbidden." }, 403);
+    }
+    return json({ machines }, 200);
   }
 
   // GET /api/dockyard/live/ws — live org presence + workstream/ACL push WebSocket
@@ -342,24 +429,28 @@ export async function handleDockyardMultiplayerRoutes(
     }
 
     try {
-      const created = await orgDo.suggestTask({
-        ...(body.workstreamId !== undefined
-          ? { workstreamId: body.workstreamId as string | null }
-          : {}),
-        title: rawTitle,
-        ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
-        ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
-        ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
-        ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
-        ...(taskFields.autoFileAfterMs !== undefined
-          ? { autoFileAfterMs: taskFields.autoFileAfterMs }
-          : {}),
-        author: {
-          userId: session.userId,
-          displayName,
-          avatarUrl: session.avatarUrl,
+      const created = await orgDo.suggestTask(
+        {
+          ...(body.workstreamId !== undefined
+            ? { workstreamId: body.workstreamId as string | null }
+            : {}),
+          title: rawTitle,
+          ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
+          ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
+          ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
+          ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
+          ...(taskFields.autoFileAfterMs !== undefined
+            ? { autoFileAfterMs: taskFields.autoFileAfterMs }
+            : {}),
+          author: {
+            userId: session.userId,
+            displayName,
+            avatarUrl: session.avatarUrl,
+          },
         },
-      });
+        source,
+        eventOrigin,
+      );
       if (!created) {
         return json({ error: "Workstream not found." }, 404);
       }
@@ -485,6 +576,19 @@ export async function handleDockyardMultiplayerRoutes(
         }
         projectRepos = parsed;
       }
+      let threadDefaults: WorkstreamThreadDefaults | null | undefined;
+      if (body.threadDefaults !== undefined) {
+        if (
+          body.threadDefaults !== null &&
+          (typeof body.threadDefaults !== "object" || Array.isArray(body.threadDefaults))
+        ) {
+          return json({ error: "threadDefaults must be an object or null." }, 400);
+        }
+        threadDefaults =
+          body.threadDefaults === null
+            ? null
+            : sanitizeWorkstreamThreadDefaults(body.threadDefaults);
+      }
 
       const workstream = await orgDo.createWorkstream({
         title: body.title,
@@ -494,10 +598,12 @@ export async function handleDockyardMultiplayerRoutes(
         ...(teamId !== undefined ? { teamId } : {}),
         ...(teamSlug !== undefined ? { teamSlug } : {}),
         ...(projectRepos !== undefined ? { projectRepos } : {}),
+        ...(threadDefaults !== undefined ? { threadDefaults } : {}),
         ...(participantUserIds !== undefined ? { participantUserIds } : {}),
         ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
         createdByUserId: session.userId,
       });
+
       return json({ workstream }, 201);
     }
     return json({ error: "Method not allowed." }, 405);
@@ -598,6 +704,7 @@ export async function handleDockyardMultiplayerRoutes(
           },
         },
         source,
+        eventOrigin,
       );
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : "Invalid workstream item." }, 400);
@@ -691,6 +798,7 @@ export async function handleDockyardMultiplayerRoutes(
         session.userId,
         schedulePatch,
         source,
+        eventOrigin,
       );
       if (!res.ok) return json({ error: res.error }, res.status);
       const mentionText = [res.item.title, res.item.body].filter(Boolean).join("\n");
@@ -868,6 +976,7 @@ export async function handleDockyardMultiplayerRoutes(
             isAdmin: session.isAdmin,
           },
           source,
+          eventOrigin,
         );
         if (!updated) {
           return json({ error: "Workstream item not found." }, 404);
@@ -963,6 +1072,13 @@ export async function handleDockyardMultiplayerRoutes(
     if (body.shareWithWorkstream !== undefined && typeof body.shareWithWorkstream !== "boolean") {
       return json({ error: "shareWithWorkstream must be a boolean." }, 400);
     }
+    let requestedAccessMode: ThreadAccessMode | undefined;
+    if (body.accessMode !== undefined) {
+      if (!isThreadAccessMode(body.accessMode)) {
+        return json({ error: "accessMode must be private, org_view, or org_collaborate." }, 400);
+      }
+      requestedAccessMode = body.accessMode;
+    }
     const threadId = body.threadId.trim();
     const existingAccess = await orgDo
       .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
@@ -997,7 +1113,11 @@ export async function handleDockyardMultiplayerRoutes(
           actingAvatarUrl: session.avatarUrl,
           actingCanWrite: canWrite,
           actingUserLogin: session.githubLogin,
-          ...(!existingAccess ? { accessMode: "private" as const } : {}),
+          ...(requestedAccessMode !== undefined
+            ? { accessMode: requestedAccessMode }
+            : !existingAccess
+              ? { accessMode: DEFAULT_THREAD_ACCESS_MODE }
+              : {}),
           addCollaboratorUserIds: wsDetail.workstream.participantUserIds,
           addCollaboratorTeamIds: wsDetail.workstream.participantTeamIds,
         })
@@ -1141,6 +1261,19 @@ export async function handleDockyardMultiplayerRoutes(
         }
         projectRepos = parsed;
       }
+      let threadDefaults: WorkstreamThreadDefaults | null | undefined;
+      if (body.threadDefaults !== undefined) {
+        if (
+          body.threadDefaults !== null &&
+          (typeof body.threadDefaults !== "object" || Array.isArray(body.threadDefaults))
+        ) {
+          return json({ error: "threadDefaults must be an object or null." }, 400);
+        }
+        threadDefaults =
+          body.threadDefaults === null
+            ? null
+            : sanitizeWorkstreamThreadDefaults(body.threadDefaults);
+      }
       const updated = await orgDo.updateWorkstream(
         wsId,
         {
@@ -1149,6 +1282,7 @@ export async function handleDockyardMultiplayerRoutes(
           ...(isWorkstreamStatus(body.status) ? { status: body.status } : {}),
           ...(isWorkstreamTemplate(body.template) ? { template: body.template } : {}),
           ...(projectRepos !== undefined ? { projectRepos } : {}),
+          ...(threadDefaults !== undefined ? { threadDefaults } : {}),
           ...(body.teamId !== undefined
             ? { teamId: typeof body.teamId === "string" ? body.teamId : null }
             : {}),
@@ -1439,6 +1573,13 @@ export async function handleDockyardMultiplayerRoutes(
   if (threadAccessMatch?.[1]) {
     const threadId = decodeURIComponent(threadAccessMatch[1]);
     if (method === "GET") {
+      const scopedWorkstreamId = url.searchParams.get("workstreamId")?.trim() || null;
+      if (scopedWorkstreamId) {
+        const scopedWs = await orgDo.getWorkstream(scopedWorkstreamId);
+        if (!scopedWs) {
+          return json({ error: "Workstream not found." }, 404);
+        }
+      }
       const access = await orgDo.getThreadAccess(
         threadId,
         session.userId,
@@ -1492,6 +1633,59 @@ export async function handleDockyardMultiplayerRoutes(
       if (body.title !== undefined && body.title !== null && typeof body.title !== "string") {
         return json({ error: "title must be a string or null." }, 400);
       }
+      if (
+        body.projectId !== undefined &&
+        body.projectId !== null &&
+        typeof body.projectId !== "string"
+      ) {
+        return json({ error: "projectId must be a string or null." }, 400);
+      }
+      if (
+        body.projectTitle !== undefined &&
+        body.projectTitle !== null &&
+        typeof body.projectTitle !== "string"
+      ) {
+        return json({ error: "projectTitle must be a string or null." }, 400);
+      }
+      if (
+        body.projectRepoKey !== undefined &&
+        body.projectRepoKey !== null &&
+        typeof body.projectRepoKey !== "string"
+      ) {
+        return json({ error: "projectRepoKey must be a string or null." }, 400);
+      }
+      let parsedProjectIcon: ProjectIconOverride | null | undefined;
+      if (body.projectIcon !== undefined) {
+        if (body.projectIcon === null) {
+          parsedProjectIcon = null;
+        } else if (
+          typeof body.projectIcon === "object" &&
+          !Array.isArray(body.projectIcon) &&
+          "kind" in body.projectIcon &&
+          ((body.projectIcon as { kind?: unknown }).kind === "lucide" ||
+            (body.projectIcon as { kind?: unknown }).kind === "emoji" ||
+            (body.projectIcon as { kind?: unknown }).kind === "monogram")
+        ) {
+          parsedProjectIcon = body.projectIcon as ProjectIconOverride;
+        } else {
+          return json({ error: "projectIcon must be a valid project icon or null." }, 400);
+        }
+      }
+      let parsedProjectFaviconDataUrl: string | null | undefined;
+      if (body.projectFaviconDataUrl !== undefined) {
+        if (body.projectFaviconDataUrl === null) {
+          parsedProjectFaviconDataUrl = null;
+        } else {
+          const normalized = normalizeProjectFaviconDataUrl(body.projectFaviconDataUrl);
+          if (normalized === null) {
+            return json(
+              { error: "projectFaviconDataUrl must be a valid image data URL or null." },
+              400,
+            );
+          }
+          parsedProjectFaviconDataUrl = normalized;
+        }
+      }
 
       try {
         const access = await orgDo.updateThreadAccess({
@@ -1505,6 +1699,17 @@ export async function handleDockyardMultiplayerRoutes(
             ? { environmentId: body.environmentId as string | null }
             : {}),
           ...(body.title !== undefined ? { title: body.title as string | null } : {}),
+          ...(body.projectId !== undefined ? { projectId: body.projectId as string | null } : {}),
+          ...(body.projectTitle !== undefined
+            ? { projectTitle: body.projectTitle as string | null }
+            : {}),
+          ...(body.projectRepoKey !== undefined
+            ? { projectRepoKey: body.projectRepoKey as string | null }
+            : {}),
+          ...(parsedProjectIcon !== undefined ? { projectIcon: parsedProjectIcon } : {}),
+          ...(parsedProjectFaviconDataUrl !== undefined
+            ? { projectFaviconDataUrl: parsedProjectFaviconDataUrl }
+            : {}),
           ...(accessMode !== undefined ? { accessMode } : {}),
           ...parsedArrayFields,
         });
@@ -1563,18 +1768,39 @@ export async function handleDockyardMultiplayerRoutes(
   if (wsContextMatch?.[1]) {
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const threadId = decodeURIComponent(wsContextMatch[1]);
+    const scopedWorkstreamId = url.searchParams.get("workstreamId")?.trim() || null;
+    if (scopedWorkstreamId) {
+      const scopedWs = await orgDo.getWorkstream(scopedWorkstreamId);
+      if (!scopedWs) {
+        return json({ error: "Workstream not found." }, 404);
+      }
+    }
     const existingAccess = await orgDo
       .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
       .catch(() => null);
     if (existingAccess && existingAccess.myRole === "none") {
       return json({ error: "Thread not found." }, 404);
     }
-    const workstreams = await orgDo.getThreadWorkstreamContext(threadId, {
-      userId: session.userId,
-      userLogin: session.githubLogin,
-      canWrite,
-    });
-    return json({ workstreams }, 200);
+    const environmentId =
+      request.headers.get("X-D7-Environment-Id")?.trim() ||
+      url.searchParams.get("environmentId")?.trim() ||
+      null;
+    const localProjectId = url.searchParams.get("projectId")?.trim() || null;
+    const repoCanonicalKey = url.searchParams.get("repo")?.trim() || null;
+    const [workstreams, memories] = await Promise.all([
+      orgDo.getThreadWorkstreamContext(threadId, {
+        userId: session.userId,
+        userLogin: session.githubLogin,
+        canWrite,
+      }),
+      orgDo.getThreadMemoriesContext({
+        userId: session.userId,
+        environmentId,
+        localProjectId,
+        repoCanonicalKey,
+      }),
+    ]);
+    return json({ workstreams, memories }, 200);
   }
 
   // GET /api/dockyard/threads/:threadId/live/ws?environmentId=...
@@ -1614,6 +1840,7 @@ export async function handleDockyardMultiplayerRoutes(
         "X-D7-Role": access.myRole,
         "X-D7-User-Id": session.userId,
         "X-D7-Org-Id": session.orgId,
+        "X-D7-Session-Id": session.sessionId,
       },
     });
   }

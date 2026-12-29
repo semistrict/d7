@@ -790,6 +790,165 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
   );
 
   it.effect(
+    "wakes on PR state transitions (draft -> ready, merged, closed) and thread settled/unsettled without losing the watch",
+    () =>
+      Effect.gen(function* () {
+        const projectId = yield* ensureProject;
+        const watches = yield* ThreadWatchService.ThreadWatchService;
+        const engine = yield* Orchestrator.OrchestratorV2;
+
+        const watcher = yield* createThread(projectId, "tw-watcher-pr-state", "Coordinator");
+        const worker = yield* createThread(projectId, "tw-worker-pr-state", "Ship PR");
+
+        yield* watches.watch(scopeFor(watcher), { threadId: worker });
+        const reactor = yield* ThreadWatchReactor.ThreadWatchReactor.pipe(
+          Effect.provide(ThreadWatchReactor.layer),
+        );
+
+        const syncPr = (state: "open" | "merged" | "closed", isDraft: boolean) =>
+          Effect.gen(function* () {
+            yield* TestClock.adjust("1 second");
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* engine.dispatch({
+              type: "thread.pull-request-link.sync",
+              commandId: CommandId.make(nextId(`sync-pr-${state}-${isDraft}`)),
+              threadId: worker,
+              host: "github.com",
+              repository: "semistrict/d7",
+              number: 456,
+              snapshot: {
+                state,
+                title: "Add feature",
+                headBranch: "feat/add",
+                baseBranch: "main",
+                isDraft,
+                updatedAt: now,
+                syncedAt: now,
+              },
+              stack: null,
+            });
+          });
+
+        // 1. Link PR -> wakes with pull-request-linked.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make(nextId("link-pr-456")),
+          threadId: worker,
+          host: "github.com",
+          repository: "semistrict/d7",
+          number: 456,
+          url: "https://github.com/semistrict/d7/pull/456",
+          source: "agent",
+        });
+        yield* reactor.evaluateWatcher(watcher);
+        let wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 1);
+        assert.include(wakes[0]!.text, "Linked pull request");
+
+        // 2. Initial hydration (null -> open, isDraft: false) does NOT double-wake.
+        yield* syncPr("open", false);
+        yield* reactor.evaluateWatcher(watcher);
+        assert.equal((yield* monitorWakesFor(watcher)).length, 1);
+
+        // 3. Open -> marked draft -> ready for review wakes watcher.
+        yield* syncPr("open", true);
+        yield* reactor.evaluateWatcher(watcher);
+        wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 2);
+        assert.include(wakes[1]!.text, "Pull request #456 marked draft");
+
+        yield* syncPr("open", false);
+        yield* reactor.evaluateWatcher(watcher);
+        wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 3);
+        assert.include(wakes[2]!.text, "Pull request #456 marked ready for review");
+
+        // 4. Target thread settles -> wakes watcher AND keeps watch active.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("settle-worker")),
+          threadId: worker,
+        });
+        yield* reactor.evaluateWatcher(watcher);
+        wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 4);
+        assert.include(wakes[3]!.text, "Thread was settled.");
+        assert.equal((yield* engine.getThreadRecords(watcher, [])).thread.threadWatches?.length, 1);
+
+        // 5. PR merges AFTER target thread settled -> STILL wakes watcher!
+        yield* syncPr("merged", false);
+        yield* reactor.evaluateWatcher(watcher);
+        wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 5);
+        assert.include(wakes[4]!.text, "Pull request #456 merged");
+
+        // 6. Target thread unsettled -> wakes watcher.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(nextId("unsettle-worker")),
+          threadId: worker,
+          reason: "user",
+        });
+        yield* reactor.evaluateWatcher(watcher);
+        wakes = yield* monitorWakesFor(watcher);
+        assert.equal(wakes.length, 6);
+        assert.include(wakes[5]!.text, "Thread was unsettled");
+
+        // 7. Initial watch snapshot surfaces already-settled targets and merged PRs (with isDraft).
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("settle-worker-again")),
+          threadId: worker,
+        });
+        const watcher2 = yield* createThread(projectId, "tw-watcher-snapshot", "Late Watcher");
+        const initial = yield* watches.watch(scopeFor(watcher2), { threadId: worker });
+        assert.equal(initial.targets[0]!.settled, true);
+        assert.equal(initial.targets[0]!.pullRequests?.[0]?.state, "merged");
+        assert.equal(initial.targets[0]!.pullRequests?.[0]?.isDraft, false);
+        assert.include(initial.next ?? "", "Check the finished or blocked targets now");
+
+        // 8. Group watch wakes when a newly added idle member settles before first evaluation,
+        // without falsely reporting an older PR linked before the watch started as newly linked.
+        const group = { id: "group-fast-settle", name: "Fast Settle Group" };
+        const fastMember = yield* createThread(projectId, "tw-group-fast-member", "Fast Member");
+        yield* engine.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make(nextId("link-old-pr-789")),
+          threadId: fastMember,
+          host: "github.com",
+          repository: "semistrict/d7",
+          number: 789,
+          url: "https://github.com/semistrict/d7/pull/789",
+          source: "agent",
+        });
+        yield* TestClock.adjust("2 seconds");
+        const groupWatcher = yield* createThread(projectId, "tw-group-watcher", "Group Coord");
+        yield* watches.watch(scopeFor(groupWatcher), { groupId: group.id });
+        yield* engine.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make(nextId("set-fast-member-group")),
+          threadId: fastMember,
+          group,
+        });
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("settle-fast-member")),
+          threadId: fastMember,
+        });
+        yield* reactor.evaluateWatcher(groupWatcher);
+        const groupWakes = yield* monitorWakesFor(groupWatcher);
+        assert.equal(groupWakes.length, 1);
+        assert.include(groupWakes[0]!.text, "Thread was settled.");
+        assert.notInclude(groupWakes[0]!.text, "Linked pull request");
+      }),
+  );
+
+  it.effect(
     "watches a thread group (excluding self), coalesces rapid multi-thread events, and survives reactor restart",
     () =>
       Effect.gen(function* () {

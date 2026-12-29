@@ -1,22 +1,11 @@
 name: Dockyard 7 Nightly
 
-# Builds every push to main as a signed, notarized desktop nightly and publishes it to
+# Builds main as a signed, notarized desktop nightly and publishes it to
 # this repository's releases, where installed nightlies find it (see "Update feed" in
 # docs/operations/03_release.md). release.yml is upstream's pipeline and never runs here.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - docs/**
-      - evals/**
-      - examples/**
-      - infra/**
-      - apps/cloud/**
-      - apps/docs/**
-      - apps/marketing/**
-      - apps/mobile/**
-      - apps/mobile-nitro/**
+  schedule:
+    - cron: "17 7 * * *" # 02:17 EST / 03:17 EDT
   workflow_dispatch:
     inputs:
       publish:
@@ -24,7 +13,6 @@ on:
         type: boolean
         default: true
 
-# A running build finishes; of the pushes that arrive meanwhile, only the newest builds next.
 concurrency:
   group: desktop-nightly
   cancel-in-progress: false
@@ -49,7 +37,7 @@ jobs:
       - id: gate
         name: Check signing secrets
         env:
-          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
