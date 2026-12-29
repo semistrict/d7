@@ -131,6 +131,7 @@ export function openAnsweredQuestionSheet(target: NitroQuestionSheetTarget) {
     sheetController,
     title,
     "",
+    true,
     () => {},
     () => {
       if (appAtomRegistry.get(sheetTargetAtom)?.session === session) {

@@ -203,12 +203,12 @@ const make = Effect.fn("desktop.environment.make")(function* (
     appPath: input.appPath,
     resourcesPath,
     homeDirectory,
-    appDataDirectory: Option.getOrElse(config.dockyardHome, () => appDataDirectory),
+    appDataDirectory: Option.isSome(config.dockyardHome) ? baseDir : appDataDirectory,
     userDataDirectoryOverride: isDevelopment
       ? Option.getOrUndefined(config.userDataDirectoryOverride)
       : undefined,
     baseDir,
-    configuredT3Home: config.t3Home,
+    configuredT3Home: Option.as(config.t3Home, baseDir),
     stateDir,
     ...(!isDevelopment && Option.isSome(config.importT3Home)
       ? { threadImportDirectory: path.join(config.importT3Home.value, "userdata") }

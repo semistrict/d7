@@ -333,7 +333,6 @@ class LiveVoiceSessionController {
   private getRouteContext: (() => LiveVoiceRouteContext) | null = null;
   private getActiveWorkspaceCwd: (() => string | null) | null = null;
   private miniOrbBridge: MiniOrbThreadBridge | null = null;
-  private subagentModelSelection: ModelSelection | null = null;
   private subagentClientId = `orb-client-${Math.random().toString(36).slice(2, 10)}`;
   private subagentPollToken = 0;
   private subagentPollActive = false;
@@ -635,9 +634,6 @@ class LiveVoiceSessionController {
     }
     if (options.miniOrbBridge !== undefined) {
       this.miniOrbBridge = options.miniOrbBridge;
-    }
-    if (options.subagentModelSelection !== undefined) {
-      this.subagentModelSelection = options.subagentModelSelection;
     }
 
     const now = Date.now();
@@ -1271,9 +1267,7 @@ class LiveVoiceSessionController {
     }
   }
 
-  public setSubagentModelSelection(selection: ModelSelection | null): void {
-    this.subagentModelSelection = selection;
-  }
+  public setSubagentModelSelection(_selection: ModelSelection | null): void {}
 
   public setMiniOrbEnabled(enabled: boolean): void {
     this.miniOrbEnabled = enabled;

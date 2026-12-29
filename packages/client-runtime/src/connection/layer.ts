@@ -121,8 +121,9 @@ const wakeBackedOffDiscoveredEnvironments = Effect.fn(
 
 /**
  * Saves every compatible environment the T3 Connect account lists, so a signed-in client
- * connects to all of them. Each state carries the relay generation captured when its refresh
- * started, so a listing queued across sign-out cannot re-adopt old environments.
+ * connects to all of them, and drops the T3 Connect routes of those it no longer lists. Each state
+ * carries the relay generation captured when its refresh started, so a listing queued across
+ * sign-out changes nothing.
  */
 export const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnvironments")(
   function* (authoritative = false) {
@@ -143,18 +144,10 @@ export const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscovered
           const generation = current.relayGeneration;
           if (!current.listed || generation === undefined) return;
           if (
-            authoritative &&
-            !current.refreshing &&
-            !current.offline &&
-            Option.isNone(current.error)
+            !authoritative ||
+            (!current.refreshing && !current.offline && Option.isNone(current.error))
           ) {
-            yield* registry
-              .removeRelayEnvironments({ generation, keep: current.environments })
-              .pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("Could not remove a disconnected machine.", { error }),
-                ),
-              );
+            yield* registry.dropUnlisted(current.environments, { adopt: generation });
           }
           const saved = yield* SubscriptionRef.get(registry.entries);
           for (const { environment, availability, status } of current.environments.values()) {
