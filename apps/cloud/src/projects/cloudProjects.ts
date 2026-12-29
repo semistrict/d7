@@ -14,6 +14,7 @@ import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ProjectIconOverride, ProjectScript } from "@t3tools/contracts/project";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { stripRemoteUrlCredentials } from "../lib/multiplayer.ts";
+import { repoOwnerNamespace } from "../lib/synced-shell.ts";
 import { randomToken } from "../lib/crypto.ts";
 import type { WorkstreamShard } from "../workstreams/lunora.ts";
 
@@ -697,6 +698,62 @@ export class CloudProjects {
       manualLocalProjectIds: [...new Set(manualLocalProjectIds)],
       hasAnyCheckoutsForMachine: machineCheckouts.length > 0,
     };
+  }
+
+  /**
+   * Removes auto-created cross-org projects leaked by legacy shell fan-out:
+   * non-matching repo owner, empty description, only `auto_repo` checkouts (at least one),
+   * no manual checkouts, and no cloud memories attached.
+   */
+  async pruneAutoLeakedProjects(orgForgeLogin: string): Promise<ReadonlyArray<string>> {
+    const cleanLogin = orgForgeLogin.trim().toLowerCase();
+    if (!cleanLogin) return [];
+    const projectRows = this.sql.exec<StoredCloudProjectRow>(projectSelectSql()).toArray();
+    if (projectRows.length === 0) return [];
+
+    const memoryProjectIds = new Set(
+      this.sql
+        .exec<{ project_id: string | null }>(
+          "SELECT json_extract(__doc__, '$.project_id') AS project_id FROM cloudMemories WHERE json_extract(__doc__, '$.project_id') IS NOT NULL",
+        )
+        .toArray()
+        .map((row) => row.project_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    );
+
+    const checkoutsByProject = new Map<string, StoredCloudProjectCheckoutRow[]>();
+    for (const row of this.sql.exec<StoredCloudProjectCheckoutRow>(checkoutSelectSql()).toArray()) {
+      const list = checkoutsByProject.get(row.cloud_project_id) ?? [];
+      list.push(row);
+      checkoutsByProject.set(row.cloud_project_id, list);
+    }
+
+    const toDeleteProjects: string[] = [];
+    const toDeleteCheckouts: string[] = [];
+    for (const project of projectRows) {
+      if ((project.description ?? "").trim().length > 0) continue;
+      if (memoryProjectIds.has(project.id)) continue;
+      const repoOwner = repoOwnerNamespace(project.repo_full_name, project.repo_canonical_key);
+      if (!repoOwner || repoOwner === cleanLogin) continue;
+      const checkouts = checkoutsByProject.get(project.id) ?? [];
+      if (checkouts.length === 0) continue;
+      if (checkouts.some((checkout) => checkout.binding_source === "manual")) continue;
+      toDeleteProjects.push(project.id);
+      for (const checkout of checkouts) {
+        toDeleteCheckouts.push(checkout.id);
+      }
+    }
+
+    if (toDeleteProjects.length === 0) return [];
+    await this.shard.write(async (db) => {
+      for (const checkoutId of toDeleteCheckouts) {
+        await db.delete("cloudProjectCheckouts", checkoutId);
+      }
+      for (const projectId of toDeleteProjects) {
+        await db.delete("cloudProjects", projectId);
+      }
+    });
+    return toDeleteProjects;
   }
 
   async syncMachineCheckouts(

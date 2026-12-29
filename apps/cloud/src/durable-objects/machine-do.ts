@@ -34,9 +34,11 @@ import {
   syncedRunningThreadsForMemory,
   syncedShellListedThreads,
   syncedShellProjects,
+  syncedShellThreadProjectBindings,
   syncedThreadLocation,
   syncedThreadTitle,
   type SyncedListedThread,
+  type SyncedThreadProjectBinding,
 } from "../lib/synced-shell.ts";
 import { watchPrefix } from "../workstreams/workstreamWatches.ts";
 import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
@@ -955,6 +957,26 @@ export class MachineDO extends DurableObject<AppEnv> {
     return true;
   }
 
+  async listThreadProjectBindings(owner: string): Promise<{
+    readonly environmentId: string | null;
+    readonly bindings: ReadonlyArray<SyncedThreadProjectBinding>;
+  } | null> {
+    const machine = this.machine;
+    if (!machine || machine.owner !== owner) return null;
+    const shell = await this.history(owner, "shell");
+    if (!shell) {
+      return { environmentId: machine.environmentId ?? null, bindings: [] };
+    }
+    try {
+      return {
+        environmentId: machine.environmentId ?? null,
+        bindings: syncedShellThreadProjectBindings(shell),
+      };
+    } catch {
+      return { environmentId: machine.environmentId ?? null, bindings: [] };
+    }
+  }
+
   private async resolveActiveOrgProjectScopes(
     environmentId: string,
     ownerUserId: string,
@@ -1024,6 +1046,11 @@ export class MachineDO extends DurableObject<AppEnv> {
         .map((scope) => scope.forgeLogin)
         .filter((login): login is string => Boolean(login)),
     );
+    const personalForgeLogins = new Set(
+      personalScopes
+        .map((scope) => scope.forgeLogin)
+        .filter((login): login is string => Boolean(login)),
+    );
 
     const threadsByOrgId = new Map<string, SyncedListedThread[]>();
     for (const entry of threads) {
@@ -1033,10 +1060,14 @@ export class MachineDO extends DurableObject<AppEnv> {
           entry.localProjectId !== null && scope.manualLocalProjectIds.has(entry.localProjectId),
       );
       let matchedShared = manualMatches;
+      const ownedByPersonalLogin =
+        repoOwner !== null &&
+        personalForgeLogins.has(repoOwner) &&
+        !sharedForgeLogins.has(repoOwner);
       if (matchedShared.length === 0 && repoOwner && sharedForgeLogins.has(repoOwner)) {
         matchedShared = sharedScopes.filter((scope) => scope.forgeLogin === repoOwner);
       }
-      if (matchedShared.length === 0 && entry.repoCanonicalKey) {
+      if (matchedShared.length === 0 && !ownedByPersonalLogin && entry.repoCanonicalKey) {
         matchedShared = sharedScopes.filter((scope) =>
           scope.projectRepoKeys.has(entry.repoCanonicalKey!),
         );
@@ -1090,6 +1121,12 @@ export class MachineDO extends DurableObject<AppEnv> {
           .map((scope) => scope.forgeLogin)
           .filter((login): login is string => Boolean(login)),
       );
+      const personalForgeLogins = new Set(
+        activeScopes
+          .filter((scope) => scope.isPersonal)
+          .map((scope) => scope.forgeLogin)
+          .filter((login): login is string => Boolean(login)),
+      );
 
       if (input.changedProjects !== null) {
         const fingerprint = JSON.stringify(input.changedProjects);
@@ -1103,6 +1140,7 @@ export class MachineDO extends DurableObject<AppEnv> {
               );
               if (!scope.isPersonal) {
                 if (repoOwner && scope.forgeLogin && repoOwner === scope.forgeLogin) return true;
+                if (repoOwner && personalForgeLogins.has(repoOwner)) return false;
                 if (
                   checkout.repoCanonicalKey &&
                   scope.projectRepoKeys.has(checkout.repoCanonicalKey) &&

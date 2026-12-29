@@ -165,6 +165,39 @@ export function syncedRunningThreadsForMemory(
   return matches;
 }
 
+export interface SyncedThreadProjectBinding {
+  readonly threadId: string;
+  readonly localProjectId: string | null;
+  readonly repoCanonicalKey: string | null;
+  readonly repoFullName: string | null;
+}
+
+/** Maps every thread (active or archived) in a machine's shell to its local project & git repo. */
+export function syncedShellThreadProjectBindings(
+  shell: ArrayBuffer,
+): ReadonlyArray<SyncedThreadProjectBinding> {
+  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const projectsById = new Map<string, SyncedProject>();
+  for (const project of parsed.projects ?? []) {
+    if (project.id) projectsById.set(project.id, project);
+  }
+  const seen = new Set<string>();
+  const out: SyncedThreadProjectBinding[] = [];
+  for (const thread of [...(parsed.threads ?? []), ...(parsed.archivedThreads ?? [])]) {
+    if (!thread.id || seen.has(thread.id)) continue;
+    seen.add(thread.id);
+    const localProject = thread.projectId ? projectsById.get(thread.projectId) : undefined;
+    const repo = cloudProjectRepoInfoFromIdentity(localProject?.repositoryIdentity);
+    out.push({
+      threadId: thread.id,
+      localProjectId: thread.projectId || null,
+      repoCanonicalKey: repo.repoCanonicalKey,
+      repoFullName: repo.repoFullName,
+    });
+  }
+  return out;
+}
+
 export interface SyncedListedThread {
   readonly threadId: string;
   readonly title: string;

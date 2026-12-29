@@ -637,6 +637,15 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
       `ALTER TABLE org_thread_access ADD COLUMN project_favicon_data_url TEXT`,
     ],
   },
+  {
+    id: "024_cross_org_cleanup",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS cross_org_cleanup_v1 (
+        scope_key TEXT PRIMARY KEY NOT NULL,
+        cleaned_at INTEGER NOT NULL
+      )`,
+    ],
+  },
   threadReportsMigration,
   workstreamWatchesMigration,
 ];
@@ -1814,7 +1823,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     // Reconcile before registering the socket so this client always receives snapshot as frame 0
     // with no interleaved machine.status deltas arriving ahead of it.
-    await this.reconcileUserMachines(userId).catch(() => undefined);
+    await Promise.all([
+      this.reconcileUserMachines(userId).catch(() => undefined),
+      this.reconcileCrossOrgLeaks().catch(() => undefined),
+    ]);
     if (!this.isActiveMemberSync(userId)) {
       return new Response("Forbidden", { status: 403 });
     }
@@ -7755,6 +7767,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     viewerCanWrite: boolean,
     viewerUserLogin?: string | null,
   ): Promise<ThreadAccessSummary | null> {
+    await this.reconcileCrossOrgLeaks().catch(() => undefined);
     const record = this.readThreadAccessRowSync(threadId);
     if (!record) return null;
     const viewerTeamIds = this.getUserTeamIds(viewerUserId, viewerUserLogin);
@@ -7766,7 +7779,184 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     viewerCanWrite: boolean,
     viewerUserLogin?: string | null,
   ): Promise<Array<ThreadAccessSummary>> {
+    await this.reconcileCrossOrgLeaks().catch(() => undefined);
     return this.listThreadAccessForViewerSync(viewerUserId, viewerCanWrite, viewerUserLogin);
+  }
+
+  /**
+   * One-time idempotent cleanup per non-personal org (and per owner with legacy auto-published
+   * `org_collaborate` threads) that removes cross-org projects and unlinked threads previously
+   * leaked by MachineDO's legacy `listCachedOrgs()` fan-out.
+   */
+  private crossOrgCleanupInFlight: Promise<void> | null = null;
+
+  async reconcileCrossOrgLeaks(): Promise<void> {
+    if (this.crossOrgCleanupInFlight) {
+      return this.crossOrgCleanupInFlight;
+    }
+    const run = this.runCrossOrgLeakReconciliation().finally(() => {
+      if (this.crossOrgCleanupInFlight === run) {
+        this.crossOrgCleanupInFlight = null;
+      }
+    });
+    this.crossOrgCleanupInFlight = run;
+    return run;
+  }
+
+  private isCleanupDoneSync(scopeKey: string): boolean {
+    return (
+      this.ctx.storage.sql
+        .exec<{ scope_key: string }>(
+          "SELECT scope_key FROM cross_org_cleanup_v1 WHERE scope_key = ? LIMIT 1",
+          scopeKey,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  private markCleanupDoneSync(scopeKey: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO cross_org_cleanup_v1 (scope_key, cleaned_at) VALUES (?, ?)",
+      scopeKey,
+      Date.now(),
+    );
+  }
+
+  private async runCrossOrgLeakReconciliation(): Promise<void> {
+    const profile = this.getOrgProfileSync();
+    if (!profile || profile.isPersonal) return;
+    const orgForgeLogin = this.getOrgForgeLoginSync();
+    if (!orgForgeLogin) return;
+
+    if (!this.isCleanupDoneSync("__projects__")) {
+      const deletedProjectIds = await this.projects.pruneAutoLeakedProjects(orgForgeLogin);
+      this.markCleanupDoneSync("__projects__");
+      for (const projectId of deletedProjectIds) {
+        await this.broadcastEvent({ type: "project.deleted", projectId }, undefined, {
+          skipWatch: true,
+        });
+      }
+    }
+
+    if (!this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) return;
+
+    const candidateRows = this.ctx.storage.sql
+      .exec<{ thread_id: string; environment_id: string | null; owner_user_id: string }>(
+        `SELECT a.thread_id, a.environment_id, a.owner_user_id
+         FROM org_thread_access a
+         WHERE a.access_mode = 'org_collaborate'
+           AND NOT EXISTS (SELECT 1 FROM org_workstream_threads wt WHERE wt.thread_id = a.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM org_thread_collaborators c WHERE c.thread_id = a.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM org_thread_team_collaborators tc WHERE tc.thread_id = a.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM org_thread_access_requests ar WHERE ar.thread_id = a.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM org_mentions m WHERE m.target_kind = 'thread' AND m.thread_id = a.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM org_thread_prompt_suggestions ps WHERE ps.thread_id = a.thread_id)`,
+      )
+      .toArray();
+    if (candidateRows.length === 0) return;
+
+    const candidatesByOwner = new Map<
+      string,
+      Array<{ readonly threadId: string; readonly environmentId: string | null }>
+    >();
+    for (const row of candidateRows) {
+      if (this.isCleanupDoneSync(`owner:${row.owner_user_id}`)) continue;
+      const list = candidatesByOwner.get(row.owner_user_id) ?? [];
+      list.push({ threadId: row.thread_id, environmentId: row.environment_id });
+      candidatesByOwner.set(row.owner_user_id, list);
+    }
+    if (candidatesByOwner.size === 0) return;
+
+    const activeOrgRepoKeys = new Set(
+      this.projects
+        .listSync(profile.orgId, null, { includeArchived: false })
+        .map((project) => project.repoCanonicalKey)
+        .filter((key): key is string => typeof key === "string" && key.length > 0),
+    );
+
+    for (const [ownerUserId, ownerThreads] of candidatesByOwner.entries()) {
+      const profileStub = userProfileStub(this.env, ownerUserId);
+      if (typeof profileStub.machineList !== "function") continue;
+      const machines = await Promise.resolve(profileStub.machineList()).catch(() => null);
+      if (!machines) continue;
+
+      let allMachinesChecked = true;
+      const bindingsByThreadId = new Map<
+        string,
+        {
+          readonly environmentId: string | null;
+          readonly localProjectId: string | null;
+          readonly repoCanonicalKey: string | null;
+          readonly repoFullName: string | null;
+        }
+      >();
+
+      for (const machine of machines) {
+        const machineStub = this.env.MACHINE_DO.getByName(machine.id);
+        if (typeof machineStub.listThreadProjectBindings !== "function") {
+          allMachinesChecked = false;
+          continue;
+        }
+        const result = await machineStub.listThreadProjectBindings(ownerUserId).catch(() => {
+          allMachinesChecked = false;
+          return null;
+        });
+        if (!result) continue;
+        for (const binding of result.bindings) {
+          bindingsByThreadId.set(binding.threadId, {
+            environmentId: result.environmentId,
+            localProjectId: binding.localProjectId,
+            repoCanonicalKey: binding.repoCanonicalKey,
+            repoFullName: binding.repoFullName,
+          });
+        }
+      }
+      if (!allMachinesChecked) continue;
+
+      const manualIdsByEnv = new Map<string, ReadonlySet<string>>();
+      const getManualIds = (envId: string | null): ReadonlySet<string> => {
+        if (!envId) return new Set();
+        let set = manualIdsByEnv.get(envId);
+        if (!set) {
+          set = new Set(
+            this.projects.listMachineScopeSync(envId, ownerUserId).manualLocalProjectIds,
+          );
+          manualIdsByEnv.set(envId, set);
+        }
+        return set;
+      };
+
+      const leakedThreadIds: string[] = [];
+      for (const candidate of ownerThreads) {
+        const binding = bindingsByThreadId.get(candidate.threadId);
+        if (!binding) continue;
+        const envId = binding.environmentId ?? candidate.environmentId;
+        const matchesManual =
+          binding.localProjectId !== null && getManualIds(envId).has(binding.localProjectId);
+        const matchesRepoKey =
+          binding.repoCanonicalKey !== null && activeOrgRepoKeys.has(binding.repoCanonicalKey);
+        const repoOwner = repoOwnerNamespace(binding.repoFullName, binding.repoCanonicalKey);
+        const matchesOrgLogin = repoOwner !== null && repoOwner === orgForgeLogin;
+        if (!matchesManual && !matchesRepoKey && !matchesOrgLogin) {
+          leakedThreadIds.push(candidate.threadId);
+        }
+      }
+
+      this.ctx.storage.transactionSync(() => {
+        for (const threadId of leakedThreadIds) {
+          this.ctx.storage.sql.exec("DELETE FROM org_thread_access WHERE thread_id = ?", threadId);
+        }
+        this.markCleanupDoneSync(`owner:${ownerUserId}`);
+      });
+
+      for (const threadId of leakedThreadIds) {
+        await this.broadcastEvent(
+          { type: "threadAccess.updated", access: maskedThreadAccessSummary(threadId) },
+          undefined,
+          { skipWatch: true },
+        );
+      }
+    }
   }
 
   async updateThreadAccess(input: {
@@ -9297,6 +9487,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     viewerUserId: string | null,
     options?: { readonly includeArchived?: boolean; readonly sinceRevision?: number },
   ): Promise<ReadonlyArray<CloudProject>> {
+    await this.reconcileCrossOrgLeaks().catch(() => undefined);
     return this.projects.listSync(this.getOrgId(), viewerUserId, options);
   }
 

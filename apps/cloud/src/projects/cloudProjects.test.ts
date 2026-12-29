@@ -804,4 +804,277 @@ describe("CloudProjects on Lunora OrgDO", () => {
     expect(newHotbedAccess?.cloudProjectId).toBe(hotbed?.id);
     expect(newHotbedAccess?.projectIcon).toEqual({ kind: "monogram", text: "HD", color: "orange" });
   });
+
+  it("reconciles previously leaked personal/cross-org projects and threads in shared orgs while preserving org-owned and workstream-linked threads", async () => {
+    let orgLangChainRef!: InstanceType<typeof OrgDO>;
+    let orgPersonalRef!: InstanceType<typeof OrgDO>;
+
+    const machineState = createDurableObjectState();
+    const machineEnv = {
+      ORG_DO: {
+        getByName: (orgId: string) =>
+          orgId === "org_langchain" ? orgLangChainRef : orgPersonalRef,
+      },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ displayName: "Ramon", login: "semistrict" }),
+          listCachedOrgs: async () => [
+            { orgId: "org_langchain", login: "langchain-ai", isPersonal: false },
+            { orgId: "org_personal", login: "semistrict", isPersonal: true },
+          ],
+        }),
+      },
+    } as unknown as AppEnv;
+    const machine = new MachineDO(machineState, machineEnv);
+    machine.enroll("u_alice");
+    machineState.storage.sql.exec(
+      "UPDATE machine SET environmentId = ?, label = ? WHERE id = 1",
+      "env_mbp",
+      "Ramon's MacBook Pro",
+    );
+
+    // Seed machine shell containing personal repos (semistrict/*), local folder, and langchain-ai repo.
+    const shell = new TextEncoder().encode(
+      JSON.stringify({
+        projects: [
+          {
+            id: "local_d7",
+            title: "d7",
+            workspaceRoot: "/Users/ramon/src/d7",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/d7",
+              owner: "semistrict",
+              name: "d7",
+            },
+          },
+          {
+            id: "local_scratch",
+            title: "scratch",
+            workspaceRoot: "/Users/ramon/scratch",
+            repositoryIdentity: null,
+          },
+          {
+            id: "local_langgraph",
+            title: "langgraph",
+            workspaceRoot: "/Users/ramon/src/langgraph",
+            repositoryIdentity: {
+              canonicalKey: "github.com/langchain-ai/langgraph",
+              owner: "langchain-ai",
+              name: "langgraph",
+            },
+          },
+        ],
+        threads: [
+          { id: "thr_leaked_d7", projectId: "local_d7", title: "Fix D7 cross-org" },
+          { id: "thr_leaked_scratch", projectId: "local_scratch", title: "Personal scratch" },
+          { id: "thr_leaked_but_linked", projectId: "local_d7", title: "Explicitly linked to WS" },
+          { id: "thr_legit_lc", projectId: "local_langgraph", title: "LangGraph fix" },
+        ],
+        archivedThreads: [],
+      }),
+    ).buffer;
+
+    const { org: orgPersonal } = await createOrg("org_personal");
+    await orgPersonal.ensureOrg({
+      orgId: "org_personal",
+      slug: "semistrict",
+      name: "Ramon",
+      isPersonal: true,
+    });
+    await orgPersonal.setForgeMeta({ provider: "github", login: "semistrict" });
+    orgPersonalRef = orgPersonal;
+
+    // Create LangChain org with USER_PROFILE_DO + MACHINE_DO bindings so cleanup can inspect cached shell.
+    const db = new NodeSqlite.DatabaseSync(":memory:");
+    let inTx = false;
+    const sql = {
+      exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
+        const stmt = db.prepare(query);
+        const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
+        return {
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+          one: () => rows[0],
+          toArray: () => rows,
+        };
+      },
+    };
+    let ready: Promise<void> = Promise.resolve();
+    const lcState = {
+      waitUntil: () => {},
+      blockConcurrencyWhile(fn: () => Promise<void> | void) {
+        ready = Promise.resolve(fn());
+        return ready;
+      },
+      storage: {
+        sql,
+        setAlarm: async () => {},
+        deleteAlarm: async () => {},
+        getAlarm: async () => null,
+        transaction: async <T>(fn: () => Promise<T>) => {
+          db.exec("BEGIN");
+          try {
+            const result = await fn();
+            db.exec("COMMIT");
+            return result;
+          } catch (err) {
+            db.exec("ROLLBACK");
+            throw err;
+          }
+        },
+        transactionSync: <T>(fn: () => T): T => {
+          if (inTx) return fn();
+          inTx = true;
+          db.exec("BEGIN");
+          try {
+            const result = fn();
+            db.exec("COMMIT");
+            return result;
+          } catch (err) {
+            db.exec("ROLLBACK");
+            throw err;
+          } finally {
+            inTx = false;
+          }
+        },
+      },
+    } as unknown as DurableObjectState;
+
+    const orgLangChain = new OrgDO(lcState, {
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: () => [{ id: "mach_mbp", linked_at: "2026-12-28T00:00:00Z" }],
+        }),
+      },
+      MACHINE_DO: {
+        getByName: () => machine,
+      },
+    } as unknown as AppEnv);
+    await ready;
+    await orgLangChain.ensureOrg({
+      orgId: "org_langchain",
+      slug: "langchain-ai",
+      name: "LangChain",
+      isPersonal: false,
+    });
+    await orgLangChain.setForgeMeta({ provider: "github", login: "langchain-ai" });
+    await orgLangChain.upsertMember({
+      userId: "u_alice",
+      githubLogin: "semistrict",
+      displayName: "Ramon",
+      avatarUrl: null,
+      role: "admin",
+      roles: ["admin"],
+      permissions: ["threads:write"],
+      status: "active",
+    });
+    await orgLangChain.upsertMember({
+      userId: "u_bob",
+      githubLogin: "bob",
+      displayName: "Bob",
+      avatarUrl: null,
+      role: "member",
+      roles: ["member"],
+      permissions: ["threads:write"],
+      status: "active",
+    });
+    orgLangChainRef = orgLangChain;
+
+    expect(machine.save("env_mbp", "shell", "1", shell, [])).toBe(true);
+    await machineState.background();
+
+    // Simulate legacy pre-fix leaked data already sitting inside LangChain's OrgDO:
+    // 1) Auto-leaked semistrict/d7 project + auto_repo checkout.
+    const leakedProj = await orgLangChain.createCloudProject(
+      {
+        title: "d7",
+        repoCanonicalKey: "github.com/semistrict/d7",
+        repoFullName: "semistrict/d7",
+      },
+      { userId: "u_alice" },
+    );
+    await orgLangChain.bindCloudProjectCheckout(
+      leakedProj.project.id,
+      {
+        environmentId: "env_mbp",
+        localProjectId: "local_d7",
+        repoCanonicalKey: "github.com/semistrict/d7",
+        repoFullName: "semistrict/d7",
+      },
+      { userId: "u_alice", displayName: "Ramon" },
+    );
+    // Mark binding_source as auto_repo to match legacy MachineDO sync rows.
+    db.exec(
+      `UPDATE cloudProjectCheckouts SET __doc__ = json_set(__doc__, '$.binding_source', 'auto_repo')`,
+    );
+
+    // 2) Legacy auto-published org_collaborate rows for leaked + legitimate threads.
+    const fixedEpoch = 1_798_500_000_000;
+    for (const [tid, title] of [
+      ["thr_leaked_d7", "Fix D7 cross-org"],
+      ["thr_leaked_scratch", "Personal scratch"],
+      ["thr_leaked_but_linked", "Explicitly linked to WS"],
+      ["thr_legit_lc", "LangGraph fix"],
+    ] as const) {
+      db.prepare(
+        `INSERT OR REPLACE INTO org_thread_access (
+           thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at
+         ) VALUES (?, 'env_mbp', ?, 'u_alice', 'Ramon', NULL, 'org_collaborate', ?, ?)`,
+      ).run(tid, title, fixedEpoch, fixedEpoch);
+    }
+    // Link one thread explicitly to a LangChain workstream so it must be preserved.
+    const ws = await orgLangChain.createWorkstream({
+      title: "LangChain WS",
+      createdByUserId: "u_alice",
+    });
+    await orgLangChain.linkWorkstreamThread(
+      ws.id,
+      {
+        threadId: "thr_leaked_but_linked",
+        environmentId: "env_mbp",
+        title: "Explicitly linked to WS",
+        ownerUserId: "u_alice",
+        ownerDisplayName: "Ramon",
+      },
+      { userId: "u_alice", canWrite: true, userLogin: "semistrict" },
+    );
+
+    // Opening LangChain's live WebSocket triggers automatic cross-org leak reconciliation.
+    const bobWs = await openOrgLiveSocket(orgLangChain, {
+      userId: "u_bob",
+      login: "bob",
+      displayName: "Bob",
+    });
+    const snapshot = JSON.parse(bobWs.sent[0]!) as MultiplayerLiveServerEvent;
+    expect(snapshot.type).toBe("snapshot");
+    if (snapshot.type === "snapshot") {
+      // Leaked semistrict/d7 project was pruned; langchain-ai/langgraph remains.
+      expect((snapshot.projects ?? []).map((p) => p.repoFullName)).toEqual([
+        "langchain-ai/langgraph",
+      ]);
+      // Leaked personal/semistrict threads were purged; legit LangChain + workstream-linked threads remain.
+      expect(snapshot.threadAccess.map((t) => t.threadId).sort()).toEqual([
+        "thr_leaked_but_linked",
+        "thr_legit_lc",
+      ]);
+    }
+
+    // New thread in personal repo semistrict/d7 routes ONLY to personal org, never LangChain.
+    const shell2 = new TextEncoder().encode(
+      JSON.stringify({
+        projects: JSON.parse(new TextDecoder().decode(shell)).projects,
+        threads: [
+          ...JSON.parse(new TextDecoder().decode(shell)).threads,
+          { id: "thr_new_personal_d7", projectId: "local_d7", title: "New personal D7 thread" },
+        ],
+        archivedThreads: [],
+      }),
+    ).buffer;
+    expect(machine.save("env_mbp", "shell", "2", shell2, [])).toBe(true);
+    await machineState.background();
+
+    expect(await orgLangChain.getThreadAccess("thr_new_personal_d7", "u_bob", true)).toBeNull();
+    expect(
+      (await orgPersonal.getThreadAccess("thr_new_personal_d7", "u_alice", true))?.myRole,
+    ).toBe("owner");
+  });
 });
