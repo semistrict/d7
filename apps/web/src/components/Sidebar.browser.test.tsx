@@ -1937,6 +1937,7 @@ describe("sidebar thread project name", () => {
       projectId: scratchProject.id,
       id: ThreadId.make("coord-thread"),
       title: "Rollout Coordinator",
+      hasPendingUserInput: true,
       persistentIdentity: {
         name: "Rollout Coordinator",
         description: "Coordinates rollout",
