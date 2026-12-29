@@ -75,6 +75,7 @@ const schema = defineSchema({
     owner_display_name: v.string(),
     branch: nullableText,
     linked_at: v.number(),
+    role: v.optional(nullableText),
   })
     .index("byWorkstream", ["workstream_id", "linked_at"])
     .index("byThread", ["thread_id"]),
@@ -282,6 +283,7 @@ const cutover = {
       "org_workstream_threads",
       "workstream_id || ':' || thread_id",
       "linked_at",
+      new Set(["role"]),
     ),
     ...importTable(
       "workstreamReports",
@@ -326,6 +328,14 @@ const watchFiltersView = {
   ],
 };
 
+const threadRoleView = {
+  id: "024_workstream_thread_role",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstream_threads",
+    `CREATE VIEW org_workstream_threads AS SELECT ${viewColumns("workstreamThreads").join(", ")} FROM workstreamThreads`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -345,6 +355,7 @@ export class WorkstreamShard {
         eventsAndDebounceView,
         threadDefaultsView,
         watchFiltersView,
+        threadRoleView,
       ]);
     });
   }

@@ -282,6 +282,7 @@ export type MultiplayerLiveServerEvent =
       readonly type: "workstream.threads.updated";
       readonly workstreamId: string;
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+      readonly coordinatorThread?: WorkstreamLinkedThread | null;
       readonly workstream: WorkstreamSummary;
     }
   | {
@@ -604,6 +605,7 @@ export function setWorkstreamCoordinator(
 ): Promise<
   DockyardApiResult<{
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly coordinatorThread?: WorkstreamLinkedThread | null;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
     readonly handoff?: WorkstreamCoordinatorHandoff | null;
@@ -621,6 +623,7 @@ export function setWorkstreamCoordinator(
 export function clearWorkstreamCoordinator(workstreamId: string): Promise<
   DockyardApiResult<{
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly coordinatorThread?: WorkstreamLinkedThread | null;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
     readonly handoff?: WorkstreamCoordinatorHandoff | null;

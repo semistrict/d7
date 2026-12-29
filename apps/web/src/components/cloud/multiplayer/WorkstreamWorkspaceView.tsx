@@ -5,6 +5,10 @@ import {
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
 } from "@t3tools/client-runtime/workstreams";
+import {
+  isWorkstreamCoordinatorAvatarSeed,
+  isWorkstreamCoordinatorThreadId,
+} from "@t3tools/contracts/workstreams";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -1565,11 +1569,32 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const detail = detailState.detail;
   const workstream = detail?.workstream ?? null;
   const items = detail?.items ?? [];
+  const connectedEnvironmentIdSet = new Set(connectedEnvironmentIds);
   const linkedThreads = overlayLocalWorkstreamThreads(
     detail?.threads ?? [],
     allThreads,
-    new Set(connectedEnvironmentIds),
+    connectedEnvironmentIdSet,
   );
+  const activeCoordinatorThreadId =
+    workstream?.coordinator && workstream.coordinator.leaseState !== "released"
+      ? workstream.coordinator.threadId
+      : null;
+  const memberThreads = linkedThreads.filter(
+    (thread) =>
+      thread.threadId !== activeCoordinatorThreadId &&
+      !isWorkstreamCoordinatorThreadId(thread.threadId),
+  );
+  const rawCoordinatorThread = detail?.coordinatorThread ?? null;
+  const coordinatorThread =
+    rawCoordinatorThread !== null
+      ? (overlayLocalWorkstreamThreads(
+          [rawCoordinatorThread],
+          allThreads,
+          connectedEnvironmentIdSet,
+        )[0] ?? rawCoordinatorThread)
+      : activeCoordinatorThreadId !== null
+        ? (linkedThreads.find((thread) => thread.threadId === activeCoordinatorThreadId) ?? null)
+        : null;
 
   const tasks = items.filter((item) => item.kind === "task" && item.filingState !== "pending");
   const selectableUpstreamTasks = tasks.filter((item) => !isOptimisticWorkstreamItemId(item.id));
@@ -1579,9 +1604,17 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const notes = items.filter((item) => item.kind === "note");
   const passingChecks = checks.filter((item) => item.status === "passing").length;
 
-  const linkedThreadIds = new Set(linkedThreads.map((thread) => thread.threadId));
+  const linkedThreadIds = new Set(memberThreads.map((thread) => thread.threadId));
+  if (activeCoordinatorThreadId) {
+    linkedThreadIds.add(activeCoordinatorThreadId);
+  }
   const linkableThreads = allThreads
-    .filter((thread) => !linkedThreadIds.has(thread.id))
+    .filter(
+      (thread) =>
+        !linkedThreadIds.has(thread.id) &&
+        !isWorkstreamCoordinatorThreadId(thread.id) &&
+        !isWorkstreamCoordinatorAvatarSeed(thread.persistentIdentity?.avatarSeed),
+    )
     .slice(0, 20);
 
   const composerKey = `${workstreamId}:${activeTab}`;
@@ -2552,14 +2585,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
 
               <WorkstreamCoordinatorCard
                 workstream={workstream}
-                threads={linkedThreads}
+                coordinatorThread={coordinatorThread}
                 currentUserId={userId ?? null}
                 canWrite={Boolean(context)}
               />
 
               <WorkstreamBriefSections
                 workstream={workstream}
-                threads={linkedThreads}
+                threads={memberThreads}
                 items={items}
                 canUnlinkThread={(thread) =>
                   thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin)

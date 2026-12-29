@@ -643,3 +643,144 @@ it("resolves workstream thread ids from detail, coordinator, pending drafts, and
     }),
   ).toBe("custom-seed");
 });
+
+it("updates coordinatorThread live without inserting the coordinator into member threads", async () => {
+  const coordThread = {
+    threadId: "thr_coord",
+    environmentId: "env_1",
+    title: "Workstream Coordinator",
+    branch: null,
+    myRole: "owner" as const,
+    ownerUserId: "u1",
+    report: { status: "idle" as const, finishedAt: 1, pullRequests: [], recap: null },
+  };
+  const memberThread = {
+    threadId: "thr_member",
+    environmentId: "env_1",
+    title: "Member work",
+    branch: "feat/a",
+    myRole: "owner" as const,
+    ownerUserId: "u1",
+    report: { status: "working" as const, finishedAt: null, pullRequests: [], recap: null },
+  };
+  const summary = {
+    ...workstream,
+    syncRevision: 2,
+    threadCount: 1,
+    coordinator: {
+      avatarSeed: "workstream-coordinator:ws_1",
+      threadId: "thr_coord",
+      environmentId: "env_1",
+      ownerUserId: "u1",
+      ownerDisplayName: "Alice",
+      ownerAvatarUrl: null,
+      assignedAt: 1,
+      leaseState: "active" as const,
+    },
+  };
+  const cache = new WorkstreamCache({
+    userId: "u1",
+    orgId: "o1",
+    fetchDetail: vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        workstream: summary,
+        items: [],
+        threads: [memberThread],
+        coordinatorThread: coordThread,
+      },
+    })),
+    notify: vi.fn(),
+  });
+
+  await cache.load(workstream.id);
+  cache.thread(workstream.id, {
+    ...coordThread,
+    report: { status: "working", finishedAt: null, pullRequests: [], recap: null },
+  });
+
+  const current = cache.details.get(workstream.id)?.detail;
+  expect(current?.threads.map((t) => t.threadId)).toEqual(["thr_member"]);
+  expect(current?.coordinatorThread?.report?.status).toBe("working");
+
+  cache.revoke("thr_coord");
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread).toBeNull();
+  expect(cache.details.get(workstream.id)?.detail?.threads.map((t) => t.threadId)).toEqual([
+    "thr_member",
+  ]);
+});
+
+it("drops revoked collaborator coordinatorThread on reconnect snapshot and sanitizes legacy persisted records on restore", async () => {
+  const sharedCoord = {
+    threadId: "thr_bob_coord",
+    environmentId: "env_bob",
+    title: "Bob Coordinator",
+    branch: null,
+    myRole: "view" as const,
+    ownerUserId: "u2",
+    report: { status: "working" as const, finishedAt: null, pullRequests: [], recap: null },
+  };
+  const summary = {
+    ...workstream,
+    syncRevision: 3,
+    threadCount: 0,
+    coordinator: {
+      avatarSeed: "workstream-coordinator:ws_1",
+      threadId: "thr_bob_coord",
+      environmentId: "env_bob",
+      ownerUserId: "u2",
+      ownerDisplayName: "Bob",
+      ownerAvatarUrl: null,
+      assignedAt: 1,
+      leaseState: "active" as const,
+    },
+  };
+  const storage = createInMemoryQueryCache();
+  await storage.put(JSON.stringify(["o1", "list"]), {
+    identity: '["u1","o1"]',
+    version: "1",
+    ts: 1,
+    value: [summary],
+  });
+  await storage.put(JSON.stringify(["o1", workstream.id]), {
+    identity: '["u1","o1"]',
+    version: "1",
+    ts: 1,
+    value: {
+      workstream: summary,
+      items: [],
+      threads: [],
+      coordinatorThread: sharedCoord,
+    },
+  });
+
+  const cache = new WorkstreamCache({
+    userId: "u1",
+    orgId: "o1",
+    storage,
+    fetchDetail: vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        workstream: summary,
+        items: [],
+        threads: [],
+        coordinatorThread: sharedCoord,
+      },
+    })),
+    notify: vi.fn(),
+  });
+
+  // Restore sanitizes collaborator coordinatorThread saved by an older client build.
+  await vi.waitFor(() => {
+    expect(cache.details.get(workstream.id)?.detail).toBeDefined();
+  });
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread).toBeNull();
+
+  // After loading fresh detail, a reconnect snapshot without thr_bob_coord in access clears coordinatorThread.
+  await cache.load(workstream.id, true);
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread?.threadId).toBe(
+    "thr_bob_coord",
+  );
+  cache.snapshot([summary], new Set(), new Set());
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread).toBeNull();
+});
