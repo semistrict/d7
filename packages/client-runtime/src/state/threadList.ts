@@ -12,7 +12,9 @@ import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
+  isThreadListedAsSettled,
   isThreadWorking,
+  isWorkstreamCoordinatorThread,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
@@ -171,6 +173,8 @@ export function resolveThreadListSection(input: {
 export type PartitionableThread = Pick<
   EnvironmentThreadShell,
   | "archivedAt"
+  | "blockedOnThreadWait"
+  | "connectionPhase"
   | "createdAt"
   | "environmentId"
   | "handoff"
@@ -180,6 +184,7 @@ export type PartitionableThread = Pick<
   | "hasPendingUserInput"
   | "id"
   | "interactionMode"
+  | "lastVisitedAt"
   | "latestRun"
   | "latestUserAuthoredMessageAt"
   | "latestUserMessageAt"
@@ -187,6 +192,7 @@ export type PartitionableThread = Pick<
   | "pendingGuestMessageCount"
   | "pendingSubagentRequest"
   | "pendingUserInputAt"
+  | "persistentIdentity"
   | "pinOrderKey"
   | "pinnedAt"
   | "projectId"
@@ -200,7 +206,11 @@ export type PartitionableThread = Pick<
   | "updatedAt"
   | "activeOrderKey"
 > & {
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  readonly source?: Pick<
+    EnvironmentThreadShell["source"],
+    "pendingRuntimeRequest" | "latestRunPermissionDenied" | "latestRunQuiet" | "lastResultAt"
+  >;
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
@@ -272,7 +282,11 @@ export function partitionThreadList<T extends PartitionableThread>(
       continue;
     }
     const isSnoozed = effectiveSnoozed(thread, { now: input.now });
-    const isSettled = thread.settledOverride === "settled" && queuedThreadKeys?.has(key) !== true;
+    const isWorking = !isSnoozed && checkWorking(thread);
+    const isSettled = isThreadListedAsSettled(thread, {
+      isWorking,
+      queued: queuedThreadKeys?.has(key) === true,
+    });
     const isPinned = thread.pinnedAt != null;
     const section = resolveThreadListSection({
       snoozed: isSnoozed,
@@ -280,12 +294,7 @@ export function partitionThreadList<T extends PartitionableThread>(
       pinned: isPinned,
       // A group stays in place while its members work, so its threads never wait in Working.
       working:
-        !isSnoozed &&
-        !isSettled &&
-        !isPinned &&
-        workingShelfEnabled &&
-        !thread.group &&
-        checkWorking(thread),
+        !isSnoozed && !isSettled && !isPinned && workingShelfEnabled && !thread.group && isWorking,
     });
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }
@@ -335,7 +344,13 @@ export function separatePersistentAgents(partition: ThreadListPartition<Environm
   const persistentThreads: EnvironmentThreadShell[] = [];
   const takeNonPersistent = (threads: readonly EnvironmentThreadShell[]) =>
     threads.filter((thread) => {
-      if (thread.persistentIdentity == null || thread.pinnedAt != null) return true;
+      if (
+        thread.persistentIdentity == null ||
+        thread.pinnedAt != null ||
+        isWorkstreamCoordinatorThread(thread)
+      ) {
+        return true;
+      }
       persistentThreads.push(thread);
       return false;
     });

@@ -33,6 +33,7 @@ import {
 } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
+import { isThreadListedAsSettled } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   canPreloadBrowsePath,
   createBrowseNavigationCoordinator,
@@ -1048,7 +1049,7 @@ function OpenCommandPaletteDialog(props: {
     const now = new Date().toISOString();
     // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
     const openableThreads = filterSearchableThreads(readVisibleThreadShells()).filter(
-      (thread) => thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now }),
+      (thread) => !isThreadListedAsSettled(thread) && !effectiveSnoozed(thread, { now }),
     );
     const latestThread = groupedProjectKeys
       ? (sortThreads(
@@ -2561,7 +2562,7 @@ function OpenCommandPaletteDialog(props: {
         existing.id,
         clientSettings.sidebarThreadSortOrder,
       );
-      if (latestThread && latestThread.settledOverride !== "settled") {
+      if (latestThread && !isThreadListedAsSettled(latestThread)) {
         await navigate({
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(

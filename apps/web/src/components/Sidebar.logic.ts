@@ -33,6 +33,7 @@ import {
   hasUnseenRunFailure,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import { isWorkstreamCoordinatorThread } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   activeOrderKeyAt,
   getThreadSortTimestamp,
@@ -769,7 +770,8 @@ export function applySidebarThreadDrop<
     | "settledAt"
     | "settledOverride"
     | "unsettledAt"
-  >,
+  > &
+    Partial<Pick<SidebarThreadSummary, "persistentIdentity">>,
 >(thread: T, section: "pinned" | "active" | "settled", now: string, orderKey?: string): T {
   const wasSettled = thread.settledOverride === "settled";
   const awake = { ...thread, snoozedAt: null, snoozedUntil: null };
@@ -784,9 +786,10 @@ export function applySidebarThreadDrop<
       unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,
     };
   }
-  const resumed = wasSettled
-    ? { ...awake, settledOverride: "active" as const, settledAt: null, unsettledAt: now }
-    : awake;
+  const resumed =
+    wasSettled || (section === "active" && isWorkstreamCoordinatorThread(thread))
+      ? { ...awake, settledOverride: "active" as const, settledAt: null, unsettledAt: now }
+      : awake;
   return {
     ...resumed,
     pinnedAt: section === "pinned" ? (thread.pinnedAt ?? now) : null,

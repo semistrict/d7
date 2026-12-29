@@ -160,9 +160,15 @@ export interface WorkstreamRevision {
   readonly syncRevision?: number;
 }
 
+const WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX = "workstream-coordinator:";
+
 /** Stable avatar seed for a workstream's coordinator across restarts and takeovers. */
 export const workstreamCoordinatorAvatarSeed = (workstreamId: string): string =>
-  `workstream-coordinator:${workstreamId}`;
+  `${WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX}${workstreamId}`;
+
+export const isWorkstreamCoordinatorAvatarSeed = (avatarSeed: string | null | undefined): boolean =>
+  typeof avatarSeed === "string" &&
+  avatarSeed.startsWith(WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX);
 
 export type WorkstreamCoordinatorLeaseState = "active" | "offline_grace" | "released";
 
