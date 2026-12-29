@@ -225,39 +225,86 @@ export function sortHotbedReviews(
 }
 
 const REVIEW_ID_IN_TITLE_RE = /\bhotbed\s+review\s+#(\d+)\b/i;
+const SUBAGENT_TIME_WINDOW_GRACE_MS = 60_000;
+
+export interface MatchHotbedReviewToSubagentOptions {
+  readonly startedAtMs?: number | null | undefined;
+  readonly completedAtMs?: number | null | undefined;
+}
+
+function reviewTimestampForChild(review: HotbedReview, childThreadId: string): number | null {
+  const reviewer = review.reviewers.find((entry) => entry.t3codeThreadId === childThreadId);
+  return reviewer?.startedAt ?? reviewer?.endedAt ?? review.requestedAt ?? review.updatedAt ?? null;
+}
 
 /**
- * Matches a delegated subagent timeline item to its Hotbed review.
- * Primary match is exact reviewer `t3codeThreadId === childThreadId`; falls
- * back to an explicit `Hotbed review #ID` title mention only when that review
- * is already in the thread's fetched list and lacks a reviewer thread ID.
+ * Matches a subagent timeline row to its Hotbed review by reviewer thread ID,
+ * disambiguating follow-up turns in the same thread by `#ID` title or task timing.
  */
 export function matchHotbedReviewToSubagent(
   reviews: ReadonlyArray<HotbedReview>,
   childThreadId: string | null | undefined,
   subagentTitle?: string | null,
+  options?: MatchHotbedReviewToSubagentOptions,
 ): HotbedReview | null {
   if (reviews.length === 0) return null;
-  const trimmedChild = childThreadId?.trim();
-  if (trimmedChild) {
-    const exact = reviews.find((review) =>
-      review.reviewers.some((reviewer) => reviewer.t3codeThreadId === trimmedChild),
-    );
-    if (exact) return exact;
-  }
-  if (subagentTitle) {
-    const match = REVIEW_ID_IN_TITLE_RE.exec(subagentTitle);
-    if (match) {
-      const id = Number(match[1]);
-      const byId = reviews.find(
-        (review) =>
-          review.id === id &&
-          (trimmedChild === undefined ||
-            review.reviewers.length === 0 ||
-            review.reviewers.every((reviewer) => !reviewer.t3codeThreadId)),
-      );
-      if (byId) return byId;
+  const trimmedChild = childThreadId?.trim() || undefined;
+  const titleMatch = subagentTitle ? REVIEW_ID_IN_TITLE_RE.exec(subagentTitle) : null;
+  const titleReviewId = titleMatch ? Number(titleMatch[1]) : null;
+
+  const childMatches = trimmedChild
+    ? reviews.filter((review) =>
+        review.reviewers.some((reviewer) => reviewer.t3codeThreadId === trimmedChild),
+      )
+    : [];
+
+  if (childMatches.length > 0) {
+    if (titleReviewId !== null) {
+      return childMatches.find((review) => review.id === titleReviewId) ?? null;
     }
+    if (childMatches.length === 1) {
+      return childMatches[0] ?? null;
+    }
+    const startedAtMs = options?.startedAtMs ?? null;
+    if (startedAtMs !== null && Number.isFinite(startedAtMs) && trimmedChild) {
+      const completedAtMs = options?.completedAtMs ?? null;
+      const windowStart = startedAtMs - SUBAGENT_TIME_WINDOW_GRACE_MS;
+      const windowEnd =
+        completedAtMs !== null && Number.isFinite(completedAtMs)
+          ? completedAtMs + SUBAGENT_TIME_WINDOW_GRACE_MS
+          : null;
+      const inWindow = childMatches
+        .map((review) => ({ review, at: reviewTimestampForChild(review, trimmedChild) }))
+        .filter(
+          (entry): entry is { review: HotbedReview; at: number } =>
+            entry.at !== null &&
+            entry.at >= windowStart &&
+            (windowEnd === null || entry.at <= windowEnd),
+        );
+      if (inWindow.length === 1) return inWindow[0]!.review;
+      if (inWindow.length > 1) {
+        inWindow.sort(
+          (left, right) => Math.abs(left.at - startedAtMs) - Math.abs(right.at - startedAtMs),
+        );
+        const best = inWindow[0]!;
+        const second = inWindow[1]!;
+        if (Math.abs(best.at - startedAtMs) !== Math.abs(second.at - startedAtMs)) {
+          return best.review;
+        }
+      }
+    }
+    return null;
+  }
+
+  if (titleReviewId !== null) {
+    const byId = reviews.find(
+      (review) =>
+        review.id === titleReviewId &&
+        (trimmedChild === undefined ||
+          review.reviewers.length === 0 ||
+          review.reviewers.every((reviewer) => !reviewer.t3codeThreadId)),
+    );
+    if (byId) return byId;
   }
   return null;
 }
@@ -267,10 +314,48 @@ export interface HotbedReviewPullRequestCandidate {
   readonly number: number;
   readonly host: string;
   readonly repository: string;
+  readonly headRepository?: string | null | undefined;
   readonly url: string;
   readonly title?: string | null | undefined;
   readonly headBranch?: string | null | undefined;
-  readonly isCurrentBranchPr?: boolean | undefined;
+}
+
+export interface HotbedReviewPullRequestLinkLike {
+  readonly host: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly url: string;
+  readonly source?: string | undefined;
+  readonly snapshot?:
+    | {
+        readonly title?: string | null | undefined;
+        readonly headBranch?: string | null | undefined;
+        readonly headRepositoryNameWithOwner?: string | null | undefined;
+      }
+    | null
+    | undefined;
+}
+
+/**
+ * Builds shared PR matching candidates from a thread's linked pull requests.
+ * Excludes dismissed stack links and never guesses branch ownership from array order.
+ */
+export function buildHotbedReviewPullRequestCandidates(
+  links: ReadonlyArray<HotbedReviewPullRequestLinkLike>,
+  keyOf: (link: HotbedReviewPullRequestLinkLike) => string,
+): ReadonlyArray<HotbedReviewPullRequestCandidate> {
+  return links
+    .filter((link) => link.source !== "stack-dismissed")
+    .map((link) => ({
+      key: keyOf(link),
+      number: link.number,
+      host: link.host,
+      repository: link.repository,
+      headRepository: link.snapshot?.headRepositoryNameWithOwner ?? null,
+      url: link.url,
+      title: link.snapshot?.title ?? null,
+      headBranch: link.snapshot?.headBranch ?? null,
+    }));
 }
 
 export interface HotbedReviewPullRequestGroup {
@@ -281,37 +366,27 @@ export interface HotbedReviewPullRequestGroup {
 export function matchHotbedReviewToPullRequest(
   review: Pick<HotbedReview, "repo" | "branch">,
   pullRequests: ReadonlyArray<HotbedReviewPullRequestCandidate>,
-  currentThreadBranch?: string | null,
 ): HotbedReviewPullRequestCandidate | null {
   if (pullRequests.length === 0) return null;
   const reviewRepo = canonicalHotbedRepo(review.repo);
   const reviewBranch = review.branch?.trim() || null;
   if (!reviewRepo || !reviewBranch) return null;
 
-  const exact = pullRequests.find((pr) => {
-    const prRepo = canonicalHotbedRepoFromHostAndSlug(pr.host, pr.repository);
-    return prRepo === reviewRepo && pr.headBranch?.trim() === reviewBranch;
-  });
-  if (exact) return exact;
-
-  // Before a linked PR's detail payload resolves its headBranch, match the
-  // thread's active branch PR when the repo and checked-out branch agree.
-  const threadBranch = currentThreadBranch?.trim() || null;
-  if (threadBranch && threadBranch === reviewBranch) {
-    const branchPr = pullRequests.find((pr) => {
-      if (!pr.isCurrentBranchPr || pr.headBranch) return false;
-      return canonicalHotbedRepoFromHostAndSlug(pr.host, pr.repository) === reviewRepo;
-    });
-    if (branchPr) return branchPr;
-  }
-
-  return null;
+  return (
+    pullRequests.find((pr) => {
+      if (pr.headBranch?.trim() !== reviewBranch) return false;
+      const prHeadRepo = canonicalHotbedRepoFromHostAndSlug(
+        pr.host,
+        pr.headRepository ?? pr.repository,
+      );
+      return prHeadRepo === reviewRepo;
+    }) ?? null
+  );
 }
 
 export function groupHotbedReviewsByPullRequest(
   reviews: ReadonlyArray<HotbedReview>,
   pullRequests: ReadonlyArray<HotbedReviewPullRequestCandidate>,
-  currentThreadBranch?: string | null,
 ): ReadonlyArray<HotbedReviewPullRequestGroup> {
   const sorted = sortHotbedReviews(reviews);
   if (sorted.length === 0) return [];
@@ -321,7 +396,7 @@ export function groupHotbedReviewsByPullRequest(
   >();
   const unattached: HotbedReview[] = [];
   for (const review of sorted) {
-    const pr = matchHotbedReviewToPullRequest(review, pullRequests, currentThreadBranch);
+    const pr = matchHotbedReviewToPullRequest(review, pullRequests);
     if (!pr) {
       unattached.push(review);
       continue;

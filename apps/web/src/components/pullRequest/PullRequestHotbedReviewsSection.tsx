@@ -21,14 +21,19 @@ export const PullRequestHotbedReviewsSection = memo(function PullRequestHotbedRe
   environmentId,
   reference,
   headBranch,
+  headRepository,
   threadRef,
 }: {
   readonly environmentId: EnvironmentId;
   readonly reference: PullRequestRef;
   readonly headBranch: string;
+  readonly headRepository?: string | null | undefined;
   readonly threadRef: ScopedThreadRef | null;
 }) {
-  const repo = canonicalHotbedRepoFromHostAndSlug(reference.host, reference.repository);
+  const repo = canonicalHotbedRepoFromHostAndSlug(
+    reference.host,
+    headRepository ?? reference.repository,
+  );
   const { reviews } = usePullRequestHotbedReviews(environmentId, repo, headBranch);
   const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(threadRef);
 

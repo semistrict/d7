@@ -980,8 +980,7 @@ export function ServerBrowserSurface(props: {
     resetInput(textarea);
   };
 
-  const showControlBar =
-    !hideControlBar || control?.controller === "another-viewer" || control?.controller === "agent";
+  const showControlBar = !hideControlBar || (control !== null && control.controller !== "you");
 
   return (
     <div

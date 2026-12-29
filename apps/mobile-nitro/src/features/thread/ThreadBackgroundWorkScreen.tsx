@@ -11,6 +11,7 @@ import {
   sortHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
+  buildHotbedReviewPullRequestCandidates,
   formatHotbedReviewLocation,
   groupHotbedReviewsByPullRequest,
   hotbedFindingDecisionLabel,
@@ -18,7 +19,6 @@ import {
   hotbedReviewExternalUrl,
   hotbedReviewTriageSummary,
   sortHotbedFindings,
-  type HotbedReviewPullRequestCandidate,
 } from "@t3tools/client-runtime/hotbed-reviews";
 import type {
   EnvironmentThreadShell,
@@ -852,29 +852,13 @@ export function ThreadBackgroundWorkScreen() {
     ? Option.getOrNull(AsyncResult.value(hotbedReviewsResult))
     : null;
   const hotbedReviews = hotbedReviewsData?.reviews ?? [];
-  const currentBranch = useAtomValue(
-    environmentThreadShells.threadShellAtom(threadRef),
-    (thread) => thread?.branch ?? null,
-  );
-  const reviewPrCandidates = useMemo<ReadonlyArray<HotbedReviewPullRequestCandidate>>(
-    () =>
-      links
-        .filter((link) => link.source !== "stack-dismissed")
-        .map((link, index) => ({
-          key: threadPullRequestKeyOf(link),
-          number: link.number,
-          host: link.host,
-          repository: link.repository,
-          url: link.url,
-          title: link.snapshot?.title ?? null,
-          headBranch: link.snapshot?.headBranch ?? null,
-          isCurrentBranchPr: index === 0 && currentBranch !== null,
-        })),
-    [links, currentBranch],
+  const reviewPrCandidates = useMemo(
+    () => buildHotbedReviewPullRequestCandidates(links, threadPullRequestKeyOf),
+    [links],
   );
   const reviewGroups = useMemo(
-    () => groupHotbedReviewsByPullRequest(hotbedReviews, reviewPrCandidates, currentBranch),
-    [hotbedReviews, reviewPrCandidates, currentBranch],
+    () => groupHotbedReviewsByPullRequest(hotbedReviews, reviewPrCandidates),
+    [hotbedReviews, reviewPrCandidates],
   );
   const hasReviewPrGroup = reviewGroups.some((group) => group.pullRequest !== null);
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({

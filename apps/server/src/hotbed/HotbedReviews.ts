@@ -235,13 +235,13 @@ function normalizeDecision(raw: number | string | null | undefined): HotbedFindi
       case 3:
         return "dismissed";
       case 4:
-        return "wont_fix";
-      case 5:
-        return "deferred";
-      case 6:
         return "fixed";
-      case 7:
+      case 5:
         return "invalid";
+      case 6:
+        return "wont_fix";
+      case 7:
+        return "deferred";
       default:
         return "open";
     }

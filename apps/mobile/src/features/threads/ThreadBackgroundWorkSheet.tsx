@@ -13,6 +13,7 @@ import {
   sortHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
+  buildHotbedReviewPullRequestCandidates,
   formatHotbedReviewLocation,
   groupHotbedReviewsByPullRequest,
   hotbedFindingDecisionLabel,
@@ -20,7 +21,6 @@ import {
   hotbedReviewExternalUrl,
   hotbedReviewTriageSummary,
   sortHotbedFindings,
-  type HotbedReviewPullRequestCandidate,
 } from "@t3tools/client-runtime/hotbed-reviews";
 import {
   isAtomCommandInterrupted,
@@ -318,23 +318,8 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const { themeAppearance } = useAppearancePreferences();
   const openPr = useOpenPullRequest({ replace: true, context: thread ?? undefined });
   const links = useReconciledThreadPullRequests(target.environmentId, thread?.pullRequests ?? []);
-  const reviewPrCandidates: HotbedReviewPullRequestCandidate[] = links
-    .filter((link) => link.source !== "stack-dismissed")
-    .map((link, index) => ({
-      key: threadPullRequestKeyOf(link),
-      number: link.number,
-      host: link.host,
-      repository: link.repository,
-      url: link.url,
-      title: link.snapshot?.title ?? null,
-      headBranch: link.snapshot?.headBranch ?? null,
-      isCurrentBranchPr: index === 0 && (thread?.branch ?? null) !== null,
-    }));
-  const reviewGroups = groupHotbedReviewsByPullRequest(
-    hotbedReviews,
-    reviewPrCandidates,
-    thread?.branch ?? null,
-  );
+  const reviewPrCandidates = buildHotbedReviewPullRequestCandidates(links, threadPullRequestKeyOf);
+  const reviewGroups = groupHotbedReviewsByPullRequest(hotbedReviews, reviewPrCandidates);
   const hasReviewPrGroup = reviewGroups.some((group) => group.pullRequest !== null);
   const [expanded, setExpanded] = useState(true);
   const byTask = new Map(pendingTasks.map((task) => [task.taskId, task]));

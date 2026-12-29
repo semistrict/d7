@@ -612,6 +612,67 @@ describe("HotbedCommands", () => {
     }),
   );
 
+  it.effect("decodes both numeric and named protobuf finding decisions accurately", () => {
+    const payload = JSON.stringify({
+      reviews: [
+        {
+          id: 2100,
+          project: "d7",
+          title: "Numeric decisions check",
+          state: "REVIEW_STATE_DONE",
+          important: 0,
+          preExisting: 0,
+          nits: 0,
+          open: 0,
+          accepted: 0,
+          responses: 0,
+          reviewers: [],
+          findings: [
+            { id: 1, title: "Open", severity: 1, decision: 1, locations: [] },
+            { id: 2, title: "Accepted", severity: 1, decision: 2, locations: [] },
+            { id: 3, title: "Dismissed", severity: 1, decision: 3, locations: [] },
+            { id: 4, title: "Fixed", severity: 1, decision: 4, locations: [] },
+            { id: 5, title: "Invalid", severity: 1, decision: 5, locations: [] },
+            { id: 6, title: "WontFix", severity: 1, decision: 6, locations: [] },
+            { id: 7, title: "Deferred", severity: 1, decision: 7, locations: [] },
+            {
+              id: 8,
+              title: "NamedFixed",
+              severity: "FINDING_SEVERITY_IMPORTANT",
+              decision: "FINDING_DECISION_FIXED",
+              locations: [],
+            },
+            {
+              id: 9,
+              title: "NamedDeferred",
+              severity: "FINDING_SEVERITY_NIT",
+              decision: "FINDING_DECISION_DEFERRED",
+              locations: [],
+            },
+          ],
+        },
+      ],
+    });
+    return withHotbedCommands(
+      () => Effect.succeed(makeRunOutput({ code: 0, stdout: payload })),
+      Effect.gen(function* () {
+        const service = yield* HotbedCommands.HotbedCommands;
+        const result = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-num") });
+        expect(result.reviews[0]?.findings.map((finding) => finding.decision)).toEqual([
+          "open",
+          "accepted",
+          "dismissed",
+          "fixed",
+          "invalid",
+          "wont_fix",
+          "deferred",
+          "fixed",
+          "deferred",
+        ]);
+      }),
+    );
+  });
+
   it.effect("degrades gracefully when an older hotbed CLI lacks review filter flags", () =>
     withHotbedCommands(
       () =>

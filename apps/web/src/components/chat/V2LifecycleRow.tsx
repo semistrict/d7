@@ -761,6 +761,8 @@ function SubagentTimelineLink(props: {
         parentRef={props.parentRef}
         childThreadId={threadId}
         subagentTitle={props.title}
+        startedAtMs={timing.startedAt ? Date.parse(timing.startedAt) : null}
+        completedAtMs={timing.completedAt ? Date.parse(timing.completedAt) : null}
       />
     </div>
   );
@@ -770,10 +772,14 @@ function HotbedReviewSubagentAttachment({
   parentRef,
   childThreadId,
   subagentTitle,
+  startedAtMs,
+  completedAtMs,
 }: {
   readonly parentRef: ScopedThreadRef;
   readonly childThreadId: ThreadId | null;
   readonly subagentTitle: string;
+  readonly startedAtMs: number | null;
+  readonly completedAtMs: number | null;
 }) {
   const supportsHotbed = useSupportsHotbed(parentRef.environmentId);
   if (!supportsHotbed) return null;
@@ -782,6 +788,8 @@ function HotbedReviewSubagentAttachment({
       parentRef={parentRef}
       childThreadId={childThreadId}
       subagentTitle={subagentTitle}
+      startedAtMs={startedAtMs}
+      completedAtMs={completedAtMs}
     />
   );
 }
@@ -790,21 +798,25 @@ function HotbedReviewSubagentAttachmentInner({
   parentRef,
   childThreadId,
   subagentTitle,
+  startedAtMs,
+  completedAtMs,
 }: {
   readonly parentRef: ScopedThreadRef;
   readonly childThreadId: ThreadId | null;
   readonly subagentTitle: string;
+  readonly startedAtMs: number | null;
+  readonly completedAtMs: number | null;
 }) {
   const { reviews } = useThreadHotbedReviews(parentRef.environmentId, parentRef.threadId);
-  const review = matchHotbedReviewToSubagent(reviews, childThreadId, subagentTitle);
-  const { candidates, currentBranch } = useThreadPullRequestCandidates(
-    parentRef.environmentId,
-    parentRef.threadId,
-  );
+  const review = matchHotbedReviewToSubagent(reviews, childThreadId, subagentTitle, {
+    startedAtMs,
+    completedAtMs,
+  });
+  const candidates = useThreadPullRequestCandidates(parentRef.environmentId, parentRef.threadId);
   const openPrLink = useOpenPrLink(parentRef);
   const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(parentRef);
   if (review === null) return null;
-  const pullRequest = matchHotbedReviewToPullRequest(review, candidates, currentBranch);
+  const pullRequest = matchHotbedReviewToPullRequest(review, candidates);
   return (
     <HotbedReviewInlineCard
       review={review}

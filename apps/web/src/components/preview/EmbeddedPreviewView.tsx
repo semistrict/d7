@@ -75,6 +75,9 @@ export function EmbeddedPreviewView({
   const isServerTab = snapshot?.runtime === "server" && !nativeServerTab;
   const serverOwnsRendering = snapshot?.runtime === "server";
   const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
+  const [serverController, setServerController] = useState<
+    "agent" | "you" | "another-viewer" | "unclaimed" | null
+  >(null);
   const [serverControlledTabId, setServerControlledTabId] = useState<string | null>(null);
   const serverInputDisabled = isServerTab && serverControlledTabId !== runtimeTabId;
   const [serverStreamSettledTabId, setServerStreamSettledTabId] = useState<string | null>(null);
@@ -94,43 +97,61 @@ export function EmbeddedPreviewView({
     : (desktopOverlay?.colorScheme ?? snapshot?.colorScheme ?? "system");
 
   const hasSnapshot = snapshot !== null;
-  const lastSyncedThemeRef = useRef<string | null>(null);
-  const applyColorScheme = useEffectEvent(
-    (targetTabId: string, targetRuntimeTabId: string, colorScheme: "dark" | "light") => {
-      const syncKey = `${targetRuntimeTabId}:${colorScheme}`;
+  // On shared server tabs, avoid background viewers contending over the active controller's theme.
+  const canDriveTheme =
+    !isServerTab || serverController === "you" || serverController === "unclaimed";
+  const inFlightThemeRef = useRef<string | null>(null);
+  const [inFlightThemeKey, setInFlightThemeKey] = useState<string | null>(null);
+
+  const runThemeSync = useEffectEvent(
+    (targetTabId: string, targetRuntimeTabId: string, appearance: "dark" | "light") => {
+      const syncKey = `${targetRuntimeTabId}:${appearance}`;
+      if (inFlightThemeRef.current === syncKey) return;
+      inFlightThemeRef.current = syncKey;
+      setInFlightThemeKey(syncKey);
+      const finish = () => {
+        if (inFlightThemeRef.current === syncKey) {
+          inFlightThemeRef.current = null;
+        }
+        setInFlightThemeKey((current) => (current === syncKey ? null : current));
+      };
       if (serverOwnsRendering) {
         void adjust({
           environmentId: threadRef.environmentId,
-          input: { threadId: threadRef.threadId, tabId: targetTabId, colorScheme },
+          input: {
+            threadId: threadRef.threadId,
+            tabId: targetTabId,
+            colorScheme: appearance,
+          },
         }).then((result) => {
           if (result._tag === "Success") {
             updatePreviewServerSnapshot(threadRef, result.value);
-          } else if (lastSyncedThemeRef.current === syncKey) {
-            lastSyncedThemeRef.current = null;
           }
-        });
+          finish();
+        }, finish);
       } else if (previewBridge) {
-        void previewBridge.setColorScheme(targetRuntimeTabId, colorScheme).catch(() => {
-          if (lastSyncedThemeRef.current === syncKey) {
-            lastSyncedThemeRef.current = null;
-          }
-        });
+        void previewBridge.setColorScheme(targetRuntimeTabId, appearance).then(finish, finish);
+      } else {
+        finish();
       }
     },
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps embedded pages synchronized with the app's active light/dark theme
   useEffect(() => {
-    if (!tabId || !runtimeTabId || !hasSnapshot) return;
-    const syncKey = `${runtimeTabId}:${renderedAppearance}`;
-    if (activeColorScheme === renderedAppearance) {
-      lastSyncedThemeRef.current = syncKey;
-      return;
-    }
-    if (lastSyncedThemeRef.current === syncKey) return;
-    lastSyncedThemeRef.current = syncKey;
-    applyColorScheme(tabId, runtimeTabId, renderedAppearance);
-  }, [activeColorScheme, hasSnapshot, renderedAppearance, runtimeTabId, tabId]);
+    if (!tabId || !runtimeTabId || !hasSnapshot || !canDriveTheme) return;
+    if (activeColorScheme === renderedAppearance) return;
+    if (inFlightThemeKey === `${runtimeTabId}:${renderedAppearance}`) return;
+    runThemeSync(tabId, runtimeTabId, renderedAppearance);
+  }, [
+    activeColorScheme,
+    canDriveTheme,
+    hasSnapshot,
+    inFlightThemeKey,
+    renderedAppearance,
+    runtimeTabId,
+    tabId,
+  ]);
 
   const handleRefresh = () => {
     if (isServerTab) serverSurfaceRef.current?.reload();
@@ -249,7 +270,7 @@ export function EmbeddedPreviewView({
               environmentId={threadRef.environmentId}
               threadId={threadRef.threadId}
               tabId={snapshot.tabId}
-              hideControlBar
+              hideControlBar={snapshot.automationOwner === undefined}
               pdfUrl={
                 navStatus._tag === "Success"
                   ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
@@ -258,9 +279,10 @@ export function EmbeddedPreviewView({
               visible={visible}
               onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
               onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-              onControl={(control) =>
-                setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-              }
+              onControl={(control) => {
+                setServerController(control?.controller ?? null);
+                setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null);
+              }}
               onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
               className="absolute inset-0 h-full w-full"
             />

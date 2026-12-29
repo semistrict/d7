@@ -1143,6 +1143,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           environmentId={environmentId}
           reference={reference}
           headBranch={detail.headBranch}
+          headRepository={detail.headRepositoryNameWithOwner}
           threadRef={threadRef}
         />
       </section>

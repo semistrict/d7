@@ -1,4 +1,5 @@
 import {
+  buildHotbedReviewPullRequestCandidates,
   groupHotbedReviewsByPullRequest,
   type HotbedReviewPullRequestCandidate,
 } from "@t3tools/client-runtime/hotbed-reviews";
@@ -27,25 +28,10 @@ interface ThreadHotbedReviewsPanelProps {
 export function useThreadPullRequestCandidates(
   environmentId: EnvironmentId,
   threadId: ThreadId,
-): {
-  readonly candidates: ReadonlyArray<HotbedReviewPullRequestCandidate>;
-  readonly currentBranch: string | null;
-} {
+): ReadonlyArray<HotbedReviewPullRequestCandidate> {
   const threadRef = { environmentId, threadId };
   const thread = useQuietThreadShell(threadRef);
-  const currentBranch = thread?.branch ?? null;
-  const links = (thread?.pullRequests ?? []).filter((link) => link.source !== "stack-dismissed");
-  const candidates: HotbedReviewPullRequestCandidate[] = links.map((link, index) => ({
-    key: threadPullRequestKeyOf(link),
-    number: link.number,
-    host: link.host,
-    repository: link.repository,
-    url: link.url,
-    title: link.snapshot?.title ?? null,
-    headBranch: link.snapshot?.headBranch ?? null,
-    isCurrentBranchPr: index === 0 && currentBranch !== null,
-  }));
-  return { candidates, currentBranch };
+  return buildHotbedReviewPullRequestCandidates(thread?.pullRequests ?? [], threadPullRequestKeyOf);
 }
 
 /**
@@ -58,10 +44,7 @@ export const ThreadHotbedReviewsPanel = memo(function ThreadHotbedReviewsPanel(
   const gt = useGT();
   const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const { reviews, failed } = useThreadHotbedReviews(props.environmentId, props.threadId);
-  const { candidates, currentBranch } = useThreadPullRequestCandidates(
-    props.environmentId,
-    props.threadId,
-  );
+  const candidates = useThreadPullRequestCandidates(props.environmentId, props.threadId);
   const openPrLink = useOpenPrLink(threadRef);
   const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(threadRef);
   const [visibleCount, setVisibleCount] = useState(REVIEWS_PAGE_COUNT);
@@ -69,7 +52,7 @@ export const ThreadHotbedReviewsPanel = memo(function ThreadHotbedReviewsPanel(
   if (reviews.length === 0) return null;
 
   const visibleReviews = reviews.slice(0, visibleCount);
-  const groups = groupHotbedReviewsByPullRequest(visibleReviews, candidates, currentBranch);
+  const groups = groupHotbedReviewsByPullRequest(visibleReviews, candidates);
   const hiddenCount = Math.max(0, reviews.length - visibleCount);
   const hasPrGroup = groups.some((group) => group.pullRequest !== null);
 
