@@ -2,9 +2,13 @@ import type { HotbedReview } from "@t3tools/contracts/hotbed";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  appendHotbedFindingFeedbackToDraft,
   canonicalHotbedRepo,
+  formatHotbedFindingFeedbackPrompt,
   formatHotbedReviewLocation,
   groupHotbedReviewsByPullRequest,
+  hotbedFindingActionLabel,
+  hotbedFindingAvailableActions,
   hotbedReviewCommitRange,
   hotbedReviewCountsSummary,
   hotbedReviewTriageSummary,
@@ -225,5 +229,74 @@ describe("hotbedReviews", () => {
       { id: 3, title: "Open important", severity: "important", decision: "open", locations: [] },
     ]);
     expect(sorted.map((f) => f.id)).toEqual([3, 2, 1]);
+  });
+
+  it("offers triage actions for unresolved findings and reopen actions for decided findings", () => {
+    expect(hotbedFindingAvailableActions({ decision: "open" })).toEqual([
+      "wont_fix",
+      "fix",
+      "defer",
+      "verify",
+    ]);
+    expect(hotbedFindingAvailableActions({ decision: "accepted" })).toEqual([
+      "wont_fix",
+      "fix",
+      "defer",
+      "verify",
+    ]);
+    expect(hotbedFindingAvailableActions({ decision: "wont_fix" })).toEqual(["reopen", "fix"]);
+    expect(hotbedFindingAvailableActions({ decision: "fixed" })).toEqual(["reopen", "fix"]);
+    expect(hotbedFindingActionLabel("wont_fix")).toBe("Ignore");
+    expect(hotbedFindingActionLabel("reopen")).toBe("Reopen");
+  });
+
+  it("formats standard, freeform, and combined finding feedback prompts", () => {
+    const review = { id: 2090 };
+    const finding = {
+      id: 5,
+      title: "Node 20 cannot load even plain JavaScript workloads",
+      locations: [{ path: "sdk/ts/sdk/src/runner.ts", startLine: 112, endLine: 119 }],
+    };
+
+    expect(formatHotbedFindingFeedbackPrompt({ review, finding })).toBeNull();
+    expect(formatHotbedFindingFeedbackPrompt({ review, finding, note: "   " })).toBeNull();
+
+    expect(formatHotbedFindingFeedbackPrompt({ review, finding, action: "wont_fix" })).toBe(
+      'Hotbed review #2090, finding #5 ("Node 20 cannot load even plain JavaScript workloads", sdk/ts/sdk/src/runner.ts:112-119): Ignore / won\'t fix.',
+    );
+
+    expect(
+      formatHotbedFindingFeedbackPrompt({
+        review,
+        finding,
+        action: "wont_fix",
+        note: "We only support Node 22+",
+      }),
+    ).toBe(
+      'Hotbed review #2090, finding #5 ("Node 20 cannot load even plain JavaScript workloads", sdk/ts/sdk/src/runner.ts:112-119): Ignore / won\'t fix. We only support Node 22+',
+    );
+
+    expect(
+      formatHotbedFindingFeedbackPrompt({
+        review,
+        finding: { id: 7, title: "Missing test", locations: [] },
+        note: "Cover the retry path too",
+      }),
+    ).toBe('Hotbed review #2090, finding #7 ("Missing test"): Cover the retry path too');
+  });
+
+  it("appends finding feedback lines cleanly and skips exact duplicates", () => {
+    const lineA = 'Hotbed review #2090, finding #5 ("Node 20"): Ignore / won\'t fix.';
+    const lineB = 'Hotbed review #2090, finding #2 ("CI checks"): Defer this finding for later.';
+
+    expect(appendHotbedFindingFeedbackToDraft("", lineA)).toBe(lineA);
+    expect(appendHotbedFindingFeedbackToDraft(lineA, lineA)).toBe(lineA);
+    expect(appendHotbedFindingFeedbackToDraft(lineA, lineB)).toBe(`${lineA}\n${lineB}`);
+    expect(appendHotbedFindingFeedbackToDraft("Please check these:", lineA)).toBe(
+      `Please check these:\n\n${lineA}`,
+    );
+    expect(appendHotbedFindingFeedbackToDraft(`Please check these:\n\n${lineA}`, lineA)).toBe(
+      `Please check these:\n\n${lineA}`,
+    );
   });
 });

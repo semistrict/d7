@@ -1,8 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { findHotbedPreviewTab } from "@t3tools/client-runtime/hotbed-commands";
 import {
+  appendHotbedFindingFeedbackToDraft,
   canonicalHotbedRepoFromHostAndSlug,
+  formatHotbedFindingFeedbackPrompt,
   formatHotbedReviewLocation,
+  hotbedFindingActionLabel,
+  hotbedFindingAvailableActions,
   hotbedFindingDecisionLabel,
   hotbedReviewCountsSummary,
   hotbedReviewExternalUrl,
@@ -10,32 +14,145 @@ import {
   matchHotbedReviewToSubagent,
   sortHotbedFindings,
   sortHotbedReviews,
+  type HotbedFindingActionKind,
 } from "@t3tools/client-runtime/hotbed-reviews";
-import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { HotbedReview, HotbedReviewsResult } from "@t3tools/contracts/hotbed";
+import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  HotbedReview,
+  HotbedReviewFinding,
+  HotbedReviewsResult,
+} from "@t3tools/contracts/hotbed";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+} from "@t3tools/contracts/providerPolicy";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
-import { Text, View } from "nitro-ui-renderer";
+import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
-import { openUrl } from "../../platform/native.ts";
+import { openUrl, randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
+import { readComposerDraft } from "../../state/composerDrafts.ts";
 import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
+import { environmentThreadShells, sendMessage, threadEnvironment } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { alert, dismissKeyboard } from "../../ui/uikit.ts";
+import { queueComposerDraft } from "./Composer.tsx";
 
 const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
   Atom.withLabel("mobile-nitro:hotbed-reviews:idle"),
 );
+
+const NULL_THREAD_SHELL_ATOM = Atom.make(null).pipe(
+  Atom.withLabel("mobile-nitro:hotbed-reviews:null-shell"),
+);
+
+export interface NitroHotbedFindingFeedbackHandlers {
+  readonly onAddToComposer?: ((text: string) => boolean) | undefined;
+  readonly onSendFeedback?: ((text: string) => Promise<boolean>) | undefined;
+}
+
+export function useNitroHotbedFindingFeedback(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): NitroHotbedFindingFeedbackHandlers {
+  const m = useMessages();
+  const canOperate = useEnvironmentScope(
+    threadId === null ? null : environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const threadShell = useAtomValue(
+    threadId === null
+      ? NULL_THREAD_SHELL_ATOM
+      : environmentThreadShells.threadShellAtom({ environmentId, threadId }),
+  );
+
+  const onAddToComposer = useCallback(
+    (text: string): boolean => {
+      if (threadId === null) return false;
+      const key = `${environmentId}:${threadId}`;
+      const existing = readComposerDraft(key).text;
+      const next = appendHotbedFindingFeedbackToDraft(existing, text);
+      queueComposerDraft({ environmentId, threadId }, next, "append");
+      return true;
+    },
+    [environmentId, threadId],
+  );
+
+  const onSendFeedback = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (threadId === null) return false;
+      const sent = await sendMessage({
+        environmentId,
+        threadId,
+        text,
+        followUp: "queue",
+      });
+      const result =
+        sent ??
+        (await runAtomCommand(
+          appAtomRegistry,
+          threadEnvironment.startTurn,
+          {
+            environmentId,
+            input: {
+              threadId,
+              message: {
+                messageId: MessageId.make(randomUUID()),
+                role: "user",
+                text,
+                attachments: [],
+              },
+              runtimeMode: threadShell?.source.runtimeMode ?? DEFAULT_RUNTIME_MODE,
+              interactionMode:
+                threadShell?.source.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+              dispatchMode: "queue",
+            },
+          },
+          { reportFailure: false },
+        ));
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          alert(
+            m(msg("Could not send finding feedback")),
+            atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+          );
+        }
+        return false;
+      }
+      return true;
+    },
+    [environmentId, m, threadId, threadShell],
+  );
+
+  const composerClosed =
+    threadShell !== null &&
+    (isProviderNativeSubagentThread(threadShell.source) ||
+      threadHandoffClosesComposer(threadShell.handoff));
+  if (threadId === null || !canOperate || composerClosed) {
+    return {};
+  }
+
+  return { onAddToComposer, onSendFeedback };
+}
 
 function useOpenNitroHotbedUrl(environmentId: EnvironmentId, threadId: ThreadId | null) {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
@@ -105,9 +222,281 @@ function useOpenNitroHotbedUrl(environmentId: EnvironmentId, threadId: ThreadId 
   );
 }
 
-function NitroHotbedReviewExpandableCard(props: {
+function NitroHotbedFindingRow(props: {
+  readonly review: HotbedReview;
+  readonly finding: HotbedReviewFinding;
+  readonly findingFeedback?: NitroHotbedFindingFeedbackHandlers | undefined;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const [expanded, setExpanded] = useState(false);
+  const [selectedAction, setSelectedAction] = useState<HotbedFindingActionKind | null>(null);
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const [confirmation, setConfirmation] = useState<"added" | "sent" | null>(null);
+  const inputRef = useRef<TextInputRef>(null);
+
+  const primaryLocation = props.finding.locations[0];
+  const hasDetail = Boolean(
+    props.finding.summary || props.finding.decisionReason || props.finding.locations.length > 1,
+  );
+  const canAdd = props.findingFeedback?.onAddToComposer !== undefined;
+  const canSend = props.findingFeedback?.onSendFeedback !== undefined;
+  const canInteract = canAdd || canSend;
+  const canExpand = hasDetail || canInteract;
+  const decisionLabel = hotbedFindingDecisionLabel(props.finding.decision, m);
+  const actions = hotbedFindingAvailableActions(props.finding);
+  const effectiveAction =
+    selectedAction !== null && actions.includes(selectedAction) ? selectedAction : null;
+  const payload = formatHotbedFindingFeedbackPrompt({
+    review: props.review,
+    finding: props.finding,
+    action: effectiveAction,
+    note,
+  });
+  const canSubmit = payload !== null && !sending;
+
+  const resetDraft = () => {
+    setSelectedAction(null);
+    setNote("");
+    inputRef.current?.setText("");
+  };
+
+  const handleAddToComposer = () => {
+    if (!payload || !props.findingFeedback?.onAddToComposer || sending) return;
+    dismissKeyboard();
+    if (props.findingFeedback.onAddToComposer(payload)) {
+      resetDraft();
+      setConfirmation("added");
+    }
+  };
+
+  const handleSend = () => {
+    if (!payload || !props.findingFeedback?.onSendFeedback || sending) return;
+    dismissKeyboard();
+    setSending(true);
+    void props.findingFeedback.onSendFeedback(payload).then(
+      (ok) => {
+        setSending(false);
+        if (ok) {
+          resetDraft();
+          setConfirmation("sent");
+        }
+      },
+      () => {
+        setSending(false);
+      },
+    );
+  };
+
+  const placeholder =
+    effectiveAction !== null
+      ? m(msg`Optional note for ${{ action: hotbedFindingActionLabel(effectiveAction, m) }}…`)
+      : m(msg("Add a note about this finding…"));
+
+  return (
+    <View layout={{ gap: 4, paddingTop: 4 }}>
+      <Pressable
+        disabled={!canExpand}
+        onPress={() => {
+          if (canExpand) setExpanded((prev) => !prev);
+        }}
+        layout={{ gap: 2, paddingVertical: 2 }}
+      >
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "baseline",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <Text
+            fontSize={12}
+            fontWeight="medium"
+            color={theme.foreground}
+            numberOfLines={expanded ? undefined : 2}
+            layout={{ flex: 1 }}
+          >
+            {props.finding.title}
+          </Text>
+          <Text fontSize={11} color={theme.muted}>
+            {decisionLabel}
+          </Text>
+        </View>
+        {primaryLocation ? (
+          <Text fontSize={11} color={theme.muted} numberOfLines={1}>
+            {formatHotbedReviewLocation(primaryLocation)}
+          </Text>
+        ) : null}
+      </Pressable>
+      {expanded && canExpand ? (
+        <View layout={{ gap: 6, paddingBottom: 4 }}>
+          {props.finding.summary ? (
+            <Text fontSize={12} color={theme.muted}>
+              {props.finding.summary}
+            </Text>
+          ) : null}
+          {props.finding.decisionReason ? (
+            <Text fontSize={11} color={theme.muted}>
+              {`${decisionLabel}: ${props.finding.decisionReason}`}
+            </Text>
+          ) : null}
+          {props.finding.locations.length > 1 ? (
+            <View layout={{ gap: 2 }}>
+              {props.finding.locations.slice(1).map((loc) => (
+                <Text
+                  key={`${loc.path}:${loc.startLine ?? 0}:${loc.endLine ?? 0}`}
+                  fontSize={11}
+                  color={theme.muted}
+                  numberOfLines={1}
+                >
+                  {formatHotbedReviewLocation(loc)}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+          {canInteract ? (
+            <View layout={{ gap: 6, paddingTop: 4 }}>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                {actions.map((action) => {
+                  const isSelected = effectiveAction === action;
+                  return (
+                    <Pressable
+                      key={action}
+                      disabled={sending}
+                      onPress={() => {
+                        setSelectedAction(isSelected ? null : action);
+                        setConfirmation(null);
+                      }}
+                      layout={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        minHeight: 28,
+                        justifyContent: "center",
+                        borderWidth: isSelected ? 0 : 1,
+                      }}
+                      style={{
+                        background: isSelected ? theme.primary : theme.groupedCard,
+                        borderColor: theme.border,
+                        cornerRadius: 14,
+                        opacity: sending ? 0.5 : 1,
+                      }}
+                    >
+                      <Text
+                        fontSize={11}
+                        fontWeight="medium"
+                        color={isSelected ? theme.primaryForeground : theme.muted}
+                      >
+                        {hotbedFindingActionLabel(action, m)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {confirmation !== null ? (
+                  <Text fontSize={11} fontWeight="medium" color={theme.done}>
+                    {confirmation === "added" ? m(msg("Added to composer")) : m(msg("Sent"))}
+                  </Text>
+                ) : null}
+              </View>
+              <TextInput
+                ref={inputRef}
+                defaultValue=""
+                placeholder={placeholder}
+                onTextChanged={(change) => {
+                  setNote(change.text);
+                  setConfirmation(null);
+                }}
+                onBeforeTextChange={(edit) => (sending ? edit.text : edit.proposedText)}
+                layout={{
+                  minHeight: 36,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderWidth: 1,
+                }}
+                style={{
+                  background: theme.screen,
+                  borderColor: theme.border,
+                  cornerRadius: 8,
+                }}
+              />
+              <View
+                layout={{
+                  flexDirection: "row",
+                  justifyContent: "flex-end",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                {canAdd ? (
+                  <Pressable
+                    disabled={!canSubmit}
+                    onPress={handleAddToComposer}
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      minHeight: 32,
+                      paddingHorizontal: 10,
+                      borderWidth: 1,
+                    }}
+                    style={{
+                      background: theme.groupedCard,
+                      borderColor: theme.border,
+                      cornerRadius: 8,
+                      opacity: canSubmit ? 1 : 0.45,
+                    }}
+                  >
+                    <Icon name="plus" size={11} color={theme.foreground} />
+                    <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                      {m(msg({ context: "verb, add finding feedback to composer" })`Add`)}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {canSend ? (
+                  <Pressable
+                    disabled={!canSubmit}
+                    onPress={handleSend}
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      minHeight: 32,
+                      paddingHorizontal: 10,
+                    }}
+                    style={{
+                      background: theme.primary,
+                      cornerRadius: 8,
+                      opacity: canSubmit ? 1 : 0.45,
+                    }}
+                  >
+                    <Icon name="arrow.up" size={11} color={theme.primaryForeground} />
+                    <Text fontSize={12} fontWeight="medium" color={theme.primaryForeground}>
+                      {m(msg({ context: "verb, send finding feedback" })`Send`)}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function NitroHotbedReviewExpandableCard(props: {
   readonly review: HotbedReview;
   readonly compact?: boolean;
+  readonly showBranchTag?: boolean;
+  readonly findingFeedback?: NitroHotbedFindingFeedbackHandlers | undefined;
   readonly onOpenUrl: (url: string) => void;
 }) {
   const theme = useTheme();
@@ -156,7 +545,12 @@ function NitroHotbedReviewExpandableCard(props: {
             }
           />
           <View layout={{ flex: 1, gap: 2 }}>
-            <Text fontSize={12} fontWeight="medium" color={theme.foreground} numberOfLines={1}>
+            <Text
+              fontSize={12}
+              fontWeight="medium"
+              color={theme.foreground}
+              numberOfLines={props.compact ? 1 : 2}
+            >
               {props.compact
                 ? `#${props.review.id} · ${countsSummary}`
                 : `#${props.review.id} ${props.review.title}`}
@@ -164,7 +558,9 @@ function NitroHotbedReviewExpandableCard(props: {
             <Text fontSize={11} color={theme.muted} numberOfLines={1}>
               {props.compact
                 ? (triageSummary ?? props.review.title)
-                : [countsSummary, triageSummary].filter(Boolean).join(" · ")}
+                : [countsSummary, triageSummary, props.showBranchTag ? props.review.branch : null]
+                    .filter(Boolean)
+                    .join(" · ")}
             </Text>
           </View>
           <Icon name={expanded ? "chevron.down" : "chevron.right"} size={11} color={theme.muted} />
@@ -185,39 +581,14 @@ function NitroHotbedReviewExpandableCard(props: {
               {props.review.summary}
             </Text>
           ) : null}
-          {findings.map((finding) => {
-            const loc = finding.locations[0];
-            return (
-              <View key={finding.id} layout={{ gap: 2, paddingTop: 4 }}>
-                <View
-                  layout={{
-                    flexDirection: "row",
-                    alignItems: "baseline",
-                    justifyContent: "space-between",
-                    gap: 8,
-                  }}
-                >
-                  <Text
-                    fontSize={12}
-                    fontWeight="medium"
-                    color={theme.foreground}
-                    numberOfLines={2}
-                    layout={{ flex: 1 }}
-                  >
-                    {finding.title}
-                  </Text>
-                  <Text fontSize={11} color={theme.muted}>
-                    {hotbedFindingDecisionLabel(finding.decision, m)}
-                  </Text>
-                </View>
-                {loc ? (
-                  <Text fontSize={11} color={theme.muted} numberOfLines={1}>
-                    {formatHotbedReviewLocation(loc)}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
+          {findings.map((finding) => (
+            <NitroHotbedFindingRow
+              key={finding.id}
+              review={props.review}
+              finding={finding}
+              findingFeedback={props.findingFeedback}
+            />
+          ))}
           {url ? (
             <Pressable
               onPress={() => props.onOpenUrl(url)}
@@ -272,6 +643,7 @@ function NitroSubagentHotbedReviewCardInner(props: {
     }),
   );
   const openHotbedUrl = useOpenNitroHotbedUrl(props.environmentId, props.threadId);
+  const findingFeedback = useNitroHotbedFindingFeedback(props.environmentId, props.threadId);
   const reviews = Option.getOrNull(AsyncResult.value(result))?.reviews ?? [];
   const review = matchHotbedReviewToSubagent(reviews, props.childThreadId, props.subagentTitle, {
     startedAtMs: props.startedAtMs,
@@ -282,6 +654,7 @@ function NitroSubagentHotbedReviewCardInner(props: {
     <NitroHotbedReviewExpandableCard
       review={review}
       compact
+      findingFeedback={findingFeedback}
       onOpenUrl={(url) => void openHotbedUrl(url)}
     />
   );

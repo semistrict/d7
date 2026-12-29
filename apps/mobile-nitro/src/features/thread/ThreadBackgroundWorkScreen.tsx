@@ -12,13 +12,7 @@ import {
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
   buildHotbedReviewPullRequestCandidates,
-  formatHotbedReviewLocation,
   groupHotbedReviewsByPullRequest,
-  hotbedFindingDecisionLabel,
-  hotbedReviewCountsSummary,
-  hotbedReviewExternalUrl,
-  hotbedReviewTriageSummary,
-  sortHotbedFindings,
 } from "@t3tools/client-runtime/hotbed-reviews";
 import type {
   EnvironmentThreadShell,
@@ -49,7 +43,6 @@ import {
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
-  HotbedReview,
   HotbedReviewsResult,
   HotbedThreadCommand,
   HotbedThreadCommandsResult,
@@ -109,6 +102,10 @@ import {
   toneColor,
 } from "../pull-requests/pullRequestPresentation.ts";
 import { DiffStats } from "../pull-requests/PullRequestUI.tsx";
+import {
+  NitroHotbedReviewExpandableCard,
+  useNitroHotbedFindingFeedback,
+} from "./NitroHotbedReviews.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
 
@@ -126,132 +123,6 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
 const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
   Atom.withLabel("mobile-nitro:background-work:hotbed-reviews:idle"),
 );
-
-function HotbedReviewRowNitro(props: {
-  readonly review: HotbedReview;
-  readonly showBranchTag: boolean;
-  readonly onOpenUrl: (url: string) => void;
-}) {
-  const theme = useTheme();
-  const m = useMessages();
-  const [expanded, setExpanded] = useState(false);
-  const url = hotbedReviewExternalUrl(props.review);
-  const countsSummary = hotbedReviewCountsSummary(props.review, m);
-  const triageSummary = hotbedReviewTriageSummary(props.review, m);
-  const findings = sortHotbedFindings(props.review.findings);
-  const subtitle = [countsSummary, triageSummary, props.showBranchTag ? props.review.branch : null]
-    .filter(Boolean)
-    .join(" · ");
-
-  return (
-    <View layout={{ gap: 4, paddingVertical: 6 }}>
-      <View layout={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Pressable
-          onPress={() => setExpanded((prev) => !prev)}
-          layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
-        >
-          <Icon
-            name="checkmark.shield"
-            size={16}
-            color={
-              props.review.state === "closed"
-                ? theme.done
-                : props.review.state === "failed"
-                  ? theme.danger
-                  : props.review.state === "in_progress"
-                    ? theme.working
-                    : theme.warning
-            }
-          />
-          <View layout={{ flex: 1, gap: 2 }}>
-            <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
-              {`#${props.review.id} ${props.review.title}`}
-            </Text>
-            <Text fontSize={12} color={theme.muted} numberOfLines={1}>
-              {subtitle}
-            </Text>
-          </View>
-          <Icon name={expanded ? "chevron.down" : "chevron.right"} size={12} color={theme.muted} />
-        </Pressable>
-        {url ? (
-          <Pressable
-            onPress={() => props.onOpenUrl(url)}
-            layout={{
-              minHeight: 40,
-              minWidth: 40,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Icon name="arrow.up.right" size={13} color={theme.muted} />
-          </Pressable>
-        ) : null}
-      </View>
-      {expanded ? (
-        <View
-          layout={{ gap: 6, paddingHorizontal: 12, paddingVertical: 8 }}
-          style={{ background: theme.subtle, cornerRadius: 8 }}
-        >
-          {props.review.summary ? (
-            <Text fontSize={12} color={theme.muted}>
-              {props.review.summary}
-            </Text>
-          ) : null}
-          {findings.map((finding) => {
-            const loc = finding.locations[0];
-            return (
-              <View key={finding.id} layout={{ gap: 2, paddingTop: 4 }}>
-                <View
-                  layout={{
-                    flexDirection: "row",
-                    alignItems: "baseline",
-                    justifyContent: "space-between",
-                    gap: 8,
-                  }}
-                >
-                  <Text
-                    fontSize={12}
-                    fontWeight="medium"
-                    color={theme.foreground}
-                    numberOfLines={2}
-                    layout={{ flex: 1 }}
-                  >
-                    {finding.title}
-                  </Text>
-                  <Text fontSize={11} color={theme.muted}>
-                    {hotbedFindingDecisionLabel(finding.decision, m)}
-                  </Text>
-                </View>
-                {loc ? (
-                  <Text fontSize={11} color={theme.muted} numberOfLines={1}>
-                    {formatHotbedReviewLocation(loc)}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
-          {url ? (
-            <Pressable
-              onPress={() => props.onOpenUrl(url)}
-              layout={{
-                flexDirection: "row",
-                alignItems: "center",
-                alignSelf: "flex-end",
-                gap: 4,
-                paddingVertical: 4,
-              }}
-            >
-              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-                {m(msg("Open in Hotbed"))}
-              </Text>
-              <Icon name="arrow.up.right" size={11} color={theme.foreground} />
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-    </View>
-  );
-}
 
 function HotbedCommandSubtitle(props: {
   readonly environmentId: EnvironmentId;
@@ -850,6 +721,7 @@ export function ThreadBackgroundWorkScreen() {
     ? Option.getOrNull(AsyncResult.value(hotbedReviewsResult))
     : null;
   const hotbedReviews = hotbedReviewsData?.reviews ?? [];
+  const findingFeedback = useNitroHotbedFindingFeedback(environmentId, threadRef.threadId);
   const reviewPrCandidates = useMemo(
     () => buildHotbedReviewPullRequestCandidates(links, threadPullRequestKeyOf),
     [links],
@@ -1332,10 +1204,11 @@ export function ThreadBackgroundWorkScreen() {
                   </Text>
                 ) : null}
                 {group.reviews.map((review) => (
-                  <HotbedReviewRowNitro
+                  <NitroHotbedReviewExpandableCard
                     key={review.id}
                     review={review}
                     showBranchTag={group.pullRequest === null}
+                    findingFeedback={findingFeedback}
                     onOpenUrl={(url) => void openHotbedUrl(url)}
                   />
                 ))}

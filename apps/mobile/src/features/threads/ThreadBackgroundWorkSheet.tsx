@@ -14,13 +14,7 @@ import {
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
   buildHotbedReviewPullRequestCandidates,
-  formatHotbedReviewLocation,
   groupHotbedReviewsByPullRequest,
-  hotbedFindingDecisionLabel,
-  hotbedReviewCountsSummary,
-  hotbedReviewExternalUrl,
-  hotbedReviewTriageSummary,
-  sortHotbedFindings,
 } from "@t3tools/client-runtime/hotbed-reviews";
 import {
   isAtomCommandInterrupted,
@@ -43,7 +37,6 @@ import {
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  HotbedReview,
   HotbedReviewsResult,
   HotbedThreadCommand,
   HotbedThreadCommandsResult,
@@ -93,6 +86,10 @@ import { useSubagentElapsed } from "./ThreadAgentsSheet";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import { CommandCodeText } from "./thread-work-log";
+import {
+  MobileHotbedReviewExpandableCard,
+  useMobileHotbedFindingFeedback,
+} from "./MobileHotbedReviews";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 function AgentElapsed({
@@ -117,120 +114,6 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
 const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
   Atom.withLabel("mobile:background-work:hotbed-reviews:idle"),
 );
-
-function HotbedReviewRowMobile({
-  review,
-  showBranchTag,
-  onOpenUrl,
-}: {
-  readonly review: HotbedReview;
-  readonly showBranchTag: boolean;
-  readonly onOpenUrl: (url: string) => void;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const [expanded, setExpanded] = useState(false);
-  const url = hotbedReviewExternalUrl(review);
-  const countsSummary = hotbedReviewCountsSummary(review, m);
-  const triageSummary = hotbedReviewTriageSummary(review, m);
-  const findings = sortHotbedFindings(review.findings);
-
-  return (
-    <View className="py-1.5">
-      <View className="min-h-12 flex-row items-center gap-2">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setExpanded((prev) => !prev);
-          }}
-          className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-60"
-        >
-          <SymbolView
-            name="checkmark.shield"
-            size={16}
-            tintColorClassName={
-              review.state === "closed"
-                ? "accent-success"
-                : review.state === "failed"
-                  ? "accent-danger"
-                  : review.state === "in_progress"
-                    ? "accent-info"
-                    : "accent-warning"
-            }
-          />
-          <View className="min-w-0 flex-1 gap-0.5">
-            <Text className="font-t3-medium text-sm" numberOfLines={2}>
-              #{review.id} {review.title}
-            </Text>
-            <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
-              {[countsSummary, triageSummary, showBranchTag ? review.branch : null]
-                .filter(Boolean)
-                .join(" · ")}
-            </Text>
-          </View>
-          <SymbolView
-            name={expanded ? "chevron.down" : "chevron.right"}
-            size={12}
-            tintColorClassName="accent-foreground-muted"
-          />
-        </Pressable>
-        {url ? (
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel={gt`Open review #${{ id: review.id }} in Hotbed`}
-            onPress={() => onOpenUrl(url)}
-            className="min-h-11 min-w-11 items-center justify-center active:opacity-60"
-          >
-            <SymbolView
-              name="arrow.up.right"
-              size={13}
-              tintColorClassName="accent-foreground-muted"
-            />
-          </Pressable>
-        ) : null}
-      </View>
-      {expanded ? (
-        <View className="mt-1 gap-1.5 rounded-lg bg-subtle/50 px-3 py-2">
-          {review.summary ? (
-            <Text className="text-xs text-foreground-muted">{review.summary}</Text>
-          ) : null}
-          {findings.map((finding) => {
-            const loc = finding.locations[0];
-            return (
-              <View key={finding.id} className="gap-0.5 border-t border-border/60 pt-1.5">
-                <View className="flex-row items-baseline justify-between gap-2">
-                  <Text className="min-w-0 flex-1 font-t3-medium text-xs" numberOfLines={2}>
-                    {finding.title}
-                  </Text>
-                  <Text className="shrink-0 text-3xs text-foreground-muted">
-                    {hotbedFindingDecisionLabel(finding.decision, m)}
-                  </Text>
-                </View>
-                {loc ? (
-                  <Text className="font-mono text-3xs text-foreground-muted" numberOfLines={1}>
-                    {formatHotbedReviewLocation(loc)}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
-          {url ? (
-            <Pressable
-              accessibilityRole="link"
-              onPress={() => onOpenUrl(url)}
-              className="mt-1 flex-row items-center gap-1 self-end py-1 active:opacity-60"
-            >
-              <Text className="text-xs font-t3-medium text-foreground">{gt`Open in Hotbed`}</Text>
-              <SymbolView name="arrow.up.right" size={11} tintColorClassName="accent-foreground" />
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-    </View>
-  );
-}
 
 function HotbedCommandSubtitle({
   environmentId,
@@ -295,6 +178,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     ? Option.getOrNull(AsyncResult.value(hotbedReviewsResult))
     : null;
   const hotbedReviews = hotbedReviewsData?.reviews ?? [];
+  const findingFeedback = useMobileHotbedFindingFeedback(target.environmentId, target.threadId);
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
     environmentId: target.environmentId,
     threadId: target.threadId,
@@ -817,10 +701,11 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                     </Text>
                   ) : null}
                   {group.reviews.map((review) => (
-                    <HotbedReviewRowMobile
+                    <MobileHotbedReviewExpandableCard
                       key={review.id}
                       review={review}
                       showBranchTag={group.pullRequest === null}
+                      findingFeedback={findingFeedback}
                       onOpenUrl={(url) => void openHotbedUrl(url)}
                     />
                   ))}

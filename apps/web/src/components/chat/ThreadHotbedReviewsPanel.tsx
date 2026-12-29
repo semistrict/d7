@@ -9,6 +9,7 @@ import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { memo, useState } from "react";
 
+import { useHotbedFindingFeedback } from "../../hooks/useHotbedFindingFeedback";
 import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
 import { useThreadHotbedReviews } from "../../hooks/useThreadHotbedReviews";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
@@ -47,6 +48,7 @@ export const ThreadHotbedReviewsPanel = memo(function ThreadHotbedReviewsPanel(
   const candidates = useThreadPullRequestCandidates(props.environmentId, props.threadId);
   const openPrLink = useOpenPrLink(threadRef);
   const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(threadRef);
+  const findingFeedback = useHotbedFindingFeedback(threadRef);
   const [visibleCount, setVisibleCount] = useState(REVIEWS_PAGE_COUNT);
 
   if (reviews.length === 0) return null;
@@ -91,6 +93,7 @@ export const ThreadHotbedReviewsPanel = memo(function ThreadHotbedReviewsPanel(
                     key={review.id}
                     review={review}
                     showBranchTag={pr === null}
+                    findingFeedback={findingFeedback}
                     onOpenUrl={(url, event) => void openHotbedUrl(url, event)}
                     onOpenExternal={openExternalUrl}
                   />

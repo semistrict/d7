@@ -9,6 +9,7 @@ import { T, Var } from "gt-react";
 import { ShieldCheckIcon } from "lucide-react";
 import { memo } from "react";
 
+import { useHotbedFindingFeedback } from "../../hooks/useHotbedFindingFeedback";
 import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
 import { usePullRequestHotbedReviews } from "../../hooks/useThreadHotbedReviews";
 import { HotbedReviewDetailsItem } from "../chat/HotbedReviewCard";
@@ -36,6 +37,7 @@ export const PullRequestHotbedReviewsSection = memo(function PullRequestHotbedRe
   );
   const { reviews } = usePullRequestHotbedReviews(environmentId, repo, headBranch);
   const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(threadRef);
+  const findingFeedback = useHotbedFindingFeedback(threadRef);
 
   if (reviews.length === 0) return null;
   const sorted = sortHotbedReviews(reviews);
@@ -58,6 +60,7 @@ export const PullRequestHotbedReviewsSection = memo(function PullRequestHotbedRe
           <HotbedReviewDetailsItem
             key={review.id}
             review={review}
+            findingFeedback={findingFeedback}
             onOpenUrl={(url, event) => void openHotbedUrl(url, event)}
             onOpenExternal={openExternalUrl}
           />

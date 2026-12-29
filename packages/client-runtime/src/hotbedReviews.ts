@@ -414,3 +414,118 @@ export function groupHotbedReviewsByPullRequest(
   }
   return groups;
 }
+
+export type HotbedFindingActionKind = "wont_fix" | "fix" | "defer" | "verify" | "reopen";
+
+const UNRESOLVED_FINDING_ACTIONS: ReadonlyArray<HotbedFindingActionKind> = [
+  "wont_fix",
+  "fix",
+  "defer",
+  "verify",
+];
+
+const RESOLVED_FINDING_ACTIONS: ReadonlyArray<HotbedFindingActionKind> = ["reopen", "fix"];
+
+export function hotbedFindingAvailableActions(
+  finding: Pick<HotbedReviewFinding, "decision">,
+): ReadonlyArray<HotbedFindingActionKind> {
+  return UNRESOLVED_DECISIONS.has(finding.decision)
+    ? UNRESOLVED_FINDING_ACTIONS
+    : RESOLVED_FINDING_ACTIONS;
+}
+
+export function hotbedFindingActionLabel(
+  action: HotbedFindingActionKind,
+  resolve: M = mSource,
+): string {
+  switch (action) {
+    case "wont_fix":
+      return resolve(msg({ context: "Hotbed finding action" })`Ignore`);
+    case "fix":
+      return resolve(msg({ context: "Hotbed finding action" })`Fix`);
+    case "defer":
+      return resolve(msg({ context: "Hotbed finding action" })`Defer`);
+    case "verify":
+      return resolve(msg({ context: "Hotbed finding action" })`Verify`);
+    case "reopen":
+      return resolve(msg({ context: "Hotbed finding action" })`Reopen`);
+  }
+}
+
+const FINDING_ACTION_INSTRUCTIONS: Record<HotbedFindingActionKind, string> = {
+  wont_fix: "Ignore / won't fix",
+  fix: "Fix this finding",
+  defer: "Defer this finding for later",
+  verify: "Verify whether this finding is valid before acting",
+  reopen: "Reopen and revisit this finding",
+};
+
+export interface HotbedFindingFeedbackInput {
+  readonly review: Pick<HotbedReview, "id">;
+  readonly finding: Pick<HotbedReviewFinding, "id" | "title" | "locations">;
+  readonly action?: HotbedFindingActionKind | null | undefined;
+  readonly note?: string | null | undefined;
+}
+
+/**
+ * Formats user feedback on a Hotbed review finding as an English prompt entry for the thread's
+ * agent, combining an optional standard triage action with an optional freeform note.
+ */
+export function formatHotbedFindingFeedbackPrompt(
+  input: HotbedFindingFeedbackInput,
+): string | null {
+  const cleanNote = input.note?.trim() ?? "";
+  const action = input.action ?? null;
+  if (action === null && cleanNote.length === 0) return null;
+
+  const cleanTitle = input.finding.title.trim().replace(/\s+/g, " ");
+  const primaryLocation = input.finding.locations[0]
+    ? formatHotbedReviewLocation(input.finding.locations[0])
+    : null;
+  const targetDetails = [cleanTitle ? `"${cleanTitle}"` : null, primaryLocation]
+    .filter((part): part is string => part !== null)
+    .join(", ");
+  const header = targetDetails
+    ? `Hotbed review #${input.review.id}, finding #${input.finding.id} (${targetDetails})`
+    : `Hotbed review #${input.review.id}, finding #${input.finding.id}`;
+
+  if (action !== null) {
+    const instruction = FINDING_ACTION_INSTRUCTIONS[action];
+    return cleanNote.length > 0
+      ? `${header}: ${instruction}. ${cleanNote}`
+      : `${header}: ${instruction}.`;
+  }
+  return `${header}: ${cleanNote}`;
+}
+
+const HOTBED_FINDING_LINE_PREFIX = /^Hotbed review #\d+, finding #\d+\b/;
+
+/**
+ * Appends a formatted Hotbed finding feedback line to an existing composer prompt without
+ * duplicating an identical line already present in the draft.
+ */
+export function appendHotbedFindingFeedbackToDraft(
+  existingPrompt: string,
+  feedback: string,
+): string {
+  const added = feedback.trim();
+  if (added.length === 0) return existingPrompt;
+
+  const normalizedExisting = existingPrompt.replace(/\r\n/g, "\n");
+  const normalizedAdded = added.replace(/\r\n/g, "\n");
+  if (`\n${normalizedExisting}\n`.includes(`\n${normalizedAdded}\n`)) {
+    return existingPrompt;
+  }
+
+  const trimmedExisting = existingPrompt.trimEnd();
+  if (trimmedExisting.length === 0) return added;
+
+  const lastNonEmptyLine =
+    trimmedExisting
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .at(-1) ?? "";
+  const separator = HOTBED_FINDING_LINE_PREFIX.test(lastNonEmptyLine) ? "\n" : "\n\n";
+  return `${trimmedExisting}${separator}${added}`;
+}

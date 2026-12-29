@@ -84,6 +84,7 @@ import {
   matchHotbedReviewToPullRequest,
   matchHotbedReviewToSubagent,
 } from "@t3tools/client-runtime/hotbed-reviews";
+import { useHotbedFindingFeedback } from "../../hooks/useHotbedFindingFeedback";
 import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
 import { useSupportsHotbed, useThreadHotbedReviews } from "../../hooks/useThreadHotbedReviews";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
@@ -815,12 +816,15 @@ function HotbedReviewSubagentAttachmentInner({
   const candidates = useThreadPullRequestCandidates(parentRef.environmentId, parentRef.threadId);
   const openPrLink = useOpenPrLink(parentRef);
   const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(parentRef);
+  const canOperateThread = use(TimelineRowCtx)?.canOperateThread ?? true;
+  const findingFeedback = useHotbedFindingFeedback(parentRef, { enabled: canOperateThread });
   if (review === null) return null;
   const pullRequest = matchHotbedReviewToPullRequest(review, candidates);
   return (
     <HotbedReviewInlineCard
       review={review}
       pullRequest={pullRequest}
+      findingFeedback={findingFeedback}
       onOpenPr={openPrLink}
       onOpenUrl={(url, event) => void openHotbedUrl(url, event)}
       onOpenExternal={openExternalUrl}
