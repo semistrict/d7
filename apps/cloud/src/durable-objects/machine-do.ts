@@ -217,9 +217,6 @@ export class MachineDO extends DurableObject<AppEnv> {
         (await userProfileStub(env, owner).listCachedOrgs()).map(({ orgId }) => orgId),
       org: (orgId) => orgStub(env, orgId),
       wakeChanged,
-      recallWorkstreamNotice: (threadId, workstreamId) => {
-        this.link.recallMatching(threadId, watchPrefix(workstreamId));
-      },
     });
     const integration = (id: string) => {
       const match = /^integration:([^:]+):([^:]+)$/.exec(id);
@@ -283,6 +280,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       },
       holds: () => this.questions.holds(),
       syncHolds: () => this.workstreams.syncHolds(),
+      syncHoldsSeq: () => this.workstreams.holdsSeq(),
       delivered: (delivery, outcome) => {
         if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && outcome.type === "accepted") {
           const parsed = parseWatchDeliverySeq(delivery.id);
@@ -674,9 +672,10 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
 
   /** Call when workstream watch holds for the owner on this machine changed. */
-  async workstreamWatchesChanged(owner: string, machineId?: string) {
+  async workstreamWatchesChanged(owner: string, machineId?: string): Promise<number> {
     this.rememberMachineId(machineId);
     if (this.machine?.owner === owner) await this.workstreams.refresh();
+    return this.workstreams.holdsSeq();
   }
   private hasThread(threadId: string) {
     return (

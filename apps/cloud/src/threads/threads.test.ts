@@ -71,6 +71,7 @@ function createCloud() {
         readonly owner: string;
         readonly machineId: string;
         readonly threadId: string;
+        readonly holdGen: string;
       }>,
       reachable: true,
       news: new Map<string, WorkstreamThreadNews>(),
@@ -90,11 +91,16 @@ function createCloud() {
         owner: string,
         machineId: string,
         threadId: string,
+        holdGen: string,
       ) {
-        org.releasedWatchHolds.push({ workstreamId, owner, machineId, threadId });
+        if (!org.reachable) throw new Error("Unreachable");
+        org.releasedWatchHolds.push({ workstreamId, owner, machineId, threadId, holdGen });
         org.watchHolds = org.watchHolds.filter(
           (entry) =>
-            !(entry.threadId === threadId && entry.hold.id === `workstream-watch:${workstreamId}`),
+            !(
+              entry.threadId === threadId &&
+              entry.hold.id === `workstream-watch:${workstreamId}:${holdGen}`
+            ),
         );
       },
       async recordWorkstreamThread(_owner: string, threadId: string, news: WorkstreamThreadNews) {
@@ -1090,11 +1096,12 @@ describe("Hotbed deliveries", () => {
     expect(link.delivery(id, false)).toEqual({ id, status: "accepted" });
   });
 
-  it("syncs workstream watch holds to protocol v4 machines, hides them from older machines, and forwards local Stop releases", async () => {
+  it("syncs workstream watch holds to protocol v4 machines, hides them from older machines, and scopes Stop releases by generation", async () => {
     const cloud = createCloud();
     const org = cloud.org("org");
     const hold = buildWorkstreamWatchHold({
       workstreamId: "ws_sync",
+      holdGen: "gen1",
       title: "Falsim coverage",
       ongoing: true,
       filterThreadIds: ["t1", "t2"],
@@ -1109,35 +1116,55 @@ describe("Hotbed deliveries", () => {
     expect(machine.welcome().holds).toEqual([]);
     expect(machine.frames().some((frame) => frame.type === "sync-holds")).toBe(false);
 
-    // Protocol v4 machines receive cached syncHolds on welcome and live sync-holds updates.
+    // Protocol v4 machines receive cached syncHolds + seq on welcome and live sync-holds updates.
     await machine.connect(4);
     expect(machine.welcome().syncHolds).toEqual([
       { threadId: ThreadId.make("watcher"), holds: [hold] },
     ]);
+    expect(machine.welcome().syncHoldsSeq).toBeGreaterThan(0);
     expect(machine.welcome().holds).toEqual([
       { threadId: ThreadId.make("watcher"), holdIds: [hold.id] },
     ]);
 
     const updatedHold = buildWorkstreamWatchHold({
       workstreamId: "ws_sync",
+      holdGen: "gen1",
       title: "Falsim coverage",
       ongoing: true,
       openedAt: "2026-01-01T00:00:00.000Z",
     });
     org.watchHolds = [{ threadId: "watcher", hold: updatedHold }];
-    await machine.record.workstreamWatchesChanged(OWNER, "a");
+    const seqAfterUpdate = await machine.record.workstreamWatchesChanged(OWNER, "a");
     const syncFrame = machine.frames().findLast((frame) => frame.type === "sync-holds");
     expect(syncFrame).toMatchObject({
       type: "sync-holds",
+      seq: seqAfterUpdate,
       holds: [{ threadId: ThreadId.make("watcher"), holds: [updatedHold] }],
     });
 
-    // Stopping the thread locally sends released -> MachineDO forwards releaseWorkstreamWatchHold to OrgDO.
+    // If a Stop release fails transiently while a newer generation starts, retrying the old release never cancels gen2.
+    org.reachable = false;
     machine.release("watcher", hold.id);
     await machine.state.background();
+    const holdGen2 = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      holdGen: "gen2",
+      title: "Falsim coverage",
+      ongoing: true,
+      openedAt: "2026-01-02T00:00:00.000Z",
+    });
+    org.watchHolds = [{ threadId: "watcher", hold: holdGen2 }];
+    org.reachable = true;
+    await machine.record.workstreamWatchesChanged(OWNER, "a");
     expect(org.releasedWatchHolds).toEqual([
-      { workstreamId: "ws_sync", owner: OWNER, machineId: "a", threadId: "watcher" },
+      {
+        workstreamId: "ws_sync",
+        owner: OWNER,
+        machineId: "a",
+        threadId: "watcher",
+        holdGen: "gen1",
+      },
     ]);
-    expect(org.watchHolds).toEqual([]);
+    expect(org.watchHolds).toEqual([{ threadId: "watcher", hold: holdGen2 }]);
   });
 });

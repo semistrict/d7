@@ -301,6 +301,7 @@ export const cloudReconnects = (welcome: {
   readonly follow?: ReadonlyArray<ThreadId>;
   readonly holds?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly syncHolds?: Readonly<Record<string, ReadonlyArray<ThreadHold>>>;
+  readonly syncHoldsSeq?: number;
 }): Step =>
   cloudStep("cloud reconnects", ({ cloud, ids }) =>
     cloud.reconnect({
@@ -317,11 +318,13 @@ export const cloudReconnects = (welcome: {
               holds: [...holds],
             })),
           }),
+      ...(welcome.syncHoldsSeq === undefined ? {} : { syncHoldsSeq: welcome.syncHoldsSeq }),
     }),
   );
 
 export const cloudSyncsHolds = (
   holdsByThread: Readonly<Record<string, ReadonlyArray<ThreadHold>>>,
+  seq?: number,
 ): Step =>
   cloudStep("cloud syncs workstream holds", ({ cloud }) =>
     Effect.gen(function* () {
@@ -332,6 +335,7 @@ export const cloudSyncsHolds = (
           threadId: ThreadId.make(threadId),
           holds: [...holds],
         })),
+        ...(seq === undefined ? {} : { seq }),
         now,
       });
     }),

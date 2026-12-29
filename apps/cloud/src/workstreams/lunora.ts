@@ -96,6 +96,7 @@ const schema = defineSchema({
     filter_events_json: v.optional(nullableText),
     explicit_watch: v.optional(nullableNumber),
     opened_at: v.optional(nullableNumber),
+    hold_gen: v.optional(nullableText),
   })
     .index("byWatcher", ["workstream", "machine", "watcher"])
     .index("byDue", ["due"])
@@ -277,6 +278,7 @@ const cutover = {
         "filter_events_json",
         "explicit_watch",
         "opened_at",
+        "hold_gen",
       ]),
     ),
     ...importTable(

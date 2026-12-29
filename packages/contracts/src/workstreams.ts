@@ -101,18 +101,29 @@ export function sanitizeWorkstreamWatchFilter(raw: unknown): WorkstreamWatchFilt
 
 const WORKSTREAM_HOLD_SUMMARY_MAX_CHARS = 300;
 const WORKSTREAM_HOLD_ID_MAX_CHARS = 128;
+export const WORKSTREAM_WATCH_LEGACY_GEN = "legacy";
 
-export function workstreamWatchHoldId(workstreamId: string): ThreadHoldId {
-  return `${WORKSTREAM_WATCH_PREFIX}${workstreamId.trim()}`.slice(
+function workstreamWatchHoldId(workstreamId: string, holdGen: string): ThreadHoldId {
+  return `${WORKSTREAM_WATCH_PREFIX}${workstreamId.trim()}:${holdGen.trim()}`.slice(
     0,
     WORKSTREAM_HOLD_ID_MAX_CHARS,
   ) as ThreadHoldId;
 }
 
-export function workstreamIdFromWatchHoldId(holdId: string): string | null {
+export function parseWorkstreamWatchHoldId(
+  holdId: string,
+): { readonly workstreamId: string; readonly holdGen: string } | null {
   if (!holdId.startsWith(WORKSTREAM_WATCH_PREFIX)) return null;
-  const id = holdId.slice(WORKSTREAM_WATCH_PREFIX.length).trim();
-  return id.length > 0 ? id : null;
+  const rest = holdId.slice(WORKSTREAM_WATCH_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) {
+    const workstreamId = rest.trim();
+    return workstreamId.length > 0 ? { workstreamId, holdGen: WORKSTREAM_WATCH_LEGACY_GEN } : null;
+  }
+  const workstreamId = rest.slice(0, sep).trim();
+  const holdGen = rest.slice(sep + 1).trim();
+  if (workstreamId.length === 0 || holdGen.length === 0) return null;
+  return { workstreamId, holdGen };
 }
 
 function formatWorkstreamWatchHoldSummary(input: {
@@ -139,6 +150,7 @@ function formatWorkstreamWatchHoldSummary(input: {
 
 export function buildWorkstreamWatchHold(input: {
   readonly workstreamId: string;
+  readonly holdGen: string;
   readonly title?: string | null | undefined;
   readonly ongoing: boolean;
   readonly filterThreadIds?: ReadonlyArray<string> | null | undefined;
@@ -146,39 +158,10 @@ export function buildWorkstreamWatchHold(input: {
   readonly openedAt: IsoDateTime;
 }): ThreadHold {
   return {
-    id: workstreamWatchHoldId(input.workstreamId),
+    id: workstreamWatchHoldId(input.workstreamId, input.holdGen),
     summary: formatWorkstreamWatchHoldSummary(input),
     openedAt: input.openedAt,
   };
-}
-
-export function workstreamWatchHoldFromToolResult(
-  result: Readonly<Record<string, unknown>>,
-  openedAt: IsoDateTime,
-): ThreadHold | null {
-  if (result.watching !== true) return null;
-  const workstreamId = typeof result.workstreamId === "string" ? result.workstreamId.trim() : "";
-  if (workstreamId.length === 0) return null;
-  const workstreamObj =
-    typeof result.workstream === "object" && result.workstream !== null
-      ? (result.workstream as Record<string, unknown>)
-      : null;
-  const title = typeof workstreamObj?.title === "string" ? workstreamObj.title : null;
-  const filterThreadIds = Array.isArray(result.watchThreadIds)
-    ? result.watchThreadIds.filter((id): id is string => typeof id === "string" && id.length > 0)
-    : undefined;
-  const launchCount =
-    typeof result.outstandingLaunches === "number" && Number.isFinite(result.outstandingLaunches)
-      ? Math.max(0, Math.floor(result.outstandingLaunches))
-      : 0;
-  return buildWorkstreamWatchHold({
-    workstreamId,
-    title,
-    ongoing: true,
-    ...(filterThreadIds && filterThreadIds.length > 0 ? { filterThreadIds } : {}),
-    launchCount,
-    openedAt,
-  });
 }
 
 export type WorkstreamEventType =

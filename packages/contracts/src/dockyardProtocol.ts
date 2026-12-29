@@ -32,6 +32,21 @@ export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
 export const DOCKYARD_PROTOCOL_VERSION = 4;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
+export const DOCKYARD_WATCH_HOLD_HEADER = "X-D7-Watch-Hold";
+export const WorkstreamWatchHoldSync = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("open"),
+    hold: ThreadHold,
+    seq: Schema.optional(NonNegativeInt),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("release"),
+    holdId: ThreadHoldId,
+    seq: Schema.optional(NonNegativeInt),
+  }),
+]);
+export type WorkstreamWatchHoldSync = typeof WorkstreamWatchHoldSync.Type;
+export const WorkstreamWatchHoldSyncJson = Schema.fromJsonString(WorkstreamWatchHoldSync);
 export const DockyardThreadTool = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^d7_[a-z][a-z0-9_]{0,60}$/)),
   description: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
@@ -277,6 +292,8 @@ export const CloudFrame = Schema.Union([
     syncHolds: Schema.optional(
       Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
     ),
+    /** Monotonic sequence for cloud-synced holds, used to ignore stale out-of-order snapshots. */
+    syncHoldsSeq: Schema.optional(NonNegativeInt),
     /** The cloud's clock, for a hold opened while this was on its way. */
     now: IsoDateTime,
   }),
@@ -284,6 +301,7 @@ export const CloudFrame = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("sync-holds"),
     holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
+    seq: Schema.optional(NonNegativeInt),
     now: IsoDateTime,
   }),
   /** The threads to report on, replacing the list before. */

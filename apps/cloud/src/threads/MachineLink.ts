@@ -63,6 +63,7 @@ export interface MachineLinkUser {
     readonly threadId: string;
     readonly holds: ReadonlyArray<ThreadHold>;
   }>;
+  readonly syncHoldsSeq?: () => number;
   readonly authorize?: (
     delivery: Delivery,
     defer?: boolean,
@@ -171,6 +172,7 @@ export class MachineLink {
                   threadId: ThreadId.make(threadId),
                   holds: [...holds],
                 })),
+                ...(this.user.syncHoldsSeq ? { syncHoldsSeq: this.user.syncHoldsSeq() } : {}),
               }
             : {}),
           now: new Date(Date.now()).toISOString(),
@@ -397,6 +399,7 @@ export class MachineLink {
         threadId: ThreadId.make(threadId),
         holds: [...holds],
       })),
+      ...(this.user.syncHoldsSeq ? { seq: this.user.syncHoldsSeq() } : {}),
       now: new Date(Date.now()).toISOString(),
     });
   }

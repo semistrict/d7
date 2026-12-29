@@ -1060,6 +1060,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       deliver: ({ machine, owner, workstream }, delivery) =>
         this.env.MACHINE_DO.getByName(machine).queueWorkstreamNotice(owner, workstream, delivery),
       wakeChanged: () => this.recomputeNextAlarmSync(),
+      isCoordinator: (workstream, threadId) => {
+        const row = this.getWorkstreamRowSync(workstream);
+        const coord = row ? parseStoredCoordinator(row.coordinator_json) : null;
+        return coord !== null && coord.leaseState !== "released" && coord.threadId === threadId;
+      },
       watchesChanged: (targets) => this.tellMachinesOfWatches(targets),
     });
     ctx.blockConcurrencyWhile(async () => {
@@ -2757,19 +2762,38 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     );
   }
 
+  private workstreamWatchMetaSync(workstreamId: string) {
+    const row = this.getWorkstreamRowSync(workstreamId);
+    if (!row) return null;
+    const coordinator = parseStoredCoordinator(row.coordinator_json);
+    const activeCoordinator =
+      coordinator && coordinator.leaseState !== "released" ? coordinator : null;
+    return {
+      title: row.title,
+      archived: row.status === "archived",
+      coordinatorThreadId: activeCoordinator?.threadId ?? null,
+      coordinatorPendingStart: activeCoordinator?.pendingStartAckSeq != null,
+    };
+  }
+
+  async syncMachineWatchHolds(owner: string, machineId: string): Promise<number | undefined> {
+    if (!this.env.MACHINE_DO || !owner || !machineId) return undefined;
+    return Promise.resolve()
+      .then(() =>
+        this.env.MACHINE_DO.getByName(machineId).workstreamWatchesChanged(owner, machineId),
+      )
+      .catch(() => undefined);
+  }
+
+  async getWorkstreamWatchHold(workstreamId: string, who: Pick<Watcher, "machine" | "watcher">) {
+    return this.watches.watchHoldFor(workstreamId, who, this.workstreamWatchMetaSync(workstreamId));
+  }
+
   async workstreamWatchHoldsOf(owner: string, machineId: string) {
     if (this.readActiveMemberAccessSync(owner) === null) return [];
-    return this.watches.watchHoldsForMachine(owner, machineId, (workstreamId) => {
-      const row = this.getWorkstreamRowSync(workstreamId);
-      if (!row) return null;
-      const coordinator = parseStoredCoordinator(row.coordinator_json);
-      return {
-        title: row.title,
-        archived: row.status === "archived",
-        coordinatorThreadId:
-          coordinator && coordinator.leaseState !== "released" ? coordinator.threadId : null,
-      };
-    });
+    return this.watches.watchHoldsForMachine(owner, machineId, (workstreamId) =>
+      this.workstreamWatchMetaSync(workstreamId),
+    );
   }
 
   async releaseWorkstreamWatchHold(
@@ -2777,15 +2801,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     owner: string,
     machineId: string,
     threadId: string,
+    holdGen: string,
   ): Promise<void> {
     if (this.readActiveMemberAccessSync(owner) === null) return;
-    await this.watches.stop(workstreamId, {
-      machine: machineId,
-      watcher: threadId,
-      owner,
-      login: "",
-    });
-    if (this.env.MACHINE_DO) {
+    const meta = this.workstreamWatchMetaSync(workstreamId);
+    const isCoordinator = meta?.coordinatorThreadId === threadId;
+    const released = await this.watches.releaseHold(
+      workstreamId,
+      { machine: machineId, watcher: threadId, owner },
+      holdGen,
+      isCoordinator,
+    );
+    if (released && !isCoordinator && this.env.MACHINE_DO) {
       await Promise.resolve()
         .then(() =>
           this.env.MACHINE_DO.getByName(machineId).recallWorkstreamNotice(
@@ -3224,6 +3251,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
       this.tellMachinesOfLinks([], removedOwners);
     }
+    if (coord.ownerUserId && coord.machineId) {
+      this.tellMachinesOfWatches([{ owner: coord.ownerUserId, machine: coord.machineId }]);
+    }
   }
 
   async acknowledgeCoordinatorEvents(
@@ -3247,6 +3277,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         coordinator_json: JSON.stringify(next),
       }),
     );
+    if (coord.ownerUserId && coord.machineId) {
+      this.tellMachinesOfWatches([{ owner: coord.ownerUserId, machine: coord.machineId }]);
+    }
   }
 
   private readonly machineReconcileEpochByOwner = new Map<string, number>();
@@ -4455,7 +4488,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const nextWatcher = toWatcher(next);
     if (nextWatcher) {
-      await this.watches.watch(wsId, nextWatcher);
+      await this.watches.watch(wsId, nextWatcher, undefined, undefined, { coordinator: true });
       if (inheritedLaunches.length > 0) {
         await this.watches.seedLaunches(wsId, nextWatcher, inheritedLaunches);
       }

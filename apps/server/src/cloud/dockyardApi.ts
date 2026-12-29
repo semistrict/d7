@@ -138,7 +138,7 @@ export const makeDockyardApi = Effect.gen(function* () {
         ),
       );
     const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-    return { status: response.status, text };
+    return { status: response.status, text, headers: response.headers };
   });
 
   const requestJson = Effect.fn("DockyardApi.requestJson")(function* (
@@ -149,5 +149,15 @@ export const makeDockyardApi = Effect.gen(function* () {
     return yield* parseReply(yield* request(method, pathnameAndQuery, body));
   });
 
-  return { credentials, request, requestJson };
+  const requestJsonWithHeaders = Effect.fn("DockyardApi.requestJsonWithHeaders")(function* (
+    method: DockyardMethod,
+    pathnameAndQuery: string,
+    body?: unknown,
+  ) {
+    const reply = yield* request(method, pathnameAndQuery, body);
+    const data = yield* parseReply(reply);
+    return { data, headers: reply.headers };
+  });
+
+  return { credentials, request, requestJson, requestJsonWithHeaders };
 });

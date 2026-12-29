@@ -6,7 +6,11 @@ import {
   type WorkstreamThreadDefaults,
   type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
-import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
+import {
+  DOCKYARD_THREAD_TOOLS_PATH,
+  DOCKYARD_WATCH_HOLD_HEADER,
+  type WorkstreamWatchHoldSync,
+} from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
@@ -202,13 +206,29 @@ export async function handleDockyardMultiplayerRoutes(
       if (!parsed.ok) return json({ error: parsed.error }, 400);
       filter = parsed.filter;
     }
-    const result = await orgDo.setWorkstreamWatch(
-      decodeURIComponent(watchMatch[1]),
-      source,
-      method === "PUT",
-      filter,
-    );
-    return result ? json(result) : json({ error: "Active workstream not found." }, 404);
+    const wsId = decodeURIComponent(watchMatch[1]);
+    const previousHold =
+      method === "DELETE" ? await orgDo.getWorkstreamWatchHold(wsId, source) : null;
+    const result = await orgDo.setWorkstreamWatch(wsId, source, method === "PUT", filter);
+    if (!result) return json({ error: "Active workstream not found." }, 404);
+    const seq = await orgDo.syncMachineWatchHolds(source.owner, source.machine);
+    const nextHold = method === "PUT" ? await orgDo.getWorkstreamWatchHold(wsId, source) : null;
+    const syncHeader: WorkstreamWatchHoldSync | null =
+      method === "PUT"
+        ? nextHold !== null
+          ? { action: "open", hold: nextHold, ...(seq !== undefined ? { seq } : {}) }
+          : null
+        : previousHold !== null
+          ? { action: "release", holdId: previousHold.id, ...(seq !== undefined ? { seq } : {}) }
+          : null;
+    const response = json(result);
+    if (syncHeader !== null) {
+      response.headers.set(
+        DOCKYARD_WATCH_HOLD_HEADER,
+        encodeURIComponent(JSON.stringify(syncHeader)),
+      );
+    }
+    return response;
   }
 
   // GET /api/dockyard/workstreams/:id/events
@@ -1164,7 +1184,23 @@ export async function handleDockyardMultiplayerRoutes(
           .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
           .catch(() => null)) ?? sharedAccess;
     }
-    return json({ ...linked, ...(sharedAccess ? { access: sharedAccess } : {}) }, 200);
+    const response = json({ ...linked, ...(sharedAccess ? { access: sharedAccess } : {}) }, 200);
+    if (body.followLaunch === true && source) {
+      const hold = await orgDo.getWorkstreamWatchHold(wsId, source);
+      if (hold !== null) {
+        const seq = await orgDo.syncMachineWatchHolds(source.owner, source.machine);
+        const header: WorkstreamWatchHoldSync = {
+          action: "open",
+          hold,
+          ...(seq !== undefined ? { seq } : {}),
+        };
+        response.headers.set(
+          DOCKYARD_WATCH_HOLD_HEADER,
+          encodeURIComponent(JSON.stringify(header)),
+        );
+      }
+    }
+    return response;
   }
 
   // DELETE /api/dockyard/workstreams/:id/threads/:threadId

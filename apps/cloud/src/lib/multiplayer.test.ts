@@ -8936,15 +8936,17 @@ it("computes workstream watch holds for explicit watches and launches while excl
     true,
     { threadIds: ["t1", "t2", "t3", "t4"] },
   );
-  expect(await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).toEqual([
+  const watcherHolds = await orgDo.workstreamWatchHoldsOf(alice.userId, machineId);
+  expect(watcherHolds).toEqual([
     expect.objectContaining({
       threadId: "watcher-thread",
       hold: expect.objectContaining({
-        id: `workstream-watch:${ws.id}`,
+        id: expect.stringMatching(new RegExp(`^workstream-watch:${ws.id}:.+`)),
         summary: "Watching 4 threads in Falsim coverage & exploration improvements",
       }),
     }),
   ]);
+  const watcherHoldGen = watcherHolds[0]!.hold.id.split(":").at(-1)!;
 
   // Linking a launched thread with followLaunch creates a launch watch hold for the launcher.
   await orgDo.linkWorkstreamThread(
@@ -8982,10 +8984,63 @@ it("computes workstream watch holds for explicit watches and launches while excl
     ]),
   );
 
-  // Releasing a watch hold stops the watch on the cloud.
-  await orgDo.releaseWorkstreamWatchHold(ws.id, alice.userId, machineId, "watcher-thread");
+  // Releasing with a stale generation is a no-op; releasing with the live generation stops the watch.
+  await orgDo.releaseWorkstreamWatchHold(ws.id, alice.userId, machineId, "watcher-thread", "stale");
+  expect((await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).length).toBe(2);
+  await orgDo.releaseWorkstreamWatchHold(
+    ws.id,
+    alice.userId,
+    machineId,
+    "watcher-thread",
+    watcherHoldGen,
+  );
   const afterRelease = await orgDo.workstreamWatchHoldsOf(alice.userId, machineId);
   expect(afterRelease.map((entry) => entry.threadId)).toEqual(["launcher-thread"]);
+
+  // A coordinator that launches a child gets a hold, and releasing it preserves its passive coordinator watch.
+  await orgDo.linkWorkstreamThread(
+    ws.id,
+    {
+      threadId: "coord-child",
+      environmentId: "env_alice",
+      title: "Coord child",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      followLaunch: true,
+    },
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    {
+      machine: machineId,
+      watcher: "coord-thread",
+      owner: alice.userId,
+      login: alice.githubLogin,
+    },
+  );
+  const coordHold = await orgDo.getWorkstreamWatchHold(ws.id, {
+    machine: machineId,
+    watcher: "coord-thread",
+  });
+  expect(coordHold?.summary).toBe(
+    "Watching 1 launched thread in Falsim coverage & exploration improvements",
+  );
+  const coordHoldGen = coordHold!.id.split(":").at(-1)!;
+  await orgDo.releaseWorkstreamWatchHold(
+    ws.id,
+    alice.userId,
+    machineId,
+    "coord-thread",
+    coordHoldGen,
+  );
+  expect(
+    await orgDo.getWorkstreamWatchHold(ws.id, { machine: machineId, watcher: "coord-thread" }),
+  ).toBeNull();
+  // Passive coordinator subscription remains active in org_workstream_watches (ongoing = 1).
+  const coordDetail = await orgDo.getWorkstream(
+    ws.id,
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    { machine: machineId, watcher: "coord-thread", owner: alice.userId, login: alice.githubLogin },
+  );
+  expect(coordDetail).toMatchObject({ watching: true, outstandingLaunches: 0 });
 
   // Archiving the workstream clears all remaining watch holds.
   await orgDo.updateWorkstream(ws.id, { status: "archived" });
