@@ -510,7 +510,10 @@ export class DockyardTaskClient extends Context.Service<
       name: string,
       args: Readonly<Record<string, unknown>>,
     ) => DockyardReply;
-    readonly getWorkstream: (workstreamId: string) => DockyardReply;
+    readonly getWorkstream: (
+      workstreamId: string,
+      options?: { readonly acknowledgeObserved?: boolean },
+    ) => DockyardReply;
     readonly updateWorkstream: (
       workstreamId: string,
       payload: DockyardUpdateWorkstreamPayload,
@@ -1011,8 +1014,12 @@ const make = Effect.gen(function* () {
       yield* applyWatchHoldHeader(headers);
       return result;
     }),
-    getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
-      return yield* requestJson("GET", workstreamPath(workstreamId));
+    getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId, options) {
+      const path =
+        options?.acknowledgeObserved === true
+          ? `${workstreamPath(workstreamId)}?acknowledgeObserved=1`
+          : workstreamPath(workstreamId);
+      return yield* requestJson("GET", path);
     }),
     updateWorkstream: Effect.fn("DockyardTaskClient.updateWorkstream")(
       function* (workstreamId, payload) {

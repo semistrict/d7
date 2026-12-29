@@ -14605,5 +14605,8 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " von ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Zurücksetzen",
   "ec68edf44536228d": "Keine Aufgaben entsprechen den aktuellen Filtern.",
-  "3fe9728594a7340c": "Filter zurücksetzen"
+  "3fe9728594a7340c": "Filter zurücksetzen",
+  "b288a0e62c48101b": "Workstream ist geschlossen",
+  "388050ca93beb097": "Öffne diesen Workstream erneut, bevor du seinen Koordinator neu startest.",
+  "30cc0941962c1a2a": "Der Workstream ist nicht mehr für die Zuweisung eines Koordinators geöffnet."
 }

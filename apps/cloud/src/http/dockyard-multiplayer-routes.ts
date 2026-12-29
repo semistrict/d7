@@ -318,7 +318,11 @@ export async function handleDockyardMultiplayerRoutes(
       return json({ error: "Only the thread owner can assign it as coordinator." }, 403);
     }
     const wsDetail = await orgDo.getWorkstream(wsId, viewer);
-    if (!wsDetail || wsDetail.workstream.status === "archived") {
+    if (
+      !wsDetail ||
+      wsDetail.workstream.status === "archived" ||
+      wsDetail.workstream.status === "completed"
+    ) {
       return json({ error: "Active workstream not found." }, 404);
     }
 
@@ -1330,6 +1334,7 @@ export async function handleDockyardMultiplayerRoutes(
   if (wsMatch?.[1]) {
     const wsId = decodeURIComponent(wsMatch[1]);
     if (method === "GET") {
+      const acknowledgeObserved = url.searchParams.get("acknowledgeObserved") === "1";
       const detail = await orgDo.getWorkstream(
         wsId,
         {
@@ -1338,6 +1343,7 @@ export async function handleDockyardMultiplayerRoutes(
           canWrite,
         },
         source,
+        acknowledgeObserved ? { acknowledgeObserved: true } : undefined,
       );
       if (!detail) return json({ error: "Workstream not found." }, 404);
       return json(detail, 200);

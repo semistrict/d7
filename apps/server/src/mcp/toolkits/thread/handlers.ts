@@ -638,12 +638,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
+      const { threads, projection, caller, scope } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      const actorThreadId = McpInvocationContext.callerThread(scope)?.threadId;
+      const actorFields = actorThreadId === undefined ? {} : { actorThreadId };
       const byOwnAgent = caller?.id === projection.thread.id;
       if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads
-          .closeThread({ ...common, action: input.action, byOwnAgent })
+          .closeThread({ ...common, ...actorFields, action: input.action, byOwnAgent })
           .pipe(Effect.mapError(dispatchFailure));
       }
       let command: OrchestrationV2Command;
@@ -656,8 +658,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           };
           break;
         case "unsnooze":
+          command = { ...common, type: "thread.unsnooze", reason: "user" };
+          break;
         case "unsettle":
-          command = { ...common, type: `thread.${input.action}`, reason: "user" };
+          command = { ...common, ...actorFields, type: "thread.unsettle", reason: "user" };
+          break;
+        case "archive":
+        case "unarchive":
+          command = { ...common, ...actorFields, type: `thread.${input.action}` };
           break;
         case "mark_unread":
           command = { ...common, type: "thread.mark-unread" };
@@ -667,7 +675,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           // thread that is already pinned, and a projection read before this
           // command can be stale if an unpin commits in between.
           const orderKey = yield* topOfPinnedRunKey(threads);
-          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
+          command = {
+            ...common,
+            ...actorFields,
+            type: "thread.pin",
+            ...(orderKey ? { orderKey } : {}),
+          };
           break;
         }
         default:

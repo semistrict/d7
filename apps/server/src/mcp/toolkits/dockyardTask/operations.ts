@@ -210,7 +210,8 @@ export const makeWorkstreamOperations = (
       };
     }),
 
-    d7_get_workstream: ({ workstreamId }) => client.getWorkstream(workstreamId),
+    d7_get_workstream: ({ workstreamId }) =>
+      client.getWorkstream(workstreamId, { acknowledgeObserved: true }),
 
     d7_catch_up: ({ workstreamId, all }) =>
       client.catchUp(

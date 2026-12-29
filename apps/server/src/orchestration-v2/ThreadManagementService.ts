@@ -668,6 +668,7 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly allowInterrupted?: boolean;
+    readonly actorThreadId?: ThreadId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
   /** Settles or archives a thread; from its own running agent, only once the turn ends. */
   readonly closeThread: (input: {
@@ -676,6 +677,7 @@ export interface ThreadManagementServiceShape {
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
     readonly allowInterrupted?: boolean;
+    readonly actorThreadId?: ThreadId;
   }) => Effect.Effect<
     | { readonly sequence: number }
     | { readonly settlesWhenTurnEnds: true }
@@ -2209,6 +2211,7 @@ const make = Effect.gen(function* () {
           expectedLatestRunId: latest.id,
           requestedAt,
           requestedSequence,
+          ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
         })
         .pipe(
           Effect.as(true),
@@ -2264,6 +2267,7 @@ const make = Effect.gen(function* () {
         threadId: shell.id,
         runId: shell.activeRunId,
         ...(input.allowInterrupted === true ? { allowInterrupted: true } : {}),
+        ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
       }).pipe(
         Effect.ignoreCause({ log: true }),
         FiberMap.run(pendingCloses, `${input.action}:${shell.id}`),
@@ -2276,6 +2280,7 @@ const make = Effect.gen(function* () {
       type: `thread.${input.action}`,
       commandId: input.commandId,
       threadId: input.threadId,
+      ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
     });
     return { sequence: result.sequence };
   });

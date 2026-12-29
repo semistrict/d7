@@ -14410,5 +14410,8 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " sur ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Effacer",
   "ec68edf44536228d": "Aucune tâche ne correspond aux filtres actuels.",
-  "3fe9728594a7340c": "Effacer les filtres"
+  "3fe9728594a7340c": "Effacer les filtres",
+  "b288a0e62c48101b": "Le workstream est fermé",
+  "388050ca93beb097": "Rouvrez ce workstream avant de redémarrer son coordinateur.",
+  "30cc0941962c1a2a": "Le workstream n’est plus ouvert pour l’attribution d’un coordinateur."
 }

@@ -14321,5 +14321,8 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " de ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Limpar",
   "ec68edf44536228d": "Nenhuma tarefa corresponde aos filtros atuais.",
-  "3fe9728594a7340c": "Limpar filtros"
+  "3fe9728594a7340c": "Limpar filtros",
+  "b288a0e62c48101b": "O workstream está fechado",
+  "388050ca93beb097": "Reabra este workstream antes de reiniciar seu coordenador.",
+  "30cc0941962c1a2a": "O workstream não está mais aberto para atribuição de coordenador."
 }
