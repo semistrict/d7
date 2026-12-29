@@ -3,8 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 import type { LocalProjectLike } from "./cloudProjects.ts";
 import type { SharedThreadLike } from "./sharedThreads.ts";
 import {
+  deriveWorkstreamHoverSummary,
   filterWorkstreams,
   type FilterWorkstreamsThreadLike,
+  type LocalWorkstreamThreadShell,
   type WorkstreamDetail,
   type WorkstreamSummary,
 } from "./workstreams.ts";
@@ -362,5 +364,351 @@ describe("filterWorkstreams", () => {
         searchQuery: "secure input",
       }),
     ).toEqual([]);
+  });
+});
+
+describe("deriveWorkstreamHoverSummary", () => {
+  it("derives live thread activity, PR totals, and active highlights from real-world detail", () => {
+    const workstream: WorkstreamSummary = {
+      id: "ws_falsim_cov",
+      title: "Falsim coverage & exploration improvements",
+      goal: "Optimize Falsim coverage tracking and cladefs integration.",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      projectRepos: ["semistrict/cladefs"],
+      taskCount: 1,
+      doneTaskCount: 1,
+      readyTaskCount: 0,
+      checkCount: 5,
+      passingCheckCount: 5,
+      failingCheckCount: 0,
+      threadCount: 3,
+      coordinator: {
+        avatarSeed: "workstream-coordinator:ws_falsim_cov",
+        threadId: "coord_1",
+        environmentId: "env_mac",
+        ownerUserId: "usr_ramon",
+        ownerDisplayName: "Ramon",
+        ownerAvatarUrl: null,
+        assignedAt: 100,
+        leaseState: "active",
+        unreadEventCount: 214,
+      },
+    };
+    const detail: WorkstreamDetail = {
+      workstream,
+      items: [],
+      threads: [
+        {
+          threadId: "t_ebpf",
+          environmentId: "env_mac",
+          title: "Add eBPF BTF/JIT bridge",
+          branch: "t3/ebpf",
+          myRole: "owner",
+          report: { status: "idle", finishedAt: 100, pullRequests: [], recap: null },
+        },
+        {
+          threadId: "t_main",
+          environmentId: "env_mac",
+          title: "Making better use of Falsim",
+          branch: "t3/falsim",
+          myRole: "owner",
+          report: {
+            status: "working",
+            finishedAt: 200,
+            pullRequests: [
+              {
+                url: "https://github.com/semistrict/cladefs/pull/498",
+                repository: "semistrict/cladefs",
+                number: 498,
+                title: "PR 498",
+                state: "open",
+                isDraft: false,
+                checks: "passing",
+                review: null,
+              },
+              {
+                url: "https://github.com/semistrict/cladefs/pull/488",
+                repository: "semistrict/cladefs",
+                number: 488,
+                title: "PR 488",
+                state: "merged",
+                isDraft: false,
+                checks: "passing",
+                review: null,
+              },
+            ],
+            recap: null,
+          },
+        },
+        {
+          threadId: "t_done",
+          environmentId: "env_mac",
+          title: "Publish prebuilt binaries",
+          branch: null,
+          myRole: "owner",
+          report: {
+            status: "settled",
+            finishedAt: 150,
+            pullRequests: [
+              {
+                url: "https://github.com/semistrict/cladefs/pull/488",
+                repository: "semistrict/cladefs",
+                number: 488,
+                title: "PR 488",
+                state: "merged",
+                isDraft: false,
+                checks: "passing",
+                review: null,
+              },
+            ],
+            recap: null,
+          },
+        },
+      ],
+      coordinatorThread: {
+        threadId: "coord_1",
+        environmentId: "env_mac",
+        title: "Coordinator",
+        branch: null,
+        myRole: "owner",
+        report: { status: "idle", finishedAt: 100, pullRequests: [], recap: null },
+      },
+    };
+    const localShells: ReadonlyArray<LocalWorkstreamThreadShell> = [
+      {
+        id: "t_ebpf" as LocalWorkstreamThreadShell["id"],
+        environmentId: "env_mac" as LocalWorkstreamThreadShell["environmentId"],
+        title: "Add eBPF BTF/JIT bridge",
+        branch: "t3/ebpf",
+        archivedAt: null,
+        deletedAt: null,
+        handoff: null,
+        settledAt: null,
+        settledOverride: null,
+        runtime: { status: "running" } as LocalWorkstreamThreadShell["runtime"],
+        latestRun: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        pendingBackgroundTasks: [],
+        limitRecovery: null,
+      },
+    ];
+
+    const summary = deriveWorkstreamHoverSummary({
+      workstream,
+      detail,
+      localShells,
+      connectedEnvironmentIds: new Set(["env_mac"]),
+    });
+
+    expect(summary.repos).toEqual({ names: ["semistrict/cladefs"], overflowCount: 0 });
+    expect(summary.threads).toEqual({
+      total: 3,
+      working: 2,
+      needsUser: 0,
+      failed: 0,
+      settled: 1,
+      allSettled: false,
+    });
+    expect(summary.pullRequests).toEqual({
+      open: 1,
+      merged: 1,
+      closed: 0,
+      unknown: 0,
+      openChecksFailing: 0,
+    });
+    expect(summary.coordinator).toEqual({
+      state: "watching",
+      ownerDisplayName: "Ramon",
+      queuedEvents: 0,
+      currentFocus: null,
+    });
+    expect(summary.highlights.map((item) => item.title)).toEqual([
+      "Add eBPF BTF/JIT bridge",
+      "Making better use of Falsim",
+    ]);
+    expect(summary.focusNote).toBeNull();
+  });
+
+  it("compacts same-owner multi-repo lists and surfaces coordinator focus when active with no running items", () => {
+    const workstream: WorkstreamSummary = {
+      id: "ws_sec",
+      title: "Security Minder",
+      goal: "Track and drive resolution of security findings.",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      projectRepos: [
+        "semistrict/hotbed",
+        "semistrict/d7",
+        "semistrict/cladefs",
+        "semistrict/falsim",
+        "semistrict/rekernel",
+        "semistrict/unkernel",
+      ],
+      taskCount: 19,
+      doneTaskCount: 0,
+      readyTaskCount: 19,
+      threadCount: 0,
+      coordinator: {
+        avatarSeed: "workstream-coordinator:ws_sec",
+        threadId: "t_sec",
+        environmentId: null,
+        ownerUserId: "usr_ramon",
+        ownerDisplayName: "semistrict",
+        ownerAvatarUrl: null,
+        assignedAt: 1000,
+        leaseState: "active",
+        unreadEventCount: 18,
+        checkpoint: {
+          summary: "19 findings filed.",
+          currentFocus: "Watching for task claims and fix evidence across 19 open High findings.",
+          nextSteps: [],
+          openQuestions: [],
+          updatedAt: 1000,
+          updatedByThreadId: "t_sec",
+        },
+      },
+    };
+
+    const summary = deriveWorkstreamHoverSummary({ workstream });
+    expect(summary.repos).toEqual({
+      names: ["hotbed", "d7", "cladefs"],
+      overflowCount: 3,
+    });
+    expect(summary.tasks).toEqual({
+      total: 19,
+      done: 0,
+      inProgress: 0,
+      inReview: 0,
+      ready: 19,
+    });
+    expect(summary.focusNote).toBe(
+      "Watching for task claims and fix evidence across 19 open High findings.",
+    );
+    expect(summary.isEmpty).toBe(false);
+  });
+
+  it("prioritizes needs-you and blocked highlights ahead of in-progress and caps at 3", () => {
+    const workstream: WorkstreamSummary = {
+      id: "ws_attn",
+      title: "Attention needed",
+      goal: "",
+      status: "active",
+      teamId: null,
+      teamSlug: "infra",
+      projectRepos: ["acme/web", "other/api", "third/cli"],
+      taskCount: 2,
+      doneTaskCount: 0,
+      checkCount: 1,
+      passingCheckCount: 0,
+      failingCheckCount: 1,
+      threadCount: 2,
+    };
+    const detail: WorkstreamDetail = {
+      workstream,
+      items: [
+        {
+          id: "i_check",
+          kind: "check",
+          title: "CI build",
+          body: "",
+          status: "failing",
+          author: { userId: "u1", displayName: "Alice" },
+        },
+        {
+          id: "i_review",
+          kind: "task",
+          title: "Review migration plan",
+          body: "",
+          status: "review",
+          author: { userId: "u1", displayName: "Alice" },
+        },
+        {
+          id: "i_prog",
+          kind: "task",
+          title: "Implement worker pool",
+          body: "",
+          status: "in_progress",
+          author: { userId: "u1", displayName: "Alice" },
+        },
+      ],
+      threads: [
+        {
+          threadId: "t_needs",
+          environmentId: "env_1",
+          title: "Approve deploy grant",
+          branch: null,
+          myRole: "owner",
+          report: { status: "needs-user", finishedAt: 100, pullRequests: [], recap: null },
+        },
+        {
+          threadId: "t_work",
+          environmentId: "env_1",
+          title: "Refactor queue",
+          branch: null,
+          myRole: "owner",
+          report: { status: "working", finishedAt: 100, pullRequests: [], recap: null },
+        },
+      ],
+    };
+
+    const summary = deriveWorkstreamHoverSummary({ workstream, detail });
+    expect(summary.repos).toEqual({ names: ["acme/web", "other/api"], overflowCount: 1 });
+    expect(summary.tasks.inReview).toBe(1);
+    expect(summary.tasks.inProgress).toBe(1);
+    expect(summary.highlights.map((h) => [h.kind, h.title])).toEqual([
+      ["needs-you", "Approve deploy grant"],
+      ["needs-you", "Review migration plan"],
+      ["blocked", "CI build"],
+    ]);
+    expect(summary.highlightsOverflowCount).toBe(2);
+  });
+
+  it("marks a blank workstream as empty and hides focusNote on completed workstreams", () => {
+    const empty = deriveWorkstreamHoverSummary({
+      workstream: {
+        id: "ws_empty",
+        title: "Fresh",
+        goal: "   ",
+        status: "active",
+        teamId: null,
+        teamSlug: null,
+      },
+    });
+    expect(empty.isEmpty).toBe(true);
+
+    const completed = deriveWorkstreamHoverSummary({
+      workstream: {
+        id: "ws_done",
+        title: "Done stream",
+        goal: "Shipped it.",
+        status: "completed",
+        teamId: null,
+        teamSlug: null,
+        coordinator: {
+          avatarSeed: "workstream-coordinator:ws_done",
+          threadId: "t_done",
+          environmentId: "env_1",
+          ownerUserId: "u1",
+          ownerDisplayName: "Ramon",
+          ownerAvatarUrl: null,
+          assignedAt: 100,
+          leaseState: "active",
+          checkpoint: {
+            summary: "Completed.",
+            currentFocus: "Complete. No further monitoring required.",
+            nextSteps: [],
+            openQuestions: [],
+            updatedAt: 100,
+            updatedByThreadId: "t_done",
+          },
+        },
+      },
+    });
+    expect(completed.focusNote).toBeNull();
   });
 });

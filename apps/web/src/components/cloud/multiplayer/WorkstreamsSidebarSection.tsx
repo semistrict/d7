@@ -37,6 +37,7 @@ import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
 import { RemoteProjectIcon } from "../../ProjectFavicon";
 import { ProjectPicker } from "../../sidebar/SidebarProjectScopeMenu";
+import { ThreadHoverCardTrigger } from "../../ThreadHoverCard";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
@@ -62,6 +63,7 @@ import {
 } from "../../ui/sidebar";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
+import { TooltipScrollDismissArea } from "../../ui/tooltip";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DockyardSignInSidebarItem, useDockyardSignInOffered } from "../DockyardSignInLink";
@@ -92,6 +94,7 @@ import {
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { getPrimaryProjectRepoSlug } from "./threadLaunchTarget";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
+import { WorkstreamChipHoverCard } from "./WorkstreamContextChip";
 
 const ALL_ORG_TEAM_VALUE = "__org__";
 
@@ -112,16 +115,21 @@ function WorkstreamSidebarRow({
 
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        isActive={active}
-        variant={filtered && !active ? "outline" : "default"}
-        size="sm"
-        data-workstream-filtered={filtered ? "true" : undefined}
+      <ThreadHoverCardTrigger
+        card={<WorkstreamChipHoverCard workstream={workstream} />}
         render={
-          <Link
-            to="/workstreams/$workstreamId"
-            params={{ workstreamId: workstream.id }}
-            onClick={onSelect}
+          <SidebarMenuButton
+            isActive={active}
+            variant={filtered && !active ? "outline" : "default"}
+            size="sm"
+            data-workstream-filtered={filtered ? "true" : undefined}
+            render={
+              <Link
+                to="/workstreams/$workstreamId"
+                params={{ workstreamId: workstream.id }}
+                onClick={onSelect}
+              />
+            }
           />
         }
       >
@@ -140,7 +148,7 @@ function WorkstreamSidebarRow({
         {peers.length > 0 ? (
           <PeerAvatarStack peers={peers} size="xs" maxVisible={2} surface="sidebar" />
         ) : null}
-      </SidebarMenuButton>
+      </ThreadHoverCardTrigger>
     </SidebarMenuItem>
   );
 }
@@ -714,9 +722,13 @@ function CollapsibleSidebarGroup({
         {actions}
       </div>
       {isExpanded && children ? (
-        <SidebarMenu className={cn("mt-0.5", scrolls && "max-h-48 overflow-y-auto")}>
-          {children}
-        </SidebarMenu>
+        scrolls ? (
+          <TooltipScrollDismissArea className="mt-0.5 max-h-48 overflow-y-auto">
+            <SidebarMenu>{children}</SidebarMenu>
+          </TooltipScrollDismissArea>
+        ) : (
+          <SidebarMenu className="mt-0.5">{children}</SidebarMenu>
+        )
       ) : null}
     </SidebarGroup>
   );
