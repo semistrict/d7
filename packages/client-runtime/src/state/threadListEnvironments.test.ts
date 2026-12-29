@@ -358,4 +358,37 @@ describe("createThreadListEnvironmentsAtom", () => {
       registry.dispose();
     }
   });
+
+  it("includes enabled offline environments without a cached server config in settlement and snooze sets", () => {
+    const offlineId = EnvironmentId.make("host-offline");
+    const onlineId = EnvironmentId.make("host-online");
+    const configsAtom = Atom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(
+      new Map([[onlineId, makeConfig()]]),
+    );
+    const connectedAtom = Atom.make<ReadonlyArray<EnvironmentId>>([onlineId]);
+    const enabledAtom = Atom.make<ReadonlyArray<EnvironmentId>>([onlineId, offlineId]);
+    const environmentsAtom = createThreadListEnvironmentsAtom(
+      configsAtom,
+      connectedAtom,
+      enabledAtom,
+    );
+    const registry = AtomRegistry.make();
+    registry.mount(environmentsAtom);
+    try {
+      const state = registry.get(environmentsAtom);
+      expect(state.settlementEnvironmentIds.has(offlineId)).toBe(true);
+      expect(state.snoozeEnvironmentIds.has(offlineId)).toBe(true);
+      expect(state.pinningEnvironmentIds.has(offlineId)).toBe(false);
+      expect(state.titleRegenerationEnvironmentIds.has(offlineId)).toBe(false);
+
+      // Disabling the offline host removes it from triage support without churning providers.
+      registry.set(enabledAtom, [onlineId]);
+      const afterDisable = registry.get(environmentsAtom);
+      expect(afterDisable.settlementEnvironmentIds.has(offlineId)).toBe(false);
+      expect(afterDisable.snoozeEnvironmentIds.has(offlineId)).toBe(false);
+      expect(afterDisable.providersByEnvironmentId).toBe(state.providersByEnvironmentId);
+    } finally {
+      registry.dispose();
+    }
+  });
 });

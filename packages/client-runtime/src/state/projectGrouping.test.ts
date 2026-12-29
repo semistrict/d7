@@ -329,6 +329,23 @@ describe("buildProjectGroups", () => {
     expect(opensOn(checked)).toBe("remote");
     expect(opensOn({ ...checked, models: [model] })).toBe("remote");
     expect(opensOn({ ...checked, models: [model], modelsRetained: true })).toBe("local");
+
+    // An offline or reconnecting machine yields to an online sibling, while a machine still
+    // making its initial connection stays selected.
+    const opensOnPhase = (phase: "connecting" | "offline" | "reconnecting" | "error") =>
+      resolveNewThreadProject({
+        project: local,
+        projects: [local, remote],
+        settings: settings("repository"),
+        hasReadyProvider: (project) =>
+          project === local
+            ? projectHasReadyProvider(false, undefined, project.id, phase)
+            : projectHasReadyProvider(true, { providers: [provider] }, project.id, "connected"),
+      }).id;
+    expect(opensOnPhase("connecting")).toBe("local");
+    expect(opensOnPhase("offline")).toBe("remote");
+    expect(opensOnPhase("reconnecting")).toBe("remote");
+    expect(opensOnPhase("error")).toBe("remote");
   });
 
   it("groups UNC checkouts against git's forward-slash UNC repository root", () => {

@@ -65,7 +65,7 @@ export function ThreadHeader(props: {
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const thread = !denied && serverConfig ? props.thread : undefined;
+  const thread = !denied ? props.thread : undefined;
   const triage = useThreadListActions();
   const [customFor, setCustomFor] = useState<string | null>(null);
   const listNow = useThreadListNow(thread ? [thread] : []);
@@ -75,18 +75,20 @@ export function ThreadHeader(props: {
   const snoozeKey = thread && menu?.snooze ? `${environmentId}:${thread.id}` : null;
   if (customFor !== null && customFor !== snoozeKey) setCustomFor(null);
   const titleMenu: AppBarMenuItem[] = [];
-  if (thread && menu && serverConfig) {
-    const pin = menu.pin;
-    titleMenu.push({
-      id: pin,
-      ...(pin === "pinThread"
-        ? { title: gt({ context: "verb, thread action" })`Pin`, icon: "pin" }
-        : { title: gt({ context: "verb, thread action" })`Unpin`, icon: "pin.slash" }),
-      onPress: () => void triage[pin](thread),
-    });
+  if (thread && menu) {
+    if (serverConfig) {
+      const pin = menu.pin;
+      titleMenu.push({
+        id: pin,
+        ...(pin === "pinThread"
+          ? { title: gt({ context: "verb, thread action" })`Pin`, icon: "pin" }
+          : { title: gt({ context: "verb, thread action" })`Unpin`, icon: "pin.slash" }),
+        onPress: () => void triage[pin](thread),
+      });
+    }
     if (snoozeKey) {
       const date = new Date(now);
-      const choices = threadTitleSnoozes(date, serverConfig.settings.snoozePresets, m);
+      const choices = threadTitleSnoozes(date, serverConfig?.settings.snoozePresets, m);
       titleMenu.push({
         id: `${snoozeKey}:${date.toDateString()}`,
         title: gt`Snooze until`,

@@ -3,6 +3,7 @@ import type {
   EnvironmentConnectionPresentation,
   EnvironmentPresentation,
 } from "@t3tools/client-runtime/connection";
+import { createEnabledEnvironmentIdsAtom } from "@t3tools/client-runtime/state/connections";
 import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
@@ -29,9 +30,15 @@ export const { connectedEnvironmentIdsAtom, identitiesAtom: environmentIdentitie
     presentationAtom: environmentPresentations.presentationAtom,
   });
 
+const enabledEnvironmentIdsAtom = createEnabledEnvironmentIdsAtom(
+  environmentCatalog.catalogValueAtom,
+  "mobile-enabled-environment-ids",
+);
+
 export const threadListEnvironmentsAtom = createThreadListEnvironmentsAtom(
   environmentServerConfigsAtom,
   connectedEnvironmentIdsAtom,
+  enabledEnvironmentIdsAtom,
 );
 
 const EMPTY_ENVIRONMENT_PRESENTATION_ATOM = Atom.make<EnvironmentPresentation | null>(null).pipe(

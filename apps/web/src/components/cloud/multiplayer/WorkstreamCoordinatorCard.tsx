@@ -195,7 +195,7 @@ export function WorkstreamCoordinatorCard({
 
   const handleSavePersistentAgent = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (agentSaving || !canWrite || isArchived) return;
+    if (agentSaving || !canWrite || isClosed) return;
     setAgentSaving(true);
     setAgentError(null);
     const trimmedSlug = agentSlugDraft.trim();
@@ -262,7 +262,7 @@ export function WorkstreamCoordinatorCard({
           (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
         )
       : undefined;
-  const isArchived = workstream.status === "archived";
+  const isClosed = workstream.status === "archived" || workstream.status === "completed";
 
   const targetEnvironmentId =
     (primaryEnvironmentId !== null && connectedEnvironmentIds.includes(primaryEnvironmentId)
@@ -338,7 +338,7 @@ export function WorkstreamCoordinatorCard({
   };
 
   const handleAssignCoordinator = async (mode: "start" | "restart" | "takeover") => {
-    if (busyAction !== null || !canWrite || isArchived) return;
+    if (busyAction !== null || !canWrite || isClosed) return;
     const target = launchTarget;
     if (!target) {
       toastManager.add({
@@ -672,7 +672,7 @@ export function WorkstreamCoordinatorCard({
         </div>
       )}
 
-      {!isArchived ? (
+      {!isClosed ? (
         <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
           {canWrite ? (
             <Button

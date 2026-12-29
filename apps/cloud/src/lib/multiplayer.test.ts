@@ -9443,6 +9443,512 @@ it("computes workstream watch holds for explicit watches and launches while excl
   expect(await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).toEqual([]);
 });
 
+it("suppresses self-triggered organize/interrupt wakes, coordinator noise, observed events, draft hydration, and completed-workstream wakes", async () => {
+  const { orgDo, orgEnv, env, alice, bob } = await createTestOrgHarness();
+  await orgDo.upsertMember({ userId: bob.userId, role: bob.role, permissions: bob.permissions });
+  const baseNow = 1_700_600_000_000;
+  let clock = baseNow;
+  using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+  const mkMachine = async (
+    user: typeof alice,
+    machineId: string,
+    envId: string,
+    machineKey: string,
+  ) => {
+    const state = createDurableObjectState();
+    const machineEnv = {
+      ...env,
+      ORG_DO: { getByName: () => orgDo },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id: machineId, linked_at: "2026-01-01T00:00:00Z" }],
+          listCachedOrgs: async () => [{ orgId: "org_acme" }],
+        }),
+      },
+      MACHINE_DO: { getByName: () => machine },
+    } as unknown as typeof env;
+    const machine = new MachineDO(state, machineEnv);
+    machine.enroll(user.userId);
+    const host = await upgradeSocket(() =>
+      machine.fetch(new Request(`https://host.internal/?id=${envId}&label=${user.displayName}`)),
+    );
+    const socket = await upgradeSocket(() =>
+      machine.fetch(
+        new Request(`https://threads.internal/?id=${envId}`, {
+          headers: { "X-D7-Machine-Id": machineId },
+        }),
+      ),
+    );
+    machine.webSocketMessage(
+      socket as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 4 }),
+    );
+    await state.background();
+    return { machine, state, host, socket, machineId, machineKey };
+  };
+
+  const aliceKey = "D".repeat(43);
+  const bobKey = "E".repeat(43);
+  const aliceMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${aliceKey}` },
+    }),
+  ))!;
+  const bobMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${bobKey}` },
+    }),
+  ))!;
+  const a = await mkMachine(alice, aliceMachineId, "env_alice", aliceKey);
+  const b = await mkMachine(bob, bobMachineId, "env_bob", bobKey);
+  const machines = new Map([
+    [aliceMachineId, a.machine],
+    [bobMachineId, b.machine],
+  ]);
+  const sharedEnv = {
+    ...env,
+    ORG_DO: { getByName: () => orgDo },
+    MACHINE_DO: { getByName: (id: string) => machines.get(id) ?? a.machine },
+    USER_PROFILE_DO: {
+      getByName: (uid: string) => ({
+        machineList: async () => [
+          {
+            id: uid === alice.userId ? aliceMachineId : bobMachineId,
+            linked_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        listCachedOrgs: async () => [{ orgId: "org_acme" }],
+      }),
+    },
+  } as unknown as typeof env;
+  Object.assign(orgEnv, {
+    MACHINE_DO: sharedEnv.MACHINE_DO,
+    USER_PROFILE_DO: sharedEnv.USER_PROFILE_DO,
+  });
+
+  const deliveriesFor = (socket: typeof a.socket, threadId: string) =>
+    socket.sent
+      .map((raw) => decodeCloudFrame(raw))
+      .filter(
+        (f): f is Extract<ReturnType<typeof decodeCloudFrame>, { type: "deliver" }> =>
+          f.type === "deliver" && f.delivery.threadId === threadId,
+      );
+
+  const ackDeliveries = (machine: InstanceType<typeof MachineDO>, sock: typeof a.socket) => {
+    for (const raw of sock.sent) {
+      const frame = decodeCloudFrame(raw);
+      if (frame.type === "deliver") {
+        machine.webSocketMessage(
+          sock as unknown as WebSocket,
+          encodeMachineFrame({
+            type: "delivered",
+            deliveryId: frame.delivery.id,
+            outcome: { type: "accepted", sequence: 1 },
+          }),
+        );
+      }
+    }
+  };
+
+  const callTool = (
+    body: Record<string, unknown>,
+    viewer: typeof alice,
+    threadId: string,
+    machineKey: string,
+  ) =>
+    handleDockyardRoutes(
+      new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": threadId,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+      sharedEnv,
+      { ...viewer, sessionMethod: "machine-proxy" },
+    );
+
+  const ws = await orgDo.createWorkstream({
+    title: "Quiet Coordinator",
+    goal: "Avoid self-echo and noise wakes",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId, bob.userId],
+  });
+  const aliceViewer = { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true };
+  const coordWatcher = {
+    machine: aliceMachineId,
+    watcher: "coord-new",
+    owner: alice.userId,
+    login: alice.githubLogin,
+  };
+  const bobWatcher = {
+    machine: bobMachineId,
+    watcher: "bob-watch",
+    owner: bob.userId,
+    login: bob.githubLogin,
+  };
+
+  await orgDo.setWorkstreamWatch(ws.id, bobWatcher, true);
+  await orgDo.setWorkstreamCoordinator(
+    ws.id,
+    {
+      threadId: "coord-new",
+      environmentId: "env_alice",
+      title: "Quiet Coordinator Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: aliceMachineId,
+    },
+    aliceViewer,
+  );
+  // 1. Coordinator assignment, checkpoint save, and coordinator-only status/recap reports must NOT wake Bob.
+  await orgDo.saveCoordinatorCheckpoint(
+    ws.id,
+    { summary: "Tracking worker threads", currentFocus: "Settling old thread" },
+    coordWatcher,
+  );
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "coord-new",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: {
+        title: "Quiet Coordinator Coordinator",
+        branch: null,
+        pullRequests: [],
+        recap: {
+          turnId: "coord-t1",
+          done: "Checked status",
+          next: null,
+          blocked: null,
+          needsUser: null,
+        },
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(b.socket, "bob-watch")).toHaveLength(0);
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(0);
+
+  // 2. Self-originated settle (t3_thread_organize) & interrupt (t3_thread_interrupt) record sourceThreadId
+  //    and do NOT wake the acting coordinator, while still waking Bob.
+  await orgDo.linkWorkstreamThread(
+    ws.id,
+    {
+      threadId: "worker-1",
+      environmentId: "env_alice",
+      title: "Worker 1",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      followLaunch: true,
+    },
+    aliceViewer,
+    coordWatcher,
+  );
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-1",
+    {
+      status: "working",
+      finishedAt: null,
+      about: { title: "Worker 1", branch: "feat/w1", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-1",
+    {
+      status: "idle",
+      finishedAt: clock,
+      stoppedByThreadId: "coord-new",
+      stoppedTurnId: "run:w1:stopped",
+      about: { title: "Worker 1", branch: "feat/w1", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  // A delayed recap for the stopped turn must also stay suppressed for the interrupting watcher.
+  clock += 500;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-1",
+    {
+      status: "idle",
+      finishedAt: clock - 500,
+      stoppedByThreadId: "coord-new",
+      stoppedTurnId: "run:w1:stopped",
+      about: {
+        title: "Worker 1",
+        branch: "feat/w1",
+        pullRequests: [],
+        recap: {
+          turnId: "run:w1:stopped",
+          done: "Stopped mid-run",
+          next: null,
+          blocked: null,
+          needsUser: null,
+        },
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 500;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-1",
+    {
+      status: "settled",
+      finishedAt: clock - 1_000,
+      lifecycleActorThreadId: "coord-new",
+      about: { title: "Worker 1", branch: "feat/w1", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  const eventsAfterSettle = orgDo.listWorkstreamEvents(ws.id, aliceViewer)?.events ?? [];
+  const settledEvent = eventsAfterSettle.find(
+    (e) => e.type === "thread.status_changed" && e.payload?.transition === "settled",
+  );
+  expect(settledEvent?.sourceThreadId).toBe("coord-new");
+  // Launch tracking for worker-1 was silently cleared even though the settle wake was suppressed.
+  expect(await orgDo.getWorkstream(ws.id, aliceViewer, coordWatcher)).toMatchObject({
+    outstandingLaunches: 0,
+  });
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(0);
+  expect(deliveriesFor(b.socket, "bob-watch")).toHaveLength(1);
+  expect(deliveriesFor(b.socket, "bob-watch")[0]!.delivery.text).toContain('"topic":"settled"');
+  ackDeliveries(b.machine, b.socket);
+
+  // 3. Initial draft PR hydration (null -> open, isDraft: true) must NOT fire a spurious "marked draft" wake.
+  await orgDo.updateThreadAccess({
+    threadId: "worker-draft",
+    environmentId: "env_alice",
+    title: "Draft PR worker",
+    actingUserId: alice.userId,
+    actingDisplayName: alice.displayName,
+    actingAvatarUrl: null,
+    actingCanWrite: true,
+    actingUserLogin: alice.githubLogin,
+    accessMode: "org_collaborate",
+  });
+  await orgDo.linkWorkstreamThread(
+    ws.id,
+    {
+      threadId: "worker-draft",
+      environmentId: "env_alice",
+      title: "Draft PR worker",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    },
+    aliceViewer,
+  );
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-draft",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: {
+        title: "Draft PR worker",
+        branch: "feat/draft",
+        pullRequests: [
+          {
+            url: "https://github.com/semistrict/d7/pull/1234",
+            repository: "semistrict/d7",
+            number: 1234,
+            title: null,
+            state: null,
+            isDraft: false,
+            checks: null,
+            review: null,
+          },
+        ],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 20_000;
+  await orgDo.alarm();
+  ackDeliveries(a.machine, a.socket);
+  ackDeliveries(b.machine, b.socket);
+  const wakesBeforeHydration = deliveriesFor(a.socket, "coord-new").length;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-draft",
+    {
+      status: "idle",
+      finishedAt: clock - 20_000,
+      about: {
+        title: "Draft PR worker",
+        branch: "feat/draft",
+        pullRequests: [
+          {
+            url: "https://github.com/semistrict/d7/pull/1234",
+            repository: "semistrict/d7",
+            number: 1234,
+            title: "Draft PR",
+            state: "open",
+            isDraft: true,
+            checks: null,
+            review: null,
+          },
+        ],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeHydration);
+
+  // 4. Non-acknowledging getWorkstream (e.g. internal SpawnWorkstreams lookup) preserves pending wakes;
+  //    explicit d7_get_workstream (acknowledgeObserved: true) prunes snapshot-reflected wakes,
+  //    and d7_list_workstream_events acknowledges only the exact event seqs returned.
+  const wakesBeforeObserved = deliveriesFor(a.socket, "coord-new").length;
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Internal lookup note",
+    author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+  });
+  await orgDo.getWorkstream(ws.id, aliceViewer, coordWatcher);
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeObserved + 1);
+  ackDeliveries(a.machine, a.socket);
+  ackDeliveries(b.machine, b.socket);
+
+  const wakesAfterInternal = deliveriesFor(a.socket, "coord-new").length;
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Mid-turn note",
+    author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+  });
+  await orgDo.getWorkstream(ws.id, aliceViewer, coordWatcher, { acknowledgeObserved: true });
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesAfterInternal);
+
+  // Queue an unlink and a newer note, then read events with limit: 1 (returns only the note):
+  // the unreturned unlink must remain queued until actually read.
+  await orgDo.unlinkWorkstreamThread(ws.id, "worker-draft", aliceViewer);
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Newer note after unlink",
+    author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+  });
+  const limitedEventsRes = await callTool(
+    { name: "d7_list_workstream_events", arguments: { workstreamId: ws.id, limit: 1 } },
+    alice,
+    "coord-new",
+    aliceKey,
+  );
+  expect(limitedEventsRes?.status).toBe(200);
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesAfterInternal + 1);
+  expect(deliveriesFor(a.socket, "coord-new").at(-1)!.delivery.text).toContain("thread.unlinked");
+  expect(deliveriesFor(a.socket, "coord-new").at(-1)!.delivery.text).not.toContain(
+    "Newer note after unlink",
+  );
+  ackDeliveries(a.machine, a.socket);
+  ackDeliveries(b.machine, b.socket);
+
+  // Reading full events acknowledges all returned seqs including unlinks.
+  const wakesBeforeFullEvents = deliveriesFor(a.socket, "coord-new").length;
+  await orgDo.linkWorkstreamThread(
+    ws.id,
+    {
+      threadId: "worker-draft",
+      environmentId: "env_alice",
+      title: "Draft PR worker",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    },
+    aliceViewer,
+  );
+  await orgDo.unlinkWorkstreamThread(ws.id, "worker-draft", aliceViewer);
+  const eventsRes = await callTool(
+    { name: "d7_list_workstream_events", arguments: { workstreamId: ws.id } },
+    alice,
+    "coord-new",
+    aliceKey,
+  );
+  expect(eventsRes?.status).toBe(200);
+  clock += 20_000;
+  await orgDo.alarm();
+  ackDeliveries(b.machine, b.socket);
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeFullEvents);
+
+  // 5. Completing a workstream retires its coordinator, clears launch holds, blocks assigning a
+  //    new coordinator/watch, notifies non-coordinator watchers once, and suppresses subsequent
+  //    thread status and unlink wakes.
+  const bobWakesBeforeComplete = deliveriesFor(b.socket, "bob-watch").length;
+  await orgDo.updateWorkstream(ws.id, { status: "completed" }, coordWatcher);
+  expect(await orgDo.workstreamWatchHoldsOf(bob.userId, bobMachineId)).toEqual([]);
+  const afterComplete = await orgDo.getWorkstream(ws.id, aliceViewer);
+  expect(afterComplete?.workstream.coordinator).toBeNull();
+  expect(
+    a.socket.sent
+      .map((raw) => decodeCloudFrame(raw))
+      .some((f) => f.type === "retire-coordinator" && f.threadId === "coord-new"),
+  ).toBe(true);
+  expect(
+    await orgDo.setWorkstreamCoordinator(
+      ws.id,
+      {
+        threadId: "coord-after-complete",
+        environmentId: "env_alice",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+        ownerAvatarUrl: null,
+        ownerLogin: alice.githubLogin,
+        machineId: aliceMachineId,
+      },
+      aliceViewer,
+    ),
+  ).toBeNull();
+  expect(await orgDo.setWorkstreamWatch(ws.id, coordWatcher, true)).toBeNull();
+
+  clock += 20_000;
+  await orgDo.alarm();
+  // Bob receives the completion transition wake; retired coordinator does not.
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeFullEvents);
+  expect(deliveriesFor(b.socket, "bob-watch")).toHaveLength(bobWakesBeforeComplete + 1);
+  ackDeliveries(b.machine, b.socket);
+
+  // Subsequent thread status updates and unlinks on the already-completed workstream must not wake Bob.
+  const bobWakesAfterComplete = deliveriesFor(b.socket, "bob-watch").length;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-1",
+    {
+      status: "archived",
+      finishedAt: clock,
+      about: { title: "Worker 1", branch: "feat/w1", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  await orgDo.unlinkWorkstreamThread(ws.id, "worker-1", aliceViewer);
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(b.socket, "bob-watch")).toHaveLength(bobWakesAfterComplete);
+
+  a.host.close();
+  a.socket.close();
+  b.host.close();
+  b.socket.close();
+});
+
 it("publishes persistent-agent workstreams into org workstream-context with unique slugs and reversible toggles", async () => {
   const { orgDo, env, alice } = await createTestOrgHarness();
   const session = alice;

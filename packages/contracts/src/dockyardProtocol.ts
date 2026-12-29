@@ -148,6 +148,8 @@ export const FinishedTurn = Schema.Struct({
   deliveryId: Schema.optional(DeliveryId),
   /** True when the turn was triggered by a watch wake (workstream or thread watch). */
   fromWatch: Schema.optional(Schema.Boolean),
+  /** Thread whose agent interrupted this turn, when a person did not. */
+  stoppedByThreadId: Schema.optional(ThreadId),
   /** The last message its agent wrote. */
   text: Schema.optional(Schema.String),
 });
@@ -237,6 +239,8 @@ export const MachineFrame = Schema.Union([
     state: ThreadState,
     /** Set for the threads the cloud asked to have described, until they are deleted. */
     about: Schema.optional(ThreadAbout),
+    /** Thread that initiated the latest lifecycle change (`settle`/`unsettle`/`archive`/`unarchive`). */
+    lifecycleActorThreadId: Schema.optional(ThreadId),
   }),
   /** Holds the thread does not have, because its user stopped the wait or it was never told. */
   Schema.Struct({

@@ -16,6 +16,7 @@ import { useMessages } from "gt-react";
 
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useProjects } from "../state/entities";
 import { environmentProjects } from "../state/projects";
@@ -184,9 +185,7 @@ export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<Env
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });
-  const labels = new Map(
-    environments.map((environment) => [environment.environmentId, environment.label] as const),
-  );
+  const labels = disambiguateEnvironmentLabels(environments);
   const unsortedGroups = buildSidebarProjectSnapshots(
     {
       projects: sortOrder === "manual" ? orderedProjects : projects,

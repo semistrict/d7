@@ -79,6 +79,8 @@ export interface ThreadWatchTargetSnapshot {
   readonly archivedAt: DateTime.Utc | null;
   readonly deletedAt: DateTime.Utc | null;
   readonly group: ThreadGroup | null;
+  readonly lifecycleActorThreadId?: ThreadId | undefined;
+  readonly stoppedByThreadId?: ThreadId | undefined;
 }
 
 export type ThreadWatchChange =
@@ -218,6 +220,8 @@ export function snapshotFromThreadShell(
     readonly environmentId?: EnvironmentId | null;
     readonly pendingRequestIds?: ReadonlyArray<string>;
     readonly liveActivityAtIso?: string;
+    readonly lifecycleActorThreadId?: ThreadId;
+    readonly stoppedByThreadId?: ThreadId;
   },
 ): ThreadWatchTargetSnapshot {
   const pendingBackgroundTasks = shell.pendingBackgroundTasks ?? [];
@@ -269,6 +273,12 @@ export function snapshotFromThreadShell(
     archivedAt: shell.archivedAt,
     deletedAt: shell.deletedAt,
     group: shell.group ?? null,
+    ...(options?.lifecycleActorThreadId === undefined
+      ? {}
+      : { lifecycleActorThreadId: options.lifecycleActorThreadId }),
+    ...(options?.stoppedByThreadId === undefined
+      ? {}
+      : { stoppedByThreadId: options.stoppedByThreadId }),
   };
 }
 
@@ -372,6 +382,7 @@ function evaluateObservedThread(
   snapshot: ThreadWatchTargetSnapshot,
   stallAfterMinutes: number | undefined,
   nowMs: number,
+  watcherThreadId?: ThreadId,
 ): {
   readonly changes: ReadonlyArray<ThreadWatchChange>;
   readonly nextObserved: ThreadWatchObservedThread;
@@ -396,7 +407,8 @@ function evaluateObservedThread(
     });
   } else if (
     runTransition &&
-    (snapshot.status === "interrupted" || snapshot.status === "cancelled")
+    (snapshot.status === "interrupted" || snapshot.status === "cancelled") &&
+    !(watcherThreadId !== undefined && snapshot.stoppedByThreadId === watcherThreadId)
   ) {
     changes.push({
       kind: "run-interrupted",
@@ -459,8 +471,8 @@ function evaluateObservedThread(
       const prevPr = previous.pullRequestStates[pr.key];
       if (prevPr === undefined) continue;
       if (prevPr.state === pr.state && prevPr.isDraft === pr.isDraft) continue;
-      // Ignore pure initial open hydration (null -> open with unchanged draft) right after linking.
-      if (prevPr.state === null && pr.state === "open" && prevPr.isDraft === pr.isDraft) {
+      // Ignore initial open hydration (null -> open, draft or ready) right after linking.
+      if (prevPr.state === null && pr.state === "open") {
         continue;
       }
       changes.push({
@@ -472,7 +484,11 @@ function evaluateObservedThread(
     }
   }
 
-  if (previous.settled !== undefined && previous.settled !== snapshot.settled) {
+  if (
+    previous.settled !== undefined &&
+    previous.settled !== snapshot.settled &&
+    !(watcherThreadId !== undefined && snapshot.lifecycleActorThreadId === watcherThreadId)
+  ) {
     changes.push({
       kind: snapshot.settled ? "target-settled" : "target-unsettled",
     });
@@ -547,8 +563,9 @@ export function evaluateThreadWatch(input: {
   readonly groupMembers: ReadonlyArray<ThreadWatchTargetSnapshot>;
   readonly nowMs: number;
   readonly environmentId?: EnvironmentId | null;
+  readonly watcherThreadId?: ThreadId;
 }): ThreadWatchEvaluation {
-  const { watch, snapshotsById, groupMembers, nowMs } = input;
+  const { watch, snapshotsById, groupMembers, nowMs, watcherThreadId } = input;
   const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
   const previousById = new Map(watch.observed.map((obs) => [obs.threadId, obs] as const));
 
@@ -580,8 +597,10 @@ export function evaluateThreadWatch(input: {
       };
     }
     if (snapshot.archivedAt !== null) {
+      const archivedBySelf =
+        watcherThreadId !== undefined && snapshot.lifecycleActorThreadId === watcherThreadId;
       return {
-        reports: [reportFor(snapshot, [{ kind: "target-archived" }])],
+        reports: archivedBySelf ? [] : [reportFor(snapshot, [{ kind: "target-archived" }])],
         nextWatch: null,
         changedBaseline: true,
       };
@@ -593,6 +612,7 @@ export function evaluateThreadWatch(input: {
       snapshot,
       watch.stallAfterMinutes,
       nowMs,
+      watcherThreadId,
     );
     const nextTitle = snapshot.title.trim();
     const nextTarget =
@@ -669,6 +689,7 @@ export function evaluateThreadWatch(input: {
           member,
           watch.stallAfterMinutes,
           nowMs,
+          watcherThreadId,
         );
         nextObservedList.push(nextObserved);
         if (changes.length > 0) reports.push(reportFor(member, changes));
@@ -683,6 +704,7 @@ export function evaluateThreadWatch(input: {
       member,
       watch.stallAfterMinutes,
       nowMs,
+      watcherThreadId,
     );
     nextObservedList.push(nextObserved);
     if (changes.length > 0) reports.push(reportFor(member, changes));
@@ -709,7 +731,10 @@ export function evaluateThreadWatch(input: {
           latestAssistantSnippet: snapshot?.latestAssistantSnippet ?? null,
           changes: [{ kind: "target-deleted" }],
         });
-      } else if (snapshot.archivedAt !== null) {
+      } else if (
+        snapshot.archivedAt !== null &&
+        !(watcherThreadId !== undefined && snapshot.lifecycleActorThreadId === watcherThreadId)
+      ) {
         reports.push(reportFor(snapshot, [{ kind: "target-archived" }]));
       }
     }

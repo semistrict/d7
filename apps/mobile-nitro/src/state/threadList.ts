@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { deadlineStore, minuteTick } from "@t3tools/client-runtime/clock";
-import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import {
+  createEnabledEnvironmentIdsAtom,
+  enabledEnvironmentIds,
+} from "@t3tools/client-runtime/state/connections";
 import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
 import { createEnvironmentSummaryAtoms } from "@t3tools/client-runtime/state/presentation";
 import {
@@ -84,10 +87,16 @@ export const { connectedEnvironmentIdsAtom } = createEnvironmentSummaryAtoms({
   presentationAtom: environmentPresentations.presentationAtom,
 });
 
+const enabledEnvironmentIdsAtom = createEnabledEnvironmentIdsAtom(
+  environmentCatalog.catalogValueAtom,
+  "mobile-nitro-enabled-environment-ids",
+);
+
 /** Each environment's providers, machine, snooze presets and the row actions it supports. */
 export const threadListEnvironmentsAtom = createThreadListEnvironmentsAtom(
   environmentServerConfigsAtom,
   connectedEnvironmentIdsAtom,
+  enabledEnvironmentIdsAtom,
 );
 
 export const workspaceConnections = createWorkspaceConnectionAtoms({

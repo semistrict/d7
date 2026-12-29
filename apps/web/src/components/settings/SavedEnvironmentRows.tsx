@@ -88,6 +88,8 @@ import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
+  /** Disambiguated display name when multiple environments share the same label. */
+  displayLabel?: string | undefined;
   removingEnvironmentId: EnvironmentId | null;
   onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   onSetPinned: (environmentId: EnvironmentId, pinned: boolean) => void;
@@ -167,6 +169,7 @@ function useCopyMcpUrl() {
 
 export function SavedBackendListRow({
   environment,
+  displayLabel,
   removingEnvironmentId,
   onSetEnabled,
   onSetPinned,
@@ -174,6 +177,7 @@ export function SavedBackendListRow({
   onAddRoute,
   initialRoutesOpen = false,
 }: SavedBackendListRowProps) {
+  const rowLabel = displayLabel ?? environment.label;
   const messages = useMessages();
   const gt = useGT();
   const [routesOpen, setRoutesOpen] = useState(initialRoutesOpen);
@@ -237,7 +241,7 @@ export function SavedBackendListRow({
     diagnosis: currentDiagnosis,
     state: connectionState,
     relayOnly,
-  } = useConnectionDiagnosis(environment);
+  } = useConnectionDiagnosis(environment, rowLabel);
   const diagnosis = resumingServerUpdate ? null : currentDiagnosis;
   const prepared = usePreparedConnection(environmentId);
   const connectedTarget = isConnected && prepared._tag === "Some" ? prepared.value.target : null;
@@ -284,7 +288,7 @@ export function SavedBackendListRow({
   return (
     <EnvironmentRow
       kind={machineKind}
-      label={environment.label}
+      label={rowLabel}
       dimmed={!enabled}
       subtitle={
         <span className="flex min-w-0 items-center gap-1">
@@ -381,7 +385,7 @@ export function SavedBackendListRow({
         <>
           {diagnosis && diagnosisOpen ? (
             <ConnectionDiagnosisPanel
-              hostLabel={environment.label}
+              hostLabel={rowLabel}
               diagnosis={diagnosis}
               onRetry={() => void retryNow(environmentId)}
               reloadsToRetry={environment.connection.signInMissing === true}

@@ -1082,7 +1082,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       },
       isThreadOpen: (workstream, threadId) => {
         const wsRow = this.getWorkstreamRowSync(workstream);
-        if (!wsRow || wsRow.status === "archived") return false;
+        if (!wsRow || wsRow.status === "archived" || wsRow.status === "completed") return false;
         const row = this.threadLinksSync(threadId).find(
           (link) => link.workstream_id === workstream,
         );
@@ -1126,6 +1126,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         const row = this.getWorkstreamRowSync(workstream);
         const coord = row ? parseStoredCoordinator(row.coordinator_json) : null;
         return coord !== null && coord.leaseState !== "released" && coord.threadId === threadId;
+      },
+      isWorkstreamClosed: (workstream) => {
+        const row = this.getWorkstreamRowSync(workstream);
+        return !row || row.status === "archived" || row.status === "completed";
       },
       watchesChanged: (targets) => this.tellMachinesOfWatches(targets),
     });
@@ -2962,7 +2966,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       coordinator && coordinator.leaseState !== "released" ? coordinator : null;
     return {
       title: row.title,
-      archived: row.status === "archived",
+      archived: row.status === "archived" || row.status === "completed",
       coordinatorThreadId: activeCoordinator?.threadId ?? null,
       coordinatorPendingStart: activeCoordinator?.pendingStartAckSeq != null,
     };
@@ -3482,6 +3486,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (coord.ownerUserId && coord.machineId) {
       this.tellMachinesOfWatches([{ owner: coord.ownerUserId, machine: coord.machineId }]);
     }
+  }
+
+  async acknowledgeWatchedEvents(
+    wsId: string,
+    who: Watcher,
+    seqs: ReadonlyArray<number>,
+  ): Promise<void> {
+    await this.watches.acknowledgeChangeSeqs(wsId, who, seqs);
   }
 
   private readonly machineReconcileEpochByOwner = new Map<string, number>();
@@ -4055,6 +4067,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         previousThreadId: coord.threadId,
         lastAckedEventSeq: released.lastAckedEventSeq ?? 0,
       },
+      notifyWatchers: false,
     });
   }
 
@@ -4067,7 +4080,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     | { readonly ok: false; readonly status: number; readonly error: string }
   > {
     const existing = this.getWorkstreamRowSync(wsId);
-    if (!existing || existing.status === "archived") {
+    if (!existing || existing.status === "archived" || existing.status === "completed") {
       return { ok: false, status: 404, error: "Active workstream not found." };
     }
     const coord = parseStoredCoordinator(existing.coordinator_json);
@@ -4120,6 +4133,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       threadId: coord.threadId,
       payload: { currentFocus: checkpoint.currentFocus },
       source: caller,
+      notifyWatchers: false,
     });
     return { ok: true, checkpoint };
   }
@@ -4213,7 +4227,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         addCollaboratorTeamIds: participantTeamIds,
       }).catch(() => null);
 
-      await this.setWorkstreamCoordinator(
+      const reserved = await this.setWorkstreamCoordinator(
         wsId,
         {
           threadId,
@@ -4230,9 +4244,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         undefined,
         {
           suppressEvent: true,
+          onlyIfOpenAndUnassigned: true,
           pendingStartAckSeq: Math.max(trigger.seq, handoff?.latestEventSeq ?? 0),
         },
       );
+      if (!reserved) {
+        this.provisionalRestoreMap.delete(threadId);
+        return null;
+      }
 
       let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null = null;
       if (wsRow.coordinator_model_selection_json) {
@@ -4265,6 +4284,26 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
       if (!startResult?.started) {
         await this.cleanupProvisionalCoordinator(wsId, threadId);
+        return null;
+      }
+
+      const postStartRow = this.getWorkstreamRowSync(wsId);
+      const postStartCoord = postStartRow
+        ? parseStoredCoordinator(postStartRow.coordinator_json)
+        : null;
+      if (
+        !postStartRow ||
+        postStartRow.status !== "active" ||
+        postStartCoord?.threadId !== threadId
+      ) {
+        this.provisionalRestoreMap.delete(threadId);
+        await Promise.resolve()
+          .then(() =>
+            machineStub.retireWorkstreamCoordinator(origin.userId, threadId, wsId, {
+              interrupt: true,
+            }),
+          )
+          .catch(() => undefined);
         return null;
       }
 
@@ -4345,6 +4384,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly origin?: WorkstreamEventOrigin | undefined;
       readonly autoStart?: boolean | undefined;
       readonly notifyWatchers?: boolean | undefined;
+      readonly allowNotifyWhenCompleted?: boolean | undefined;
       readonly failed?: boolean | undefined;
     },
   ): Promise<{ readonly event: WorkstreamEventRecord; readonly autoStartedCoordinator: boolean }> {
@@ -4353,7 +4393,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       sourceThreadId: input.sourceThreadId ?? input.source?.watcher ?? null,
     });
     const wsRow = this.getWorkstreamRowSync(input.workstreamId);
-    if (!wsRow || wsRow.status === "archived") {
+    if (
+      !wsRow ||
+      wsRow.status === "archived" ||
+      (wsRow.status === "completed" && !input.allowNotifyWhenCompleted)
+    ) {
       return { event, autoStartedCoordinator: false };
     }
 
@@ -4368,8 +4412,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     if (input.notifyWatchers !== false) {
-      // Exclude only the triggering actor or newly auto-started coordinator (already briefed in its prompt).
-      const excluded = startedCoordinatorWatcher ?? input.source;
+      // Exclude both the triggering actor and any newly auto-started coordinator (already briefed in its prompt).
+      const excluded = [
+        ...(input.source ? [input.source] : []),
+        ...(startedCoordinatorWatcher ? [startedCoordinatorWatcher] : []),
+      ];
       await this.watches.changed(input.workstreamId, input.type, excluded, {
         eventType: input.type,
         seq: event.seq,
@@ -4443,6 +4490,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     source?: Watcher,
     options?: {
       readonly suppressEvent?: boolean;
+      readonly onlyIfOpenAndUnassigned?: boolean;
       readonly pendingStartAckSeq?: number | null;
     },
   ): Promise<{
@@ -4529,6 +4577,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           actorUserId: viewer?.userId ?? source?.owner ?? null,
           threadId: previous?.threadId ?? previous?.previousThreadId ?? null,
           source,
+          notifyWatchers: false,
         });
       }
       this.recomputeNextAlarmSync();
@@ -4541,7 +4590,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       };
     }
 
-    if (existing.status === "archived") return null;
+    if (existing.status === "archived" || existing.status === "completed") return null;
 
     const threadId = input.threadId.trim();
     const existingThreadAccess = this.readThreadAccessRowSync(threadId);
@@ -4657,6 +4706,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ? this.threadLinksSync(prevLinkThreadId).map(({ owner_user_id }) => owner_user_id)
         : [];
 
+    let abortedReservation = false;
     const sanitizedCoordinatorModelSelection =
       input.modelSelection !== undefined
         ? sanitizeWorkstreamCoordinatorModelSelection(input.modelSelection)
@@ -4669,11 +4719,23 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
               : null,
           }
         : {};
-
     await this.workstreams.write(async (db) => {
+      const latestRow = this.getWorkstreamRowSync(wsId);
+      if (
+        !latestRow ||
+        latestRow.status === "archived" ||
+        latestRow.status === "completed" ||
+        (options?.onlyIfOpenAndUnassigned === true &&
+          (latestRow.status !== "active" ||
+            this.isCoordinatorAliveSync(latestRow) ||
+            this.isCoordinatorStoppedSync(latestRow)))
+      ) {
+        abortedReservation = true;
+        return;
+      }
       const fields = {
         environment_id: environmentId ?? existingLink?.environment_id ?? null,
-        title: title || existingLink?.title || `${existing.title} Coordinator`,
+        title: title || existingLink?.title || `${latestRow.title} Coordinator`,
         branch: branch ?? existingLink?.branch ?? null,
         owner_user_id: input.ownerUserId,
         owner_display_name: ownerDisplayName,
@@ -4705,6 +4767,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         updated_at: now,
       });
     });
+    if (abortedReservation) return null;
 
     if (
       previous &&
@@ -4748,6 +4811,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         actorDisplayName: ownerDisplayName,
         threadId,
         source: nextWatcher ?? source,
+        notifyWatchers: false,
       });
     }
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
@@ -4772,7 +4836,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       return { workstreamId: workstream, watching };
     }
     const current = this.getWorkstreamRowSync(workstream);
-    if (!current || current.status === "archived") return null;
+    if (!current || current.status === "archived" || current.status === "completed") return null;
     const sanitizedFilter = sanitizeWorkstreamWatchFilter(filter);
     await this.watches.watch(workstream, who, undefined, sanitizedFilter, { explicit: true });
     // The snapshot and subscription overlap so results that beat registration are visible now.
@@ -4843,9 +4907,23 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       previous !== null,
     );
 
-    const activeLinks = links.filter(
-      (link) => this.getWorkstreamRowSync(link.workstream_id)?.status !== "archived",
-    );
+    const isLifecycleTransition = unarchivedToSettled || reopenedFromClosed || !threadOpen;
+    const statusSourceThreadId = isLifecycleTransition
+      ? (news.lifecycleActorThreadId ?? null)
+      : news.status === "idle" && news.stoppedByThreadId
+        ? news.stoppedByThreadId
+        : null;
+    const recapSourceThreadId =
+      news.stoppedByThreadId &&
+      nextRecap !== null &&
+      (news.stoppedTurnId === undefined || nextRecap.turnId === news.stoppedTurnId)
+        ? news.stoppedByThreadId
+        : null;
+    const activeLinks = links.filter((link) => {
+      if (this.isCoordinatorOnlyThreadRow(link)) return false;
+      const wsStatus = this.getWorkstreamRowSync(link.workstream_id)?.status;
+      return wsStatus !== undefined && wsStatus !== "archived" && wsStatus !== "completed";
+    });
     const statusSeqByWorkstream = new Map<string, number>();
     const recapSeqByWorkstream = new Map<string, number>();
     const recordedPrByWorkstream = new Map<
@@ -4897,6 +4975,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             summary,
             actorUserId: owner,
             actorDisplayName: ownerDisplayName,
+            sourceThreadId: statusSourceThreadId,
             threadId,
             payload: {
               status: news.status,
@@ -4914,6 +4993,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             summary: `Thread "${threadTitle}" updated recap`,
             actorUserId: owner,
             actorDisplayName: ownerDisplayName,
+            sourceThreadId: recapSourceThreadId,
             threadId,
             payload: { recap: nextRecap },
           });
@@ -4992,8 +5072,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     for (const row of updated) {
+      if (this.isCoordinatorOnlyThreadRow(row)) continue;
       const wsRow = this.getWorkstreamRowSync(row.workstream_id);
-      if (!wsRow || wsRow.status === "archived") continue;
+      if (!wsRow || wsRow.status === "archived" || wsRow.status === "completed") continue;
       const entries = recordedPrByWorkstream.get(row.workstream_id) ?? [];
       const prForWatchers: WatchChange[] = [];
       let autoStartPrEvent: WorkstreamEventRecord | null = null;
@@ -5037,6 +5118,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const recapEventSeq = recapSeqByWorkstream.get(row.workstream_id);
       await this.watches.report(row.workstream_id, threadId, report, previous, {
         fromWatch: news.fromWatch,
+        statusSourceThreadId,
+        recapSourceThreadId,
         ...(statusEventSeq !== undefined ? { statusEventSeq } : {}),
         recapChanged: wakeForRecap,
         ...(recapEventSeq !== undefined ? { recapEventSeq } : {}),
@@ -5283,9 +5366,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     id: string,
     viewer?: WorkstreamThreadViewer,
     source?: Watcher,
+    options?: { readonly acknowledgeObserved?: boolean },
   ): Promise<WorkstreamDetail | null> {
     const row = this.getWorkstreamRowSync(id);
     if (!row) return null;
+    const shouldAcknowledge = source !== undefined && options?.acknowledgeObserved === true;
+    const snapshotSeq = shouldAcknowledge ? this.workstreamEvents.latestSeq(id) : 0;
     const workstream = this.buildWorkstreamSummarySync(row);
     const items = this.ctx.storage.sql
       .exec<WorkstreamItemRow>(
@@ -5298,6 +5384,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .map((itemRow) => this.mapWorkstreamItemRow(itemRow));
     const threads = this.listWorkstreamThreadsSync(id, viewer);
     const coordinatorThread = this.getCoordinatorThreadSync(id, viewer);
+    if (shouldAcknowledge && snapshotSeq > 0) {
+      await this.watches.acknowledgeChangesUpTo(id, source, snapshotSeq, {
+        includeUnlinksAndLaunches: false,
+      });
+    }
     return {
       workstream,
       items,
@@ -5402,8 +5493,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
-    const archivedNow = status === "archived" && existing.status !== "archived";
-    const prevCoordinator = archivedNow ? parseStoredCoordinator(existing.coordinator_json) : null;
+    const isClosedStatus = status === "archived" || status === "completed";
+    const existingCoordinator = parseStoredCoordinator(existing.coordinator_json);
+    const releaseExistingCoordinator = isClosedStatus && existingCoordinator !== null;
+    const prevCoordinator = releaseExistingCoordinator ? existingCoordinator : null;
     const prevCoordThreadId =
       prevCoordinator?.threadId ?? prevCoordinator?.previousThreadId ?? null;
     const prevCoordLink = prevCoordThreadId
@@ -5432,12 +5525,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         coordinator_model_selection_json: coordinatorModelSelectionJson,
         thread_defaults_json: threadDefaultsJson,
         persistent_agent_json: persistentAgentJson,
-        ...(archivedNow ? { coordinator_json: null } : {}),
+        ...(releaseExistingCoordinator ? { coordinator_json: null } : {}),
         updated_at: now,
       });
     });
 
-    if (archivedNow) {
+    if (releaseExistingCoordinator) {
       await this.releaseCoordinator(id, prevCoordinator);
       if (removePrevCoordLink && prevCoordThreadId) {
         const accessRecord = this.readThreadAccessRowSync(prevCoordThreadId);
@@ -5445,6 +5538,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });
         }
       }
+    }
+    if (status === "completed") {
+      await this.watches.clearLaunchesOnComplete(id);
     }
     const updated = this.getWorkstreamRowSync(id);
     if (!updated) return null;
@@ -5464,6 +5560,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       threadDefaultsJson === (existing.thread_defaults_json ?? null) &&
       persistentAgentJson === (existing.persistent_agent_json ?? null);
     if (status !== "archived" && !onlyCoordinatorModelChanged) {
+      const completedNow = status === "completed" && existing.status !== "completed";
       await this.emitWorkstreamEvent({
         workstreamId: id,
         type: "workstream.updated",
@@ -5471,14 +5568,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         actorUserId: source?.owner ?? null,
         payload: { status: summary.status, previousStatus: existing.status },
         source,
+        ...(completedNow ? { allowNotifyWhenCompleted: true } : {}),
+        ...(status === "completed" && !completedNow ? { notifyWatchers: false } : {}),
       });
+    }
+    if (status === "completed") {
+      await this.watches.pruneUndeliveredOnComplete(id);
     }
     const titleChanged = title !== existing.title;
     const archivedChanged = (status === "archived") !== (existing.status === "archived");
     if (titleChanged || archivedChanged) {
       this.broadcastLinkedThreadsAccessUpdated(id);
     }
-    if (archivedChanged) {
+    if (archivedChanged || releaseExistingCoordinator) {
       if (prevCoordinator !== null) {
         this.broadcastWorkstreamThreadsUpdated(id, summary);
       }
@@ -8285,7 +8387,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         source,
       });
     }
-    if (input.followLaunch && source && newLink && existingWs.status !== "archived") {
+    if (
+      input.followLaunch &&
+      source &&
+      newLink &&
+      existingWs.status !== "archived" &&
+      existingWs.status !== "completed"
+    ) {
       await this.watches.watch(wsId, source, threadId);
       const report = this.threadReports.get(threadId);
       if (report) await this.watches.report(wsId, threadId, report, null, { registering: source });
@@ -8332,7 +8440,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       await this.releaseCoordinator(wsId, coordinator);
     }
     if (wasLinked) {
-      await this.workstreamEvents.record({
+      const unlinkedEvent = await this.workstreamEvents.record({
         workstreamId: wsId,
         type: "thread.unlinked",
         summary: `Thread unlinked: ${threadId}`,
@@ -8340,7 +8448,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         sourceThreadId: source?.watcher ?? null,
         threadId,
       });
-      await this.watches.unlinked(wsId, threadId, source);
+      if (existingWs.status !== "archived" && existingWs.status !== "completed") {
+        await this.watches.unlinked(wsId, threadId, source, unlinkedEvent.seq);
+      }
       const accessRecord = this.readThreadAccessRowSync(threadId);
       if (accessRecord) {
         this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });

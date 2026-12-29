@@ -38,7 +38,8 @@ export type ThreadActionMenuId =
   | "copy-thread"
   | "copy-thread-id"
   | "archive"
-  | "delete";
+  | "delete"
+  | "disconnect-environment";
 
 /** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */
 export type GroupMenuId = "groups" | "group" | `group:${string}` | "ungroup";
@@ -162,6 +163,8 @@ export type SidebarThreadMenuState = Omit<
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
+  /** Shown when the thread's remote environment is offline so the user can hide its threads. */
+  readonly disconnectEnvironmentLabel?: string | null;
 };
 
 /**
@@ -183,6 +186,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-branch",
     "copy-thread",
     "copy-thread-id",
+    "disconnect-environment",
   ].includes(action);
 }
 
@@ -547,6 +551,16 @@ export function buildSidebarThreadMenuItems(
         destructive: true,
       },
     ],
+    ...(state.disconnectEnvironmentLabel
+      ? [
+          [
+            {
+              id: "disconnect-environment" as const,
+              label: resolve(msg`Disconnect ${{ environment: state.disconnectEnvironmentLabel }}`),
+            },
+          ],
+        ]
+      : []),
   ]);
   const items = withShortcutDetails(groupedItems, state.shortcutLabel);
   return effectiveCanOperate ? items : lockForReadOnly(items, effectiveCanTriage);

@@ -240,13 +240,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     useNowAfter(Date.parse(activeThreadShell?.snoozedUntil ?? "") || null),
   ).toISOString();
   const activeThreadSnoozed =
-    activeThreadShell !== null &&
-    serverConfigLoaded &&
-    effectiveSnoozed(activeThreadShell, { now: snoozeClock });
+    activeThreadShell !== null && effectiveSnoozed(activeThreadShell, { now: snoozeClock });
   const activeThreadWokeAt =
-    activeThreadShell !== null && serverConfigLoaded
-      ? threadWokeAt(activeThreadShell, { now: snoozeClock })
-      : null;
+    activeThreadShell !== null ? threadWokeAt(activeThreadShell, { now: snoozeClock }) : null;
   const markThreadVisited = useMarkThreadVisited();
   const acknowledgeActiveThreadWoke = () => {
     if (activeThreadRef === null || activeThreadWokeAt === null) return;
@@ -266,8 +262,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     lastVisitedAt: activeThreadLastVisitedAt,
     latestRunCompletedAt: activeLatestRun?.completedAt ?? null,
   });
-  const activeThreadSettled =
-    serverConfigLoaded && activeThreadShell?.settledOverride === "settled";
+  const activeThreadSettled = activeThreadShell?.settledOverride === "settled";
   const unsettleThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsettle,
     { reportFailure: false },
@@ -795,7 +790,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         return false;
       if (!threadTriagePermitted(environmentId)) return false;
       // A held key would toggle back on every repeat; act on the first press only.
-      if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+      if (event.repeat || !activeThreadShell || !activeThreadRef) return;
       if (activeThreadSettled) {
         void handleUnsettleActiveThread();
         return;

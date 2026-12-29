@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
@@ -514,28 +515,85 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
 
   const readState = Effect.fn("DockyardThreads.readState")(function* (threadId: ThreadId) {
     // Read first, so the state is never older than the sequence it is reported under.
-    const sequence = yield* events.latestApplicationSequence;
-    const thread = yield* projections.getThreadShell(threadId);
-    const { runs } =
+    let sequence = yield* events.latestApplicationSequence;
+    let thread = yield* projections.getThreadShell(threadId);
+    let records =
       thread === null
-        ? { runs: [] }
+        ? null
         : yield* projections.getThreadRecords(threadId, ["runs"], {
             latestRunLimit: REPORT_RUN_LIMIT,
           });
+    const sameLifecycleRevision = (
+      shell: OrchestrationV2ThreadShell | null,
+      app: {
+        readonly archivedAt: OrchestrationV2ThreadShell["archivedAt"];
+        readonly deletedAt: OrchestrationV2ThreadShell["deletedAt"];
+        readonly settledOverride: OrchestrationV2ThreadShell["settledOverride"];
+        readonly settledAt: OrchestrationV2ThreadShell["settledAt"];
+        readonly updatedAt: OrchestrationV2ThreadShell["updatedAt"];
+      } | null,
+    ) =>
+      shell !== null &&
+      app !== null &&
+      Equal.equals(shell.archivedAt, app.archivedAt) &&
+      Equal.equals(shell.deletedAt, app.deletedAt) &&
+      shell.settledOverride === app.settledOverride &&
+      Equal.equals(shell.settledAt, app.settledAt) &&
+      Equal.equals(shell.updatedAt, app.updatedAt);
+
+    if (thread !== null && records !== null && !sameLifecycleRevision(thread, records.thread)) {
+      sequence = yield* events.latestApplicationSequence;
+      thread = yield* projections.getThreadShell(threadId);
+      records =
+        thread === null
+          ? null
+          : yield* projections.getThreadRecords(threadId, ["runs"], {
+              latestRunLimit: REPORT_RUN_LIMIT,
+            });
+    }
+    const runs = records?.runs ?? [];
+    const lifecycleActorThreadId =
+      records !== null && sameLifecycleRevision(thread, records.thread)
+        ? records.thread.lifecycleActorThreadId
+        : undefined;
     const state = threadState(thread, runs);
-    if (state.type !== "idle" || state.lastTurn === null) return { sequence, state, thread };
+    if (state.type !== "idle" || state.lastTurn === null) {
+      return { sequence, state, thread, lifecycleActorThreadId };
+    }
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageRoles: ["assistant"],
       recentMessageLimit: 1,
     });
+    let stoppedByThreadId: ThreadId | undefined;
+    if (state.lastTurn.outcome === "stopped") {
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["run_interrupt_request"],
+        turnItemRunIds: [RunId.make(state.lastTurn.id)],
+      });
+      for (const item of turnItems) {
+        if (item.type === "run_interrupt_request" && item.stoppedBy !== undefined) {
+          stoppedByThreadId = item.stoppedBy.threadId;
+        }
+      }
+    }
     const text = Array.from(messages.at(-1)?.text.trim() ?? "")
       .slice(0, REPORT_TEXT_MAX_CHARS)
       .join("");
     return {
       sequence,
       thread,
+      lifecycleActorThreadId,
       state:
-        text === "" ? state : { ...state, lastTurn: { ...state.lastTurn, text } satisfies object },
+        text === "" && stoppedByThreadId === undefined
+          ? state
+          : {
+              ...state,
+              lastTurn: {
+                ...state.lastTurn,
+                ...(text === "" ? {} : { text }),
+                ...(stoppedByThreadId === undefined ? {} : { stoppedByThreadId }),
+              } satisfies object,
+            },
     };
   });
 
@@ -990,7 +1048,11 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     const recapWriters = yield* KeyedLock.makeRunner<ThreadId>();
     const lastReports = new Map<
       ThreadId,
-      { readonly state: ThreadState; readonly about: ThreadAbout | undefined }
+      {
+        readonly state: ThreadState;
+        readonly about: ThreadAbout | undefined;
+        readonly lifecycleActorThreadId: ThreadId | undefined;
+      }
     >();
     /** The latest recap of each thread to describe. */
     const described = new Map<ThreadId, ThreadRecap | null>();
@@ -1098,9 +1160,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
           "reporting on a thread",
           Effect.gen(function* () {
             if (!followed.has(threadId)) return;
-            const { sequence, state, thread } = yield* readState(threadId);
+            const { sequence, state, thread, lifecycleActorThreadId } = yield* readState(threadId);
             const about = thread === null ? undefined : aboutThread(thread, state);
-            const current = { state, about };
+            const current = { state, about, lifecycleActorThreadId };
             if (!Equal.equals(lastReports.get(threadId), current)) {
               lastReports.set(threadId, current);
               yield* send({
@@ -1109,6 +1171,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
                 sequence,
                 state,
                 ...(about === undefined ? {} : { about }),
+                ...(lifecycleActorThreadId === undefined ? {} : { lifecycleActorThreadId }),
               });
             }
             if (thread !== null && about !== undefined) yield* recap(thread, state);

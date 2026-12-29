@@ -152,13 +152,18 @@ export function threadTitleActions(thread: EnvironmentThreadShell, now: string) 
   } as const;
 }
 
-export function threadTitleSnoozes(now: Date, presets: readonly SnoozePresetSetting[], resolve: M) {
-  const shown = resolveSnoozePresets(now, { presets }, resolve);
+export function threadTitleSnoozes(
+  now: Date,
+  presets: readonly SnoozePresetSetting[] | undefined,
+  resolve: M,
+) {
+  const options = presets === undefined ? {} : { presets };
+  const shown = resolveSnoozePresets(now, options, resolve);
   return shown.map(({ id, label, whenLabel }) => ({
     id,
     title: label,
     subtitle: whenLabel,
-    pick: () => pickSnoozePreset({ id, shown, now: new Date(), presets, resolve })?.snoozedUntil,
+    pick: () => pickSnoozePreset({ id, shown, now: new Date(), ...options, resolve })?.snoozedUntil,
   }));
 }
 

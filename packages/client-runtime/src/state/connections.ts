@@ -1,5 +1,6 @@
 import type { EnvironmentId as EnvironmentIdType } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -34,6 +35,22 @@ export function* enabledEnvironmentIds(
       yield environmentId;
     }
   }
+}
+
+/** Referentially stable list of enabled environment IDs from a catalog atom. */
+export function createEnabledEnvironmentIdsAtom(
+  catalogValueAtom: Atom.Atom<EnvironmentCatalogState>,
+  label = "enabled-environment-ids",
+) {
+  return Atom.make((get): ReadonlyArray<EnvironmentIdType> => {
+    const next = Array.from(enabledEnvironmentIds(get(catalogValueAtom)));
+    const previous = Option.getOrNull(get.self<ReadonlyArray<EnvironmentIdType>>());
+    return previous !== null &&
+      previous.length === next.length &&
+      next.every((id, index) => id === previous[index])
+      ? previous
+      : next;
+  }).pipe(Atom.withLabel(label));
 }
 
 /** The user switched this environment off; an environment the catalog lacks is not off. */

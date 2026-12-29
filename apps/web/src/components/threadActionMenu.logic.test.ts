@@ -154,4 +154,29 @@ describe("buildSidebarThreadMenuItems", () => {
       "delete",
     ]);
   });
+
+  it("keeps offline settle, snooze, and disconnect enabled when the remote host is offline", () => {
+    const sidebarItems = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      supports: {
+        settlement: true,
+        snooze: true,
+        pinning: false,
+        titleRegeneration: false,
+      },
+      confirmsDelete: true,
+      disconnectEnvironmentLabel: "Ramon's MacBook Pro (a9a8)",
+    });
+    const enabledIds = sidebarItems.filter((item) => !item.disabled).map((item) => item.id);
+    expect(enabledIds).toContain("settle");
+    expect(enabledIds).toContain("snooze");
+    expect(enabledIds).toContain("disconnect-environment");
+    expect(sidebarItems.find((item) => item.id === "disconnect-environment")?.label).toBe(
+      "Disconnect Ramon's MacBook Pro (a9a8)",
+    );
+    expect(sidebarItems.find((item) => item.id === "archive")?.disabled).toBe(true);
+    expect(sidebarItems.find((item) => item.id === "delete")?.disabled).toBe(true);
+  });
 });

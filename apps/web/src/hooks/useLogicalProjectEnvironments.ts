@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -25,18 +26,21 @@ export function useLogicalProjectEnvironments(
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
 
   if (!activeProject) return [];
+  const displayLabelById = disambiguateEnvironmentLabels(environments);
   const environmentById = new Map(
     environments.map((environment) => [environment.environmentId, environment]),
   );
   const envs: EnvironmentOption[] = [];
   const pushEnvironment = (environmentId: EnvironmentId, projectId: ProjectId | null) => {
     const environment = environmentById.get(environmentId) ?? null;
+    const phase = environment?.connection.phase;
     envs.push({
       environmentId,
       projectId,
-      label: environment?.label ?? environmentId,
+      label: displayLabelById.get(environmentId) ?? environment?.label ?? environmentId,
       isPrimary: environmentId === primaryEnvironmentId,
       pinned: environment?.pinned === true,
+      online: phase === "connected" || phase === "connecting" || phase === "available",
       machine: resolveEnvironmentMachineKind(environment?.serverConfig ?? null),
     });
   };
@@ -72,6 +76,9 @@ export function useLogicalProjectEnvironments(
     const bPinned = b.pinned === true;
     if (aPinned !== bPinned) return aPinned ? -1 : 1;
     if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    const aOnline = a.online !== false;
+    const bOnline = b.online !== false;
+    if (aOnline !== bOnline) return aOnline ? -1 : 1;
     return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
   });
   return envs;

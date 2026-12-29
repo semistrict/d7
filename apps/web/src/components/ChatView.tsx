@@ -368,6 +368,7 @@ import {
   resolveProvidersForCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import { vcsEnvironment } from "../state/vcs";
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import {
   type EnvironmentPresentation,
   useEnvironmentLabel,
@@ -1546,9 +1547,15 @@ export default function ChatView(props: ChatViewProps) {
 
   const activeEnvironment =
     activeThread == null ? null : (environmentById.get(activeThread.environmentId) ?? null);
+  const environmentDisplayLabelById = disambiguateEnvironmentLabels(environments);
+  const activeEnvironmentLabel =
+    activeEnvironment === null
+      ? null
+      : (environmentDisplayLabelById.get(activeEnvironment.environmentId) ??
+        activeEnvironment.label);
   const activeEnvironmentUnavailable =
     activeEnvironment !== null && activeEnvironment.connection.phase !== "connected";
-  const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
+  const activeEnvironmentUnavailableLabel = activeEnvironmentLabel;
   const activeEnvironmentUnavailableState = (() => {
     if (!activeEnvironmentUnavailable || !activeEnvironmentUnavailableLabel || !activeEnvironment) {
       return null;
@@ -1711,6 +1718,7 @@ export default function ChatView(props: ChatViewProps) {
     : EMPTY_AUTO_UPDATE_ENVIRONMENTS;
   const systemComposerBannerItems = useSystemComposerBanners({
     activeEnvironment,
+    activeEnvironmentLabel,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableState,
     activeThreadEnvironmentId: activeThread?.environmentId ?? null,

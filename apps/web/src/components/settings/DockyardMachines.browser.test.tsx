@@ -14,7 +14,11 @@ import {
   WorkstreamsSidebarSection,
 } from "../cloud/multiplayer/WorkstreamsSidebarSection";
 import { SidebarProvider } from "../ui/sidebar";
-import { DockyardMachines, setLocalDockyardLinkState } from "./DockyardMachines";
+import {
+  DockyardMachines,
+  setLocalDockyardLinkState,
+  unlinkDockyardEnvironment,
+} from "./DockyardMachines";
 import "~/index.css";
 
 it("offers linking from the local app and identifies offline machines for removal", async () => {
@@ -33,6 +37,53 @@ it("offers linking from the local app and identifies offline machines for remova
       "/api/dockyard/machines",
       expect.objectContaining({ method: "POST", headers: { "X-D7-Account": "owner" } }),
     );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("disambiguates duplicate machine rows and only unlinks offline entries by environmentId", async () => {
+  vi.stubGlobal("__DOCKYARD_CLOUD__", true);
+  vi.stubGlobal("__D7_RELAY__", { accountId: "owner", relayUrl: "https://d7.example" });
+  const envOffline = EnvironmentId.make("env-aaaa1111");
+  const envOnline = EnvironmentId.make("env-bbbb2222");
+  const machines = [
+    {
+      id: "m-offline",
+      environmentId: envOffline,
+      label: "Ramon's MacBook Pro",
+      online: false,
+      linkedAt: "2026-12-20T00:00:00.000Z",
+    },
+    {
+      id: "m-online",
+      environmentId: envOnline,
+      label: "Ramon's MacBook Pro",
+      online: true,
+      linkedAt: "2026-12-28T00:00:00.000Z",
+    },
+  ];
+  const calls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      return Response.json(machines);
+    }),
+  );
+  try {
+    await using screen = await render(<DockyardMachines />);
+    await expect.element(screen.getByText("Ramon's MacBook Pro (aaaa)")).toBeVisible();
+    await expect.element(screen.getByText("Ramon's MacBook Pro (bbbb)")).toBeVisible();
+
+    // Online machines are never unlinked by unlinkDockyardEnvironment.
+    expect(await unlinkDockyardEnvironment(envOnline)).toBe(false);
+    expect(calls.some((url) => url.includes("action=unlink"))).toBe(false);
+
+    // Offline machines are unlinked by their machine id.
+    expect(await unlinkDockyardEnvironment(envOffline)).toBe(true);
+    expect(calls).toContain("/api/dockyard/machines?action=unlink&id=m-offline");
   } finally {
     vi.unstubAllGlobals();
   }
