@@ -1046,6 +1046,7 @@ function WorkstreamTaskRow({
   return (
     <div
       data-workstream-task-row={item.id}
+      data-workstream-item-row={item.id}
       data-optimistic-item={isOptimistic ? "true" : undefined}
       className={cn(
         "group/task-row flex flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5",
@@ -1422,6 +1423,7 @@ function WorkstreamCheckRow({
 
   return (
     <div
+      data-workstream-item-row={item.id}
       className={cn(
         "flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-3",
         isOptimistic && "opacity-80",
@@ -1550,6 +1552,7 @@ function WorkstreamNoteRow({
 
   return (
     <div
+      data-workstream-item-row={item.id}
       className={cn("rounded-lg border border-border bg-card p-3.5", isOptimistic && "opacity-80")}
     >
       <div className="flex items-start justify-between gap-2">
@@ -1589,7 +1592,13 @@ function WorkstreamNoteRow({
   );
 }
 
-export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamId: string }) {
+export function WorkstreamWorkspaceView({
+  workstreamId,
+  focusedItemId,
+}: {
+  readonly workstreamId: string;
+  readonly focusedItemId?: string | undefined;
+}) {
   const gt = useGT();
   const navigate = useNavigate();
   const context = useDockyardContext();
@@ -1602,11 +1611,38 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const mentions = useMentions();
   const allThreads = useQuietThreadShells();
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const itemsContainerRef = useRef<HTMLDivElement>(null);
 
   const [activeTab, setActiveTab] = useState<WorkstreamTab>("tasks");
   const [openComposerKey, setOpenComposerKey] = useState<string | null>(null);
   const [expandedDoneWorkstreamId, setExpandedDoneWorkstreamId] = useState<string | null>(null);
   const showDoneTasks = expandedDoneWorkstreamId === workstreamId;
+
+  const focusedItem = focusedItemId
+    ? (detailState.detail?.items.find((entry) => entry.id === focusedItemId) ?? null)
+    : null;
+  const focusedItemKey = focusedItem ? `${workstreamId}:${focusedItem.id}` : null;
+  const [appliedFocusedItemKey, setAppliedFocusedItemKey] = useState<string | null>(null);
+  if (focusedItemKey !== null && focusedItemKey !== appliedFocusedItemKey) {
+    setAppliedFocusedItemKey(focusedItemKey);
+    const targetTab: WorkstreamTab =
+      focusedItem!.kind === "check" ? "checks" : focusedItem!.kind === "note" ? "notes" : "tasks";
+    if (activeTab !== targetTab) setActiveTab(targetTab);
+    if (focusedItem!.kind === "task" && focusedItem!.status === "done") {
+      setExpandedDoneWorkstreamId(workstreamId);
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM row for a deep-linked workstream item into view
+  useEffect(() => {
+    if (!focusedItemKey || !focusedItemId) return;
+    const container = itemsContainerRef.current;
+    if (!container) return;
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-workstream-item-row]"),
+    ).find((element) => element.dataset.workstreamItemRow === focusedItemId);
+    row?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focusedItemKey, focusedItemId]);
   const [taskFiltersState, setTaskFiltersState] = useState<TaskFilterState>(() =>
     createEmptyTaskFilters(workstreamId),
   );
@@ -2590,7 +2626,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       </WorkspacePageHeader>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6">
+        <div
+          ref={itemsContainerRef}
+          className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6"
+        >
           {!context && signInOffered ? (
             <Empty>
               <EmptyHeader>

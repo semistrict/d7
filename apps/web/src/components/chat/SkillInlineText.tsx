@@ -1,4 +1,5 @@
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
+import { collectInlineDockyardReferences } from "@t3tools/client-runtime/dockyard-references";
 import {
   providerSkillHasFile,
   type ProviderMentionSkill,
@@ -16,6 +17,7 @@ import { ContextChipPopover } from "../contextChipParts";
 import { Button } from "../ui/button";
 import { PopoverClose } from "../ui/popover";
 import { RichMentionText } from "../cloud/multiplayer/RichMentionText";
+import { DockyardInlineEntityChip } from "../cloud/multiplayer/WorkstreamContextChip";
 import { ModelMentionChip } from "./ModelMentionChip";
 
 function SkillInlineText(props: {
@@ -24,6 +26,7 @@ function SkillInlineText(props: {
   threadRef: ScopedThreadRef | undefined;
   environmentId: EnvironmentId | null;
   renderOrgMentions: boolean;
+  renderDockyardReferences: boolean;
 }) {
   const chips: Array<{ start: number; end: number; node: ReactNode }> = [];
   for (const { start, end, skill, rawText } of matchInlineSkills(props.text, props.skills)) {
@@ -55,6 +58,22 @@ function SkillInlineText(props: {
         />
       ),
     });
+  }
+  if (props.renderDockyardReferences) {
+    for (const reference of collectInlineDockyardReferences(props.text)) {
+      chips.push({
+        start: reference.start,
+        end: reference.end,
+        node: (
+          <DockyardInlineEntityChip
+            key={`${reference.start}:${reference.id}`}
+            reference={reference}
+            environmentId={props.environmentId}
+            fallback={reference.rawText}
+          />
+        ),
+      });
+    }
   }
   if (chips.length === 0) {
     if (props.renderOrgMentions && props.text.includes("@")) {
@@ -99,6 +118,7 @@ export function renderSkillInlineMarkdownChildren(
   threadRef: ScopedThreadRef | undefined,
   environmentId: EnvironmentId | null,
   renderOrgMentions = false,
+  renderDockyardReferences = true,
 ): ReactNode {
   return Children.map(children, (child) => {
     if (typeof child === "string") {
@@ -109,6 +129,7 @@ export function renderSkillInlineMarkdownChildren(
           threadRef={threadRef}
           environmentId={environmentId}
           renderOrgMentions={renderOrgMentions}
+          renderDockyardReferences={renderDockyardReferences}
         />
       );
     }
@@ -132,6 +153,7 @@ export function renderSkillInlineMarkdownChildren(
         threadRef,
         environmentId,
         renderOrgMentions,
+        renderDockyardReferences,
       ),
     );
   });

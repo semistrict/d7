@@ -225,6 +225,7 @@ const NON_THREAD_SEGMENTS = new Set([
   "oauth",
   "projects",
   "settings",
+  "workstreams",
 ]);
 
 function parseAppThreadLink(href: string, appOrigins: ReadonlyArray<string>): ThreadLink | null {

@@ -5,7 +5,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { userEvent, page } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import "../index.css";
@@ -14,6 +14,12 @@ import { filesystemEnvironment } from "../state/filesystem";
 import { hostRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
+import {
+  applyCloudMemoryUpserted,
+  applyWorkstreamItemUpserted,
+  applyWorkstreamUpserted,
+  resetMultiplayerLiveStoreForTests,
+} from "./cloud/multiplayer/multiplayerLiveStore";
 import { markdownTree } from "../markdown/wordsHast";
 
 const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
@@ -2145,4 +2151,150 @@ it("follows a link to a heading in a separate reply in the same pop-out", async 
   doc.querySelector("a")!.click();
   expect(popoutScroll).toHaveBeenCalledOnce();
   expect(mainScroll).not.toHaveBeenCalled();
+});
+
+describe("Dockyard entity chips", () => {
+  it("renders known workstream ids, workstream URLs, items, and memories as interactive chips while leaving unknown code spans as code", async () => {
+    setup();
+    onTestFinished(() => resetMultiplayerLiveStoreForTests());
+    resetMultiplayerLiveStoreForTests();
+
+    const workstream = {
+      id: "ws_TJ9t4WBwAv8m5De4",
+      title: "Falsim coverage & exploration improvements",
+      goal: "Improve L0 coverage across kernel workloads",
+      status: "active" as const,
+      teamId: null,
+      teamSlug: "systems",
+      taskCount: 4,
+      doneTaskCount: 2,
+      checkCount: 1,
+      passingCheckCount: 1,
+      failingCheckCount: 0,
+      threadCount: 3,
+    };
+    applyWorkstreamUpserted(workstream);
+    applyWorkstreamItemUpserted(
+      workstream.id,
+      {
+        id: "wsi_Task1234567890",
+        workstreamId: workstream.id,
+        kind: "task",
+        title: "Add kfunc coverage bridge",
+        body: "Wire eBPF helper hooks into the guest kernel",
+        status: "in_progress",
+        priority: "high",
+        author: { userId: "usr_1", displayName: "Ramon" },
+      },
+      workstream,
+    );
+    applyCloudMemoryUpserted({
+      id: "mem_Note1234567890",
+      orgId: "",
+      slug: "falsim-hotbed-builds",
+      summary: "Always run Falsim kernel builds on Linux amd64 Hotbed nodes.",
+      body: "macOS cannot cross-compile the custom Linux 7.4 kernel.",
+      rationale: "Avoids broken local cross-builds.",
+      scope: "project",
+      projectId: "prj_1",
+      targetUserId: null,
+      targetUserDisplayName: null,
+      whenFiles: [],
+      authorUserId: "usr_1",
+      authorDisplayName: "Ramon",
+      authorAvatarUrl: null,
+      updatedByUserId: "usr_1",
+      updatedByDisplayName: "Ramon",
+      revision: 1,
+      archivedAt: null,
+      archivedReason: null,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+
+    await using screen = await renderText(
+      [
+        "Subscribed to `ws_TJ9t4WBwAv8m5De4` and bare ws_TJ9t4WBwAv8m5De4.",
+        `Same-origin ${window.location.origin}/workstreams/ws_TJ9t4WBwAv8m5De4 and hosted https://semistrict.d7.semistrict.com/workstreams/ws_TJ9t4WBwAv8m5De4.`,
+        "Items `wsi_Task1234567890` and [Uncached task](/workstreams/ws_TJ9t4WBwAv8m5De4?item=wsi_Uncached123456).",
+        "Cross-org https://other.d7.semistrict.com/workstreams/ws_Unknown12345678, memory `mem_Note1234567890`, and keep `ws_client_pool` as code.",
+      ].join("\n\n"),
+    );
+
+    const workstreamLinks = [
+      ...screen.container.querySelectorAll<HTMLAnchorElement>(
+        'a[data-workstream-chip="ws_TJ9t4WBwAv8m5De4"]',
+      ),
+    ];
+    expect(workstreamLinks).toHaveLength(5);
+    for (const link of workstreamLinks.slice(0, 4)) {
+      expect(link.getAttribute("href")).toBe("/workstreams/ws_TJ9t4WBwAv8m5De4");
+      expect(link.textContent).toBe("Falsim coverage & exploration improvements");
+      expect(link.querySelector("svg")).not.toBeNull();
+      expect(link.getAttribute("data-markdown-copy")).toContain("/workstreams/ws_TJ9t4WBwAv8m5De4");
+    }
+    expect(workstreamLinks[4]?.getAttribute("href")).toBe(
+      "/workstreams/ws_TJ9t4WBwAv8m5De4?item=wsi_Uncached123456",
+    );
+    expect(workstreamLinks[4]?.getAttribute("data-markdown-copy")).toContain(
+      "/workstreams/ws_TJ9t4WBwAv8m5De4?item=wsi_Uncached123456",
+    );
+
+    const crossOrgLink = screen.container.querySelector<HTMLAnchorElement>(
+      'a[href="https://other.d7.semistrict.com/workstreams/ws_Unknown12345678"]',
+    );
+    expect(crossOrgLink).not.toBeNull();
+
+    await userEvent.hover(workstreamLinks[0]!);
+    await expect
+      .element(page.getByText("Improve L0 coverage across kernel workloads"))
+      .toBeVisible();
+    await expect.element(page.getByText("2/4 tasks")).toBeVisible();
+    await expect.element(page.getByText("3 threads")).toBeVisible();
+
+    const itemLink = screen.container.querySelector<HTMLAnchorElement>(
+      'a[data-workstream-item-chip="wsi_Task1234567890"]',
+    );
+    expect(itemLink).not.toBeNull();
+    expect(itemLink?.getAttribute("href")).toBe(
+      "/workstreams/ws_TJ9t4WBwAv8m5De4?item=wsi_Task1234567890",
+    );
+    expect(itemLink?.textContent).toBe("Add kfunc coverage bridge");
+
+    const unknownCode = [...screen.container.querySelectorAll("code")].find(
+      (element) => element.textContent === "ws_client_pool",
+    );
+    expect(unknownCode).toBeDefined();
+
+    const memoryButton = screen.getByRole("button", {
+      name: "Memory falsim-hotbed-builds. Show details",
+    });
+    await userEvent.click(memoryButton);
+    await expect
+      .element(page.getByText("Always run Falsim kernel builds on Linux amd64 Hotbed nodes."))
+      .toBeVisible();
+    await expect
+      .element(page.getByText("macOS cannot cross-compile the custom Linux 7.4 kernel."))
+      .toBeVisible();
+  });
+
+  it("keeps Dockyard references inert when extensions.inert is enabled", async () => {
+    setup();
+    onTestFinished(() => resetMultiplayerLiveStoreForTests());
+    resetMultiplayerLiveStoreForTests();
+
+    applyWorkstreamUpserted({
+      id: "ws_TJ9t4WBwAv8m5De4",
+      title: "Falsim coverage & exploration improvements",
+      goal: "",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+    });
+    await using screen = await renderText("Inert ws_TJ9t4WBwAv8m5De4 and `ws_TJ9t4WBwAv8m5De4`.", {
+      extensions: { inert: true },
+    });
+    expect(screen.container.querySelector("a")).toBeNull();
+    expect(screen.container.querySelector("button")).toBeNull();
+  });
 });
