@@ -512,7 +512,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       generation !== openRelatedThreadGenerationRef.current ||
       currentRouteThreadKeyRef.current !== routeThreadKey ||
       router.latestLocation !== location;
-    if (intent === undefined) {
+    if (intent === undefined || threadEnvironmentId !== environmentId) {
       const open = await readLinkedThreadOpen(environmentId, threadEnvironmentId);
       if (superseded()) return;
       // Work from there took a link from there to here, which never promised one back.
@@ -525,7 +525,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         detail?.thread.launchedFrom,
         ...(detail?.messages.map((message) => message.linkedSender) ?? []),
       ].some((from) => from?.environmentId === threadEnvironmentId && from.threadId === threadId);
-      if (open === "linked" || (open === "unavailable" && !cameFromThere)) {
+      if (
+        open === "linked" ||
+        (open === "unavailable" && (intent !== undefined || !cameFromThere))
+      ) {
         void navigate({
           to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
           params: linkedThreadRouteParams({ viaEnvironmentId: environmentId, ...threadRef }),
@@ -588,6 +591,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     });
   };
   const onOpenRelatedThreadStable = useStableCallback(onOpenRelatedThread);
+  const onOpenWorkstreamStable = useStableCallback((workstreamId: string) => {
+    void navigate({ to: "/workstreams/$workstreamId", params: { workstreamId } });
+  });
   const childThreadInputs = useChildThreadInputs(activeThreadRef);
   const childInputNow = childInputNowItem(
     {
@@ -710,6 +716,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           stopping: isStoppingBackgroundWork,
           onStop: handleStopBackgroundWorkStable,
           onOpenThread: onOpenRelatedThreadStable,
+          onOpenWorkstream: onOpenWorkstreamStable,
         },
         messages,
       )

@@ -26,6 +26,7 @@ import {
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+  collectWatchedThreads,
   makeBackgroundWorkTurnItemsSelector,
   type PendingBackgroundWorkItem,
   presentPendingBackgroundWork,
@@ -52,8 +53,7 @@ import {
   isPullRequestWatchTask,
   type PendingBackgroundWorkTask,
   pullRequestWatchTaskId,
-  watchedThreadDisplayTitle,
-  watchedThreadIdFromTask,
+  watchedThreadsFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatDuration, formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
@@ -102,6 +102,7 @@ import {
 import { DiffStats } from "../pull-requests/PullRequestUI.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
+import { openThreadLink } from "./MessageMarkdown.tsx";
 
 const REVIEW_LABELS = {
   "changes-requested": msg("Changes requested"),
@@ -171,20 +172,16 @@ function backgroundWorkSections(input: {
       };
     })
     .sort((left, right) => left.priority - right.priority);
-  const watchedThreads = input.items.flatMap((item) => {
-    const watchedThreadId = watchedThreadIdFromTask(item);
-    if (watchedThreadId === null) return [];
-    const pending = byTask.get(item.taskId);
-    return [
-      {
-        item,
-        watchedThreadId,
-        fallbackTitle: watchedThreadDisplayTitle(pending ?? item) ?? watchedThreadId,
-      },
-    ];
-  });
+  const watchedThreads = collectWatchedThreads(
+    input.tasks.filter((task) => !isPullRequestWatchTask(task)),
+    input.environmentId,
+  );
   const rows = input.items
-    .filter((item) => !isPullRequestWatchTask(item) && watchedThreadIdFromTask(item) === null)
+    .filter((item) => {
+      if (isPullRequestWatchTask(item)) return false;
+      const pending = byTask.get(item.taskId);
+      return watchedThreadsFromTask(pending ?? item).length === 0;
+    })
     .map((item) => {
       const pending = byTask.get(item.taskId);
       const itemKey = pending?.nativeItemId ?? item.taskId;
@@ -546,50 +543,58 @@ const WatchRow = memo(function WatchRow(props: {
   );
 });
 
+const IDLE_THREAD_SHELL_ATOM = Atom.make<null>(null).pipe(
+  Atom.withLabel("mobile-nitro:background-work:watched-thread:empty"),
+);
+
 function WatchedThreadRow(props: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentId: EnvironmentId | null;
   readonly watchedThreadId: ThreadId;
   readonly fallbackTitle: string;
-  readonly onOpen: (threadId: ThreadId, title: string) => void;
+  readonly onOpen: ((threadId: ThreadId, title: string) => void) | null;
 }) {
   const theme = useTheme();
   const m = useMessages();
   const shell = useAtomValue(
-    environmentThreadShells.threadShellAtom({
-      environmentId: props.environmentId,
-      threadId: props.watchedThreadId,
-    }),
+    props.environmentId !== null
+      ? environmentThreadShells.threadShellAtom({
+          environmentId: props.environmentId,
+          threadId: props.watchedThreadId,
+        })
+      : IDLE_THREAD_SHELL_ATOM,
   );
   const title = shell?.title?.trim() || props.fallbackTitle;
   const status = watchedThreadStatusSummary(shell, m);
-  return (
-    <Pressable onPress={() => props.onOpen(props.watchedThreadId, title)}>
-      <View
-        layout={{
-          minHeight: 56,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-          paddingTop: 6,
-          paddingBottom: 6,
-        }}
+  const content = (
+    <View
+      layout={{
+        minHeight: 56,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingTop: 6,
+        paddingBottom: 6,
+      }}
+    >
+      <Text
+        fontSize={14}
+        fontWeight="medium"
+        color={theme.foreground}
+        numberOfLines={1}
+        layout={{ flex: 1 }}
       >
-        <Text
-          fontSize={14}
-          fontWeight="medium"
-          color={theme.foreground}
-          numberOfLines={1}
-          layout={{ flex: 1 }}
-        >
-          {title}
+        {title}
+      </Text>
+      {status ? (
+        <Text fontSize={12} color={status.needsUser ? theme.working : theme.muted}>
+          {status.label}
         </Text>
-        {status ? (
-          <Text fontSize={12} color={status.needsUser ? theme.working : theme.muted}>
-            {status.label}
-          </Text>
-        ) : null}
-      </View>
-    </Pressable>
+      ) : null}
+    </View>
+  );
+  if (props.onOpen === null) return content;
+  return (
+    <Pressable onPress={() => props.onOpen?.(props.watchedThreadId, title)}>{content}</Pressable>
   );
 }
 
@@ -977,19 +982,30 @@ export function ThreadBackgroundWorkScreen() {
                 )}
               />
             </View>
-            {watchedThreads.map(({ item, watchedThreadId, fallbackTitle }) => (
+            {watchedThreads.map((entry) => (
               <WatchedThreadRow
-                key={item.taskId}
-                environmentId={environmentId}
-                watchedThreadId={watchedThreadId}
-                fallbackTitle={fallbackTitle}
-                onOpen={(threadId, title) =>
-                  navigation.replace("Thread", {
-                    environmentId,
-                    threadId,
-                    title,
-                    subtitle: "",
-                  })
+                key={entry.key}
+                environmentId={entry.environmentId}
+                watchedThreadId={entry.threadId}
+                fallbackTitle={entry.fallbackTitle}
+                onOpen={
+                  entry.environmentId === null
+                    ? null
+                    : (threadId, title) => {
+                        if (entry.environmentId === environmentId) {
+                          navigation.replace("Thread", {
+                            environmentId,
+                            threadId,
+                            title,
+                            subtitle: "",
+                          });
+                          return;
+                        }
+                        openThreadLink(navigation, threadRef, {
+                          environmentId: entry.environmentId,
+                          threadId,
+                        });
+                      }
                 }
               />
             ))}

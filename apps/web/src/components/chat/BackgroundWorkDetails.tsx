@@ -3,25 +3,38 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
-import { watchedThreadStatusSummary } from "@t3tools/client-runtime/state/thread-execution";
-import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  collectWatchedThreads,
+  watchedThreadStatusSummary,
+  workstreamThreadStatusSummary,
+} from "@t3tools/client-runtime/state/thread-execution";
+import { EnvironmentId, ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
+import { parseWorkstreamWatchHoldSummary } from "@t3tools/contracts/workstreams";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
-  watchedThreadDisplayTitle,
-  watchedThreadIdFromTask,
+  isWatchedThreadOrWorkstreamTask,
+  watchedThreadsFromTask,
+  workstreamWatchHoldFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { part, plural, T, useGT, useMessages } from "gt-react";
-import { useId, useState, type ComponentProps } from "react";
+import { LockIcon } from "lucide-react";
+import { useEffect, useId, useState, type ComponentProps } from "react";
 
+import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useChildThreadInputs, useQuietThreadShell } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
+import {
+  loadWorkstreamDetail,
+  useWorkstreamById,
+  useWorkstreamDetail,
+} from "../cloud/multiplayer/multiplayerLiveStore";
 import { InlineButton } from "../ui/button";
 import { BackgroundWorkStatus } from "./AgentElapsed";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
@@ -43,6 +56,7 @@ interface BackgroundWorkCommonProps {
 
 export interface BackgroundWorkDetailsProps extends BackgroundWorkCommonProps {
   readonly onOpenThread: ComponentProps<typeof SubagentTurnItemLink>["onOpenThread"];
+  readonly onOpenWorkstream?: ((workstreamId: string) => void) | undefined;
 }
 
 function buildBackgroundSections(
@@ -67,7 +81,7 @@ function buildBackgroundSections(
     }
   };
   return tasks
-    .filter((task) => !isPullRequestWatchTask(task) && watchedThreadIdFromTask(task) === null)
+    .filter((task) => !isPullRequestWatchTask(task) && !isWatchedThreadOrWorkstreamTask(task))
     .map((task) => {
       const itemKey = task.nativeItemId ?? task.taskId;
       const item = turnItems.findLast((candidate) =>
@@ -183,28 +197,45 @@ function WatchedThreadRow({
   environmentId,
   watchedThreadId,
   fallbackTitle,
+  fallbackStatus,
+  isPrivate = false,
   onOpenThread,
 }: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentId: EnvironmentId | null;
   readonly watchedThreadId: ThreadId;
   readonly fallbackTitle: string;
+  readonly fallbackStatus?: { readonly label: string; readonly needsUser: boolean } | null;
+  readonly isPrivate?: boolean;
   readonly onOpenThread: ComponentProps<typeof SubagentTurnItemLink>["onOpenThread"];
 }) {
   const m = useMessages();
   const trigger = useSideThreadTrigger();
-  const shell = useQuietThreadShell(scopeThreadRef(environmentId, watchedThreadId));
-  const title = shell?.title?.trim() || fallbackTitle;
-  const status = watchedThreadStatusSummary(shell, m);
+  const shell = useQuietThreadShell(
+    !isPrivate && environmentId !== null ? scopeThreadRef(environmentId, watchedThreadId) : null,
+  );
+  const title = isPrivate ? fallbackTitle : shell?.title?.trim() || fallbackTitle;
+  const status = isPrivate
+    ? null
+    : (watchedThreadStatusSummary(shell, m) ?? fallbackStatus ?? null);
+  const canOpen = !isPrivate && environmentId !== null;
   return (
     <ThreadDetailsControl
       part="backgroundAgent"
-      {...trigger((intent) => {
-        onOpenThread(watchedThreadId, environmentId, intent);
-      })}
+      {...(canOpen
+        ? trigger((intent) => {
+            onOpenThread(watchedThreadId, environmentId, intent);
+          })
+        : { render: <div />, className: "cursor-default" })}
     >
+      {isPrivate ? (
+        <LockIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/75" />
+      ) : null}
       <span
         dir={textDirection(title)}
-        className="min-w-0 flex-1 truncate text-left text-xs font-normal text-muted-foreground transition-colors group-hover/subagent:text-foreground"
+        className={cn(
+          "min-w-0 flex-1 truncate text-left text-xs font-normal text-muted-foreground",
+          canOpen && "transition-colors group-hover/subagent:text-foreground",
+        )}
       >
         {title}
       </span>
@@ -221,6 +252,173 @@ function WatchedThreadRow({
         </span>
       ) : null}
     </ThreadDetailsControl>
+  );
+}
+
+function WatchedWorkstreamSection({
+  threadId,
+  task,
+  workstreamId,
+  isLastSection,
+  onOpenThread,
+  onOpenWorkstream,
+}: {
+  readonly threadId: ThreadId;
+  readonly task: OrchestrationV2PendingBackgroundTask;
+  readonly workstreamId: string;
+  readonly isLastSection: boolean;
+  readonly onOpenThread: ComponentProps<typeof SubagentTurnItemLink>["onOpenThread"];
+  readonly onOpenWorkstream?: ((workstreamId: string) => void) | undefined;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const sectionId = useId();
+  const workstream = useWorkstreamById(workstreamId);
+  const detailState = useWorkstreamDetail(workstreamId);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads workstream detail once when the Details panel expands
+  useEffect(() => {
+    if (getDockyardContextSnapshot() === null) return;
+    void loadWorkstreamDetail(workstreamId);
+  }, [workstreamId]);
+
+  const parsed = task.description ? parseWorkstreamWatchHoldSummary(task.description) : null;
+  const workstreamTitle =
+    detailState.detail?.workstream.title?.trim() ||
+    workstream?.title?.trim() ||
+    parsed?.workstreamName ||
+    workstreamId;
+
+  const detailThreads = detailState.detail?.threads ?? [];
+  const detailById = new Map(detailThreads.map((entry) => [entry.threadId, entry]));
+  const explicitThreads = watchedThreadsFromTask(task);
+  const useLiveWorkstreamThreads = parsed?.kind === "workstream" || explicitThreads.length === 0;
+  const rows = useLiveWorkstreamThreads
+    ? detailThreads
+        .filter((entry) => entry.threadId !== threadId)
+        .map((entry) => {
+          const isPrivate = entry.myRole === "none";
+          return {
+            threadId: ThreadId.make(entry.threadId),
+            environmentId:
+              !isPrivate && entry.environmentId ? EnvironmentId.make(entry.environmentId) : null,
+            fallbackTitle: isPrivate ? gt`Private thread` : entry.title?.trim() || entry.threadId,
+            fallbackStatus: isPrivate
+              ? null
+              : workstreamThreadStatusSummary(entry.report?.status, m),
+            isPrivate,
+          };
+        })
+    : explicitThreads.map((entry) => {
+        const detailThread = detailById.get(entry.threadId);
+        const isPrivate = detailThread?.myRole === "none";
+        return {
+          threadId: entry.threadId,
+          environmentId: isPrivate
+            ? null
+            : (entry.environmentId ??
+              (detailThread?.environmentId
+                ? EnvironmentId.make(detailThread.environmentId)
+                : null)),
+          fallbackTitle: isPrivate
+            ? gt`Private thread`
+            : detailThread?.title?.trim() || entry.title || entry.threadId,
+          fallbackStatus: isPrivate
+            ? null
+            : workstreamThreadStatusSummary(detailThread?.report?.status, m),
+          isPrivate,
+        };
+      });
+
+  const count =
+    parsed?.kind === "launched" || parsed?.kind === "filtered"
+      ? (parsed.count ?? rows.length)
+      : rows.length;
+  const heading =
+    parsed?.kind === "launched" && count > 0
+      ? gt`${plural(
+          { count },
+          {
+            one: part`Watching ${{ count }} launched thread`,
+            other: part`Watching ${{ count }} launched threads`,
+          },
+        )}`
+      : count > 0
+        ? gt`${plural(
+            { count },
+            {
+              one: part`Watching ${{ count }} thread`,
+              other: part`Watching ${{ count }} threads`,
+            },
+          )}`
+        : gt`Watching workstream`;
+
+  return (
+    <section aria-labelledby={sectionId}>
+      <div className="flex min-h-5 items-baseline gap-1.5 ps-6 pe-1.5 text-xs font-medium text-muted-foreground/75">
+        <h3 id={sectionId} className="shrink-0">
+          {heading}
+        </h3>
+        <span aria-hidden className="shrink-0 text-muted-foreground/50">
+          ·
+        </span>
+        {onOpenWorkstream ? (
+          <InlineButton
+            tone="muted"
+            className="min-w-0"
+            onClick={() => onOpenWorkstream(workstreamId)}
+          >
+            <span dir={textDirection(workstreamTitle)} className="min-w-0 truncate">
+              {workstreamTitle}
+            </span>
+          </InlineButton>
+        ) : (
+          <span dir={textDirection(workstreamTitle)} className="min-w-0 truncate">
+            {workstreamTitle}
+          </span>
+        )}
+      </div>
+      {rows.length > 0 ? (
+        rows.map((row, index) => (
+          <BackgroundWorkBranchRow
+            key={`${row.environmentId ?? ""}:${row.threadId}`}
+            isLast={isLastSection && index === rows.length - 1}
+          >
+            <WatchedThreadRow
+              environmentId={row.environmentId}
+              watchedThreadId={row.threadId}
+              fallbackTitle={row.fallbackTitle}
+              fallbackStatus={row.fallbackStatus}
+              isPrivate={row.isPrivate}
+              onOpenThread={onOpenThread}
+            />
+          </BackgroundWorkBranchRow>
+        ))
+      ) : detailState.loading ? (
+        <BackgroundWorkBranchRow isLast={isLastSection}>
+          <div className="px-1.5 py-0.5 text-xs text-muted-foreground/70">
+            {gt`Loading threads…`}
+          </div>
+        </BackgroundWorkBranchRow>
+      ) : onOpenWorkstream ? (
+        <BackgroundWorkBranchRow isLast={isLastSection}>
+          <ThreadDetailsControl
+            part="backgroundAgent"
+            onClick={() => onOpenWorkstream(workstreamId)}
+          >
+            <span
+              dir={textDirection(workstreamTitle)}
+              className="min-w-0 flex-1 truncate text-left text-xs font-normal text-muted-foreground transition-colors group-hover/subagent:text-foreground"
+            >
+              {workstreamTitle}
+            </span>
+            <span className="shrink-0 text-xs font-normal text-muted-foreground/70">
+              {gt`Open workstream`}
+            </span>
+          </ThreadDetailsControl>
+        </BackgroundWorkBranchRow>
+      ) : null}
+    </section>
   );
 }
 
@@ -282,18 +480,16 @@ function BackgroundWorkDetailsContent(
   const parentRef = scopeThreadRef(props.environmentId, props.threadId);
   const requests = useChildThreadInputs(parentRef);
   const watches = props.tasks.filter(isPullRequestWatchTask);
-  const watchedThreads = props.tasks.flatMap((task) => {
-    const watchedThreadId = watchedThreadIdFromTask(task);
-    return watchedThreadId === null
-      ? []
-      : [
-          {
-            task,
-            watchedThreadId,
-            fallbackTitle: watchedThreadDisplayTitle(task) ?? watchedThreadId,
-          },
-        ];
+  const workstreamWatches = props.tasks.flatMap((task) => {
+    const workstreamWatch = workstreamWatchHoldFromTask(task);
+    return workstreamWatch === null ? [] : [{ task, workstreamId: workstreamWatch.workstreamId }];
   });
+  const watchedThreads = collectWatchedThreads(
+    props.tasks.filter(
+      (task) => !isPullRequestWatchTask(task) && workstreamWatchHoldFromTask(task) === null,
+    ),
+    props.environmentId,
+  );
   const sections = buildBackgroundSections(
     props.tasks,
     props.turnItems,
@@ -319,8 +515,13 @@ function BackgroundWorkDetailsContent(
     })
     .sort((a, b) => Number(!!b.action) - Number(!!a.action));
   const other = sections.filter((row) => row.task.kind !== "subagent");
-  const showSubagentsHeading = other.length > 0 || watchedThreads.length > 0 || watches.length > 0;
-  const showWatchedThreadsHeading = agents.length > 0 || other.length > 0 || watches.length > 0;
+  const showSubagentsHeading =
+    other.length > 0 ||
+    workstreamWatches.length > 0 ||
+    watchedThreads.length > 0 ||
+    watches.length > 0;
+  const showWatchedThreadsHeading =
+    agents.length > 0 || other.length > 0 || workstreamWatches.length > 0 || watches.length > 0;
   return (
     <div
       id={props.panelId}
@@ -345,6 +546,7 @@ function BackgroundWorkDetailsContent(
                 const isLast =
                   index === agents.length - 1 &&
                   other.length === 0 &&
+                  workstreamWatches.length === 0 &&
                   watchedThreads.length === 0 &&
                   watches.length === 0;
                 const row = !agent ? (
@@ -383,7 +585,10 @@ function BackgroundWorkDetailsContent(
             >
               {other.map(({ task, title, command, commandAsTitle, outputItemId, item }, index) => {
                 const isLast =
-                  index === other.length - 1 && watchedThreads.length === 0 && watches.length === 0;
+                  index === other.length - 1 &&
+                  workstreamWatches.length === 0 &&
+                  watchedThreads.length === 0 &&
+                  watches.length === 0;
                 const waiting = item?.status === "waiting" || backgroundWorkHoldsCompletion([task]);
                 const status = (
                   <BackgroundWorkStatus
@@ -436,6 +641,21 @@ function BackgroundWorkDetailsContent(
               })}
             </section>
           ) : null}
+          {workstreamWatches.map(({ task, workstreamId }, index) => (
+            <WatchedWorkstreamSection
+              key={task.taskId}
+              threadId={props.threadId}
+              task={task}
+              workstreamId={workstreamId}
+              isLastSection={
+                index === workstreamWatches.length - 1 &&
+                watchedThreads.length === 0 &&
+                watches.length === 0
+              }
+              onOpenThread={props.onOpenThread}
+              onOpenWorkstream={props.onOpenWorkstream}
+            />
+          ))}
           {watchedThreads.length > 0 ? (
             <section aria-labelledby={watchedThreadsId}>
               <h3
@@ -453,15 +673,15 @@ function BackgroundWorkDetailsContent(
                   },
                 )}`}
               </h3>
-              {watchedThreads.map(({ task, watchedThreadId, fallbackTitle }, index) => (
+              {watchedThreads.map((entry, index) => (
                 <BackgroundWorkBranchRow
-                  key={task.taskId}
+                  key={entry.key}
                   isLast={index === watchedThreads.length - 1 && watches.length === 0}
                 >
                   <WatchedThreadRow
-                    environmentId={props.environmentId}
-                    watchedThreadId={watchedThreadId}
-                    fallbackTitle={fallbackTitle}
+                    environmentId={entry.environmentId}
+                    watchedThreadId={entry.threadId}
+                    fallbackTitle={entry.fallbackTitle}
                     onOpenThread={props.onOpenThread}
                   />
                 </BackgroundWorkBranchRow>

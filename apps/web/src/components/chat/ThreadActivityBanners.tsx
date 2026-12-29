@@ -22,9 +22,13 @@ import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-lab
 import {
   watchedThreadDisplayTitle,
   watchedThreadIdFromTask,
+  watchedThreadsFromTask,
+  workstreamWatchHoldFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { THREAD_QUESTION_HOLD_SUMMARY_PREFIX } from "@t3tools/contracts/threadHold";
+import { parseWorkstreamWatchHoldSummary } from "@t3tools/contracts/workstreams";
 import * as DateTime from "effect/DateTime";
-import { mSource, msg, T, Var } from "gt-react";
+import { mSource, msg, Plural, T, Var } from "gt-react";
 import {
   CircleDashedIcon,
   CircleStopIcon,
@@ -273,6 +277,7 @@ interface BackgroundWorkNowInput {
     environmentId?: EnvironmentId,
     intent?: SideThreadOpenIntent,
   ) => void;
+  readonly onOpenWorkstream?: (workstreamId: string) => void;
 }
 
 function backgroundWorkNowItem(
@@ -280,7 +285,7 @@ function backgroundWorkNowItem(
   forUser: boolean,
   resolve: MessageResolver,
 ): ThreadNowItem | null {
-  const { onOpenThread } = input;
+  const { onOpenThread, onOpenWorkstream } = input;
   const presentation = presentPendingBackgroundWork(input.tasks, resolve);
   if (presentation === null) return null;
   const rows = presentation.items.map((task) => {
@@ -291,15 +296,20 @@ function backgroundWorkNowItem(
       (candidate) => (candidate.nativeItemRef?.nativeId || candidate.id) === itemKey,
     );
     const subagent = item?.type === "subagent" ? item : undefined;
+    const taskWithTargets = pending ?? task;
     const watchedThreadId = watchedThreadIdFromTask(task);
     const watchedThreadTitle =
-      watchedThreadId !== null ? watchedThreadDisplayTitle(pending ?? task) : null;
+      watchedThreadId !== null ? watchedThreadDisplayTitle(taskWithTargets) : null;
+    const watchedThreads = watchedThreadsFromTask(taskWithTargets);
+    const workstreamWatch = workstreamWatchHoldFromTask(taskWithTargets);
     return {
       task,
       taskId: task.taskId,
       kind: task.kind,
       watchedThreadId,
       watchedThreadTitle,
+      watchedThreads,
+      workstreamWatch,
       label:
         item?.type === "command_execution" && commandDisplayText(item.input) === task.label ? (
           <span className="font-mono in-data-[slot=popover-popup]:whitespace-pre-wrap">
@@ -324,6 +334,120 @@ function backgroundWorkNowItem(
   const startedAtMs = only?.startedAtMs ?? null;
   const watchedThreadId = only?.watchedThreadId ?? null;
   const watchedThreadTitle = only?.watchedThreadTitle ?? null;
+  const workstreamWatchTitle = (() => {
+    if (!only?.workstreamWatch) return null;
+    const parsed = parseWorkstreamWatchHoldSummary(only.task.label);
+    if (parsed === null) return null;
+    const { workstreamId } = only.workstreamWatch;
+    const workstreamLink = onOpenWorkstream ? (
+      <InlineButton tone="muted" onClick={() => onOpenWorkstream(workstreamId)}>
+        {parsed.workstreamName}
+      </InlineButton>
+    ) : (
+      parsed.workstreamName
+    );
+    const singleWatched = only.watchedThreads.length === 1 ? only.watchedThreads[0]! : null;
+    const singleWatchedEnvId = singleWatched?.environmentId ?? null;
+    if (parsed.kind === "workstream") {
+      return (
+        <T>
+          Waiting · Watching workstream <Var>{workstreamLink}</Var>
+        </T>
+      );
+    }
+    const count = parsed.count ?? only.watchedThreads.length;
+    if (parsed.kind === "launched") {
+      if (count === 1 && singleWatched !== null && singleWatchedEnvId !== null) {
+        return (
+          <T>
+            Waiting · Watching{" "}
+            <InlineButton
+              tone="muted"
+              onClick={(event) =>
+                onOpenThread(
+                  singleWatched.threadId,
+                  singleWatchedEnvId,
+                  sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+                )
+              }
+            >
+              1 launched thread
+            </InlineButton>{" "}
+            in <Var>{workstreamLink}</Var>
+          </T>
+        );
+      }
+      return (
+        <T>
+          Waiting · Watching{" "}
+          <Plural n={count} one={<>1 launched thread</>}>
+            <Var>{count}</Var> launched threads
+          </Plural>{" "}
+          in <Var>{workstreamLink}</Var>
+        </T>
+      );
+    }
+    if (count === 1 && singleWatched !== null && singleWatchedEnvId !== null) {
+      return (
+        <T>
+          Waiting · Watching{" "}
+          <InlineButton
+            tone="muted"
+            onClick={(event) =>
+              onOpenThread(
+                singleWatched.threadId,
+                singleWatchedEnvId,
+                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+              )
+            }
+          >
+            1 thread
+          </InlineButton>{" "}
+          in <Var>{workstreamLink}</Var>
+        </T>
+      );
+    }
+    return (
+      <T>
+        Waiting · Watching{" "}
+        <Plural n={count} one={<>1 thread</>}>
+          <Var>{count}</Var> threads
+        </Plural>{" "}
+        in <Var>{workstreamLink}</Var>
+      </T>
+    );
+  })();
+  const askedThreadTitle = (() => {
+    if (!only || only.workstreamWatch !== null || watchedThreadId !== null) return null;
+    if (only.watchedThreads.length !== 1) return null;
+    if (!only.task.label.startsWith(THREAD_QUESTION_HOLD_SUMMARY_PREFIX)) return null;
+    const target = only.watchedThreads[0]!;
+    if (target.environmentId === undefined) return null;
+    const targetEnvId = target.environmentId;
+    const targetName =
+      only.task.label.slice(THREAD_QUESTION_HOLD_SUMMARY_PREFIX.length).trim() ||
+      target.title ||
+      target.threadId;
+    return (
+      <T>
+        Waiting · Waiting for an answer from{" "}
+        <Var>
+          <InlineButton
+            tone="muted"
+            onClick={(event) =>
+              onOpenThread(
+                target.threadId,
+                targetEnvId,
+                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+              )
+            }
+          >
+            {targetName}
+          </InlineButton>
+        </Var>
+      </T>
+    );
+  })();
   return {
     id: `${forUser ? "user-action" : "background-work"}:${input.threadId}`,
     icon: forUser ? (
@@ -355,6 +479,10 @@ function backgroundWorkNowItem(
           </InlineButton>
         </Var>
       </T>
+    ) : workstreamWatchTitle !== null ? (
+      workstreamWatchTitle
+    ) : askedThreadTitle !== null ? (
+      askedThreadTitle
     ) : only && typeof only.label !== "string" && only.task.label !== only.task.kind ? (
       <>
         {presentation.waiting ? (
@@ -424,6 +552,7 @@ function backgroundWorkNowItem(
         tasks={input.tasks}
         turnItems={input.turnItems}
         onOpenThread={onOpenThread}
+        onOpenWorkstream={onOpenWorkstream}
         lineLabel={forUser ? undefined : only?.task.label}
       />
     ),

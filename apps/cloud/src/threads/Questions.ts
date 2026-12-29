@@ -5,7 +5,11 @@ import type {
   Delivery,
   DeliveryOutcome,
 } from "@t3tools/contracts/dockyardProtocol";
-import { THREAD_HOLD_MAX_PER_THREAD } from "@t3tools/contracts/threadHold";
+import {
+  THREAD_HOLD_MAX_PER_THREAD,
+  THREAD_QUESTION_HOLD_SUMMARY_PREFIX,
+  sanitizeThreadHoldThread,
+} from "@t3tools/contracts/threadHold";
 
 import type { SqlMigration } from "../db/migrate.ts";
 import type { MachineLink } from "./MachineLink.ts";
@@ -307,6 +311,11 @@ export class Questions {
     const title = given ?? taken.title;
     this.sql.exec("UPDATE asked_questions SET to_title = ? WHERE id = ?", title, id);
     const name = title ?? call.to.threadId;
+    const targetThread = sanitizeThreadHoldThread({
+      threadId: call.to.threadId,
+      environmentId: target.environmentId,
+      title,
+    });
     return {
       type: "asked",
       to: {
@@ -316,8 +325,9 @@ export class Questions {
       },
       hold: {
         id,
-        summary: `Waiting for an answer from ${name.length > 200 ? `${name.slice(0, 200)}…` : name}`,
+        summary: `${THREAD_QUESTION_HOLD_SUMMARY_PREFIX}${name.length > 200 ? `${name.slice(0, 200)}…` : name}`,
         openedAt: iso(now),
+        ...(targetThread !== null ? { threads: [targetThread] } : {}),
         expiresAt: iso(deadline),
         expiredMessage: formatUnreachable({
           id,

@@ -9,8 +9,13 @@ import {
   isOrchestrationV2WorkActive,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
-import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import {
+  THREAD_HOLD_MAX_THREADS,
+  type ThreadHold,
+  type ThreadHoldThread,
+} from "@t3tools/contracts/threadHold";
 import { type ThreadWatch, threadWatchTargetKey } from "@t3tools/contracts/threadWatch";
+import { parseWorkstreamWatchHoldId } from "@t3tools/contracts/workstreams";
 import * as Predicate from "effect/Predicate";
 
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
@@ -124,6 +129,7 @@ function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind
 const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
 const THREAD_WATCH_TASK_ID = "thread-watch:";
 const THREAD_WATCH_THREAD_PREFIX = `${THREAD_WATCH_TASK_ID}thread:`;
+const THREAD_WATCH_HOLD_PREFIX = `${THREAD_WATCH_TASK_ID}hold:`;
 
 export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
@@ -149,6 +155,41 @@ export function watchedThreadDisplayTitle(
   return description.startsWith("Watching thread ")
     ? description.slice("Watching thread ".length).trim() || threadId
     : description;
+}
+
+export function workstreamWatchHoldFromTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId">,
+): { readonly workstreamId: string; readonly holdGen: string } | null {
+  if (!task.taskId.startsWith(THREAD_WATCH_HOLD_PREFIX)) return null;
+  return parseWorkstreamWatchHoldId(task.taskId.slice(THREAD_WATCH_HOLD_PREFIX.length));
+}
+
+/** Watched threads referenced by a thread watch, group watch, or hold task. */
+export function watchedThreadsFromTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId" | "description"> & {
+    readonly watchedThreads?: ReadonlyArray<ThreadHoldThread> | undefined;
+  },
+): ReadonlyArray<ThreadHoldThread> {
+  if (task.watchedThreads && task.watchedThreads.length > 0) {
+    return task.watchedThreads;
+  }
+  const threadId = watchedThreadIdFromTask(task);
+  if (threadId === null) return [];
+  const title = watchedThreadDisplayTitle(task);
+  return [
+    {
+      threadId,
+      ...(title && title !== threadId ? { title } : {}),
+    },
+  ];
+}
+
+export function isWatchedThreadOrWorkstreamTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId" | "description"> & {
+    readonly watchedThreads?: ReadonlyArray<ThreadHoldThread> | undefined;
+  },
+): boolean {
+  return watchedThreadsFromTask(task).length > 0 || workstreamWatchHoldFromTask(task) !== null;
 }
 
 /**
@@ -321,7 +362,11 @@ export function derivePendingBackgroundWork(input: {
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
   readonly pullRequests?: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined;
   readonly mcpEventWatches?: ReadonlyArray<McpEventWatch> | undefined;
-  readonly threadWatches?: ReadonlyArray<Pick<ThreadWatch, "target">> | undefined;
+  readonly threadWatches?:
+    | ReadonlyArray<
+        Pick<ThreadWatch, "target"> & { readonly observed?: ThreadWatch["observed"] | undefined }
+      >
+    | undefined;
   readonly holds?: ReadonlyArray<ThreadHold> | undefined;
 }): ReadonlyArray<PendingBackgroundWorkTask> {
   const hasActiveRun =
@@ -522,19 +567,37 @@ function pullRequestWatchTasks(
 }
 
 function threadWatchTasks(
-  threadWatches: ReadonlyArray<Pick<ThreadWatch, "target">> | undefined,
+  threadWatches:
+    | ReadonlyArray<
+        Pick<ThreadWatch, "target"> & { readonly observed?: ThreadWatch["observed"] | undefined }
+      >
+    | undefined,
 ): Array<PendingBackgroundWorkTask> {
-  return (threadWatches ?? []).map((watch) => ({
-    taskId: `${THREAD_WATCH_TASK_ID}${threadWatchTargetKey(watch.target)}`,
-    description:
+  return (threadWatches ?? []).map((watch) => {
+    const watchedThreads: Array<ThreadHoldThread> =
       watch.target.kind === "thread"
-        ? `Watching thread ${watch.target.title ?? watch.target.threadId}`
-        : watch.target.groupName
-          ? `Watching group ${watch.target.groupName}`
-          : "Watching thread group",
-    kind: "monitor" as const,
-    awaited: true as const,
-  }));
+        ? [
+            {
+              threadId: watch.target.threadId,
+              ...(watch.target.title ? { title: watch.target.title } : {}),
+            },
+          ]
+        : (watch.observed ?? []).slice(0, THREAD_HOLD_MAX_THREADS).map((observed) => ({
+            threadId: observed.threadId,
+          }));
+    return {
+      taskId: `${THREAD_WATCH_TASK_ID}${threadWatchTargetKey(watch.target)}`,
+      description:
+        watch.target.kind === "thread"
+          ? `Watching thread ${watch.target.title ?? watch.target.threadId}`
+          : watch.target.groupName
+            ? `Watching group ${watch.target.groupName}`
+            : "Watching thread group",
+      kind: "monitor" as const,
+      awaited: true as const,
+      ...(watchedThreads.length > 0 ? { watchedThreads } : {}),
+    };
+  });
 }
 
 /** Uses the thread-watch task ID, by which clients know a thread waits on another. */
@@ -544,5 +607,6 @@ function holdTasks(holds: ReadonlyArray<ThreadHold> | undefined): Array<PendingB
     description: hold.summary,
     kind: "monitor" as const,
     awaited: true as const,
+    ...(hold.threads && hold.threads.length > 0 ? { watchedThreads: hold.threads } : {}),
   }));
 }

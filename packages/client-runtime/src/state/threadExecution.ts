@@ -7,7 +7,8 @@ import {
   usageLimitRunPresentedAsLatest,
   usageLimitNoticeResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import { PROVIDER_DISPLAY_NAMES, type ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -32,6 +33,7 @@ import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
   isPullRequestWatchTask,
+  watchedThreadsFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   DEFAULT_VARIANT_CHOICE_ID,
@@ -1029,6 +1031,67 @@ export function watchedThreadStatusSummary(
     default:
       return null;
   }
+}
+
+export function workstreamThreadStatusSummary(
+  status: WorkstreamThreadStatus | null | undefined,
+  resolve: M = mSource,
+): { readonly label: string; readonly needsUser: boolean } | null {
+  switch (status) {
+    case "working":
+      return { label: resolve(msg({ context: "agent status" })`Running`), needsUser: false };
+    case "needs-user":
+      return { label: resolve(msg({ context: "agent status" })`Needs input`), needsUser: true };
+    case "idle":
+      return { label: resolve(msg({ context: "agent status" })`Idle`), needsUser: false };
+    case "failed":
+      return { label: resolve(msg({ context: "agent status" })`Failed`), needsUser: false };
+    case "settled":
+      return { label: resolve(msg({ context: "agent status" })`Done`), needsUser: false };
+    case "archived":
+      return { label: resolve(msg({ context: "agent status" })`Archived`), needsUser: false };
+    case "moved":
+      return { label: resolve(msg({ context: "agent status" })`Moved`), needsUser: false };
+    case "deleted":
+      return { label: resolve(msg({ context: "agent status" })`Deleted`), needsUser: false };
+    default:
+      return null;
+  }
+}
+
+export interface WatchedThreadEntry {
+  readonly key: string;
+  readonly taskId: string;
+  /** Null when a cloud hold does not know which environment hosts the thread. */
+  readonly environmentId: EnvironmentId | null;
+  readonly threadId: ThreadId;
+  readonly fallbackTitle: string;
+}
+
+/** Flattens and deduplicates watched thread references across monitor/hold tasks. */
+export function collectWatchedThreads(
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  defaultEnvironmentId: EnvironmentId,
+): ReadonlyArray<WatchedThreadEntry> {
+  const seen = new Set<string>();
+  const entries: Array<WatchedThreadEntry> = [];
+  for (const task of tasks) {
+    const isCloudHold = task.taskId.startsWith("thread-watch:hold:");
+    for (const thread of watchedThreadsFromTask(task)) {
+      const envId = thread.environmentId ?? (isCloudHold ? null : defaultEnvironmentId);
+      const key = `${envId ?? ""}:${thread.threadId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({
+        key,
+        taskId: task.taskId,
+        environmentId: envId,
+        threadId: thread.threadId,
+        fallbackTitle: thread.title ?? thread.threadId,
+      });
+    }
+  }
+  return entries;
 }
 
 const noBackgroundWorkItems = (): ThreadStructure["turnItems"] => [];

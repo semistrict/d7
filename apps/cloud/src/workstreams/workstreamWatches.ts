@@ -4,7 +4,12 @@ import {
   WORKSTREAM_PR_PREFIX,
   WORKSTREAM_WATCH_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
-import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import {
+  THREAD_HOLD_MAX_THREADS,
+  sanitizeThreadHoldThread,
+  type ThreadHold,
+  type ThreadHoldThread,
+} from "@t3tools/contracts/threadHold";
 import { formatWorkstreamWakeDetail } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import {
   WORKSTREAM_EVENT_DEBOUNCE_MS,
@@ -283,6 +288,15 @@ export class WorkstreamWatches {
       readonly coordinatorThreadId: string | null;
       readonly coordinatorPendingStart?: boolean;
     } | null,
+    resolveThreads?: (
+      workstreamId: string,
+      viewer: { readonly owner: string; readonly login: string },
+      threadIds: ReadonlyArray<string>,
+    ) => ReadonlyArray<{
+      readonly threadId: string;
+      readonly environmentId?: string | null | undefined;
+      readonly title?: string | null | undefined;
+    }>,
   ): ThreadHold | null {
     if (!meta || meta.archived) return null;
     const isCoordinator = meta.coordinatorThreadId === row.watcher;
@@ -291,17 +305,38 @@ export class WorkstreamWatches {
     const ongoing = row.ongoing === 1;
     const explicitOngoing = ongoing && (row.explicit_watch === 1 || !isCoordinator);
     if (launches.length === 0 && !explicitOngoing) return null;
+    const filterThreadIds = filterThreadsOf(row);
     const openedAtMs =
       typeof row.opened_at === "number" && Number.isFinite(row.opened_at) && row.opened_at > 0
         ? row.opened_at
         : 0;
+    // Only embed explicit targets (launches or filtered threads); whole-workstream watches stay live via workstream detail.
+    const explicitTargetIds = explicitOngoing
+      ? filterThreadIds && filterThreadIds.length > 0
+        ? [...new Set([...launches, ...filterThreadIds])]
+        : []
+      : launches;
+    const resolvedThreads: Array<ThreadHoldThread> = [];
+    if (explicitTargetIds.length > 0 && resolveThreads) {
+      const visible = resolveThreads(
+        row.workstream,
+        { owner: row.owner, login: row.login },
+        explicitTargetIds.slice(0, THREAD_HOLD_MAX_THREADS),
+      );
+      for (const entry of visible) {
+        if (resolvedThreads.length >= THREAD_HOLD_MAX_THREADS) break;
+        const sanitized = sanitizeThreadHoldThread(entry);
+        if (sanitized !== null) resolvedThreads.push(sanitized);
+      }
+    }
     return buildWorkstreamWatchHold({
       workstreamId: row.workstream,
       holdGen: row.hold_gen?.trim() || WORKSTREAM_WATCH_LEGACY_GEN,
       title: meta.title,
       ongoing: explicitOngoing,
-      filterThreadIds: filterThreadsOf(row),
+      filterThreadIds,
       launchCount: launches.length,
+      threads: resolvedThreads,
       openedAt: new Date(openedAtMs).toISOString(),
     });
   }
@@ -315,6 +350,15 @@ export class WorkstreamWatches {
       readonly coordinatorThreadId: string | null;
       readonly coordinatorPendingStart?: boolean;
     } | null,
+    resolveThreads?: (
+      workstreamId: string,
+      viewer: { readonly owner: string; readonly login: string },
+      threadIds: ReadonlyArray<string>,
+    ) => ReadonlyArray<{
+      readonly threadId: string;
+      readonly environmentId?: string | null | undefined;
+      readonly title?: string | null | undefined;
+    }>,
   ): ReadonlyArray<{ readonly threadId: string; readonly hold: ThreadHold }> {
     const rows = this.sql
       .exec<Row>(
@@ -325,7 +369,7 @@ export class WorkstreamWatches {
       .toArray();
     const holds: Array<{ readonly threadId: string; readonly hold: ThreadHold }> = [];
     for (const row of rows) {
-      const hold = this.holdForRow(row, meta(row.workstream));
+      const hold = this.holdForRow(row, meta(row.workstream), resolveThreads);
       if (hold !== null) holds.push({ threadId: row.watcher, hold });
     }
     return holds;

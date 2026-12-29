@@ -1,6 +1,7 @@
 import "~/index.css";
 import { EnvironmentId, NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { workstreamWatchHoldId } from "@t3tools/contracts/workstreams";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import { EMPTY_TERMINAL_OUTPUT } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
@@ -279,4 +280,156 @@ it("always shows Details and opens a watched thread from the bar or Details pane
   const details = page.getByRole("region", { name: "Background work" });
   await details.getByRole("button", { name: "First-class L0 Falsim runner" }).click();
   expect(onOpenThread).toHaveBeenCalledTimes(2);
+});
+
+it("shows Details and clickable thread and workstream links for a workstream launch watch hold", async () => {
+  const onOpenThread = vi.fn();
+  const onOpenWorkstream = vi.fn();
+  const launchedThreadId = ThreadId.make("falsim-sdk-thread");
+  const environmentId = EnvironmentId.make("mac");
+  const remoteEnvId = EnvironmentId.make("linux-box");
+  await using screen = await render(
+    <div style={{ width: 720 }}>
+      <ThreadNow
+        attention={null}
+        goal={null}
+        work={
+          backgroundWorkNowItems({
+            environmentId,
+            threadId: ThreadId.make("parent"),
+            locale: "en",
+            tasks: [
+              {
+                taskId: `thread-watch:hold:${workstreamWatchHoldId("ws_falsim123", "gen1")}`,
+                kind: "monitor",
+                description:
+                  "Watching 1 launched thread in Falsim TS SDK types & CladeFS Vitest harness",
+                awaited: true,
+                watchedThreads: [
+                  {
+                    threadId: launchedThreadId,
+                    environmentId: remoteEnvId,
+                    title: "Export TS wire-spec/report types",
+                  },
+                ],
+              },
+            ],
+            turnItems: [],
+            stopDisabled: false,
+            stopping: false,
+            onStop: async () => undefined,
+            onOpenThread,
+            onOpenWorkstream,
+          }).background
+        }
+      />
+    </div>,
+  );
+
+  // Clicking the thread count or workstream name directly in the bar opens them.
+  await screen.getByRole("button", { name: "1 launched thread", exact: true }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(launchedThreadId, remoteEnvId, "primary");
+  await screen
+    .getByRole("button", { name: "Falsim TS SDK types & CladeFS Vitest harness", exact: true })
+    .click();
+  expect(onOpenWorkstream).toHaveBeenCalledWith("ws_falsim123");
+
+  // Details button is visible even when the line fits and lists the watched thread + workstream.
+  await screen.getByRole("button", { name: "Details", exact: true }).click();
+  const details = page.getByRole("region", { name: "Background work" });
+  await expect.element(details.getByText("Watching 1 launched thread")).toBeVisible();
+  await details.getByRole("button", { name: "Export TS wire-spec/report types" }).click();
+  expect(onOpenThread).toHaveBeenCalledTimes(2);
+  await details
+    .getByRole("button", { name: "Falsim TS SDK types & CladeFS Vitest harness", exact: true })
+    .click();
+  expect(onOpenWorkstream).toHaveBeenCalledTimes(2);
+});
+
+it("still offers Details for a workstream watch hold without embedded thread targets", async () => {
+  const onOpenWorkstream = vi.fn();
+  await using screen = await render(
+    <div style={{ width: 720 }}>
+      <ThreadNow
+        attention={null}
+        goal={null}
+        work={
+          backgroundWorkNowItems({
+            environmentId: EnvironmentId.make("mac"),
+            threadId: ThreadId.make("parent"),
+            locale: "en",
+            tasks: [
+              {
+                taskId: `thread-watch:hold:${workstreamWatchHoldId("ws_legacy", "gen1")}`,
+                kind: "monitor",
+                description: "Watching workstream Nightly rollout",
+                awaited: true,
+              },
+            ],
+            turnItems: [],
+            stopDisabled: false,
+            stopping: false,
+            onStop: async () => undefined,
+            onOpenThread: () => undefined,
+            onOpenWorkstream,
+          }).background
+        }
+      />
+    </div>,
+  );
+
+  await screen.getByRole("button", { name: "Details", exact: true }).click();
+  const details = page.getByRole("region", { name: "Background work" });
+  await details.getByRole("button", { name: /Open workstream/ }).click();
+  expect(onOpenWorkstream).toHaveBeenCalledWith("ws_legacy");
+});
+
+it("keeps cloud hold threads non-clickable when environmentId is unknown", async () => {
+  const onOpenThread = vi.fn();
+  await using screen = await render(
+    <div style={{ width: 720 }}>
+      <ThreadNow
+        attention={null}
+        goal={null}
+        work={
+          backgroundWorkNowItems({
+            environmentId: EnvironmentId.make("mac"),
+            threadId: ThreadId.make("parent"),
+            locale: "en",
+            tasks: [
+              {
+                taskId: `thread-watch:hold:${workstreamWatchHoldId("ws_unknown_env", "gen1")}`,
+                kind: "monitor",
+                description: "Watching 1 launched thread in Unknown env workstream",
+                awaited: true,
+                watchedThreads: [
+                  {
+                    threadId: ThreadId.make("remote-no-env"),
+                    title: "Thread without environment",
+                  },
+                ],
+              },
+            ],
+            turnItems: [],
+            stopDisabled: false,
+            stopping: false,
+            onStop: async () => undefined,
+            onOpenThread,
+            onOpenWorkstream: () => undefined,
+          }).background
+        }
+      />
+    </div>,
+  );
+
+  await expect
+    .element(screen.getByRole("button", { name: "1 launched thread", exact: true }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Details", exact: true }).click();
+  const details = page.getByRole("region", { name: "Background work" });
+  await expect.element(details.getByText("Thread without environment")).toBeVisible();
+  await expect
+    .element(details.getByRole("button", { name: "Thread without environment" }))
+    .not.toBeInTheDocument();
+  expect(onOpenThread).not.toHaveBeenCalled();
 });

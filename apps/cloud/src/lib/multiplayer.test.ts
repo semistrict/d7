@@ -9329,7 +9329,7 @@ it("persists, updates, clears, and filters workstream task priorities over HTTP 
 });
 
 it("computes workstream watch holds for explicit watches and launches while excluding passive coordinator watches", async () => {
-  const { orgDo, orgEnv, env, alice } = await createTestOrgHarness();
+  const { orgDo, orgEnv, env, alice, bob, carol } = await createTestOrgHarness();
   const machineId = "machine-holds";
   const machineState = createDurableObjectState();
   const machine = new MachineDO(machineState, env);
@@ -9414,9 +9414,82 @@ it("computes workstream watch holds for explicit watches and launches while excl
         threadId: "launcher-thread",
         hold: expect.objectContaining({
           summary: "Watching 1 launched thread in Falsim coverage & exploration improvements",
+          threads: [
+            {
+              threadId: "launched-child",
+              environmentId: "env_alice",
+              title: "Child task",
+            },
+          ],
         }),
       }),
     ]),
+  );
+
+  // Non-participant viewers see org-visible threads and have private threads redacted from watch hold targets.
+  const carolMachineId = "machine-holds-carol";
+  await orgDo.updateThreadAccess({
+    threadId: "launched-child",
+    actingUserId: alice.userId,
+    actingDisplayName: alice.displayName,
+    actingCanWrite: true,
+    actingUserLogin: alice.githubLogin,
+    environmentId: "env_alice",
+    title: "Child task",
+    accessMode: "org_view",
+  });
+  await orgDo.updateThreadAccess({
+    threadId: "private-bob-thread",
+    actingUserId: bob.userId,
+    actingDisplayName: bob.displayName,
+    actingCanWrite: true,
+    actingUserLogin: bob.githubLogin,
+    environmentId: "env_bob",
+    title: "Secret roadmap",
+    accessMode: "private",
+  });
+  await orgDo.linkWorkstreamThread(
+    ws.id,
+    {
+      threadId: "private-bob-thread",
+      environmentId: "env_bob",
+      title: "Secret roadmap",
+      ownerUserId: bob.userId,
+      ownerDisplayName: bob.displayName,
+    },
+    { userId: bob.userId, userLogin: bob.githubLogin, canWrite: true },
+  );
+  await orgDo.setWorkstreamWatch(
+    ws.id,
+    {
+      machine: carolMachineId,
+      watcher: "carol-privacy-watcher",
+      owner: carol.userId,
+      login: carol.githubLogin,
+    },
+    true,
+    { threadIds: ["private-bob-thread", "launched-child"] },
+  );
+  const privacyHolds = await orgDo.workstreamWatchHoldsOf(carol.userId, carolMachineId);
+  const privacyHold = privacyHolds.find(
+    (entry) => entry.threadId === "carol-privacy-watcher",
+  )?.hold;
+  expect(privacyHold?.threads).toEqual([
+    {
+      threadId: "launched-child",
+      environmentId: "env_alice",
+      title: "Child task",
+    },
+  ]);
+  await orgDo.setWorkstreamWatch(
+    ws.id,
+    {
+      machine: carolMachineId,
+      watcher: "carol-privacy-watcher",
+      owner: carol.userId,
+      login: carol.githubLogin,
+    },
+    false,
   );
 
   // Releasing with a stale generation is a no-op; releasing with the live generation stops the watch.

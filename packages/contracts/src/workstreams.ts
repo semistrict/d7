@@ -4,7 +4,12 @@ import {
   type ReportedPullRequest,
   type ThreadRecap,
 } from "./dockyardProtocol.ts";
-import type { ThreadHold, ThreadHoldId } from "./threadHold.ts";
+import {
+  THREAD_HOLD_MAX_THREADS,
+  type ThreadHold,
+  type ThreadHoldId,
+  type ThreadHoldThread,
+} from "./threadHold.ts";
 
 export const WORKSTREAM_SYNC_BATCH = 8;
 /** Sliding debounce window for coalescing workstream events before steering a coordinator or thread. */
@@ -438,6 +443,47 @@ function formatWorkstreamWatchHoldSummary(input: {
   return `${full.slice(0, WORKSTREAM_HOLD_SUMMARY_MAX_CHARS - 1).trimEnd()}…`;
 }
 
+export interface ParsedWorkstreamWatchHoldSummary {
+  readonly kind: "launched" | "filtered" | "workstream";
+  readonly count: number | null;
+  readonly workstreamName: string;
+}
+
+const WORKSTREAM_WATCH_LAUNCHED_RE = /^Watching (\d+) launched threads? in (.+)$/u;
+const WORKSTREAM_WATCH_FILTERED_RE = /^Watching (\d+) threads? in (.+)$/u;
+const WORKSTREAM_WATCH_WHOLE_RE = /^Watching workstream (.+)$/u;
+
+export function parseWorkstreamWatchHoldSummary(
+  summary: string,
+): ParsedWorkstreamWatchHoldSummary | null {
+  const trimmed = summary.trim();
+  const launched = WORKSTREAM_WATCH_LAUNCHED_RE.exec(trimmed);
+  if (launched) {
+    return {
+      kind: "launched",
+      count: Number.parseInt(launched[1]!, 10),
+      workstreamName: launched[2]!,
+    };
+  }
+  const filtered = WORKSTREAM_WATCH_FILTERED_RE.exec(trimmed);
+  if (filtered) {
+    return {
+      kind: "filtered",
+      count: Number.parseInt(filtered[1]!, 10),
+      workstreamName: filtered[2]!,
+    };
+  }
+  const whole = WORKSTREAM_WATCH_WHOLE_RE.exec(trimmed);
+  if (whole) {
+    return {
+      kind: "workstream",
+      count: null,
+      workstreamName: whole[1]!,
+    };
+  }
+  return null;
+}
+
 export function buildWorkstreamWatchHold(input: {
   readonly workstreamId: string;
   readonly holdGen: string;
@@ -445,12 +491,15 @@ export function buildWorkstreamWatchHold(input: {
   readonly ongoing: boolean;
   readonly filterThreadIds?: ReadonlyArray<string> | null | undefined;
   readonly launchCount?: number | undefined;
+  readonly threads?: ReadonlyArray<ThreadHoldThread> | null | undefined;
   readonly openedAt: IsoDateTime;
 }): ThreadHold {
+  const threads = input.threads?.slice(0, THREAD_HOLD_MAX_THREADS);
   return {
     id: workstreamWatchHoldId(input.workstreamId, input.holdGen),
     summary: formatWorkstreamWatchHoldSummary(input),
     openedAt: input.openedAt,
+    ...(threads && threads.length > 0 ? { threads } : {}),
   };
 }
 

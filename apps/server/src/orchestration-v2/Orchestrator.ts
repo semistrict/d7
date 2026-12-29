@@ -102,7 +102,11 @@ import {
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts/threadPullRequest";
-import { THREAD_HOLD_MAX_PER_THREAD, type ThreadHold } from "@t3tools/contracts/threadHold";
+import {
+  THREAD_HOLD_MAX_PER_THREAD,
+  threadHoldsEqual,
+  type ThreadHold,
+} from "@t3tools/contracts/threadHold";
 import {
   THREAD_WATCH_MAX_PER_THREAD,
   type ThreadWatch,
@@ -5975,13 +5979,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const holds = thread.holds ?? [];
     const existingIndex = holds.findIndex(({ id }) => id === command.hold.id);
     const existing = existingIndex === -1 ? undefined : holds[existingIndex];
-    if (
-      existing !== undefined &&
-      existing.summary === command.hold.summary &&
-      existing.openedAt === command.hold.openedAt &&
-      existing.expiresAt === command.hold.expiresAt &&
-      existing.expiredMessage === command.hold.expiredMessage
-    ) {
+    if (existing !== undefined && threadHoldsEqual(existing, command.hold)) {
       return;
     }
     const refusal = hasEndedThreadWaits(thread)
