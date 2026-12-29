@@ -203,6 +203,8 @@ export function ServerBrowserSurface(props: {
   readonly visible: boolean;
   readonly followSize?: boolean;
   readonly controlPosition?: "top" | "bottom";
+  /** Suppresses the testing control bar unless another viewer or agent holds control. */
+  readonly hideControlBar?: boolean;
   readonly onFirstFrame?: () => void;
   readonly onNoFrames?: () => void;
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
@@ -220,6 +222,7 @@ export function ServerBrowserSurface(props: {
     visible,
     followSize = true,
     controlPosition = "top",
+    hideControlBar = false,
     onFirstFrame,
     onNoFrames,
     onViewport,
@@ -977,35 +980,40 @@ export function ServerBrowserSurface(props: {
     resetInput(textarea);
   };
 
+  const showControlBar =
+    !hideControlBar || control?.controller === "another-viewer" || control?.controller === "agent";
+
   return (
     <div
       className={cn("relative flex flex-col overflow-hidden", className)}
       data-server-browser-surface={tabId}
       onMouseUp={handleMouseUp}
     >
-      <div
-        ref={controlBarRef}
-        className={cn(
-          "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
-          controlPosition === "bottom" ? "order-last border-t" : "border-b",
-        )}
-      >
-        <span role="status" className="text-xs text-muted-foreground">
-          {previewStreamControlLabel(control, resolve)}
-        </span>
-        {control?.canOperate ? (
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={control.controller === "another-viewer"}
-            onClick={() =>
-              send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
-            }
-          >
-            {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
-          </Button>
-        ) : null}
-      </div>
+      {showControlBar ? (
+        <div
+          ref={controlBarRef}
+          className={cn(
+            "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
+            controlPosition === "bottom" ? "order-last border-t" : "border-b",
+          )}
+        >
+          <span role="status" className="text-xs text-muted-foreground">
+            {previewStreamControlLabel(control, resolve)}
+          </span>
+          {control?.canOperate ? (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={control.controller === "another-viewer"}
+              onClick={() =>
+                send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
+              }
+            >
+              {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1">
         {pdfUrl ? (
           <embed

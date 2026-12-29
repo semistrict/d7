@@ -2,11 +2,15 @@ import {
   HotbedCommandError,
   HotbedCommandState,
   type HotbedCommandProgress,
+  type HotbedPullRequestReviewsInput,
+  type HotbedReviewsResult,
   type HotbedStopCommandInput,
   type HotbedThreadCommand,
   type HotbedThreadCommandsInput,
   type HotbedThreadCommandsResult,
+  type HotbedThreadReviewsInput,
 } from "@t3tools/contracts/hotbed";
+import { EMPTY_REVIEWS_RESULT, makeHotbedReviewsOps } from "./HotbedReviews.ts";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { parseHotbedTokenJson, type HotbedControllerAuth } from "@t3tools/shared/hotbedAuth";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -221,6 +225,12 @@ export class HotbedCommands extends Context.Service<
     ) => Effect.Effect<void, HotbedCommandError>;
     /** Server-internal ambient auth for embedded Hotbed Cockpit views; never expose over RPC. */
     readonly getControllerAuth: Effect.Effect<HotbedControllerAuth | null>;
+    readonly getThreadReviews: (
+      input: HotbedThreadReviewsInput,
+    ) => Effect.Effect<HotbedReviewsResult, HotbedCommandError>;
+    readonly getPullRequestReviews: (
+      input: HotbedPullRequestReviewsInput,
+    ) => Effect.Effect<HotbedReviewsResult, HotbedCommandError>;
   }
 >()("t3/hotbed/HotbedCommands") {}
 
@@ -392,10 +402,21 @@ const make = Effect.gen(function* () {
     return yield* Deferred.await(deferred);
   }).pipe(Effect.withSpan("HotbedCommands.getControllerAuth"));
 
+  const reviewsOps = makeHotbedReviewsOps({
+    command,
+    runner,
+    commandEnv,
+    scope,
+    mapRunnerError,
+    mapCliFailure,
+  });
+
   return HotbedCommands.of({
     getThreadCommands,
     stopCommand,
     getControllerAuth,
+    getThreadReviews: reviewsOps.getThreadReviews,
+    getPullRequestReviews: reviewsOps.getPullRequestReviews,
   });
 });
 
@@ -411,5 +432,11 @@ export const layerNoop = Layer.succeed(
       Effect.fail(new HotbedCommandError({ reason: "unavailable" })),
     ),
     getControllerAuth: Effect.succeed(null),
+    getThreadReviews: Effect.fn("HotbedCommands.getThreadReviews")(() =>
+      Effect.succeed(EMPTY_REVIEWS_RESULT),
+    ),
+    getPullRequestReviews: Effect.fn("HotbedCommands.getPullRequestReviews")(() =>
+      Effect.succeed(EMPTY_REVIEWS_RESULT),
+    ),
   }),
 );

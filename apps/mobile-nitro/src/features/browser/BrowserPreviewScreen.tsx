@@ -1,17 +1,22 @@
 import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
-import { View } from "nitro-ui-renderer";
+import { Text, View } from "nitro-ui-renderer";
 
 import { m as resolveNow, useMessages } from "../../i18n/messages.ts";
+import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useThreadServerBrowserTabs } from "../../state/preview.ts";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession } from "../../state/server.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
 import { BrowserChrome, browserInk, RoundButton } from "./BrowserChrome.tsx";
@@ -82,12 +87,126 @@ export function BrowserPreviewScreen(props?: {
     setSelectedTabId(next);
     if (inspector === undefined) navigation.setParams({ tabId: next });
   };
+  const insets = useSafeArea("top", "left", "right");
+  const bottomInset = useBottomInset();
+  const isEmbedded = tab?.presentation === "embedded";
+  const lastSyncedThemeRef = useRef<string | null>(null);
+  // Keeps embedded pages synchronized with the app's active light/dark theme.
+  useEffect(() => {
+    if (!tab || !isEmbedded) return;
+    if (tab.colorScheme === theme.appearance) {
+      lastSyncedThemeRef.current = `${tab.tabId}:${theme.appearance}`;
+      return;
+    }
+    const syncKey = `${tab.tabId}:${theme.appearance}`;
+    if (lastSyncedThemeRef.current === syncKey) return;
+    lastSyncedThemeRef.current = syncKey;
+    void runAtomCommand(
+      appAtomRegistry,
+      previewEnvironment.adjust,
+      {
+        environmentId,
+        input: { threadId, tabId: tab.tabId, colorScheme: theme.appearance },
+      },
+      { reportFailure: false },
+    ).then((result) => {
+      if (result._tag === "Failure" && lastSyncedThemeRef.current === syncKey) {
+        lastSyncedThemeRef.current = null;
+      }
+    });
+  }, [environmentId, isEmbedded, tab, theme.appearance, threadId]);
+
   const live = (focused && foreground) || pictureInPicture.active;
   const ready = streaming && canControl;
   const command: PreviewStreamRef["command"] = (input) => streamRef.current?.command(input);
   const showPictureInPicture =
     pictureInPicture.supported && (pictureInPicture.active || pdfUri === null);
   const { ink, scheme } = browserInk(theme.sheet);
+
+  if (isEmbedded && tab) {
+    const embeddedUrl = browserTabUrl(tab);
+    return (
+      <View
+        layout={{ flex: 1, paddingLeft: insets.left, paddingRight: insets.right }}
+        style={{ background: theme.sheet }}
+      >
+        <View
+          layout={{
+            paddingTop: insets.top,
+            height: insets.top + 52,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 12,
+            paddingRight: 12,
+          }}
+          style={{ background: theme.sheet }}
+        >
+          <RoundButton icon="xmark" ink={ink} scheme={scheme} onPress={onClose} />
+          {ready && tab.canGoBack ? (
+            <RoundButton
+              icon="chevron.left"
+              ink={ink}
+              scheme={scheme}
+              onPress={() => command({ type: "history", delta: -1 })}
+            />
+          ) : null}
+          <Text
+            fontSize={15}
+            fontWeight="semibold"
+            color={theme.foreground}
+            numberOfLines={1}
+            layout={{ flex: 1, minWidth: 0 }}
+          >
+            {browserTabTitle(tab, m)}
+          </Text>
+          {ready ? (
+            <RoundButton
+              icon="arrow.clockwise"
+              ink={ink}
+              scheme={scheme}
+              onPress={() => command({ type: "reload" })}
+            />
+          ) : null}
+          {embeddedUrl ? (
+            <RoundButton
+              icon="arrow.up.right"
+              ink={ink}
+              scheme={scheme}
+              onPress={() => openUrl(embeddedUrl)}
+            />
+          ) : null}
+          {inspector !== undefined ? (
+            <RoundButton
+              icon="arrow.up.left.and.arrow.down.right"
+              ink={ink}
+              scheme={scheme}
+              onPress={() => inspector.onMaximize(tabId)}
+            />
+          ) : null}
+        </View>
+        <View layout={{ flex: 1, paddingBottom: bottomInset }}>
+          {live ? (
+            <PreviewStream
+              key={`stream:${tab.tabId}`}
+              environmentId={environmentId}
+              threadId={threadId}
+              tabId={tab.tabId}
+              pdfUri={pdfUri}
+              ref={streamRef}
+              interactive
+              background={theme.sheet}
+              onPictureInPicture={onPictureInPicture}
+              onStreamingChange={setStreaming}
+              onControl={(control) => setCanControl(control?.controller === "you")}
+            />
+          ) : (
+            <View layout={{ flex: 1 }} />
+          )}
+        </View>
+      </View>
+    );
+  }
 
   return (
     <BrowserChrome

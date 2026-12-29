@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   PreviewAppearancePreference,
   PreviewOpenInput,
+  PreviewPresentation,
   PreviewRuntime,
   PreviewSessionSnapshot,
   PreviewViewportSetting,
@@ -28,6 +29,7 @@ interface OpenPreviewSessionInput<E> {
   profileId?: string;
   zoomFactor?: PreviewZoomFactor;
   colorScheme?: PreviewAppearancePreference;
+  presentation?: PreviewPresentation;
   runtime?: PreviewRuntime;
 }
 
@@ -49,8 +51,11 @@ export async function openPreviewSession<E>(
       ...(input.url === undefined ? {} : { url: input.url }),
       viewport: input.viewport ?? defaults.viewport,
       profileId: input.profileId ?? defaults.profileId,
+      ...(input.presentation === undefined ? {} : { presentation: input.presentation }),
       ...(runtime === undefined || runtime === "desktop"
-        ? {}
+        ? input.colorScheme === undefined
+          ? {}
+          : { colorScheme: input.colorScheme }
         : {
             runtime,
             zoomFactor: input.zoomFactor ?? defaults.zoomFactor,

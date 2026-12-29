@@ -510,4 +510,122 @@ describe("HotbedCommands", () => {
       { dockyardOrigin: "https://d7.example.org" },
     );
   });
+
+  it.effect("reads thread and PR reviews and deduplicates concurrent thread review lookups", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const seenArgs: Array<ReadonlyArray<string>> = [];
+      const payload = JSON.stringify({
+        reviews: [
+          {
+            id: 2090,
+            project: "falsim",
+            repo: "github.com/semistrict/falsim",
+            title: "ReplaceNode wiped-disk replacement",
+            base: "8e21655b911733dd",
+            head: "675d63aa981f535c",
+            branch: "t3/falsim-replacenode",
+            state: "REVIEW_STATE_DONE",
+            summary: "Eight important findings.",
+            model: "gpt-6.3-astra",
+            requestedAt: "1798541699983",
+            updatedAt: "1798542021395",
+            requestedThreadId: "thread-1",
+            cockpitUrl: "https://hotbed.semistrict.com/reviews/2090",
+            important: 8,
+            preExisting: 1,
+            nits: 1,
+            open: 0,
+            accepted: 9,
+            responses: 0,
+            reviewers: [
+              {
+                id: 1,
+                model: "gpt-6.3-astra",
+                t3codeThreadId: "thread:subagent-1",
+                state: "REVIEWER_STATE_DONE",
+                findingsCount: 10,
+              },
+            ],
+            findings: [
+              {
+                id: 8297,
+                title: "Replacement destroys live state",
+                summary: "Wipes disk before boot succeeds.",
+                category: "correctness",
+                severity: "FINDING_SEVERITY_IMPORTANT",
+                verdict: "FINDING_VERDICT_CONFIRMED",
+                decision: "FINDING_DECISION_ACCEPTED",
+                decisionReason: "fixing now",
+                reviewerId: 1,
+                locations: [
+                  { path: "crates/falsim-vmm/src/cluster.rs", startLine: 6906, endLine: 6914 },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      yield* withHotbedCommands(
+        (input) =>
+          Effect.gen(function* () {
+            seenArgs.push(input.args);
+            if (input.args.includes("--t3code-thread-id")) {
+              yield* Deferred.await(gate);
+            }
+            return makeRunOutput({ code: 0, stdout: payload });
+          }),
+        Effect.gen(function* () {
+          const service = yield* HotbedCommands.HotbedCommands;
+          const f1 = yield* Effect.forkChild(
+            service.getThreadReviews({ threadId: ThreadId.make("thread-1") }),
+          );
+          const f2 = yield* Effect.forkChild(
+            service.getThreadReviews({ threadId: ThreadId.make("thread-1") }),
+          );
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(gate, undefined);
+          const [r1, r2] = yield* Effect.all([Fiber.join(f1), Fiber.join(f2)]);
+          expect(r1.reviews).toHaveLength(1);
+          expect(r2.reviews).toHaveLength(1);
+          expect(r1.reviews[0]?.id).toBe(2090);
+          expect(r1.reviews[0]?.state).toBe("done");
+          expect(r1.reviews[0]?.counts.important).toBe(8);
+          expect(r1.reviews[0]?.findings[0]?.severity).toBe("important");
+          expect(r1.reviews[0]?.findings[0]?.decision).toBe("accepted");
+          expect(r1.reviews[0]?.findings[0]?.locations[0]?.path).toBe(
+            "crates/falsim-vmm/src/cluster.rs",
+          );
+
+          const prResult = yield* service.getPullRequestReviews({
+            repo: "github.com/semistrict/falsim",
+            branch: "t3/falsim-replacenode",
+          });
+          expect(prResult.reviews).toHaveLength(1);
+          expect(seenArgs).toHaveLength(2);
+          expect(seenArgs[0]).toContain("--t3code-thread-id");
+          expect(seenArgs[1]).toContain("--repo");
+          expect(seenArgs[1]).toContain("--branch");
+        }),
+      );
+    }),
+  );
+
+  it.effect("degrades gracefully when an older hotbed CLI lacks review filter flags", () =>
+    withHotbedCommands(
+      () =>
+        Effect.succeed(
+          makeRunOutput({
+            code: 1,
+            stderr: "hotbed: error: unknown flag --t3code-thread-id",
+          }),
+        ),
+      Effect.gen(function* () {
+        const service = yield* HotbedCommands.HotbedCommands;
+        const result = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-old") });
+        expect(result.reviews).toEqual([]);
+      }),
+    ),
+  );
 });

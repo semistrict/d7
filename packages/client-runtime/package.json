@@ -122,6 +122,7 @@
     "./authorization": "./src/authorization/index.ts",
     "./connect-device-notices": "./src/connectDeviceNotices.ts",
     "./hotbed-commands": "./src/hotbedCommands.ts",
+    "./hotbed-reviews": "./src/hotbedReviews.ts",
     "./host-pressure-dismissals": "./src/hostPressureDismissals.ts",
     "./host-storage": "./src/hostStorage.ts",
     "./app-store": "./src/appStore.ts",

@@ -15,9 +15,11 @@ import { Menu } from "../../components/ui/Menu";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 
 import { useAppForeground } from "../../lib/appState";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
-import { useThreadServerBrowserTabs } from "../../state/preview";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
 import { BrowserTabMenu } from "./BrowserTabMenu";
@@ -84,7 +86,8 @@ function BrowserPreviewScreen({
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const { themeVariables } = useAppearancePreferences();
+  const { themeAppearance, themeVariables } = useAppearancePreferences();
+  const adjustPreview = useAtomCommand(previewEnvironment.adjust, { reportFailure: false });
   const prepared = usePreparedConnection(environmentId);
   const httpBaseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : null;
   const focused = useIsFocused();
@@ -115,6 +118,28 @@ function BrowserPreviewScreen({
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(next);
   };
+  const isEmbedded = tab?.presentation === "embedded";
+  const lastSyncedThemeRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps embedded pages synchronized with the app's light/dark theme
+  useEffect(() => {
+    if (!tab || !isEmbedded) return;
+    if (tab.colorScheme === themeAppearance) {
+      lastSyncedThemeRef.current = `${tab.tabId}:${themeAppearance}`;
+      return;
+    }
+    const syncKey = `${tab.tabId}:${themeAppearance}`;
+    if (lastSyncedThemeRef.current === syncKey) return;
+    lastSyncedThemeRef.current = syncKey;
+    void adjustPreview({
+      environmentId,
+      input: { threadId, tabId: tab.tabId, colorScheme: themeAppearance },
+    }).then((result) => {
+      if (result._tag === "Failure" && lastSyncedThemeRef.current === syncKey) {
+        lastSyncedThemeRef.current = null;
+      }
+    });
+  }, [adjustPreview, environmentId, isEmbedded, tab, themeAppearance, threadId]);
+
   const live = (focused && foreground) || pictureInPicture.active;
 
   const ready = streaming && canControl;
@@ -124,6 +149,68 @@ function BrowserPreviewScreen({
     Platform.OS === "ios" &&
     pictureInPicture.supported &&
     (pictureInPicture.active || pdfUri === null);
+
+  if (isEmbedded && tab) {
+    const embeddedUrl = browserTabUrl(tab);
+    return (
+      <SafeAreaView
+        edges={["top", "left", "right"]}
+        style={{ flex: 1, backgroundColor: themeVariables["--color-sheet-solid"] }}
+      >
+        <SheetHeader
+          presentation="inline"
+          title={browserTabTitle(tab, resolveMessage)}
+          onClose={onClose}
+          accessibilityLabel={gt`Close`}
+          actions={[
+            ...(ready && tab.canGoBack
+              ? [
+                  {
+                    icon: "chevron.left" as const,
+                    accessibilityLabel: gt`Back`,
+                    onPress: () => command({ type: "history", delta: -1 }),
+                  },
+                ]
+              : []),
+            {
+              icon: "arrow.clockwise" as const,
+              accessibilityLabel: gt`Reload page`,
+              disabled: !ready,
+              onPress: () => command({ type: "reload" }),
+            },
+            ...(embeddedUrl
+              ? [
+                  {
+                    icon: "arrow.up.right" as const,
+                    accessibilityLabel: gt`Open in external browser`,
+                    onPress: () => void tryOpenExternalUrl(embeddedUrl),
+                  },
+                ]
+              : []),
+          ]}
+        />
+        <View className="flex-1">
+          {live ? (
+            <PreviewStreamWebView
+              key={`stream:${tab.tabId}`}
+              environmentId={environmentId}
+              threadId={threadId}
+              tabId={tab.tabId}
+              pdfUri={pdfUri}
+              ref={streamRef}
+              interactive
+              background={themeVariables["--color-sheet-solid"]}
+              onPictureInPicture={onPictureInPicture}
+              onStreamingChange={setStreaming}
+              onControl={(control) => setCanControl(control?.controller === "you")}
+            />
+          ) : (
+            <View className="flex-1" />
+          )}
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     // The route spans the Duo's rail, so the screen insets its own sides.
