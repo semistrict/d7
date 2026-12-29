@@ -27,6 +27,7 @@ export interface ParsedGitHubRepoSpec {
 export interface CloudProjectRepoRow {
   readonly project_id: string;
   readonly workspace_root: string;
+  readonly repo_root: string;
   readonly canonical_key: string;
   readonly provider: string;
   readonly owner: string;
@@ -136,8 +137,7 @@ export function normalizeCloudCloneDestinationPath(
     normalized !== CLOUD_WORKSPACE_BASE_DIR &&
     !normalized.startsWith(`${CLOUD_WORKSPACE_BASE_DIR}/`)
   ) {
-    const leaf = normalizedSegments.at(-1) || safeRepo;
-    return `${CLOUD_WORKSPACE_BASE_DIR}/${leaf}`;
+    throw new Error(`Destination path must be inside ${CLOUD_WORKSPACE_BASE_DIR}.`);
   }
   return normalized === CLOUD_WORKSPACE_BASE_DIR
     ? `${CLOUD_WORKSPACE_BASE_DIR}/${safeRepo}`
@@ -156,7 +156,7 @@ export function buildCloudRepositoryIdentity(row: CloudProjectRepoRow): Reposito
       remoteUrl,
     },
     webUrl: TrimmedNonEmptyString.make(row.web_url),
-    rootPath: TrimmedNonEmptyString.make(row.workspace_root),
+    rootPath: TrimmedNonEmptyString.make(row.repo_root || row.workspace_root),
     displayName,
     provider: SourceControlProviderKind.make(row.provider),
     owner: TrimmedNonEmptyString.make(row.owner),
@@ -174,6 +174,7 @@ export function upsertCloudProjectRepo(
   input: {
     readonly projectId: string;
     readonly workspaceRoot: string;
+    readonly repoRoot: string;
     readonly spec: ParsedGitHubRepoSpec;
     readonly defaultBranch: string | null;
   },
@@ -181,10 +182,11 @@ export function upsertCloudProjectRepo(
   const now = Date.now();
   sql.exec(
     `INSERT OR REPLACE INTO d7_cloud_do_project_repos
-     (project_id, workspace_root, canonical_key, provider, owner, name, remote_url, web_url, default_branch, created_at)
-     VALUES (?, ?, ?, 'github', ?, ?, ?, ?, ?, ?)`,
+     (project_id, workspace_root, repo_root, canonical_key, provider, owner, name, remote_url, web_url, default_branch, created_at)
+     VALUES (?, ?, ?, ?, 'github', ?, ?, ?, ?, ?, ?)`,
     input.projectId,
     input.workspaceRoot,
+    input.repoRoot,
     input.spec.canonicalKey,
     input.spec.owner,
     input.spec.name,
@@ -196,6 +198,7 @@ export function upsertCloudProjectRepo(
   return {
     project_id: input.projectId,
     workspace_root: input.workspaceRoot,
+    repo_root: input.repoRoot,
     canonical_key: input.spec.canonicalKey,
     provider: "github",
     owner: input.spec.owner,
@@ -338,7 +341,23 @@ export async function lookupCloudGitHubRepository(
   const response = await fetch(`https://api.github.com/repos/${parsed.owner}/${parsed.name}`, {
     headers,
   });
-  if (response.status === 404 || response.status === 403) {
+  if (response.status === 403) {
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    const bodyText = await response.text().catch(() => "");
+    if (remaining === "0" || /rate limit/i.test(bodyText)) {
+      throw new Error(
+        token
+          ? "GitHub API rate limit exceeded. Try again shortly."
+          : "GitHub API rate limit exceeded. Sign in with GitHub or try again shortly.",
+      );
+    }
+    throw new Error(
+      token
+        ? `GitHub repository ${parsed.nameWithOwner} was not found or your GitHub account cannot access it.`
+        : `GitHub repository ${parsed.nameWithOwner} was not found or requires GitHub sign-in.`,
+    );
+  }
+  if (response.status === 404) {
     throw new Error(
       token
         ? `GitHub repository ${parsed.nameWithOwner} was not found or your GitHub account cannot access it.`

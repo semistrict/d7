@@ -2269,7 +2269,6 @@
   "ca76b9875b7f4f0a": "Clone to cloud",
   "dbb08d8033f0a1a8": "Add to another machine",
   "b0cc15e3f3058639": ["Clone ", { "i": 1, "v": "v" }, " directly from GitHub over HTTPS."],
-  "4bced4c06b24be2c": ["Clone ", { "i": 1, "v": "v" }, " directly over HTTPS."],
   "4ce53b9fc5d1a8ac": ["Clone ", { "i": 1, "v": "v" }, " and bring the local files git does not track."],
   "77494a56d6315a2e": "Clone over",
   "f767e13d73317dce": "Clones directly from GitHub using your connected GitHub account.",

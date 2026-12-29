@@ -2676,7 +2676,6 @@
   "ca76b9875b7f4f0a": "Clonar para a nuvem",
   "dbb08d8033f0a1a8": "Adicionar a outra máquina",
   "b0cc15e3f3058639": ["Clone ", { "i": 1, "v": "v" }, " diretamente do GitHub via HTTPS."],
-  "4bced4c06b24be2c": ["Clone ", { "i": 1, "v": "v" }, " diretamente via HTTPS."],
   "4ce53b9fc5d1a8ac": ["Clone ", { "i": 1, "v": "v" }, " e traga os arquivos locais que o git não rastreia."],
   "77494a56d6315a2e": "Clonar via",
   "f767e13d73317dce": "Clona diretamente do GitHub usando sua conta do GitHub conectada.",

@@ -2824,7 +2824,6 @@
   "ca76b9875b7f4f0a": "In die Cloud klonen",
   "dbb08d8033f0a1a8": "Zu einem anderen Rechner hinzufügen",
   "b0cc15e3f3058639": ["Klont ", { "i": 1, "v": "v" }, " direkt von GitHub über HTTPS."],
-  "4bced4c06b24be2c": ["Klont ", { "i": 1, "v": "v" }, " direkt über HTTPS."],
   "4ce53b9fc5d1a8ac": [{ "i": 1, "v": "v" }, " klonen und die lokalen Dateien mitnehmen, die git nicht verfolgt."],
   "77494a56d6315a2e": "Klonen über",
   "f767e13d73317dce": "Klont direkt von GitHub über Ihr verbundenes GitHub-Konto.",

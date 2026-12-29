@@ -3,12 +3,23 @@ import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operation
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import { useEnvironments } from "../state/environments";
 import { useEnvironmentsWithScope } from "../state/session";
 
 export type AddProjectTarget = Pick<EnvironmentOption, "environmentId" | "label" | "machine">;
+
+function isGitHubProject(project: EnvironmentProject): boolean {
+  if (project.repositoryIdentity?.provider === "github") return true;
+  const remoteUrl = withoutRemoteUrlCredentials(
+    project.repositoryIdentity?.origin?.remoteUrl ??
+      project.repositoryIdentity?.locator.remoteUrl ??
+      "",
+  );
+  return /^(?:https?:\/\/|ssh:\/\/(?:[^@]+@)?|(?:[^@\s]+@)?)github\.com[:/]/i.test(remoteUrl);
+}
 
 /**
  * Connected machines that do not have the project yet and can clone it.
@@ -22,6 +33,7 @@ export function useAddProjectTargets(
   const { environments } = useEnvironments();
   const canClone = useEnvironmentsWithScope(environments, AuthSourceControlWriteScope);
   if (!project?.repositoryIdentity?.locator.remoteUrl) return [];
+  const allowCloudTargets = isGitHubProject(project);
   const hasProject = new Set([
     project.environmentId,
     ...(projectEnvironments ?? []).map((env) => env.environmentId),
@@ -33,7 +45,8 @@ export function useAddProjectTargets(
         !hasProject.has(environment.environmentId) &&
         canClone.has(environment.environmentId) &&
         canCreateProjectInEnvironment(environment.connection.phase) &&
-        environment.serverConfig !== null,
+        environment.serverConfig !== null &&
+        (allowCloudTargets || resolveEnvironmentMachineKind(environment.serverConfig) !== "cloud"),
     )
     .map((environment) => ({
       environmentId: environment.environmentId,

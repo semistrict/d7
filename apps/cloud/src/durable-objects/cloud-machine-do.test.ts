@@ -2059,6 +2059,7 @@ describe("CloudMachineDO", () => {
         args: ReadonlyArray<string>;
         env?: Record<string, string>;
       }> = [];
+      const writeChunks: Array<string> = [];
       registerCloudMachineVmFactory(async () => ({
         exec: async (cmd, args, opts) => {
           execCalls.push({ cmd, args, ...(opts?.env ? { env: opts.env } : {}) });
@@ -2068,6 +2069,9 @@ describe("CloudMachineDO", () => {
               stderr: "fatal: auth failed for gho_cloud_secret_token",
               exitCode: 128,
             };
+          }
+          if (args[1]?.includes("base64 -d")) {
+            writeChunks.push(args[4] ?? "");
           }
           return { stdout: "", stderr: "", exitCode: 0 };
         },
@@ -2090,6 +2094,27 @@ describe("CloudMachineDO", () => {
         "/home/agent/workspace/d7-vm",
       ]);
       expect(gitCall?.env?.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
+
+      // Out-of-workspace absolute destination paths are rejected rather than silently remapped.
+      const outOfWorkspace = await rpcCall("clone-bad-path", WS_METHODS.projectCloneStart, {
+        projectId: "proj-bad-path",
+        title: "d7",
+        createdAt: "2026-12-29T00:00:00.000Z",
+        remoteUrl: "https://github.com/semistrict/d7.git",
+        destinationPath: "/etc/d7",
+      });
+      expect(outOfWorkspace?._tag).toBe("Failure");
+
+      // Large projects.writeFile payloads are chunked below Linux MAX_ARG_STRLEN.
+      const largeContent = "A".repeat(120_000);
+      const writeRes = await rpcCall("write-large", WS_METHODS.projectsWriteFile, {
+        cwd: "/home/agent/workspace/d7",
+        relativePath: ".env.local",
+        contents: largeContent,
+      });
+      expect(writeRes?._tag).toBe("Success");
+      expect(writeChunks.length).toBeGreaterThan(1);
+      expect(writeChunks.every((chunk) => chunk.length <= 48_000)).toBe(true);
     } finally {
       registerCloudMachineVmFactory(null);
       fetchMock.mockRestore();

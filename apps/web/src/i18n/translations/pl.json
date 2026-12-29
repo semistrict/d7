@@ -3180,7 +3180,6 @@
   "ca76b9875b7f4f0a": "Sklonuj do chmury",
   "dbb08d8033f0a1a8": "Dodaj na innym komputerze",
   "b0cc15e3f3058639": ["Sklonuj ", { "i": 1, "v": "v" }, " bezpośrednio z GitHub przez HTTPS."],
-  "4bced4c06b24be2c": ["Sklonuj ", { "i": 1, "v": "v" }, " bezpośrednio przez HTTPS."],
   "4ce53b9fc5d1a8ac": ["Sklonuj ", { "i": 1, "v": "v" }, " i przenieś lokalne pliki, których git nie śledzi."],
   "77494a56d6315a2e": "Klonowanie przez",
   "f767e13d73317dce": "Klonuje bezpośrednio z GitHub przy użyciu połączonego konta GitHub.",

@@ -95,6 +95,7 @@ import {
   readCloudProjectRepoByProjectId,
   readCloudProjectRepoByWorkspaceRoot,
   upsertCloudProjectRepo,
+  type ParsedGitHubRepoSpec,
 } from "../lib/cloud-github-clone.ts";
 import {
   buildCloudPiServerProvider,
@@ -330,12 +331,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     { readonly runId: string | null; readonly resolve: (answers: ProviderUserInputAnswers) => void }
   >();
   readonly #projectClones = new Map<string, ProjectCloneSnapshot>();
-  readonly #cancelledCloneProjectIds = new Set<string>();
+  readonly #cloneAttemptTokens = new Map<string, number>();
+  readonly #inFlightCloneTasks = new Map<string, Promise<void>>();
   readonly #lastCloneRequests = new Map<
     string,
     {
-      readonly httpsUrl: string;
+      readonly workspaceRoot: string;
       readonly destinationPath: string;
+      readonly spec: ParsedGitHubRepoSpec;
+      readonly defaultBranch: string | null;
       readonly repository: SourceControlRepositoryInfo;
     }
   >();
@@ -459,6 +463,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           `CREATE TABLE IF NOT EXISTS d7_cloud_do_project_repos (
             project_id TEXT PRIMARY KEY,
             workspace_root TEXT NOT NULL,
+            repo_root TEXT NOT NULL,
             canonical_key TEXT NOT NULL,
             provider TEXT NOT NULL DEFAULT 'github',
             owner TEXT NOT NULL,
@@ -1413,7 +1418,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#activeSessionByThread.clear();
     this.#runningRunIds.clear();
     this.#projectClones.clear();
-    this.#cancelledCloneProjectIds.clear();
+    this.#cloneAttemptTokens.clear();
+    this.#inFlightCloneTasks.clear();
     this.#lastCloneRequests.clear();
 
     for (const ws of this.ctx.getWebSockets()) {
@@ -2863,92 +2869,118 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     machine: CloudMachineRow,
     input: {
       readonly projectId: ProjectId;
-      readonly httpsUrl: string;
+      readonly attemptToken: number;
+      readonly workspaceRoot: string;
       readonly destinationPath: string;
+      readonly spec: ParsedGitHubRepoSpec;
+      readonly defaultBranch: string | null;
       readonly repository: SourceControlRepositoryInfo;
       readonly startedAt: IsoDateTime;
+      readonly cleanDestinationFirst?: boolean;
     },
   ): void {
     const projectIdStr = String(input.projectId);
     const expectedEpoch = this.#enrollmentEpoch;
-    const task = (async () => {
-      try {
-        const vm = await this.#getVm();
-        if (
-          this.#enrollmentEpoch !== expectedEpoch ||
-          !this.#machine ||
-          this.#cancelledCloneProjectIds.has(projectIdStr)
-        ) {
-          return;
+    const prevTask = this.#inFlightCloneTasks.get(projectIdStr) ?? Promise.resolve();
+    const isCurrentAttempt = () =>
+      this.#enrollmentEpoch === expectedEpoch &&
+      this.#machine !== undefined &&
+      this.#cloneAttemptTokens.get(projectIdStr) === input.attemptToken;
+
+    const cleanupPartialCheckout = async (vm: DoAgentToolExec) => {
+      await vm
+        .exec("rm", ["-rf", "--", input.destinationPath], { timeout: 15_000 })
+        .catch(() => {});
+    };
+
+    const task = prevTask
+      .catch(() => {})
+      .then(async () => {
+        if (!isCurrentAttempt()) return;
+        let vm: DoAgentToolExec | null = null;
+        try {
+          vm = await this.#getVm();
+          if (!isCurrentAttempt()) return;
+          if (input.cleanDestinationFirst) {
+            await cleanupPartialCheckout(vm);
+            if (!isCurrentAttempt()) return;
+          }
+          this.#emitProjectCloneSnapshot({
+            projectId: input.projectId,
+            remoteUrl: TrimmedNonEmptyString.make(input.spec.httpsUrl),
+            destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
+            repository: input.repository,
+            phase: "running",
+            stage: "receiving",
+            percent: 50,
+            detail: "Cloning from GitHub over HTTPS…",
+            error: null,
+            startedAt: input.startedAt,
+            endedAt: null,
+            sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+          });
+          await cloneGitHubRepoIntoVm({
+            vm,
+            env: this.env,
+            ownerUserId: machine.owner,
+            httpsUrl: input.spec.httpsUrl,
+            destinationPath: input.destinationPath,
+          });
+          if (!isCurrentAttempt()) {
+            await cleanupPartialCheckout(vm);
+            return;
+          }
+          upsertCloudProjectRepo(this.#sql, {
+            projectId: projectIdStr,
+            workspaceRoot: input.workspaceRoot,
+            repoRoot: input.destinationPath,
+            spec: input.spec,
+            defaultBranch: input.defaultBranch,
+          });
+          this.#emitProjectCloneSnapshot({
+            projectId: input.projectId,
+            remoteUrl: TrimmedNonEmptyString.make(input.spec.httpsUrl),
+            destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
+            repository: input.repository,
+            phase: "done",
+            stage: "checkout",
+            percent: 100,
+            detail: null,
+            error: null,
+            startedAt: input.startedAt,
+            endedAt: IsoDateTime.make(new Date().toISOString()),
+            sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+          });
+          await broadcastShellUpdate(this.#makeRpcContext(machine)).catch(() => {});
+        } catch (err) {
+          if (!isCurrentAttempt()) {
+            if (vm) await cleanupPartialCheckout(vm);
+            return;
+          }
+          const message = (err instanceof Error ? err.message : String(err)).slice(0, 1000);
+          this.#emitProjectCloneSnapshot({
+            projectId: input.projectId,
+            remoteUrl: TrimmedNonEmptyString.make(input.spec.httpsUrl),
+            destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
+            repository: input.repository,
+            phase: "failed",
+            stage: "receiving",
+            percent: null,
+            detail: null,
+            error: message,
+            startedAt: input.startedAt,
+            endedAt: IsoDateTime.make(new Date().toISOString()),
+            sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+          });
         }
-        this.#emitProjectCloneSnapshot({
-          projectId: input.projectId,
-          remoteUrl: TrimmedNonEmptyString.make(input.httpsUrl),
-          destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
-          repository: input.repository,
-          phase: "running",
-          stage: "receiving",
-          percent: 50,
-          detail: "Cloning from GitHub over HTTPS…",
-          error: null,
-          startedAt: input.startedAt,
-          endedAt: null,
-          sequence: NonNegativeInt.make(++this.#projectCloneSeq),
-        });
-        await cloneGitHubRepoIntoVm({
-          vm,
-          env: this.env,
-          ownerUserId: machine.owner,
-          httpsUrl: input.httpsUrl,
-          destinationPath: input.destinationPath,
-        });
-        if (
-          this.#enrollmentEpoch !== expectedEpoch ||
-          !this.#machine ||
-          this.#cancelledCloneProjectIds.has(projectIdStr)
-        ) {
-          return;
+      })
+      .finally(() => {
+        if (this.#inFlightCloneTasks.get(projectIdStr) === task) {
+          this.#inFlightCloneTasks.delete(projectIdStr);
         }
-        this.#emitProjectCloneSnapshot({
-          projectId: input.projectId,
-          remoteUrl: TrimmedNonEmptyString.make(input.httpsUrl),
-          destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
-          repository: input.repository,
-          phase: "done",
-          stage: "checkout",
-          percent: 100,
-          detail: null,
-          error: null,
-          startedAt: input.startedAt,
-          endedAt: IsoDateTime.make(new Date().toISOString()),
-          sequence: NonNegativeInt.make(++this.#projectCloneSeq),
-        });
-        await broadcastShellUpdate(this.#makeRpcContext(machine)).catch(() => {});
-      } catch (err) {
-        if (
-          this.#enrollmentEpoch !== expectedEpoch ||
-          !this.#machine ||
-          this.#cancelledCloneProjectIds.has(projectIdStr)
-        ) {
-          return;
-        }
-        const message = (err instanceof Error ? err.message : String(err)).slice(0, 1000);
-        this.#emitProjectCloneSnapshot({
-          projectId: input.projectId,
-          remoteUrl: TrimmedNonEmptyString.make(input.httpsUrl),
-          destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
-          repository: input.repository,
-          phase: "failed",
-          stage: "receiving",
-          percent: null,
-          detail: null,
-          error: message,
-          startedAt: input.startedAt,
-          endedAt: IsoDateTime.make(new Date().toISOString()),
-          sequence: NonNegativeInt.make(++this.#projectCloneSeq),
-        });
-      }
-    })();
+      });
+
+    this.#inFlightCloneTasks.set(projectIdStr, task);
     if (typeof this.ctx.waitUntil === "function") {
       this.ctx.waitUntil(task);
     }
@@ -3039,6 +3071,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         const resolvedProjectId = Option.isSome(existingOwner)
           ? existingOwner.value.projectId
           : ProjectId.make(input.projectId || `proj-cloud-${crypto.randomUUID().slice(0, 12)}`);
+        const projectIdStr = String(resolvedProjectId);
+        const existingRepo = readCloudProjectRepoByProjectId(this.#sql, projectIdStr);
+        if (existingRepo && existingRepo.canonical_key !== lookedUp.spec.canonicalKey) {
+          throw new Error(
+            `Folder ${workspaceRoot} already belongs to ${existingRepo.owner}/${existingRepo.name}. Choose a different folder.`,
+          );
+        }
         const title = input.title.trim() || lookedUp.spec.name;
         const rpcCtx = this.#makeRpcContext(machine);
 
@@ -3053,19 +3092,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           });
         }
 
-        upsertCloudProjectRepo(this.#sql, {
-          projectId: String(resolvedProjectId),
+        const startedAt = IsoDateTime.make(new Date().toISOString());
+        const attemptToken = (this.#cloneAttemptTokens.get(projectIdStr) ?? 0) + 1;
+        this.#cloneAttemptTokens.set(projectIdStr, attemptToken);
+        this.#lastCloneRequests.set(projectIdStr, {
           workspaceRoot,
+          destinationPath,
           spec: lookedUp.spec,
           defaultBranch: lookedUp.defaultBranch,
-        });
-
-        const startedAt = IsoDateTime.make(new Date().toISOString());
-        const projectIdStr = String(resolvedProjectId);
-        this.#cancelledCloneProjectIds.delete(projectIdStr);
-        this.#lastCloneRequests.set(projectIdStr, {
-          httpsUrl: lookedUp.spec.httpsUrl,
-          destinationPath,
           repository: lookedUp.repository,
         });
 
@@ -3087,12 +3121,22 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           await broadcastShellUpdate(rpcCtx).catch(() => {});
           this.#runBackgroundVmClone(machine, {
             projectId: resolvedProjectId,
-            httpsUrl: lookedUp.spec.httpsUrl,
+            attemptToken,
+            workspaceRoot,
             destinationPath,
+            spec: lookedUp.spec,
+            defaultBranch: lookedUp.defaultBranch,
             repository: lookedUp.repository,
             startedAt,
           });
         } else {
+          upsertCloudProjectRepo(this.#sql, {
+            projectId: projectIdStr,
+            workspaceRoot,
+            repoRoot: destinationPath,
+            spec: lookedUp.spec,
+            defaultBranch: lookedUp.defaultBranch,
+          });
           this.#emitProjectCloneSnapshot({
             projectId: resolvedProjectId,
             remoteUrl: TrimmedNonEmptyString.make(lookedUp.spec.httpsUrl),
@@ -3122,7 +3166,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         if (!current || current.phase !== "running") {
           return { applied: false };
         }
-        this.#cancelledCloneProjectIds.add(projectId);
+        // Invalidate the active attempt token so any in-flight VM clone discards its output and cleans up.
+        this.#cloneAttemptTokens.set(projectId, (this.#cloneAttemptTokens.get(projectId) ?? 0) + 1);
         this.#emitProjectCloneSnapshot({
           ...current,
           phase: "cancelled",
@@ -3141,11 +3186,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
         const resolvedProjectId = ProjectId.make(projectId);
         const startedAt = IsoDateTime.make(new Date().toISOString());
-        this.#cancelledCloneProjectIds.delete(projectId);
+        const attemptToken = (this.#cloneAttemptTokens.get(projectId) ?? 0) + 1;
+        this.#cloneAttemptTokens.set(projectId, attemptToken);
         if (registeredVmFactory) {
           this.#emitProjectCloneSnapshot({
             projectId: resolvedProjectId,
-            remoteUrl: TrimmedNonEmptyString.make(last.httpsUrl),
+            remoteUrl: TrimmedNonEmptyString.make(last.spec.httpsUrl),
             destinationPath: TrimmedNonEmptyString.make(last.destinationPath),
             repository: last.repository,
             phase: "running",
@@ -3159,15 +3205,26 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           });
           this.#runBackgroundVmClone(machine, {
             projectId: resolvedProjectId,
-            httpsUrl: last.httpsUrl,
+            attemptToken,
+            workspaceRoot: last.workspaceRoot,
             destinationPath: last.destinationPath,
+            spec: last.spec,
+            defaultBranch: last.defaultBranch,
             repository: last.repository,
             startedAt,
+            cleanDestinationFirst: true,
           });
         } else {
+          upsertCloudProjectRepo(this.#sql, {
+            projectId,
+            workspaceRoot: last.workspaceRoot,
+            repoRoot: last.destinationPath,
+            spec: last.spec,
+            defaultBranch: last.defaultBranch,
+          });
           this.#emitProjectCloneSnapshot({
             projectId: resolvedProjectId,
-            remoteUrl: TrimmedNonEmptyString.make(last.httpsUrl),
+            remoteUrl: TrimmedNonEmptyString.make(last.spec.httpsUrl),
             destinationPath: TrimmedNonEmptyString.make(last.destinationPath),
             repository: last.repository,
             phase: "done",
@@ -3262,7 +3319,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         const vm = await this.#getVm();
         let b64: string;
         if (input.encoding === "base64") {
-          b64 = input.contents;
+          b64 = input.contents.replace(/\s+/g, "");
         } else {
           const bytes = new TextEncoder().encode(input.contents);
           let binary = "";
@@ -3271,20 +3328,26 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           }
           b64 = btoa(binary);
         }
-        const res = await vm.exec(
+        const initRes = await vm.exec(
           "/bin/bash",
-          [
-            "-c",
-            'mkdir -p "$1" && printf %s "$3" | base64 -d > "$2"',
-            "--",
-            parentDir,
-            fullPath,
-            b64,
-          ],
+          ["-c", 'mkdir -p "$1" && : > "$2"', "--", parentDir, fullPath],
           { timeout: 15_000 },
         );
-        if ((res.exitCode ?? 1) !== 0) {
-          throw new Error(res.stderr?.trim() || `Failed to write ${cleanRel}.`);
+        if ((initRes.exitCode ?? 1) !== 0) {
+          throw new Error(initRes.stderr?.trim() || `Failed to create ${cleanRel}.`);
+        }
+        // Chunk base64 writes below Linux MAX_ARG_STRLEN (128 KiB) so large files never hit E2BIG.
+        const CHUNK_SIZE = 48_000;
+        for (let offset = 0; offset < b64.length; offset += CHUNK_SIZE) {
+          const chunk = b64.slice(offset, offset + CHUNK_SIZE);
+          const res = await vm.exec(
+            "/bin/bash",
+            ["-c", 'printf %s "$2" | base64 -d >> "$1"', "--", fullPath, chunk],
+            { timeout: 15_000 },
+          );
+          if ((res.exitCode ?? 1) !== 0) {
+            throw new Error(res.stderr?.trim() || `Failed to write ${cleanRel}.`);
+          }
         }
         return { relativePath: cleanRel };
       },

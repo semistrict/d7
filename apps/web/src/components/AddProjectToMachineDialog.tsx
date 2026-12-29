@@ -21,7 +21,7 @@ import {
   cloneUrlProtocol,
   withoutRemoteUrlCredentials,
 } from "@t3tools/shared/cloneUrl";
-import { ArrowRightIcon, GlobeIcon } from "lucide-react";
+import { ArrowRightIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { useMessages, T, useGT, Var, plural, part } from "gt-react";
 import { create } from "zustand";
@@ -139,9 +139,6 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     ? (httpsUrl ?? sourceUrl)
     : ((protocol === "ssh" ? sshUrl : protocol === "https" ? httpsUrl : null) ?? sourceUrl);
   const repoDisplayName = project?.repositoryIdentity?.displayName ?? project?.title ?? "";
-  const isGitHubRepo =
-    project?.repositoryIdentity?.provider === "github" ||
-    /^https?:\/\/github\.com\//i.test(remoteUrl);
 
   const targetEnvironment = environments.find((env) => env.environmentId === target?.environmentId);
   const defaultPath = getCloneDestinationPath(
@@ -328,15 +325,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             </DialogTitle>
             <DialogDescription>
               {isCloudTarget ? (
-                isGitHubRepo ? (
-                  <T>
-                    Clone <Var>{repoDisplayName}</Var> directly from GitHub over HTTPS.
-                  </T>
-                ) : (
-                  <T>
-                    Clone <Var>{repoDisplayName}</Var> directly over HTTPS.
-                  </T>
-                )
+                <T>
+                  Clone <Var>{repoDisplayName}</Var> directly from GitHub over HTTPS.
+                </T>
               ) : (
                 <T>
                   Clone <Var>{repoDisplayName}</Var> and bring the local files git does not track.
@@ -350,12 +341,8 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 {isCloudTarget ? (
                   <>
                     <span className="flex min-w-0 items-center gap-1.5 font-medium text-sm">
-                      {isGitHubRepo ? (
-                        <GitHubIcon className="size-3.5 shrink-0" aria-hidden />
-                      ) : (
-                        <GlobeIcon className="size-3.5 shrink-0" aria-hidden />
-                      )}
-                      <span className="truncate">{isGitHubRepo ? "GitHub" : gt`Repository`}</span>
+                      <GitHubIcon className="size-3.5 shrink-0" aria-hidden />
+                      <span className="truncate">GitHub</span>
                     </span>
                     <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
                       <MiddleTruncate value={repoDisplayName} />
@@ -467,7 +454,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 </ToggleGroup>
               ) : null}
               <span className="truncate font-mono text-muted-foreground text-xs">{remoteUrl}</span>
-              {isCloudTarget && isGitHubRepo ? (
+              {isCloudTarget ? (
                 <p className="text-muted-foreground text-xs">
                   <T>Clones directly from GitHub using your connected GitHub account.</T>
                 </p>

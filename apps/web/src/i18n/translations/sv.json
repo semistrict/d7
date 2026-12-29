@@ -2511,7 +2511,6 @@
   "ca76b9875b7f4f0a": "Klona till molnet",
   "dbb08d8033f0a1a8": "Lägg till på en annan dator",
   "b0cc15e3f3058639": ["Klona ", { "i": 1, "v": "v" }, " direkt från GitHub via HTTPS."],
-  "4bced4c06b24be2c": ["Klona ", { "i": 1, "v": "v" }, " direkt via HTTPS."],
   "4ce53b9fc5d1a8ac": ["Klona ", { "i": 1, "v": "v" }, " och ta med de lokala filer som git inte spårar."],
   "77494a56d6315a2e": "Klona via",
   "f767e13d73317dce": "Klonar direkt från GitHub med ditt anslutna GitHub-konto.",
