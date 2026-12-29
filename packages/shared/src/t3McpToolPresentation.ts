@@ -555,6 +555,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Update", "Updating", "Updated", "a workstream item"],
     "workstream-write",
   ),
+  d7_reorder_workstream_tasks: tool(
+    ["Reorder", "Reordering", "Reordered", "workstream tasks"],
+    "workstream-write",
+  ),
   d7_delete_workstream_item: tool(
     ["Delete", "Deleting", "Deleted", "a workstream item"],
     "workstream-write",

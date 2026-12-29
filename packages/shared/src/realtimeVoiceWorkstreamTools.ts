@@ -21,6 +21,10 @@ const WORKSTREAM_ID = text("Workstream id.");
 const ITEM_ID = text("Id of the task, check, or note.");
 const THREAD_IDS = list("Thread ids. Defaults to the active thread.");
 const PROJECT_REPOS = list("Repo slugs (e.g. 'owner/repo'); first is primary.");
+const TASK_TAGS = list(
+  "Freeform tags (e.g. 'security') or key:value tags (e.g. 'severity:high', 'pr:9').",
+);
+const TASK_PROJECT_REPOS = list("Associated project repo slugs (e.g. 'owner/repo').");
 const COORDINATOR_MODEL_SELECTION = {
   type: "object",
   description:
@@ -227,6 +231,8 @@ const TOOLS = {
         "Initial status. Task: todo, in_progress, review, done. Check: pending, passing, failing.",
       ),
       priority: PRIORITY,
+      tags: TASK_TAGS,
+      projectRepos: TASK_PROJECT_REPOS,
       prompt: text("Self-contained executable prompt for a task."),
       schedule: SCHEDULE,
       relevantPaths: RELEVANT_PATHS,
@@ -244,10 +250,25 @@ const TOOLS = {
       body: text("New details or note body."),
       status: text("Task: todo, in_progress, review, done. Check: pending, passing, failing."),
       priority: PRIORITY_OR_CLEAR,
+      tags: TASK_TAGS,
+      projectRepos: TASK_PROJECT_REPOS,
       prompt: text("New executable prompt for a task."),
       schedule: SCHEDULE,
     },
     required: ["workstreamId", "itemId"],
+  },
+  d7_reorder_workstream_tasks: {
+    status: "Reordering tasks…",
+    description:
+      "Force-order open tasks in a Dockyard 7 workstream. Pass taskIds in top-to-bottom rank order, optionally with beforeTaskId, afterTaskId, or position ('top' or 'bottom').",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      taskIds: list("Open task ids in desired top-to-bottom order."),
+      beforeTaskId: text("Place taskIds immediately before this open task id."),
+      afterTaskId: text("Place taskIds immediately after this open task id."),
+      position: choice(["top", "bottom"], "Place taskIds at 'top' (default) or 'bottom'."),
+    },
+    required: ["workstreamId", "taskIds"],
   },
   d7_delete_workstream_item: {
     status: "Deleting workstream item…",
@@ -282,6 +303,8 @@ const TOOLS = {
       summary: text("Context and why this matters."),
       prompt: text("Self-contained instructions for whoever begins this task."),
       priority: PRIORITY,
+      tags: TASK_TAGS,
+      projectRepos: TASK_PROJECT_REPOS,
       workstreamId: text(
         "Target workstream id. Omit for the active thread's linked workstream or team backlog.",
       ),
@@ -309,6 +332,8 @@ const TOOLS = {
             prompt: text("Self-contained instructions for executing this stage."),
             summary: text("Short summary."),
             priority: PRIORITY,
+            tags: TASK_TAGS,
+            projectRepos: TASK_PROJECT_REPOS,
             scheduledAtIso: text("ISO-8601 timestamp when this stage becomes due."),
             delayHoursAfterPrevious: count(
               "Hours after the previous stage completes before this stage becomes due (stage 2+).",
@@ -336,7 +361,11 @@ const TOOLS = {
         [...WORKSTREAM_TASK_PRIORITIES, "none"],
         "Task priority filter ('none' for unprioritized tasks).",
       ),
-      search: text("Search text matching task title, body, prompt, or assignee."),
+      tags: list(
+        "Filter by tags: freeform ('security'), key:value ('severity:high'), or key wildcard ('pr:*').",
+      ),
+      projectRepo: text("Filter by associated project repo slug (e.g. 'owner/repo') or 'none'."),
+      search: text("Search text matching task title, body, prompt, tags, projects, or assignee."),
     },
   },
   d7_task_action: {

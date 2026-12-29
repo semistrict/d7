@@ -3369,6 +3369,7 @@
   "691d33ebe4725a4e": "organización",
   "692428608f5bf02f": [["count", "plural", { "=1": "Se intentó buscar pull requests", "other": ["Se intentó buscar pull requests ", ["count"], " veces"] }]],
   "6938318ac59ec943": "Actualizar un elemento de un Workstream",
+  "6bbad3f27be04a38": "Reordenar tareas del flujo de trabajo",
   "693b52d94887fcc3": "La entrada de voz necesita acceso al micrófono. Permite el acceso en los ajustes del navegador o del sistema y vuelve a intentarlo.",
   "693ea2b78c273b2a": "Instalado",
   "694791dcf5061fb0": ["Recuperar espacio en ", ["environment"]],

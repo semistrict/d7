@@ -960,6 +960,7 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
   Effect.gen(function* () {
     const updates: Array<unknown> = [];
     const itemUpdates: Array<unknown> = [];
+    const reorders: Array<unknown> = [];
     const client = {
       updateWorkstream: (workstreamId: string, patch: unknown) =>
         Effect.sync(() => {
@@ -969,6 +970,11 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
       updateWorkstreamItem: (workstreamId: string, itemId: string, patch: unknown) =>
         Effect.sync(() => {
           itemUpdates.push({ workstreamId, itemId, patch });
+          return {};
+        }),
+      reorderWorkstreamTasks: (workstreamId: string, payload: unknown) =>
+        Effect.sync(() => {
+          reorders.push({ workstreamId, payload });
           return {};
         }),
     } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
@@ -999,5 +1005,13 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
       { workstreamId: "ws_1", itemId: "wsi_1", patch: { status: "done" } },
       { workstreamId: "ws_1", itemId: "wsi_1", patch: { priority: null } },
     ]);
+
+    yield* runWorkstreamTool(
+      client,
+      "d7_reorder_workstream_tasks",
+      { workstreamId: " ws_1 ", taskIds: ["wsi_2", "", "wsi_1"], beforeTaskId: "" },
+      {},
+    );
+    expect(reorders).toEqual([{ workstreamId: "ws_1", payload: { taskIds: ["wsi_2", "wsi_1"] } }]);
   }),
 );

@@ -23,6 +23,7 @@ import {
   usePendingTaskSuggestions,
 } from "./multiplayerLiveStore";
 import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskProjectPill, TaskTagPill } from "./TaskMetadataBadges";
 import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
@@ -333,6 +334,17 @@ function SuggestedTaskCard({
               <p className="line-clamp-2 text-2xs text-muted-foreground">
                 <WorkstreamMarkdown text={task.item.body} inline />
               </p>
+            ) : null}
+            {(task.item.projectRepos && task.item.projectRepos.length > 0) ||
+            (task.item.tags && task.item.tags.length > 0) ? (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                {task.item.projectRepos?.map((repo) => (
+                  <TaskProjectPill key={repo} repo={repo} />
+                ))}
+                {task.item.tags?.map((tag) => (
+                  <TaskTagPill key={tag} tag={tag} />
+                ))}
+              </div>
             ) : null}
             {task.item.provenance ? (
               <TaskProvenanceDetails provenance={task.item.provenance} compact />

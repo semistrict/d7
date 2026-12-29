@@ -38,6 +38,9 @@ const schema = defineSchema({
     body: v.string(),
     status: nullableText,
     priority: v.optional(nullableText),
+    sort_order: v.optional(nullableNumber),
+    tags_json: v.optional(nullableText),
+    project_repos_json: v.optional(nullableText),
     author_user_id: v.string(),
     author_display_name: v.string(),
     author_avatar_url: nullableText,
@@ -350,7 +353,7 @@ const cutover = {
       "org_workstream_items",
       "id",
       "created_at",
-      new Set(["priority"]),
+      new Set(["priority", "sort_order", "tags_json", "project_repos_json"]),
     ),
     ...importTable(
       "workstreamThreads",
@@ -442,6 +445,14 @@ const persistentAgentView = {
   ],
 };
 
+const taskOrderTagsProjectsView = {
+  id: "029_workstream_task_order_tags_projects",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstream_items",
+    `CREATE VIEW org_workstream_items AS SELECT ${viewColumns("workstreamItems").join(", ")} FROM workstreamItems`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -466,6 +477,7 @@ export class WorkstreamShard {
         taskPriorityView,
         coordinatorModelSelectionView,
         persistentAgentView,
+        taskOrderTagsProjectsView,
       ]);
     });
   }

@@ -41,6 +41,9 @@ const ContextTask = Schema.Struct({
   title: Schema.String,
   status: Schema.String,
   priority: Schema.optional(Schema.NullOr(Schema.String)),
+  sortOrder: Schema.optional(Schema.NullOr(Schema.Finite)),
+  tags: Schema.optional(Schema.Array(Schema.String)),
+  projectRepos: Schema.optional(Schema.Array(Schema.String)),
   claimedBy: Schema.NullOr(Schema.String),
 });
 const ContextNote = Schema.Struct({
@@ -209,10 +212,18 @@ function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamC
       ),
     );
     const taskLines = fit(
-      openTasks.map(
-        ({ id, title, status, priority, claimedBy }) =>
-          `- ${singleLine(title, 120)} (task ${id}, ${status.replaceAll("_", " ")}${priority ? `, ${singleLine(priority, 16)} priority` : ""}${claimedBy === null ? "" : `, claimed by ${singleLine(claimedBy, 60)}`})`,
-      ),
+      openTasks.map(({ id, title, status, priority, tags, projectRepos, claimedBy }) => {
+        const meta: string[] = [`task ${id}`, status.replaceAll("_", " ")];
+        if (priority) meta.push(`${singleLine(priority, 16)} priority`);
+        if (projectRepos && projectRepos.length > 0) {
+          meta.push(`projects: ${projectRepos.map((repo) => singleLine(repo, 60)).join(", ")}`);
+        }
+        if (tags && tags.length > 0) {
+          meta.push(`tags: ${tags.map((tag) => singleLine(tag, 40)).join(", ")}`);
+        }
+        if (claimedBy !== null) meta.push(`claimed by ${singleLine(claimedBy, 60)}`);
+        return `- ${singleLine(title, 120)} (${meta.join(", ")})`;
+      }),
     );
     if (threadLines.length + taskLines.length === 0) return [];
     return [
@@ -232,10 +243,13 @@ function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamC
       workstreams.map(({ workstreamId, threads = [], openTasks = [] }) => [
         workstreamId,
         threads.map((thread) => [thread.threadId, thread.branch, isActive(thread)]),
-        openTasks.map(({ id, status, priority, claimedBy }) => [
+        openTasks.map(({ id, status, priority, sortOrder, tags, projectRepos, claimedBy }) => [
           id,
           status,
           priority ?? null,
+          sortOrder ?? null,
+          tags ?? [],
+          projectRepos ?? [],
           claimedBy,
         ]),
       ]),

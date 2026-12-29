@@ -35,7 +35,9 @@ import {
   isWorkstreamTaskPriority,
   isWorkstreamTemplate,
   validateWorkstreamItemPriority,
+  validateWorkstreamItemProjectRepos,
   validateWorkstreamItemStatus,
+  validateWorkstreamItemTags,
   validateWorkstreamTaskSchedulePatch,
   WORKSTREAM_TASK_PRIORITIES,
   type WorkstreamTaskSchedulePatch,
@@ -93,6 +95,8 @@ function parseOptionalTaskFields(
   | {
       readonly ok: true;
       readonly priority?: WorkstreamTaskPriority | null;
+      readonly tags?: ReadonlyArray<string> | null;
+      readonly projectRepos?: ReadonlyArray<string> | null;
       readonly prompt?: string | null;
       readonly provenance?: unknown;
       readonly schedule?: WorkstreamTaskSchedulePatch | null;
@@ -106,6 +110,24 @@ function parseOptionalTaskFields(
       return { ok: false, error: checked.error };
     }
     priority = checked.priority;
+  }
+
+  let tags: ReadonlyArray<string> | null | undefined;
+  if (body.tags !== undefined) {
+    const checked = validateWorkstreamItemTags(kind, body.tags);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    tags = checked.tags;
+  }
+
+  let projectRepos: ReadonlyArray<string> | null | undefined;
+  if (body.projectRepos !== undefined) {
+    const checked = validateWorkstreamItemProjectRepos(kind, body.projectRepos);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    projectRepos = checked.projectRepos;
   }
 
   let prompt: string | null | undefined;
@@ -159,6 +181,8 @@ function parseOptionalTaskFields(
   return {
     ok: true,
     ...(priority !== undefined ? { priority } : {}),
+    ...(tags !== undefined ? { tags } : {}),
+    ...(projectRepos !== undefined ? { projectRepos } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(hasProvenance ? { provenance } : {}),
     ...(schedule !== undefined ? { schedule } : {}),
@@ -421,6 +445,13 @@ export async function handleDockyardMultiplayerRoutes(
     const workstreamIdParam = url.searchParams.get("workstreamId")?.trim() || null;
     const statusParam = url.searchParams.get("status")?.trim() || null;
     const priorityParam = url.searchParams.get("priority")?.trim() || null;
+    const tagParams = url.searchParams
+      .getAll("tag")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+      .slice(0, 20);
+    const projectRepoParam =
+      (url.searchParams.get("projectRepo") ?? url.searchParams.get("project"))?.trim() || null;
     const rawSearchParam =
       (url.searchParams.get("search") ?? url.searchParams.get("q"))?.trim() || null;
     const searchParam = rawSearchParam ? rawSearchParam.slice(0, 200) : null;
@@ -459,6 +490,8 @@ export async function handleDockyardMultiplayerRoutes(
       workstreamIdParam !== null ||
       statusParam !== null ||
       priorityParam !== null ||
+      tagParams.length > 0 ||
+      projectRepoParam !== null ||
       searchParam !== null
         ? {
             ...(workstreamIdParam !== null ? { workstreamId: workstreamIdParam } : {}),
@@ -478,6 +511,8 @@ export async function handleDockyardMultiplayerRoutes(
             ...(priorityParam !== null
               ? { priority: priorityParam as WorkstreamTaskPriority | "none" }
               : {}),
+            ...(tagParams.length > 0 ? { tags: tagParams } : {}),
+            ...(projectRepoParam !== null ? { projectRepo: projectRepoParam } : {}),
             ...(searchParam !== null ? { search: searchParam } : {}),
           }
         : undefined;
@@ -530,6 +565,10 @@ export async function handleDockyardMultiplayerRoutes(
           title: rawTitle,
           ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
           ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
+          ...(taskFields.tags !== undefined ? { tags: taskFields.tags } : {}),
+          ...(taskFields.projectRepos !== undefined
+            ? { projectRepos: taskFields.projectRepos }
+            : {}),
           ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
           ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
           ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
@@ -773,6 +812,80 @@ export async function handleDockyardMultiplayerRoutes(
     return json({ workstream }, 200);
   }
 
+  // POST /api/dockyard/workstreams/:id/tasks/reorder
+  const wsReorderTasksMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/tasks\/reorder$/.exec(
+    pathname,
+  );
+  if (wsReorderTasksMatch?.[1]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(wsReorderTasksMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ error: "Invalid JSON body." }, 400);
+    }
+    const taskIds = parseStringArray(body.taskIds);
+    if (!taskIds || taskIds.length === 0) {
+      return json({ error: "taskIds must be a non-empty array of strings." }, 400);
+    }
+    if (
+      body.beforeTaskId !== undefined &&
+      body.beforeTaskId !== null &&
+      typeof body.beforeTaskId !== "string"
+    ) {
+      return json({ error: "beforeTaskId must be a string or null." }, 400);
+    }
+    if (
+      body.afterTaskId !== undefined &&
+      body.afterTaskId !== null &&
+      typeof body.afterTaskId !== "string"
+    ) {
+      return json({ error: "afterTaskId must be a string or null." }, 400);
+    }
+    if (
+      body.position !== undefined &&
+      body.position !== null &&
+      body.position !== "top" &&
+      body.position !== "bottom"
+    ) {
+      return json({ error: 'position must be "top" or "bottom".' }, 400);
+    }
+    const result = await orgDo.reorderWorkstreamTasks(
+      wsId,
+      {
+        taskIds,
+        ...(body.beforeTaskId !== undefined
+          ? { beforeTaskId: body.beforeTaskId as string | null }
+          : {}),
+        ...(body.afterTaskId !== undefined
+          ? { afterTaskId: body.afterTaskId as string | null }
+          : {}),
+        ...(body.position !== undefined
+          ? { position: body.position as "top" | "bottom" | null }
+          : {}),
+      },
+      {
+        userId: session.userId,
+        displayName,
+        avatarUrl: session.avatarUrl,
+      },
+      source,
+      eventOrigin,
+    );
+    if (!result.ok) {
+      return json({ error: result.error }, result.status);
+    }
+    return json(
+      {
+        workstream: result.workstream,
+        taskIds: result.taskIds,
+        itemOrders: result.itemOrders,
+        updatedAt: result.updatedAt,
+      },
+      200,
+    );
+  }
+
   // POST /api/dockyard/workstreams/:id/items
   const wsItemsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/items$/.exec(pathname);
   if (wsItemsMatch?.[1]) {
@@ -819,6 +932,10 @@ export async function handleDockyardMultiplayerRoutes(
           body: rawBody,
           status: statusCheck.status,
           ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
+          ...(taskFields.tags !== undefined ? { tags: taskFields.tags } : {}),
+          ...(taskFields.projectRepos !== undefined
+            ? { projectRepos: taskFields.projectRepos }
+            : {}),
           ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
           ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
           ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
@@ -1091,6 +1208,10 @@ export async function handleDockyardMultiplayerRoutes(
               ? { status: body.status as WorkstreamTaskStatus | WorkstreamCheckStatus | null }
               : {}),
             ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
+            ...(taskFields.tags !== undefined ? { tags: taskFields.tags } : {}),
+            ...(taskFields.projectRepos !== undefined
+              ? { projectRepos: taskFields.projectRepos }
+              : {}),
             ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
             ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
             ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),

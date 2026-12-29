@@ -10161,3 +10161,222 @@ it("publishes persistent-agent workstreams into org workstream-context with uniq
   expect(unpublished.persistentAgent).toBeNull();
   expect(await orgDo.getPersistentAgentWorkstreamsContext("unlinked-thread")).toEqual([]);
 });
+
+it("supports force-ordered task reordering, freeform and key:value tags, project associations, and filtering", async () => {
+  const { orgDo, env, alice } = await createTestOrgHarness();
+  const session = alice;
+
+  const ws = await orgDo.createWorkstream({
+    title: "Security Minder",
+    goal: "Track security findings across repos.",
+    projectRepos: ["semistrict/hotbed", "semistrict/d7", "semistrict/unkernel"],
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+  });
+
+  const postItem = async (body: Record<string, unknown>) =>
+    handleDockyardMultiplayerRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      env,
+      session,
+    );
+
+  // Create tasks with freeform tags, key:value tags, and projectRepos.
+  const res1 = await postItem({
+    kind: "task",
+    title: "Fix bash injection in cloud read tool",
+    priority: "high",
+    tags: ["security", "severity : high", "pr:9", "SECURITY"],
+    projectRepos: ["semistrict/d7"],
+  });
+  expect(res1?.status).toBe(201);
+  const { item: t1 } = (await res1!.json()) as { item: WorkstreamItemRecord };
+  expect(t1.tags).toEqual(["security", "severity:high", "pr:9"]);
+  expect(t1.projectRepos).toEqual(["semistrict/d7"]);
+
+  const res2 = await postItem({
+    kind: "task",
+    title: "Enforce Module.imports allowlists",
+    priority: "medium",
+    tags: ["security", "severity:critical"],
+    projectRepos: ["semistrict/unkernel"],
+  });
+  expect(res2?.status).toBe(201);
+  const { item: t2 } = (await res2!.json()) as { item: WorkstreamItemRecord };
+
+  const res3 = await postItem({
+    kind: "task",
+    title: "Rotate staging token",
+    priority: "low",
+    tags: ["ops", "severity:low"],
+    projectRepos: [],
+  });
+  expect(res3?.status).toBe(201);
+  const { item: t3 } = (await res3!.json()) as { item: WorkstreamItemRecord };
+
+  // Invalid tags (empty key/value or reserved wildcard `*`), reserved `none` project, and non-task tags are rejected.
+  const badTagRes = await postItem({ kind: "task", title: "Bad tag", tags: ["severity:"] });
+  expect(badTagRes?.status).toBe(400);
+  const wildcardTagRes = await postItem({
+    kind: "task",
+    title: "Wildcard tag",
+    tags: ["severity:*"],
+  });
+  expect(wildcardTagRes?.status).toBe(400);
+  const reservedProjectRes = await postItem({
+    kind: "task",
+    title: "Reserved project",
+    projectRepos: ["none"],
+  });
+  expect(reservedProjectRes?.status).toBe(400);
+  const noteTagRes = await postItem({ kind: "note", title: "Note", tags: ["security"] });
+  expect(noteTagRes?.status).toBe(400);
+
+  // Force-order all active tasks: [t3, t1, t2].
+  const reorderRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/tasks/reorder`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ taskIds: [t3.id, t1.id, t2.id] }),
+    }),
+    env,
+    session,
+  );
+  expect(reorderRes?.status).toBe(200);
+  const reordered = (await reorderRes!.json()) as {
+    taskIds: ReadonlyArray<string>;
+    itemOrders: ReadonlyArray<{ id: string; sortOrder: number }>;
+  };
+  expect(reordered.taskIds).toEqual([t3.id, t1.id, t2.id]);
+  expect(reordered.itemOrders).toEqual([
+    { id: t3.id, sortOrder: 0 },
+    { id: t1.id, sortOrder: 1 },
+    { id: t2.id, sortOrder: 2 },
+  ]);
+
+  // Move t2 before t3 via relative anchor.
+  const moveRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/tasks/reorder`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ taskIds: [t2.id], beforeTaskId: t3.id }),
+    }),
+    env,
+    session,
+  );
+  expect(moveRes?.status).toBe(200);
+  expect(((await moveRes!.json()) as { taskIds: ReadonlyArray<string> }).taskIds).toEqual([
+    t2.id,
+    t3.id,
+    t1.id,
+  ]);
+
+  // Newly added task in an already force-ordered workstream appends at the end.
+  const res4 = await postItem({
+    kind: "task",
+    title: "Audit preview redirects",
+    tags: ["security", "pr:14"],
+    projectRepos: ["semistrict/d7"],
+  });
+  expect(res4?.status).toBe(201);
+  const { item: t4 } = (await res4!.json()) as { item: WorkstreamItemRecord };
+  expect(t4.sortOrder).toBe(3);
+
+  // GET /api/dockyard/tasks respects force order when workstreamId is passed and supports tag & projectRepo filters.
+  const allWsTasksRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws.id}`),
+    env,
+    session,
+  );
+  expect(allWsTasksRes?.status).toBe(200);
+  const allWsTasks = (await allWsTasksRes!.json()) as { tasks: ReadonlyArray<OrgPickupableTask> };
+  expect(allWsTasks.tasks.map((entry) => entry.item.id)).toEqual([t2.id, t3.id, t1.id, t4.id]);
+
+  // Filter by tag wildcard pr:* + projectRepo semistrict/d7.
+  const filteredRes = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws.id}&tag=pr:*&projectRepo=semistrict/d7`,
+    ),
+    env,
+    session,
+  );
+  expect(filteredRes?.status).toBe(200);
+  const filtered = (await filteredRes!.json()) as { tasks: ReadonlyArray<OrgPickupableTask> };
+  expect(filtered.tasks.map((entry) => entry.item.id)).toEqual([t1.id, t4.id]);
+
+  // Filter by projectRepo=none returns only tasks without project associations.
+  const unassignedRes = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws.id}&projectRepo=none`,
+    ),
+    env,
+    session,
+  );
+  expect(unassignedRes?.status).toBe(200);
+  const unassigned = (await unassignedRes!.json()) as { tasks: ReadonlyArray<OrgPickupableTask> };
+  expect(unassigned.tasks.map((entry) => entry.item.id)).toEqual([t3.id]);
+
+  // PATCH updates tags and projectRepos cleanly.
+  const patchRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${t3.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tags: ["ops", "owner:ramon"],
+        projectRepos: ["semistrict/hotbed"],
+      }),
+    }),
+    env,
+    session,
+  );
+  expect(patchRes?.status).toBe(200);
+  const patched = (await patchRes!.json()) as { item: WorkstreamItemRecord };
+  expect(patched.item.tags).toEqual(["ops", "owner:ramon"]);
+  expect(patched.item.projectRepos).toEqual(["semistrict/hotbed"]);
+
+  // Completing clears sortOrder and rejects reordering; reopening appends cleanly without rank collision.
+  const completed = await orgDo.completeWorkstreamTask(ws.id, t4.id, {
+    userId: alice.userId,
+    displayName: alice.displayName,
+    avatarUrl: null,
+  });
+  expect(completed.ok && completed.item.sortOrder).toBeNull();
+  const doneReorderRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/tasks/reorder`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ taskIds: [t4.id] }),
+    }),
+    env,
+    session,
+  );
+  expect(doneReorderRes?.status).toBe(400);
+
+  // Reopening t4 assigns a fresh append rank (no collision with existing ranks).
+  const reopenRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${t4.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "todo" }),
+    }),
+    env,
+    session,
+  );
+  expect(reopenRes?.status).toBe(200);
+  const reopened = (await reopenRes!.json()) as { item: WorkstreamItemRecord };
+  expect(reopened.item.sortOrder).toBe(3);
+
+  // Search does not match JSON punctuation and folds Unicode consistently.
+  const quoteSearchRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws.id}&search=%22`),
+    env,
+    session,
+  );
+  expect(
+    ((await quoteSearchRes!.json()) as { tasks: ReadonlyArray<OrgPickupableTask> }).tasks,
+  ).toHaveLength(0);
+});

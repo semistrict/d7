@@ -288,6 +288,9 @@ export const makeWorkstreamOperations = (
     d7_delete_workstream_item: ({ workstreamId, itemId }) =>
       client.deleteWorkstreamItem(workstreamId, itemId),
 
+    d7_reorder_workstream_tasks: ({ workstreamId, ...payload }) =>
+      client.reorderWorkstreamTasks(workstreamId, payload),
+
     d7_link_workstream_thread: Effect.fnUntraced(function* ({ workstreamId, threadIds, move }) {
       const { done, failed } = yield* forEachThread(yield* callingThreadOr(threadIds), (threadId) =>
         WorkstreamLinks.linkThread(client, { workstreamId, threadId, move }),
@@ -359,6 +362,8 @@ export const makeWorkstreamOperations = (
           body: summary || prompt,
           ...(summary ? { summary } : {}),
           ...(stage.priority === undefined ? {} : { priority: stage.priority }),
+          ...(stage.tags === undefined ? {} : { tags: stage.tags }),
+          ...(stage.projectRepos === undefined ? {} : { projectRepos: stage.projectRepos }),
           prompt,
           schedule,
           provenance,

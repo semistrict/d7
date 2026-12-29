@@ -30,6 +30,7 @@ import type {
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type { WorkstreamWatchHoldSync } from "@t3tools/contracts/dockyardProtocol";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
+import { foldSearchText } from "@t3tools/shared/path";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
 import {
@@ -58,14 +59,20 @@ import {
   isClosedWorkstreamStatus,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
+  matchesWorkstreamTaskProjectFilter,
+  matchesWorkstreamTaskTagFilters,
+  MAX_WORKSTREAM_TASK_REORDER_IDS,
   sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamPersistentAgent,
+  sanitizeWorkstreamTaskProjectRepos,
+  sanitizeWorkstreamTaskTags,
   sanitizeWorkstreamThreadDefaults,
   sanitizeWorkstreamWatchFilter,
   validateWorkstreamPersistentAgentInput,
   WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
   WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS,
   workstreamCoordinatorAvatarSeed,
+  workstreamTaskPriorityRank,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorCheckpoint,
   type WorkstreamCoordinatorHandoff,
@@ -115,7 +122,9 @@ import {
   sanitizeWorkstreamTaskPrompt,
   sanitizeWorkstreamTaskProvenance,
   validateWorkstreamItemPriority,
+  validateWorkstreamItemProjectRepos,
   validateWorkstreamItemStatus,
+  validateWorkstreamItemTags,
   type WorkstreamTaskSchedulePatch,
 } from "../lib/multiplayer.ts";
 import type {
@@ -2196,6 +2205,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         if (!options?.skipWatch)
           await this.watches.changed(event.workstreamId, "item removed", source);
         break;
+      case "workstream.items.reordered":
+        if (!options?.skipWatch) await this.watches.changed(event.workstreamId, "task", source);
+        break;
     }
     const payload = JSON.stringify(event);
     for (const socket of this.liveSockets.keys()) {
@@ -2664,6 +2676,73 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return row.author_user_id;
   }
 
+  private parseWorkstreamItemTagsSync(row: { readonly tags_json?: string | null }): Array<string> {
+    if (!row.tags_json) return [];
+    return sanitizeWorkstreamTaskTags(parseScopesJson(row.tags_json));
+  }
+
+  private parseWorkstreamItemProjectReposSync(row: {
+    readonly project_repos_json?: string | null;
+  }): Array<string> {
+    if (!row.project_repos_json) return [];
+    return sanitizeWorkstreamTaskProjectRepos(parseScopesJson(row.project_repos_json));
+  }
+
+  private parseWorkstreamItemSortOrderSync(row: {
+    readonly sort_order?: number | null;
+  }): number | null {
+    return typeof row.sort_order === "number" && Number.isFinite(row.sort_order)
+      ? row.sort_order
+      : null;
+  }
+
+  private getNextTaskSortOrderSync(wsId: string): number | null {
+    const row = this.ctx.storage.sql
+      .exec<{ max_order: number | null }>(
+        `SELECT MAX(sort_order) AS max_order
+         FROM org_workstream_items
+         WHERE workstream_id = ? AND kind = 'task' AND filing_state = 'filed'
+           AND COALESCE(status, 'todo') != 'done' AND sort_order IS NOT NULL`,
+        wsId,
+      )
+      .toArray()[0];
+    if (typeof row?.max_order === "number" && Number.isFinite(row.max_order)) {
+      return row.max_order + 1;
+    }
+    return null;
+  }
+
+  private compareActiveTaskRows(
+    a: Pick<
+      WorkstreamItemRow,
+      "id" | "status" | "priority" | "sort_order" | "created_at" | "updated_at"
+    >,
+    b: Pick<
+      WorkstreamItemRow,
+      "id" | "status" | "priority" | "sort_order" | "created_at" | "updated_at"
+    >,
+  ): number {
+    const aOrder = this.parseWorkstreamItemSortOrderSync(a);
+    const bOrder = this.parseWorkstreamItemSortOrderSync(b);
+    if (aOrder !== null || bOrder !== null) {
+      if (aOrder === null) return 1;
+      if (bOrder === null) return -1;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+    }
+    const statusRank = (status: string | null) =>
+      status === "in_progress" ? 0 : status === "review" ? 1 : 2;
+    const statusDiff = statusRank(a.status) - statusRank(b.status);
+    if (statusDiff !== 0) return statusDiff;
+    const aPriority = isWorkstreamTaskPriority(a.priority) ? a.priority : null;
+    const bPriority = isWorkstreamTaskPriority(b.priority) ? b.priority : null;
+    const priorityDiff =
+      workstreamTaskPriorityRank(aPriority) - workstreamTaskPriorityRank(bPriority);
+    if (priorityDiff !== 0) return priorityDiff;
+    const timeDiff = (b.created_at ?? b.updated_at) - (a.created_at ?? a.updated_at);
+    if (timeDiff !== 0) return timeDiff;
+    return a.id.localeCompare(b.id);
+  }
+
   private mapWorkstreamItemRow(row: WorkstreamItemRow): WorkstreamItemRecord {
     const kind: WorkstreamItemKind = isWorkstreamItemKind(row.kind) ? row.kind : "note";
     const validated = validateWorkstreamItemStatus(kind, row.status, {
@@ -2712,6 +2791,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return {
       ...base,
       priority: isWorkstreamTaskPriority(row.priority) ? row.priority : null,
+      sortOrder: this.parseWorkstreamItemSortOrderSync(row),
+      tags: this.parseWorkstreamItemTagsSync(row),
+      projectRepos: this.parseWorkstreamItemProjectReposSync(row),
       prompt: row.prompt ?? null,
       filingState,
       autoFileAt: row.auto_file_at ?? null,
@@ -5418,7 +5500,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .exec<WorkstreamItemRow>(
         `SELECT * FROM org_workstream_items
          WHERE workstream_id = ? AND filing_state = 'filed'
-         ORDER BY created_at ASC, id ASC`,
+         ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC, id ASC`,
         id,
       )
       .toArray()
@@ -5884,10 +5966,79 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           .toArray()
           .map((row) => [row.thread_id, row]),
       );
+      let targetNextSortOrder = this.getNextTaskSortOrderSync(targetId);
+      const anySourceHasOrder =
+        targetNextSortOrder !== null ||
+        sources.some((src) => this.getNextTaskSortOrderSync(src.id) !== null);
+      if (anySourceHasOrder && targetNextSortOrder === null) {
+        const targetActiveTasks = sql
+          .exec<
+            Pick<
+              WorkstreamItemRow,
+              "id" | "status" | "priority" | "sort_order" | "created_at" | "updated_at"
+            >
+          >(
+            `SELECT id, status, priority, sort_order, created_at, updated_at
+             FROM org_workstream_items
+             WHERE workstream_id = ? AND kind = 'task' AND filing_state = 'filed'
+               AND COALESCE(status, 'todo') != 'done'`,
+            targetId,
+          )
+          .toArray();
+        targetActiveTasks.sort((a, b) => this.compareActiveTaskRows(a, b));
+        for (const [index, row] of targetActiveTasks.entries()) {
+          await db.patch("workstreamItems", row.id, { sort_order: index });
+        }
+        targetNextSortOrder = targetActiveTasks.length;
+      }
+
       for (const src of sources) {
         const { id } = src;
-        for (const item of this.workstreamItemIds(id))
-          await db.patch("workstreamItems", item.id, { workstream_id: targetId });
+        if (anySourceHasOrder) {
+          const srcItems = sql
+            .exec<
+              Pick<
+                WorkstreamItemRow,
+                | "id"
+                | "kind"
+                | "filing_state"
+                | "status"
+                | "priority"
+                | "sort_order"
+                | "created_at"
+                | "updated_at"
+              >
+            >(
+              `SELECT id, kind, filing_state, status, priority, sort_order, created_at, updated_at
+               FROM org_workstream_items
+               WHERE workstream_id = ?`,
+              id,
+            )
+            .toArray();
+          const srcActiveTasks = srcItems
+            .filter(
+              (item) =>
+                item.kind === "task" && item.filing_state === "filed" && item.status !== "done",
+            )
+            .toSorted((a, b) => this.compareActiveTaskRows(a, b));
+          const activeOrderById = new Map<string, number>();
+          for (const task of srcActiveTasks) {
+            activeOrderById.set(task.id, targetNextSortOrder ?? 0);
+            targetNextSortOrder = (targetNextSortOrder ?? 0) + 1;
+          }
+          for (const item of srcItems) {
+            const assignedOrder = activeOrderById.get(item.id);
+            await db.patch("workstreamItems", item.id, {
+              workstream_id: targetId,
+              ...(item.kind === "task"
+                ? { sort_order: assignedOrder !== undefined ? assignedOrder : null }
+                : {}),
+            });
+          }
+        } else {
+          for (const item of this.workstreamItemIds(id))
+            await db.patch("workstreamItems", item.id, { workstream_id: targetId });
+        }
         for (const link of sql
           .exec<WorkstreamThreadRow>(
             "SELECT * FROM org_workstream_threads WHERE workstream_id = ?",
@@ -6526,10 +6677,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         now,
       );
 
+      const nextSortOrder =
+        row.status !== "done" && this.parseWorkstreamItemSortOrderSync(row) === null
+          ? this.getNextTaskSortOrderSync(row.workstream_id)
+          : undefined;
+
       await this.workstreams.write(async (db) => {
         await db.patch("workstreamItems", row.id, {
           filing_state: "filed",
           auto_file_at: null,
+          ...(nextSortOrder !== undefined ? { sort_order: nextSortOrder } : {}),
           schedule_json: resolvedSchedule ? JSON.stringify(resolvedSchedule) : null,
           schedule_state: resolvedSchedule?.state ?? "none",
           due_at: resolvedSchedule?.dueAt ?? null,
@@ -6836,6 +6993,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         | "all"
         | null;
       readonly priority?: WorkstreamTaskPriority | "none" | null;
+      readonly tags?: ReadonlyArray<string> | null;
+      readonly projectRepo?: string | null;
       readonly search?: string | null;
     },
   ): {
@@ -6845,12 +7004,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const filterWsId = cleanOptionalId(filters?.workstreamId);
     const filterStatus = filters?.status ?? null;
     const filterPriority = filters?.priority ?? null;
-    const searchTokens = (filters?.search ?? "")
+    const filterTags = (filters?.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
+    const filterProjectRepo = filters?.projectRepo?.trim() || null;
+    const searchTokens = foldSearchText(filters?.search ?? "")
       .trim()
-      .toLowerCase()
       .split(/\s+/)
       .filter((token) => token.length > 0)
       .slice(0, 8);
+    const hasPostSqlFilters =
+      filterTags.length > 0 || filterProjectRepo !== null || searchTokens.length > 0;
     const workstreamRows = filterWsId
       ? this.ctx.storage.sql
           .exec<WorkstreamRow>(
@@ -6909,43 +7071,96 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       whereClauses.push("i.priority = ?");
       queryParams.push(filterPriority);
     }
-    for (const token of searchTokens) {
-      whereClauses.push(
-        "instr(lower(i.title || ' ' || i.body || ' ' || COALESCE(i.prompt, '') || ' ' || COALESCE(i.priority, '') || ' ' || COALESCE(i.author_display_name, '') || ' ' || COALESCE(i.claimed_by_display_name, '')), ?) > 0",
-      );
-      queryParams.push(token);
+    if (!hasPostSqlFilters) {
+      queryParams.push(MAX_ORG_PICKUP_TASKS);
     }
-    queryParams.push(MAX_ORG_PICKUP_TASKS);
 
-    const filedRows = this.ctx.storage.sql
-      .exec<WorkstreamItemRow>(
-        `SELECT i.*
-         FROM org_workstream_items i
-         INNER JOIN org_workstreams w ON w.id = i.workstream_id
-         WHERE ${whereClauses.join(" AND ")}
-         ORDER BY
-           CASE
-             WHEN i.schedule_state = 'ready' AND i.claimed_by_user_id IS NULL THEN 0
-             WHEN i.claimed_by_user_id IS NOT NULL THEN 1
-             WHEN i.schedule_state = 'ready' THEN 2
-             WHEN i.prompt IS NOT NULL AND length(trim(i.prompt)) > 0 AND i.schedule_state = 'none' THEN 3
-             WHEN i.schedule_state = 'scheduled' THEN 4
-             WHEN i.schedule_state = 'waiting' THEN 5
-             WHEN i.schedule_state = 'paused' THEN 6
-             ELSE 7
-           END ASC,
-           ${TASK_PRIORITY_ORDER_SQL.replace("priority", "i.priority")} ASC,
-           COALESCE(i.due_at, 9999999999999) ASC,
-           i.updated_at DESC,
-           i.created_at DESC,
-           i.id ASC
-         LIMIT ?`,
-        ...queryParams,
-      )
-      .toArray();
+    const orderByClause = filterWsId
+      ? `CASE WHEN i.sort_order IS NULL THEN 1 ELSE 0 END ASC,
+         i.sort_order ASC,
+         CASE
+           WHEN i.schedule_state = 'ready' AND i.claimed_by_user_id IS NULL THEN 0
+           WHEN i.claimed_by_user_id IS NOT NULL THEN 1
+           WHEN i.schedule_state = 'ready' THEN 2
+           WHEN i.prompt IS NOT NULL AND length(trim(i.prompt)) > 0 AND i.schedule_state = 'none' THEN 3
+           WHEN i.schedule_state = 'scheduled' THEN 4
+           WHEN i.schedule_state = 'waiting' THEN 5
+           WHEN i.schedule_state = 'paused' THEN 6
+           ELSE 7
+         END ASC,
+         ${TASK_PRIORITY_ORDER_SQL.replace("priority", "i.priority")} ASC,
+         COALESCE(i.due_at, 9999999999999) ASC,
+         i.updated_at DESC,
+         i.created_at DESC,
+         i.id ASC`
+      : `CASE
+           WHEN i.schedule_state = 'ready' AND i.claimed_by_user_id IS NULL THEN 0
+           WHEN i.claimed_by_user_id IS NOT NULL THEN 1
+           WHEN i.schedule_state = 'ready' THEN 2
+           WHEN i.prompt IS NOT NULL AND length(trim(i.prompt)) > 0 AND i.schedule_state = 'none' THEN 3
+           WHEN i.schedule_state = 'scheduled' THEN 4
+           WHEN i.schedule_state = 'waiting' THEN 5
+           WHEN i.schedule_state = 'paused' THEN 6
+           ELSE 7
+         END ASC,
+         ${TASK_PRIORITY_ORDER_SQL.replace("priority", "i.priority")} ASC,
+         CASE WHEN i.sort_order IS NULL THEN 1 ELSE 0 END ASC,
+         i.sort_order ASC,
+         COALESCE(i.due_at, 9999999999999) ASC,
+         i.updated_at DESC,
+         i.created_at DESC,
+         i.id ASC`;
+
+    const matchesRowSearch = (
+      row: WorkstreamItemRow,
+      rowTags: ReadonlyArray<string>,
+      rowRepos: ReadonlyArray<string>,
+    ): boolean => {
+      if (searchTokens.length === 0) return true;
+      const haystack = foldSearchText(
+        [
+          row.title,
+          row.body,
+          row.prompt ?? "",
+          isWorkstreamTaskPriority(row.priority) ? row.priority : "",
+          ...rowTags,
+          ...rowRepos,
+          row.author_display_name,
+          row.claimed_by_display_name ?? "",
+        ].join("\n"),
+      );
+      return searchTokens.every((token) => haystack.includes(token));
+    };
+
+    const filedCursor = this.ctx.storage.sql.exec<WorkstreamItemRow>(
+      `SELECT i.*
+       FROM org_workstream_items i
+       INNER JOIN org_workstreams w ON w.id = i.workstream_id
+       WHERE ${whereClauses.join(" AND ")}
+       ORDER BY ${orderByClause}
+       ${hasPostSqlFilters ? "" : "LIMIT ?"}`,
+      ...queryParams,
+    );
 
     const tasks: OrgPickupableTask[] = [];
-    for (const row of filedRows) {
+    for (const row of filedCursor) {
+      if (tasks.length >= MAX_ORG_PICKUP_TASKS) break;
+      const rowTags =
+        filterTags.length > 0 || searchTokens.length > 0
+          ? this.parseWorkstreamItemTagsSync(row)
+          : [];
+      if (filterTags.length > 0 && !matchesWorkstreamTaskTagFilters(rowTags, filterTags)) continue;
+      const rowRepos =
+        filterProjectRepo !== null || searchTokens.length > 0
+          ? this.parseWorkstreamItemProjectReposSync(row)
+          : [];
+      if (
+        filterProjectRepo !== null &&
+        !matchesWorkstreamTaskProjectFilter(rowRepos, filterProjectRepo)
+      ) {
+        continue;
+      }
+      if (!matchesRowSearch(row, rowTags, rowRepos)) continue;
       const ws = wsById.get(row.workstream_id);
       if (!ws) continue;
       const pickup = this.buildOrgPickupableTaskSync(
@@ -6991,19 +7206,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const rowPriority = isWorkstreamTaskPriority(row.priority) ? row.priority : null;
       if (filterPriority === "none" && rowPriority !== null) continue;
       if (isWorkstreamTaskPriority(filterPriority) && rowPriority !== filterPriority) continue;
-      if (searchTokens.length > 0) {
-        const haystack = [
-          row.title,
-          row.body,
-          row.prompt ?? "",
-          rowPriority ?? "",
-          row.author_display_name,
-          row.claimed_by_display_name ?? "",
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!searchTokens.every((token) => haystack.includes(token))) continue;
+      const rowTags = this.parseWorkstreamItemTagsSync(row);
+      const rowRepos = this.parseWorkstreamItemProjectReposSync(row);
+      if (filterTags.length > 0 && !matchesWorkstreamTaskTagFilters(rowTags, filterTags)) continue;
+      if (
+        filterProjectRepo !== null &&
+        !matchesWorkstreamTaskProjectFilter(rowRepos, filterProjectRepo)
+      ) {
+        continue;
       }
+      if (!matchesRowSearch(row, rowTags, rowRepos)) continue;
       const ws = wsById.get(row.workstream_id);
       if (!ws) continue;
       const pickup = this.buildOrgPickupableTaskSync(
@@ -7032,6 +7244,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         | "all"
         | null;
       readonly priority?: WorkstreamTaskPriority | "none" | null;
+      readonly tags?: ReadonlyArray<string> | null;
+      readonly projectRepo?: string | null;
       readonly search?: string | null;
     },
   ): Promise<{
@@ -7049,6 +7263,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly body?: string;
       readonly status?: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
       readonly priority?: WorkstreamTaskPriority | null;
+      readonly tags?: ReadonlyArray<string> | null;
+      readonly projectRepos?: ReadonlyArray<string> | null;
       readonly author: WorkstreamAuthor;
       readonly prompt?: string | null;
       readonly provenance?: unknown;
@@ -7073,6 +7289,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const priorityCheck = validateWorkstreamItemPriority(input.kind, input.priority);
     if (!priorityCheck.ok) {
       throw new Error(priorityCheck.error);
+    }
+    const tagsCheck = validateWorkstreamItemTags(input.kind, input.tags);
+    if (!tagsCheck.ok) {
+      throw new Error(tagsCheck.error);
+    }
+    const projectReposCheck = validateWorkstreamItemProjectRepos(input.kind, input.projectRepos);
+    if (!projectReposCheck.ok) {
+      throw new Error(projectReposCheck.error);
     }
 
     const now = Date.now();
@@ -7106,6 +7330,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         : 0;
     const filingState: WorkstreamTaskFilingState = autoFileDelay > 0 ? "pending" : "filed";
     const autoFileAt = autoFileDelay > 0 ? now + autoFileDelay : null;
+    const initialSortOrder =
+      isTask && filingState === "filed" && statusCheck.status !== "done"
+        ? this.getNextTaskSortOrderSync(wsId)
+        : null;
+    const tagsJson = isTask && tagsCheck.tags.length > 0 ? JSON.stringify(tagsCheck.tags) : null;
+    const projectReposJson =
+      isTask && projectReposCheck.projectRepos.length > 0
+        ? JSON.stringify(projectReposCheck.projectRepos)
+        : null;
 
     await this.workstreams.write(async (db) => {
       await db.insert(
@@ -7119,6 +7352,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           body,
           status: statusCheck.status,
           priority: priorityCheck.priority,
+          sort_order: initialSortOrder,
+          tags_json: tagsJson,
+          project_repos_json: projectReposJson,
           author_user_id: authorNormalized.userId,
           author_display_name: authorNormalized.displayName,
           author_avatar_url: authorNormalized.avatarUrl,
@@ -7179,6 +7415,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           kind: "task",
           status: item.status,
           priority: item.priority ?? null,
+          tags: item.tags ?? [],
+          projectRepos: item.projectRepos ?? [],
           title: item.title,
         },
         source,
@@ -7227,6 +7465,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly body?: string;
       readonly status?: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
       readonly priority?: WorkstreamTaskPriority | null;
+      readonly tags?: ReadonlyArray<string> | null;
+      readonly projectRepos?: ReadonlyArray<string> | null;
       readonly prompt?: string | null;
       readonly provenance?: unknown;
       readonly schedule?: WorkstreamTaskSchedulePatch | null;
@@ -7277,6 +7517,25 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         throw new Error(priorityCheck.error);
       }
       nextPriority = priorityCheck.priority;
+    }
+    let nextTagsJson: string | null = existingRow.tags_json ?? null;
+    if (patch.tags !== undefined) {
+      const tagsCheck = validateWorkstreamItemTags(kind, patch.tags);
+      if (!tagsCheck.ok) {
+        throw new Error(tagsCheck.error);
+      }
+      nextTagsJson = tagsCheck.tags.length > 0 ? JSON.stringify(tagsCheck.tags) : null;
+    }
+    let nextProjectReposJson: string | null = existingRow.project_repos_json ?? null;
+    if (patch.projectRepos !== undefined) {
+      const projectReposCheck = validateWorkstreamItemProjectRepos(kind, patch.projectRepos);
+      if (!projectReposCheck.ok) {
+        throw new Error(projectReposCheck.error);
+      }
+      nextProjectReposJson =
+        projectReposCheck.projectRepos.length > 0
+          ? JSON.stringify(projectReposCheck.projectRepos)
+          : null;
     }
 
     const now = Date.now();
@@ -7355,6 +7614,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const transitionedToDone =
       kind === "task" && !isPending && existingRow.status !== "done" && nextStatus === "done";
+    const reopenedFromDone =
+      kind === "task" && !isPending && existingRow.status === "done" && nextStatus !== "done";
+    const nextSortOrder =
+      kind === "task"
+        ? nextStatus === "done"
+          ? null
+          : reopenedFromDone
+            ? this.getNextTaskSortOrderSync(wsId)
+            : this.parseWorkstreamItemSortOrderSync(existingRow)
+        : undefined;
     let activatedDependentIds: Array<string> = [];
 
     await this.workstreams.write(async (db) => {
@@ -7363,6 +7632,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         body: nextBody,
         status: nextStatus,
         priority: nextPriority,
+        ...(nextSortOrder !== undefined ? { sort_order: nextSortOrder } : {}),
+        tags_json: nextTagsJson,
+        project_repos_json: nextProjectReposJson,
         prompt: nextPrompt,
         auto_file_at: nextAutoFileAt,
         provenance_json: nextProvenanceJson,
@@ -7426,6 +7698,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           previousStatus: existingRow.status,
           priority: nextPriorityLabel,
           previousPriority,
+          tags: item.tags ?? [],
+          projectRepos: item.projectRepos ?? [],
           title: item.title,
         },
         source,
@@ -7616,12 +7890,231 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return { itemId, workstream };
   }
 
+  async reorderWorkstreamTasks(
+    wsId: string,
+    input: {
+      readonly taskIds: ReadonlyArray<string>;
+      readonly beforeTaskId?: string | null;
+      readonly afterTaskId?: string | null;
+      readonly position?: "top" | "bottom" | null;
+    },
+    actor?: {
+      readonly userId: string;
+      readonly displayName: string;
+      readonly avatarUrl: string | null;
+    },
+    source?: Watcher,
+    origin?: WorkstreamEventOrigin,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly workstream: WorkstreamSummary;
+        readonly taskIds: ReadonlyArray<string>;
+        readonly itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>;
+        readonly updatedAt: number;
+      }
+    | { readonly ok: false; readonly status: 400 | 404; readonly error: string }
+  > {
+    const existingWs = this.getWorkstreamRowSync(wsId);
+    if (!existingWs) {
+      return { ok: false, status: 404, error: "Workstream not found." };
+    }
+    if (
+      !Array.isArray(input.taskIds) ||
+      input.taskIds.length === 0 ||
+      input.taskIds.length > MAX_WORKSTREAM_TASK_REORDER_IDS
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: `taskIds must be a non-empty array of up to ${MAX_WORKSTREAM_TASK_REORDER_IDS} task ids.`,
+      };
+    }
+    const movedIds: Array<string> = [];
+    const movedSet = new Set<string>();
+    for (const rawId of input.taskIds) {
+      const id = typeof rawId === "string" ? rawId.trim() : "";
+      if (!id) {
+        return { ok: false, status: 400, error: "taskIds entries must be non-empty strings." };
+      }
+      if (movedSet.has(id)) {
+        return { ok: false, status: 400, error: `Duplicate task id in taskIds: ${id}.` };
+      }
+      movedSet.add(id);
+      movedIds.push(id);
+    }
+
+    const beforeTaskId = cleanOptionalId(input.beforeTaskId);
+    const afterTaskId = cleanOptionalId(input.afterTaskId);
+    const position = input.position ?? null;
+    if (position !== null && position !== "top" && position !== "bottom") {
+      return { ok: false, status: 400, error: 'position must be "top" or "bottom".' };
+    }
+    const placementCount =
+      (beforeTaskId !== null ? 1 : 0) +
+      (afterTaskId !== null ? 1 : 0) +
+      (position !== null ? 1 : 0);
+    if (placementCount > 1) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Specify at most one of beforeTaskId, afterTaskId, or position.",
+      };
+    }
+
+    type ReorderTaskRow = Pick<
+      WorkstreamItemRow,
+      "id" | "title" | "status" | "priority" | "sort_order" | "created_at" | "updated_at"
+    >;
+    const allTaskRows = this.ctx.storage.sql
+      .exec<ReorderTaskRow>(
+        `SELECT id, title, status, priority, sort_order, created_at, updated_at
+         FROM org_workstream_items
+         WHERE workstream_id = ? AND kind = 'task' AND filing_state = 'filed'`,
+        wsId,
+      )
+      .toArray();
+    const activeRows: Array<ReorderTaskRow> = [];
+    const activeById = new Map<string, ReorderTaskRow>();
+    const doneIds = new Set<string>();
+    for (const row of allTaskRows) {
+      if (row.status === "done") {
+        doneIds.add(row.id);
+      } else {
+        activeRows.push(row);
+        activeById.set(row.id, row);
+      }
+    }
+
+    for (const id of movedIds) {
+      if (doneIds.has(id)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Only open (non-done) tasks can be reordered: ${id}.`,
+        };
+      }
+      if (!activeById.has(id)) {
+        return { ok: false, status: 400, error: `Task not found in workstream: ${id}.` };
+      }
+    }
+    const anchorId = beforeTaskId ?? afterTaskId;
+    if (anchorId !== null) {
+      if (movedSet.has(anchorId)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Anchor task ${anchorId} cannot also appear in taskIds.`,
+        };
+      }
+      if (doneIds.has(anchorId)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Anchor task must be an open (non-done) task: ${anchorId}.`,
+        };
+      }
+      if (!activeById.has(anchorId)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Anchor task not found in workstream: ${anchorId}.`,
+        };
+      }
+    }
+
+    activeRows.sort((a, b) => this.compareActiveTaskRows(a, b));
+    const remainingIds = activeRows.map((row) => row.id).filter((id) => !movedSet.has(id));
+
+    let nextOrderedIds: Array<string>;
+    if (beforeTaskId !== null) {
+      const idx = remainingIds.indexOf(beforeTaskId);
+      nextOrderedIds = [...remainingIds.slice(0, idx), ...movedIds, ...remainingIds.slice(idx)];
+    } else if (afterTaskId !== null) {
+      const idx = remainingIds.indexOf(afterTaskId);
+      nextOrderedIds = [
+        ...remainingIds.slice(0, idx + 1),
+        ...movedIds,
+        ...remainingIds.slice(idx + 1),
+      ];
+    } else if (position === "bottom") {
+      nextOrderedIds = [...remainingIds, ...movedIds];
+    } else {
+      nextOrderedIds = [...movedIds, ...remainingIds];
+    }
+
+    const now = Date.now();
+    const itemOrders = nextOrderedIds.map((id, sortOrder) => ({ id, sortOrder }));
+
+    await this.workstreams.write(async (db) => {
+      for (const entry of itemOrders) {
+        const existingRow = activeById.get(entry.id);
+        if (existingRow && this.parseWorkstreamItemSortOrderSync(existingRow) === entry.sortOrder) {
+          continue;
+        }
+        await db.patch("workstreamItems", entry.id, {
+          sort_order: entry.sortOrder,
+          updated_at: now,
+        });
+      }
+      await db.patch("workstreams", wsId, { updated_at: now });
+    });
+
+    const updatedWs = this.getWorkstreamRowSync(wsId)!;
+    const workstream = this.buildWorkstreamSummarySync(updatedWs);
+
+    await this.broadcastEvent(
+      {
+        type: "workstream.items.reordered",
+        workstreamId: wsId,
+        itemOrders,
+        updatedAt: now,
+        workstream,
+      },
+      source,
+      { skipWatch: true },
+    );
+
+    const resolvedOrigin =
+      origin ??
+      (actor
+        ? this.originFromUserSync(actor.userId, actor.displayName, actor.avatarUrl, source)
+        : undefined);
+    const singleMovedRow = movedIds.length === 1 ? (activeById.get(movedIds[0]!) ?? null) : null;
+    const singleMovedRank =
+      singleMovedRow !== null ? nextOrderedIds.indexOf(singleMovedRow.id) + 1 : null;
+    const summary =
+      singleMovedRow && singleMovedRank !== null
+        ? `Task reordered: "${singleMovedRow.title}" moved to #${singleMovedRank}`
+        : `Tasks reordered (${nextOrderedIds.length} active)`;
+    await this.emitWorkstreamEvent({
+      workstreamId: wsId,
+      type: "task.reordered",
+      summary,
+      actorUserId: actor?.userId ?? source?.owner ?? null,
+      actorDisplayName: actor?.displayName ?? null,
+      itemId: singleMovedRow?.id ?? null,
+      payload: {
+        movedCount: movedIds.length,
+        totalActive: nextOrderedIds.length,
+        topTaskIds: nextOrderedIds.slice(0, 10),
+      },
+      source,
+      origin: resolvedOrigin,
+    });
+
+    const latestWs = this.buildWorkstreamSummarySync(this.getWorkstreamRowSync(wsId)!);
+    return { ok: true, workstream: latestWs, taskIds: nextOrderedIds, itemOrders, updatedAt: now };
+  }
+
   async suggestTask(
     input: {
       readonly workstreamId?: string | null;
       readonly title: string;
       readonly body?: string;
       readonly priority?: WorkstreamTaskPriority | null;
+      readonly tags?: ReadonlyArray<string> | null;
+      readonly projectRepos?: ReadonlyArray<string> | null;
       readonly prompt?: string | null;
       readonly provenance?: unknown;
       readonly schedule?: WorkstreamTaskSchedulePatch | null;
@@ -7713,6 +8206,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         title: input.title,
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
+        ...(input.tags !== undefined ? { tags: input.tags } : {}),
+        ...(input.projectRepos !== undefined ? { projectRepos: input.projectRepos } : {}),
         ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
         provenance: sanitizedProvenance,
         ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
@@ -7844,10 +8339,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       };
     }
 
+    const nextSortOrder =
+      wasPending && row.status !== "done" && this.parseWorkstreamItemSortOrderSync(row) === null
+        ? this.getNextTaskSortOrderSync(wsId)
+        : undefined;
+
     await this.workstreams.write(async (db) => {
       await db.patch("workstreamItems", itemId, {
         filing_state: "filed",
         auto_file_at: null,
+        ...(nextSortOrder !== undefined ? { sort_order: nextSortOrder } : {}),
         schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
         schedule_state: nextSchedule?.state ?? "none",
         due_at: nextSchedule?.dueAt ?? null,
@@ -8000,10 +8501,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
       : null;
 
+    const nextSortOrder =
+      wasPending && this.parseWorkstreamItemSortOrderSync(row) === null
+        ? this.getNextTaskSortOrderSync(wsId)
+        : undefined;
+
     await this.workstreams.write(async (db) => {
       await db.patch("workstreamItems", itemId, {
         filing_state: "filed",
         auto_file_at: null,
+        ...(nextSortOrder !== undefined ? { sort_order: nextSortOrder } : {}),
         claimed_by_user_id: actor.userId,
         claimed_by_display_name: actorDisplayName,
         claimed_by_avatar_url: actor.avatarUrl ?? null,
@@ -8367,6 +8874,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     await this.workstreams.write(async (db) => {
       await db.patch("workstreamItems", itemId, {
         status: "done",
+        sort_order: null,
         completed_by_user_id: actor.userId,
         completed_by_display_name: actorDisplayName,
         completed_by_avatar_url: actor.avatarUrl ?? null,
@@ -8883,13 +9391,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             title: string;
             status: string | null;
             priority: string | null;
+            sort_order: number | null;
+            tags_json: string | null;
+            project_repos_json: string | null;
             claimed_by_display_name: string | null;
           }>(
-            `SELECT id, title, status, priority, claimed_by_display_name
+            `SELECT id, title, status, priority, sort_order, tags_json, project_repos_json, claimed_by_display_name
              FROM org_workstream_items
              WHERE workstream_id = ? AND kind = 'task' AND filing_state = 'filed'
                AND COALESCE(status, 'todo') != 'done'
              ORDER BY
+               CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC,
+               sort_order ASC,
                ${TASK_PRIORITY_ORDER_SQL} ASC,
                created_at ASC,
                id ASC
@@ -8903,6 +9416,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             title: task.title,
             status: (task.status ?? "todo") as WorkstreamTaskStatus,
             priority: isWorkstreamTaskPriority(task.priority) ? task.priority : null,
+            sortOrder: this.parseWorkstreamItemSortOrderSync(task),
+            tags: this.parseWorkstreamItemTagsSync(task),
+            projectRepos: this.parseWorkstreamItemProjectReposSync(task),
             claimedBy: task.claimed_by_display_name,
           })),
       };

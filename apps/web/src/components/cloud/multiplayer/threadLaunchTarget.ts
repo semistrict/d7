@@ -74,6 +74,7 @@ export function matchLocalProjectByRepoSlug(
   repoSlug: string | null | undefined,
   projects: ReadonlyArray<EnvironmentProject>,
   primaryEnvironmentId: EnvironmentId | null,
+  options?: { readonly exactOnly?: boolean | undefined },
 ): EnvironmentProject | null {
   const usableProjects = projects.filter(
     (project) => project.archivedAt == null && project.isScratch !== true,
@@ -91,6 +92,9 @@ export function matchLocalProjectByRepoSlug(
     const exactMatch = preferredOrder.find((project) => projectRepoSlugs(project).has(targetSlug));
     if (exactMatch) return exactMatch;
   }
+  if (options?.exactOnly) {
+    return null;
+  }
   if (targetRepoName) {
     const basenameMatch = preferredOrder.find((project) => {
       if (workspaceBasename(project.workspaceRoot) === targetRepoName) return true;
@@ -100,6 +104,21 @@ export function matchLocalProjectByRepoSlug(
     if (basenameMatch) return basenameMatch;
   }
   return null;
+}
+
+export function doesLocalProjectMatchRepoSlug(
+  project: EnvironmentProject,
+  repoSlug: string | null | undefined,
+): boolean {
+  const targetSlug = normalizeRepoSlug(repoSlug);
+  if (!targetSlug) return false;
+  if (projectRepoSlugs(project).has(targetSlug)) return true;
+  if (targetSlug.includes("/")) return false;
+  return (
+    workspaceBasename(project.workspaceRoot) === targetSlug ||
+    project.title.trim().toLowerCase() === targetSlug ||
+    project.repositoryIdentity?.name?.toLowerCase() === targetSlug
+  );
 }
 
 function workspaceBasename(workspaceRoot: string): string {

@@ -54,6 +54,7 @@ const handlers = {
   d7_list_members: read("d7_list_members"),
   d7_add_workstream_item: write("d7_add_workstream_item", "add D7 workstream items"),
   d7_update_workstream_item: write("d7_update_workstream_item", "update D7 workstream items"),
+  d7_reorder_workstream_tasks: write("d7_reorder_workstream_tasks", "reorder D7 workstream tasks"),
   d7_delete_workstream_item: write("d7_delete_workstream_item", "delete D7 workstream items"),
   d7_link_workstream_thread: write("d7_link_workstream_thread", "link threads to D7 workstreams"),
   d7_unlink_workstream_thread: write(

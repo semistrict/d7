@@ -880,6 +880,15 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       applyWorkstreamItemDeleted(event.workstreamId, event.itemId, event.workstream);
       return;
     }
+    case "workstream.items.reordered": {
+      applyWorkstreamItemsReordered(
+        event.workstreamId,
+        event.itemOrders,
+        event.workstream,
+        event.updatedAt,
+      );
+      return;
+    }
     case "workstream.threads.updated": {
       applyWorkstreamThreadsUpdated(
         event.workstreamId,
@@ -2174,6 +2183,46 @@ export function applyWorkstreamItemDeleted(
     pickupTasks = nextPickup;
     pendingTaskSuggestions = nextPending;
     rebuildTaskIndexes();
+  }
+  notifyListeners();
+}
+
+export function applyWorkstreamItemsReordered(
+  workstreamId: string,
+  itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>,
+  workstream: WorkstreamSummary,
+  updatedAt?: number,
+): void {
+  const accepted = workstreamCache.reorderItems(workstreamId, itemOrders, workstream, updatedAt);
+  if (!accepted) return;
+  if (itemOrders.length > 0 && pickupTasks.length > 0) {
+    const orderById = new Map(itemOrders.map((entry) => [entry.id, entry.sortOrder]));
+    let changed = false;
+    const nextPickup = pickupTasks.map((entry) => {
+      if (entry.workstreamId !== workstreamId) return entry;
+      const nextOrder = orderById.get(entry.item.id);
+      if (nextOrder === undefined) return entry;
+      const nextUpdatedAt =
+        typeof updatedAt === "number" && Number.isFinite(updatedAt)
+          ? updatedAt
+          : entry.item.updatedAt;
+      if (entry.item.sortOrder === nextOrder && entry.item.updatedAt === nextUpdatedAt) {
+        return entry;
+      }
+      changed = true;
+      return {
+        ...entry,
+        item: {
+          ...entry.item,
+          sortOrder: nextOrder,
+          ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
+        },
+      };
+    });
+    if (changed) {
+      pickupTasks = sortPickupTasks(nextPickup);
+      rebuildTaskIndexes();
+    }
   }
   notifyListeners();
 }

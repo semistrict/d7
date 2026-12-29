@@ -7,10 +7,15 @@ import {
   purgeAllDockyardQueryCaches,
 } from "./workstreamCache.ts";
 import {
+  applyRelativeTaskReorder,
   buildWorkstreamCoordinatorPrompt,
+  collectWorkstreamTaskProjectFacets,
+  collectWorkstreamTaskTagFacets,
   filterWorkstreamTasks,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
+  planRelativeTaskDragReorder,
+  planRelativeTaskMenuMove,
   resolveWorkstreamCoordinatorAvatarSeed,
   resolveWorkstreamThreadIds,
   type LocalWorkstreamThreadShell,
@@ -862,4 +867,165 @@ it("drops revoked collaborator coordinatorThread on reconnect snapshot and sanit
   );
   cache.snapshot([summary], new Set(), new Set());
   expect(cache.details.get(workstream.id)?.detail?.coordinatorThread).toBeNull();
+});
+
+it("force-orders tasks by sortOrder, reorders across filtered views, and filters by tags and projectRepos", async () => {
+  const makeTask = (
+    overrides: Partial<WorkstreamItemRecord> & { readonly id: string; readonly title: string },
+  ): WorkstreamItemRecord => ({
+    kind: "task",
+    body: "",
+    status: "todo",
+    priority: null,
+    sortOrder: null,
+    tags: [],
+    projectRepos: [],
+    author: { userId: "u1", displayName: "Alice" },
+    createdAt: 100,
+    updatedAt: 100,
+    ...overrides,
+  });
+
+  const t1 = makeTask({
+    id: "t1",
+    title: "Fix command injection",
+    priority: "high",
+    sortOrder: 2,
+    tags: ["security", "severity:high", "pr:9"],
+    projectRepos: ["semistrict/d7"],
+  });
+  const t2 = makeTask({
+    id: "t2",
+    title: "Sandbox guest JS",
+    priority: "low",
+    status: "todo",
+    sortOrder: 0,
+    tags: ["security", "severity:critical"],
+    projectRepos: ["semistrict/rekernel", "semistrict/unkernel"],
+  });
+  const t3 = makeTask({
+    id: "t3",
+    title: "Audit preview URLs",
+    status: "in_progress",
+    priority: "urgent",
+    sortOrder: 1,
+    tags: ["severity:medium", "pr:12"],
+    projectRepos: ["semistrict/d7"],
+  });
+  const t4 = makeTask({
+    id: "t4",
+    title: "Unordered backlog item",
+    priority: "urgent",
+    sortOrder: null,
+    tags: ["cleanup"],
+    projectRepos: [],
+  });
+
+  // Explicit sortOrder overrides status/priority; unordered items fall after ordered items.
+  const partitioned = partitionWorkstreamTasks([t1, t2, t3, t4]);
+  expect(partitioned.active.map((entry) => entry.id)).toEqual(["t2", "t3", "t1", "t4"]);
+
+  // Relative drag & menu moves anchor cleanly and preserve hidden items when filtered.
+  const dragMove = planRelativeTaskDragReorder(["t3", "t1"], "t1", "t3");
+  expect(dragMove).toEqual({ taskIds: ["t1"], beforeTaskId: "t3" });
+  expect(applyRelativeTaskReorder(["t2", "t3", "t1", "t4"], dragMove!)).toEqual([
+    "t2",
+    "t1",
+    "t3",
+    "t4",
+  ]);
+  expect(planRelativeTaskMenuMove(["t2", "t3", "t1", "t4"], "t1", "top", false)).toEqual({
+    taskIds: ["t1"],
+    position: "top",
+  });
+  expect(planRelativeTaskMenuMove(["t3", "t1"], "t1", "up", true)).toEqual({
+    taskIds: ["t1"],
+    beforeTaskId: "t3",
+  });
+  expect(
+    applyRelativeTaskReorder(
+      ["t2", "t3", "t1", "t4"],
+      planRelativeTaskMenuMove(["t2", "t3", "t1", "t4"], "t2", "bottom", false)!,
+    ),
+  ).toEqual(["t3", "t1", "t4", "t2"]);
+
+  // Freeform + key:value + key:* wildcard + projectRepo filters.
+  const all = [t1, t2, t3, t4];
+  expect(filterWorkstreamTasks(all, { tags: new Set(["security"]) }).map((t) => t.id)).toEqual([
+    "t1",
+    "t2",
+  ]);
+  // OR within same key (severity:high OR severity:critical).
+  expect(
+    filterWorkstreamTasks(all, { tags: new Set(["severity:high", "severity:critical"]) }).map(
+      (t) => t.id,
+    ),
+  ).toEqual(["t1", "t2"]);
+  // AND across distinct keys / freeform tags.
+  expect(
+    filterWorkstreamTasks(all, { tags: new Set(["security", "pr:*"]) }).map((t) => t.id),
+  ).toEqual(["t1"]);
+  // Project filter including "none" and short repo name.
+  expect(
+    filterWorkstreamTasks(all, { projectRepos: new Set(["semistrict/d7"]) }).map((t) => t.id),
+  ).toEqual(["t1", "t3"]);
+  expect(filterWorkstreamTasks(all, { projectRepos: new Set(["none"]) }).map((t) => t.id)).toEqual([
+    "t4",
+  ]);
+  // Search matches tags and projectRepos.
+  expect(filterWorkstreamTasks(all, { searchQuery: "rekernel critical" }).map((t) => t.id)).toEqual(
+    ["t2"],
+  );
+
+  // Facets group freeform vs key:value and list workstream projects first.
+  const tagFacets = collectWorkstreamTaskTagFacets(all);
+  expect(tagFacets.freeform).toEqual([
+    { tag: "security", count: 2 },
+    { tag: "cleanup", count: 1 },
+  ]);
+  expect(tagFacets.keyGroups.map((g) => [g.key, g.count])).toEqual([
+    ["pr", 2],
+    ["severity", 3],
+  ]);
+  const projectFacets = collectWorkstreamTaskProjectFacets(all, [
+    "semistrict/hotbed",
+    "semistrict/d7",
+  ]);
+  expect(projectFacets.projects).toEqual([
+    { repo: "semistrict/hotbed", count: 0, inWorkstream: true },
+    { repo: "semistrict/d7", count: 2, inWorkstream: true },
+    { repo: "semistrict/rekernel", count: 1, inWorkstream: false },
+    { repo: "semistrict/unkernel", count: 1, inWorkstream: false },
+  ]);
+  expect(projectFacets.unassignedCount).toBe(1);
+
+  // WorkstreamCache.reorderItems updates sortOrder + updatedAt so stale task replies cannot revert it.
+  const cache = new WorkstreamCache({
+    userId: "u1",
+    orgId: "o1",
+    fetchDetail: vi.fn(async () => ({
+      ok: true as const,
+      data: { workstream, items: [t1, t2, t3], threads: [] },
+    })),
+    notify: vi.fn(),
+  });
+  await cache.load(workstream.id);
+  const accepted = cache.reorderItems(
+    workstream.id,
+    [
+      { id: "t1", sortOrder: 0 },
+      { id: "t2", sortOrder: 1 },
+      { id: "t3", sortOrder: 2 },
+    ],
+    { ...workstream, updatedAt: "2026-12-29T20:00:00.000Z" },
+    500,
+  );
+  expect(accepted).toBe(true);
+  cache.item(workstream.id, "t1", { ...t1, sortOrder: 2, updatedAt: 200 });
+  const items = cache.details.get(workstream.id)?.detail?.items ?? [];
+  expect(partitionWorkstreamTasks(items).active.map((entry) => entry.id)).toEqual([
+    "t1",
+    "t2",
+    "t3",
+  ]);
 });
