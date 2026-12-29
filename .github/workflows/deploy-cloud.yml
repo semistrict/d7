@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - apps/cloud/**
+      - apps/server/**
       - apps/web/**
       - apps/mobile/**
       - packages/**
@@ -60,7 +61,7 @@ jobs:
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/cloud... --filter=@t3tools/web... --filter=@t3tools/mobile...
+          install-args: --filter=@t3tools/cloud... --filter=@t3tools/web... --filter=@t3tools/mobile... --filter=t3...
 
       # Builds the web client and mobile web client, then `cf deploy` uploads the Worker.
       # Secrets stay as they are: a deploy without --secrets-file keeps the deployed
