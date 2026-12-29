@@ -234,4 +234,29 @@ describe("splitTextWithMentions", () => {
       { kind: "text", text: "Hello @bob" },
     ]);
   });
+
+  it("ignores scoped package, path fragments, and double-@ tokens", () => {
+    const context = makeContext();
+    expect(
+      splitTextWithMentions(
+        "See @alice/repo, src/@alice, C:\\@bob\\lib, @@alice, and @core-eng\\pkg; ping @bob.",
+        context,
+      ),
+    ).toEqual([
+      {
+        kind: "text",
+        text: "See @alice/repo, src/@alice, C:\\@bob\\lib, @@alice, and @core-eng\\pkg; ping ",
+      },
+      {
+        kind: "user",
+        raw: "@bob",
+        handle: "bob",
+        userId: "usr_bob",
+        displayName: "Bob Rivera",
+        avatarUrl: null,
+        isSelf: false,
+      },
+      { kind: "text", text: "." },
+    ]);
+  });
 });

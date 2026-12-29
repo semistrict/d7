@@ -358,6 +358,98 @@ export interface WorkstreamThreadDefaultsModelSelection {
   readonly effort?: string | undefined;
 }
 
+export interface WorkstreamCoordinatorModelOption {
+  readonly id: string;
+  readonly value: string | boolean;
+}
+
+export interface WorkstreamCoordinatorModelSelection {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: ReadonlyArray<WorkstreamCoordinatorModelOption> | undefined;
+}
+
+const MAX_COORDINATOR_MODEL_OPTIONS = 32;
+const COORDINATOR_INSTANCE_ID_MAX_CHARS = 64;
+const COORDINATOR_INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+
+export function sanitizeWorkstreamCoordinatorModelSelection(
+  raw: unknown,
+): WorkstreamCoordinatorModelSelection | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const rawInstanceId =
+    typeof obj.instanceId === "string"
+      ? obj.instanceId
+      : typeof obj.provider === "string"
+        ? obj.provider
+        : "";
+  const instanceId = rawInstanceId.trim();
+  const model = typeof obj.model === "string" ? obj.model.trim().slice(0, 256) : "";
+  if (
+    !instanceId ||
+    instanceId.length > COORDINATOR_INSTANCE_ID_MAX_CHARS ||
+    !COORDINATOR_INSTANCE_ID_PATTERN.test(instanceId) ||
+    !model
+  ) {
+    return null;
+  }
+
+  const options: Array<WorkstreamCoordinatorModelOption> = [];
+  const seenIds = new Set<string>();
+  const pushOption = (rawId: unknown, rawValue: unknown) => {
+    if (options.length >= MAX_COORDINATOR_MODEL_OPTIONS) return;
+    const id = typeof rawId === "string" ? rawId.trim().slice(0, 128) : "";
+    if (!id || seenIds.has(id)) return;
+    if (typeof rawValue === "boolean") {
+      seenIds.add(id);
+      options.push({ id, value: rawValue });
+    } else if (typeof rawValue === "string") {
+      const value = rawValue.trim().slice(0, 256);
+      if (value.length > 0) {
+        seenIds.add(id);
+        options.push({ id, value });
+      }
+    }
+  };
+
+  if (Array.isArray(obj.options)) {
+    for (const entry of obj.options) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const record = entry as Record<string, unknown>;
+      pushOption(record.id, record.value);
+    }
+  } else if (obj.options && typeof obj.options === "object") {
+    for (const [id, value] of Object.entries(obj.options as Record<string, unknown>)) {
+      pushOption(id, value);
+    }
+  }
+
+  return options.length > 0 ? { instanceId, model, options } : { instanceId, model };
+}
+
+export function parseWorkstreamCoordinatorModelSelectionInput(
+  raw: unknown,
+  fieldName = "coordinatorModelSelection",
+):
+  | { readonly ok: true; readonly value: WorkstreamCoordinatorModelSelection | null }
+  | { readonly ok: false; readonly error: string } {
+  if (raw === null) {
+    return { ok: true, value: null };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: `${fieldName} must be an object or null.` };
+  }
+  const sanitized = sanitizeWorkstreamCoordinatorModelSelection(raw);
+  if (!sanitized) {
+    return {
+      ok: false,
+      error: `${fieldName} must include a valid instanceId and non-empty model.`,
+    };
+  }
+  return { ok: true, value: sanitized };
+}
+
 /** Per-workstream defaults applied when starting new threads or running workstream tasks. */
 export interface WorkstreamThreadDefaults {
   readonly accessMode?: ThreadAccessMode | undefined;

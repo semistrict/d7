@@ -26,6 +26,7 @@ import {
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
+  isQuestionSelectionComplete,
   resolveAnsweredQuestionMessage,
 } from "./userQuestion.ts";
 
@@ -197,6 +198,57 @@ describe("answered question message resolution", () => {
       custom,
     );
     expect(haveQuestionAnswersChanged([multiQuestion], baseline, changed)).toBe(true);
+
+    // Enforces all required questions and respects allowCustomAnswer: false.
+    expect(
+      buildQuestionSubmissionAnswers([runtimeQuestion, multiQuestion], { targets: ["web"] }, {}),
+    ).toBeNull();
+    expect(
+      buildQuestionSubmissionAnswers(
+        [{ ...runtimeQuestion, allowCustomAnswer: false }],
+        {},
+        { runtime: "Ignored custom text" },
+      ),
+    ).toBeNull();
+    expect(buildQuestionSubmissionAnswers([multiQuestion], { targets: [] }, {})).toEqual({
+      targets: [],
+    });
+
+    // Optional minSelections validates checked options only, while allowing Other alone.
+    const optionalMin = { ...multiQuestion, minSelections: 2 };
+    expect(
+      buildQuestionSubmissionAnswers([optionalMin], { targets: ["web"] }, { targets: "Desktop" }),
+    ).toBeNull();
+    expect(isQuestionSelectionComplete(optionalMin, ["web"], "Desktop")).toBe(false);
+    expect(buildQuestionSubmissionAnswers([optionalMin], {}, { targets: "Desktop" })).toEqual({
+      targets: ["Desktop"],
+    });
+    expect(isQuestionSelectionComplete(optionalMin, [], "Desktop")).toBe(true);
+
+    // Editing another question preserves an unchanged attachment-only ("") baseline answer.
+    const attachmentQuestion: OrchestrationV2UserInputQuestion = {
+      id: "photo",
+      header: "Photo",
+      question: "Attach a screenshot",
+      options: [],
+      multiSelect: false,
+    };
+    const attachmentBaseline = { photo: "", runtime: "PiDurable" };
+    expect(
+      buildQuestionSubmissionAnswers(
+        [attachmentQuestion, runtimeQuestion],
+        { runtime: ["Codex wasm64"] },
+        {},
+        attachmentBaseline,
+      ),
+    ).toEqual({ photo: "", runtime: "Codex wasm64" });
+    expect(
+      buildQuestionSubmissionAnswers(
+        [attachmentQuestion, runtimeQuestion],
+        { runtime: ["Codex wasm64"] },
+        {},
+      ),
+    ).toBeNull();
   });
 
   it("filters questions by project scope, excluded environments, and search query", () => {

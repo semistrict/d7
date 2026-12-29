@@ -8,9 +8,15 @@ import {
   WORKSTREAM_WATCH_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
+import type { WorkstreamCoordinatorModelSelection } from "@t3tools/contracts/workstreams";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+const decodeCoordinatorModelSelection = Schema.decodeOption(ModelSelection);
 
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
@@ -587,12 +593,17 @@ export class MachineDO extends DurableObject<AppEnv> {
       readonly projectRepos: ReadonlyArray<string>;
       readonly avatarSeed: string;
       readonly prompt: string;
+      readonly modelSelection?: WorkstreamCoordinatorModelSelection | null;
     },
   ):
     | { readonly started: true; readonly environmentId: string | null }
     | { readonly started: false } {
     if (this.machine?.owner !== owner) return { started: false };
     if (!this.link.connected || (this.link.protocol ?? 0) < 3) return { started: false };
+    const decodedModelSelection =
+      input.modelSelection != null
+        ? decodeCoordinatorModelSelection(input.modelSelection)
+        : Option.none<ModelSelection>();
     this.link.deliver({
       type: "start-coordinator",
       id: "start-coordinator:" + randomToken(),
@@ -603,6 +614,9 @@ export class MachineDO extends DurableObject<AppEnv> {
       projectRepos: [...input.projectRepos],
       avatarSeed: TrimmedNonEmptyString.make(input.avatarSeed),
       prompt: input.prompt,
+      ...(Option.isSome(decodedModelSelection)
+        ? { modelSelection: decodedModelSelection.value }
+        : {}),
     });
     return { started: true, environmentId: this.machine.environmentId };
   }

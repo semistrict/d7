@@ -37,6 +37,7 @@ import {
   formatWorkstreamCoordinatorName,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
+  sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
   sanitizeWorkstreamWatchFilter,
   WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
@@ -45,6 +46,7 @@ import {
   type WorkstreamCoordinatorCheckpoint,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamEventRecord,
   type WorkstreamEventType,
   type WorkstreamTaskPriority,
@@ -2409,6 +2411,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         threadDefaults = null;
       }
     }
+    let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null = null;
+    if (row.coordinator_model_selection_json) {
+      try {
+        coordinatorModelSelection = sanitizeWorkstreamCoordinatorModelSelection(
+          JSON.parse(row.coordinator_model_selection_json),
+        );
+      } catch {
+        coordinatorModelSelection = null;
+      }
+    }
     const storedCoordinator = parseStoredCoordinator(row.coordinator_json);
     const coordinator = toPublicCoordinator(
       storedCoordinator,
@@ -2434,6 +2446,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       teamSlug: row.team_slug,
       projectRepos,
       threadDefaults,
+      coordinatorModelSelection,
       participantUserIds,
       participantTeamIds,
       taskCount,
@@ -4189,6 +4202,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         return null;
       }
 
+      let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null = null;
+      if (wsRow.coordinator_model_selection_json) {
+        try {
+          coordinatorModelSelection = sanitizeWorkstreamCoordinatorModelSelection(
+            JSON.parse(wsRow.coordinator_model_selection_json),
+          );
+        } catch {
+          coordinatorModelSelection = null;
+        }
+      }
       let startResult:
         | { readonly started: true; readonly environmentId: string | null }
         | { readonly started: false }
@@ -4202,6 +4225,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           projectRepos,
           avatarSeed,
           prompt,
+          ...(coordinatorModelSelection ? { modelSelection: coordinatorModelSelection } : {}),
         });
       } catch {
         startResult = null;
@@ -4404,6 +4428,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly title?: string;
       readonly branch?: string | null;
       readonly avatarSeed?: string | null;
+      readonly modelSelection?: WorkstreamCoordinatorModelSelection | null;
       readonly ownerUserId: string;
       readonly ownerDisplayName: string;
       readonly ownerAvatarUrl: string | null;
@@ -4631,6 +4656,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         : [];
 
     let abortedReservation = false;
+    const sanitizedCoordinatorModelSelection =
+      input.modelSelection !== undefined
+        ? sanitizeWorkstreamCoordinatorModelSelection(input.modelSelection)
+        : undefined;
+    const coordinatorModelSelectionPatch =
+      sanitizedCoordinatorModelSelection !== undefined
+        ? {
+            coordinator_model_selection_json: sanitizedCoordinatorModelSelection
+              ? JSON.stringify(sanitizedCoordinatorModelSelection)
+              : null,
+          }
+        : {};
     await this.workstreams.write(async (db) => {
       const latestRow = this.getWorkstreamRowSync(wsId);
       if (
@@ -4675,6 +4712,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       await this.ensureWorkstreamParticipant(db, wsId, input.ownerUserId, now);
       await db.patch("workstreams", wsId, {
         coordinator_json: JSON.stringify(next),
+        ...coordinatorModelSelectionPatch,
         updated_at: now,
       });
     });
@@ -5121,6 +5159,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly teamSlug?: string | null;
     readonly projectRepos?: ReadonlyArray<string>;
     readonly threadDefaults?: WorkstreamThreadDefaults | null;
+    readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
     readonly participantUserIds?: ReadonlyArray<string>;
     readonly participantTeamIds?: ReadonlyArray<string>;
     readonly createdByUserId: string;
@@ -5144,6 +5183,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ? sanitizeWorkstreamThreadDefaults(input.threadDefaults)
         : null;
     const threadDefaultsJson = sanitizedDefaults ? JSON.stringify(sanitizedDefaults) : null;
+    const sanitizedCoordinatorModelSelection =
+      input.coordinatorModelSelection !== undefined
+        ? sanitizeWorkstreamCoordinatorModelSelection(input.coordinatorModelSelection)
+        : null;
+    const coordinatorModelSelectionJson = sanitizedCoordinatorModelSelection
+      ? JSON.stringify(sanitizedCoordinatorModelSelection)
+      : null;
     const participantUserIds = [
       ...new Set(
         [input.createdByUserId, ...(input.participantUserIds ?? [])]
@@ -5171,6 +5217,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           team_id: team.teamId,
           team_slug: team.teamSlug,
           project_repos_json: projectReposJson,
+          coordinator_model_selection_json: coordinatorModelSelectionJson,
           thread_defaults_json: threadDefaultsJson,
           participant_user_ids_json: participantUserIdsJson,
           participant_team_ids_json: participantTeamIdsJson,
@@ -5254,6 +5301,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly teamSlug?: string | null;
       readonly projectRepos?: ReadonlyArray<string>;
       readonly threadDefaults?: WorkstreamThreadDefaults | null;
+      readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
     },
     source?: Watcher,
   ): Promise<WorkstreamSummary | null> {
@@ -5285,6 +5333,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             return sanitized ? JSON.stringify(sanitized) : null;
           })()
         : (existing.thread_defaults_json ?? null);
+    const coordinatorModelSelectionJson =
+      patch.coordinatorModelSelection !== undefined
+        ? (() => {
+            const sanitized = sanitizeWorkstreamCoordinatorModelSelection(
+              patch.coordinatorModelSelection,
+            );
+            return sanitized ? JSON.stringify(sanitized) : null;
+          })()
+        : (existing.coordinator_model_selection_json ?? null);
 
     let teamId = existing.team_id;
     let teamSlug = existing.team_slug;
@@ -5331,6 +5388,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         team_id: teamId,
         team_slug: teamSlug,
         project_repos_json: projectReposJson,
+        coordinator_model_selection_json: coordinatorModelSelectionJson,
         thread_defaults_json: threadDefaultsJson,
         ...(releaseExistingCoordinator ? { coordinator_json: null } : {}),
         updated_at: now,
@@ -5355,7 +5413,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     await this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source, {
       skipWatch: true,
     });
-    if (status !== "archived") {
+    const onlyCoordinatorModelChanged =
+      patch.coordinatorModelSelection !== undefined &&
+      title === existing.title &&
+      goal === existing.goal &&
+      status === existing.status &&
+      template === existing.template &&
+      teamId === existing.team_id &&
+      teamSlug === existing.team_slug &&
+      projectReposJson === (existing.project_repos_json ?? "[]") &&
+      threadDefaultsJson === (existing.thread_defaults_json ?? null);
+    if (status !== "archived" && !onlyCoordinatorModelChanged) {
       const completedNow = status === "completed" && existing.status !== "completed";
       await this.emitWorkstreamEvent({
         workstreamId: id,
@@ -5700,11 +5768,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           { allowExplicitId: true },
         );
       }
+      const mergedCoordinatorModelSelectionJson =
+        target.coordinator_model_selection_json ??
+        sources.find((src) => src.coordinator_model_selection_json != null)
+          ?.coordinator_model_selection_json ??
+        null;
       await db.patch("workstreams", targetId, {
         goal: merged.goal,
         project_repos_json: JSON.stringify(sanitizeWorkstreamProjectRepos(merged.projectRepos)),
         participant_user_ids_json: JSON.stringify(merged.participantUserIds),
         participant_team_ids_json: JSON.stringify(merged.participantTeamIds),
+        ...(mergedCoordinatorModelSelectionJson !== target.coordinator_model_selection_json
+          ? { coordinator_model_selection_json: mergedCoordinatorModelSelectionJson }
+          : {}),
         updated_at: now,
       });
     });

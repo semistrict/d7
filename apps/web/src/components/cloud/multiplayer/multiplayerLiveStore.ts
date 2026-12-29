@@ -1880,6 +1880,11 @@ export function stopFollowingPeer(): void {
   notifyListeners();
 }
 
+export function applyCloudMemoryUpserted(memory: CloudMemory): void {
+  cloudMemoriesCache.upsert(memory);
+  notifyListeners();
+}
+
 export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
   workstreamCache.upsert(workstream);
   let accessChanged = false;
@@ -2217,6 +2222,104 @@ export function useCloudProjects(): ReadonlyArray<CloudProject> {
     subscribeMultiplayerLiveStore,
     getCloudProjectsSnapshot,
     () => EMPTY_CLOUD_PROJECTS,
+  );
+}
+
+export interface ResolvedWorkstreamItem {
+  readonly workstreamId: string;
+  readonly workstreamTitle: string;
+  readonly workstream: WorkstreamSummary | null;
+  readonly item: WorkstreamItemRecord;
+}
+
+let cachedWorkstreamItemsSourceDetails: ReadonlyMap<string, WorkstreamDetailState> | null = null;
+let cachedWorkstreamItemsSourcePickup: ReadonlyArray<OrgPickupableTask> | null = null;
+let cachedWorkstreamItemsSourceList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedWorkstreamItemsById: ReadonlyMap<string, ResolvedWorkstreamItem> = new Map();
+
+function getWorkstreamItemsByIdSnapshot(): ReadonlyMap<string, ResolvedWorkstreamItem> {
+  const details = workstreamCache.detailsSnapshot;
+  const list = workstreamCache.list;
+  if (
+    cachedWorkstreamItemsSourceDetails === details &&
+    cachedWorkstreamItemsSourcePickup === pickupTasks &&
+    cachedWorkstreamItemsSourceList === list
+  ) {
+    return cachedWorkstreamItemsById;
+  }
+  const previous = cachedWorkstreamItemsById;
+  const next = new Map<string, ResolvedWorkstreamItem>();
+  const reuseOrCreate = (
+    workstreamId: string,
+    workstreamTitle: string,
+    workstream: WorkstreamSummary | null,
+    item: WorkstreamItemRecord,
+  ): ResolvedWorkstreamItem => {
+    const existing = previous.get(item.id);
+    if (
+      existing !== undefined &&
+      existing.workstreamId === workstreamId &&
+      existing.workstreamTitle === workstreamTitle &&
+      existing.workstream === workstream &&
+      existing.item === item
+    ) {
+      return existing;
+    }
+    return { workstreamId, workstreamTitle, workstream, item };
+  };
+  for (const [workstreamId, state] of details) {
+    const detail = state.detail;
+    if (!detail) continue;
+    const summary = detail.workstream;
+    for (const item of detail.items) {
+      if (item.filingState === "pending") continue;
+      next.set(item.id, reuseOrCreate(workstreamId, summary.title, summary, item));
+    }
+  }
+  const summaryById = new Map(list.map((ws) => [ws.id, ws] as const));
+  for (const entry of pickupTasks) {
+    if (entry.item.filingState === "pending" || next.has(entry.item.id)) continue;
+    const summary = summaryById.get(entry.workstreamId) ?? null;
+    next.set(
+      entry.item.id,
+      reuseOrCreate(
+        entry.workstreamId,
+        summary?.title ?? entry.workstreamTitle,
+        summary,
+        entry.item,
+      ),
+    );
+  }
+  cachedWorkstreamItemsSourceDetails = details;
+  cachedWorkstreamItemsSourcePickup = pickupTasks;
+  cachedWorkstreamItemsSourceList = list;
+  cachedWorkstreamItemsById = next;
+  return next;
+}
+
+function getWorkstreamItemByIdSnapshot(itemId: string | null): ResolvedWorkstreamItem | null {
+  if (!itemId) return null;
+  return getWorkstreamItemsByIdSnapshot().get(itemId) ?? null;
+}
+
+export function useWorkstreamItemById(itemId: string | null): ResolvedWorkstreamItem | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamItemByIdSnapshot(itemId),
+    () => null,
+  );
+}
+
+function getCloudMemoryByIdSnapshot(memoryId: string | null): CloudMemory | null {
+  if (!memoryId) return null;
+  return cloudMemoriesCache.list.find((memory) => memory.id === memoryId) ?? null;
+}
+
+export function useCloudMemoryById(memoryId: string | null): CloudMemory | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getCloudMemoryByIdSnapshot(memoryId),
+    () => null,
   );
 }
 

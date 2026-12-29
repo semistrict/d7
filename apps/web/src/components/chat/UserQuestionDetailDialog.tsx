@@ -9,6 +9,7 @@ import {
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
+  isQuestionSelectionComplete,
   questionSelectionIncludes,
 } from "@t3tools/client-runtime/user-question";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -246,14 +247,20 @@ export function UserQuestionDetailDialog({
       ? activeQuestion?.options[resolvedPreviewIndex]
       : undefined;
 
+  const previousAnswersSource = record
+    ? record.answer?.answers
+    : target.kind === "native"
+      ? target.currentAnswers
+      : undefined;
   const submissionAnswers = buildQuestionSubmissionAnswers(
     questions,
     selectedByQuestionId,
     customTextByQuestionId,
+    previousAnswersSource,
   );
   const answersChanged = haveQuestionAnswersChanged(
     questions,
-    record ? record.answer?.answers : target.kind === "native" ? target.currentAnswers : undefined,
+    previousAnswersSource,
     submissionAnswers,
   );
 
@@ -429,11 +436,6 @@ export function UserQuestionDetailDialog({
 
   const showThreadLink =
     target.kind === "record" && target.showThreadLink !== false && record !== null;
-  const previousAnswersSource = record
-    ? record.answer?.answers
-    : target.kind === "native"
-      ? target.currentAnswers
-      : undefined;
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -474,9 +476,12 @@ export function UserQuestionDetailDialog({
             <div role="tablist" aria-label={gt`Questions`} className="mt-2 flex flex-wrap gap-1">
               {questions.map((question, index) => {
                 const isActive = index === boundedIndex;
-                const hasSelection =
-                  (selectedByQuestionId[question.id]?.length ?? 0) > 0 ||
-                  (customTextByQuestionId[question.id]?.trim().length ?? 0) > 0;
+                const hasSelection = isQuestionSelectionComplete(
+                  question,
+                  selectedByQuestionId[question.id],
+                  customTextByQuestionId[question.id],
+                  previousAnswersSource?.[question.id],
+                );
                 return (
                   <button
                     key={question.id}
@@ -578,7 +583,8 @@ export function UserQuestionDetailDialog({
                       const optionValue = option.value ?? option.label;
                       const isSelected = activeQuestion.multiSelect
                         ? activeSelected.includes(optionValue)
-                        : activeCustomText.trim().length === 0 &&
+                        : (activeQuestion.allowCustomAnswer === false ||
+                            activeCustomText.trim().length === 0) &&
                           activeSelected.includes(optionValue);
                       const wasAssumed = questionSelectionIncludes(
                         record?.assumption?.selections[activeQuestion.id],
@@ -673,7 +679,7 @@ export function UserQuestionDetailDialog({
                   ) : null}
                 </div>
 
-                {isEditable && canOperate ? (
+                {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
                   <div className="mt-3 space-y-1">
                     <div className="text-xs font-medium text-muted-foreground">
                       <T>Other (custom answer)</T>
@@ -682,7 +688,11 @@ export function UserQuestionDetailDialog({
                       rows={2}
                       disabled={submitting}
                       value={activeCustomText}
-                      placeholder={gt`Type a custom answer or extra guidance…`}
+                      placeholder={
+                        activeQuestion.multiSelect
+                          ? gt`Add a custom answer or extra guidance…`
+                          : gt`Type a custom answer or extra guidance…`
+                      }
                       onChange={(event) => {
                         const nextValue = event.target.value;
                         setCustomTextByQuestionId((existing) => ({
@@ -692,7 +702,8 @@ export function UserQuestionDetailDialog({
                       }}
                     />
                   </div>
-                ) : activeCustomText.trim().length > 0 ? (
+                ) : activeQuestion.allowCustomAnswer !== false &&
+                  activeCustomText.trim().length > 0 ? (
                   <div className="mt-3 space-y-1">
                     <div className="text-xs font-medium text-muted-foreground">
                       <T>Other (custom answer)</T>

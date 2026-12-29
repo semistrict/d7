@@ -1,8 +1,10 @@
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  parseWorkstreamCoordinatorModelSelectionInput,
   parseWorkstreamWatchFilter,
   sanitizeWorkstreamThreadDefaults,
   WORKSTREAM_SYNC_BATCH,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamThreadDefaults,
   type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
@@ -299,6 +301,15 @@ export async function handleDockyardMultiplayerRoutes(
     const rawBranch = typeof body?.branch === "string" ? body.branch.trim() || null : null;
     const rawAvatarSeed =
       typeof body?.avatarSeed === "string" ? body.avatarSeed.trim() || null : null;
+    let modelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
+    if (body?.modelSelection !== undefined) {
+      const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+        body.modelSelection,
+        "modelSelection",
+      );
+      if (!parsed.ok) return json({ error: parsed.error }, 400);
+      modelSelection = parsed.value;
+    }
 
     const existingAccess = await orgDo
       .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
@@ -349,6 +360,7 @@ export async function handleDockyardMultiplayerRoutes(
         ...(rawTitle ? { title: rawTitle } : {}),
         branch: rawBranch,
         avatarSeed: rawAvatarSeed,
+        ...(modelSelection !== undefined ? { modelSelection } : {}),
         ownerUserId: session.userId,
         ownerDisplayName: displayName,
         ownerAvatarUrl: session.avatarUrl,
@@ -662,6 +674,15 @@ export async function handleDockyardMultiplayerRoutes(
             ? null
             : sanitizeWorkstreamThreadDefaults(body.threadDefaults);
       }
+      let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
+      if (body.coordinatorModelSelection !== undefined) {
+        const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+          body.coordinatorModelSelection,
+          "coordinatorModelSelection",
+        );
+        if (!parsed.ok) return json({ error: parsed.error }, 400);
+        coordinatorModelSelection = parsed.value;
+      }
 
       const workstream = await orgDo.createWorkstream({
         title: body.title,
@@ -672,6 +693,7 @@ export async function handleDockyardMultiplayerRoutes(
         ...(teamSlug !== undefined ? { teamSlug } : {}),
         ...(projectRepos !== undefined ? { projectRepos } : {}),
         ...(threadDefaults !== undefined ? { threadDefaults } : {}),
+        ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
         ...(participantUserIds !== undefined ? { participantUserIds } : {}),
         ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
         createdByUserId: session.userId,
@@ -1365,6 +1387,15 @@ export async function handleDockyardMultiplayerRoutes(
             ? null
             : sanitizeWorkstreamThreadDefaults(body.threadDefaults);
       }
+      let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
+      if (body.coordinatorModelSelection !== undefined) {
+        const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+          body.coordinatorModelSelection,
+          "coordinatorModelSelection",
+        );
+        if (!parsed.ok) return json({ error: parsed.error }, 400);
+        coordinatorModelSelection = parsed.value;
+      }
       const updated = await orgDo.updateWorkstream(
         wsId,
         {
@@ -1374,6 +1405,7 @@ export async function handleDockyardMultiplayerRoutes(
           ...(isWorkstreamTemplate(body.template) ? { template: body.template } : {}),
           ...(projectRepos !== undefined ? { projectRepos } : {}),
           ...(threadDefaults !== undefined ? { threadDefaults } : {}),
+          ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
           ...(body.teamId !== undefined
             ? { teamId: typeof body.teamId === "string" ? body.teamId : null }
             : {}),

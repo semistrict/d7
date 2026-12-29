@@ -1387,6 +1387,8 @@
   "2afa39d723d2310b": "Pobieranie aktualizacji…",
   "2afe441fe47f1267": "domyślna gałąź",
   "2b018e202ea689d6": "Agent proceeded with assumption",
+  "25f457f910ba96b7": "Zalecane",
+  "fc719f8225177421": "Kontynuowano z",
   "2b02bb57c18a1262": [
     [
       "status",
@@ -4354,6 +4356,7 @@
   "7ed2027465e3ed51": "karta zgłoszeń",
   "7edc09b5a4d33940": "Dodaj go tylko wtedy, gdy komputer pokazuje ten kod.",
   "7ee3a433a4fd81bb": "Could not dismiss question",
+  "1e540e6a4b737902": "Agent czeka na Twoją odpowiedź",
   "7ee572efc5170f66": [["environment"], " nie zwróciło listy modeli."],
   "7ee6245234479da9": [["count", "plural", { "few": ["Scalić ", ["count"], " warstwy stosu?"], "many": ["Scalić ", ["count"], " warstw stosu?"], "one": ["Scalić ", ["count"], " warstwę stosu?"], "other": ["Scalić ", ["count"], " warstw stosu?"] }]],
   "7efb4e8a964f7eb9": [
@@ -5328,6 +5331,7 @@
   "99787fcc8906b220": "Emoji",
   "997cbb6cff9f632c": "Type a custom answer or extra guidance…",
   "99841eda2d43e218": "Custom assumption",
+  "e336cd10e78d1165": "Kontynuowano z",
   "99868f19860aac63": "uprawnienia",
   "99910f405516c793": [
     [
@@ -8094,6 +8098,7 @@
   "e4b437458f47d6e7": "Zaktualizuj środowisko, aby używać tego dostawcy",
   "e4bb872214805946": "Ten model niestandardowy już nie istnieje.",
   "e4cc0c9d2dab4b7a": "Ten projekt nie ma jeszcze zapisanych skryptów",
+  "ad10da9ef91ba029": "Agent czeka na Twoją odpowiedź",
   "e4d992a3791defa9": "widżet",
   "e4dd96709b8fccf9": "Może się połączyć",
   "e4e3a0e32860a38a": "Twoja sesja tam nie może tworzyć kodów parowania",
@@ -8345,6 +8350,7 @@
   "ea8701b3facb4a6f": "Żadne połączone środowisko nie ma tego klienta na liście.",
   "ea920c951eb5d3d8": "Rozwiąż konflikty",
   "ea9c8b38994ddd5f": "Other (custom answer)",
+  "c8f29e3018c18911": "Dodaj własną odpowiedź lub dodatkowe wskazówki…",
   "eaa192350a5a77de": "Szybki checkout worktree",
   "ead55509946ea5e7": "Wybierz projekt dla udostępnionej treści",
   "eaddaf7b04ab7acf": "Ten diff jest za duży, aby pokazać go w całości.",
@@ -8538,6 +8544,7 @@
   "f080d6e3b4b5fd44": ["Usuń załączniki, aż będzie ich co najwyżej ", ["max"], "."],
   "f08d0c340f114844": "Stary i nowy plik nie mają znaku nowej linii na końcu pliku.",
   "f0974c4ebb196184": "Wpisz swoją odpowiedź",
+  "0240b16c1c41a3d0": "Dodaj własną odpowiedź",
   "f0bfc2f4382b2a6c": "Usunąć ten szkic?",
   "f0d1a3ad1f6a872f": ["Ten adres prowadzi do ", ["host"], ", innej maszyny. Dodaj go jako osobne środowisko."],
   "f0d321812ac7d718": "Usuwanie…",

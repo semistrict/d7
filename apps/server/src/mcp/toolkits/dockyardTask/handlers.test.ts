@@ -328,7 +328,7 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(7_000);
+  expect(totalBytes).toBeLessThan(7_500);
 });
 
 it.effect(
@@ -1330,5 +1330,68 @@ it.effect(
       expect(listUrl.searchParams.get("status")).toBe("review");
       expect(listUrl.searchParams.get("priority")).toBe("urgent");
       expect(listUrl.searchParams.get("search")).toBe("SSRF");
+    }),
+);
+
+it.effect(
+  "forwards coordinatorModelSelection through d7_create_workstream and d7_update_workstream",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient((req) =>
+        req.method === "POST"
+          ? { status: 201, body: { workstream: { id: "ws_coord" } } }
+          : { status: 200, body: { workstream: { id: "ws_coord" } } },
+      );
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "gpt-6.3-astra",
+        },
+      });
+      const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell,
+        gitLayer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: codexInstanceId,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        yield* callTool("d7_create_workstream", {
+          title: "Coordinator Model Test",
+          coordinatorModelSelection: {
+            instanceId: "codex",
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+          linkCurrentThread: false,
+        });
+        yield* callTool("d7_update_workstream", {
+          workstreamId: "ws_coord",
+          coordinatorModelSelection: null,
+        });
+      }).pipe(Effect.provide(layer));
+
+      expect(http.requests).toHaveLength(2);
+      expect(http.requests[0]?.body).toMatchObject({
+        title: "Coordinator Model Test",
+        coordinatorModelSelection: {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      });
+      expect(http.requests[1]?.body).toEqual({
+        coordinatorModelSelection: null,
+      });
     }),
 );

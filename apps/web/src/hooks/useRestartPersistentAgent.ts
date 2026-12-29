@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   buildPersistentAgentRestartPrompt,
   buildWorkstreamCoordinatorPrompt,
+  sanitizeWorkstreamCoordinatorModelSelection,
   type WorkstreamCoordinatorHandoff,
 } from "@t3tools/client-runtime/workstreams";
 import { isWorkstreamCoordinatorThreadId } from "@t3tools/contracts/workstreams";
@@ -95,6 +96,8 @@ export function useRestartPersistentAgent() {
           appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId),
           null,
           primaryWorkstream.threadDefaults,
+          primaryWorkstream.coordinatorModelSelection,
+          thread.modelSelection,
         )
       : null;
 
@@ -132,6 +135,8 @@ export function useRestartPersistentAgent() {
       return false;
     }
 
+    const persistedModelSelection =
+      sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection);
     let primaryHandoff: WorkstreamCoordinatorHandoff | null = null;
     let assignedPrimaryWorkstream: (typeof targetWorkstreams)[number] | null = null;
     for (const workstream of targetWorkstreams) {
@@ -141,6 +146,9 @@ export function useRestartPersistentAgent() {
         title: identity.name,
         branch: launched.branch,
         avatarSeed: identity.avatarSeed,
+        ...(!workstream.coordinatorModelSelection && persistedModelSelection
+          ? { modelSelection: persistedModelSelection }
+          : {}),
       });
       if (updated.ok) {
         if (assignedPrimaryWorkstream === null) {

@@ -21,6 +21,21 @@ const WORKSTREAM_ID = text("Workstream id.");
 const ITEM_ID = text("Id of the task, check, or note.");
 const THREAD_IDS = list("Thread ids. Defaults to the active thread.");
 const PROJECT_REPOS = list("Repo slugs (e.g. 'owner/repo'); first is primary.");
+const COORDINATOR_MODEL_SELECTION = {
+  type: "object",
+  description:
+    "Default provider instance, model, and options for the workstream coordinator (pass null on update to clear).",
+  properties: {
+    instanceId: text("Provider instance id (e.g. 'codex', 'claudeAgent')."),
+    model: text("Model slug."),
+    options: {
+      type: "object",
+      description: "Optional model traits such as reasoningEffort or serviceTier.",
+      additionalProperties: { anyOf: [{ type: "string" }, { type: "boolean" }] },
+    },
+  },
+  required: ["instanceId", "model"],
+};
 const RELEVANT_PATHS = list("Relevant file paths or path:line refs.");
 const PRIORITY = choice(WORKSTREAM_TASK_PRIORITIES, "Task priority: urgent, high, medium, or low.");
 const PRIORITY_OR_CLEAR = choice(
@@ -79,6 +94,7 @@ const TOOLS = {
       teamSlug: text("Team slug to associate with the workstream."),
       teamId: text("Team id to associate with the workstream."),
       projectRepos: PROJECT_REPOS,
+      coordinatorModelSelection: COORDINATOR_MODEL_SELECTION,
       linkCurrentThread: flag("Link the active thread to this workstream immediately."),
     },
     required: ["title"],
@@ -146,6 +162,7 @@ const TOOLS = {
       teamSlug: text("Team slug (pass empty string to clear)."),
       teamId: text("Team id (pass empty string to clear)."),
       projectRepos: PROJECT_REPOS,
+      coordinatorModelSelection: COORDINATOR_MODEL_SELECTION,
     },
     required: ["workstreamId"],
   },

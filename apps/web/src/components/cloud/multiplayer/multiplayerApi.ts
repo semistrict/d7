@@ -26,6 +26,7 @@ import type {
   WorkstreamTaskClaim,
   WorkstreamSummary,
   WorkstreamCoordinatorHandoff,
+  WorkstreamCoordinatorModelSelection,
   WorkstreamItemRecord,
   OrgPickupableTask,
   WorkstreamLinkedThread,
@@ -75,6 +76,8 @@ export {
   type MultiplayerAuthor,
   type WorkstreamSummary,
   type WorkstreamCoordinatorHandoff,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamItemRecord,
   type OrgPickupableTask,
   type WorkstreamLinkedThread,
@@ -392,6 +395,7 @@ export function createWorkstream(input: {
   readonly teamSlug?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
 }): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson("/api/dockyard/workstreams", {
     method: "POST",
@@ -423,6 +427,7 @@ export function updateWorkstream(
     readonly teamSlug?: string | null | undefined;
     readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
+    readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
@@ -606,6 +611,7 @@ export function setWorkstreamCoordinator(
     readonly title?: string | null | undefined;
     readonly branch?: string | null | undefined;
     readonly avatarSeed?: string | null | undefined;
+    readonly modelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
   },
 ): Promise<
   DockyardApiResult<{

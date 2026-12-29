@@ -1344,6 +1344,8 @@
   "2afa39d723d2310b": "Update wird heruntergeladen…",
   "2afe441fe47f1267": "standard-branch",
   "2b018e202ea689d6": "Agent proceeded with assumption",
+  "25f457f910ba96b7": "Empfohlen",
+  "fc719f8225177421": "Fortgefahren mit",
   "2b02bb57c18a1262": [
     [
       "status",
@@ -4099,6 +4101,7 @@
   "7ed2027465e3ed51": "issues-tab",
   "7edc09b5a4d33940": "Füge ihn nur hinzu, wenn der Rechner diesen Code anzeigt.",
   "7ee3a433a4fd81bb": "Could not dismiss question",
+  "1e540e6a4b737902": "Agent wartet auf deine Antwort",
   "7ee572efc5170f66": [["environment"], " hat seine Modellliste nicht zurückgegeben."],
   "7ee6245234479da9": [["count", "plural", { "one": [["count"], " Stack-Ebene mergen?"], "other": [["count"], " Stack-Ebenen mergen?"] }]],
   "7efb4e8a964f7eb9": [["count", "plural", { "one": ["Versucht, ", ["count"], " offene Frage zu lesen"], "other": ["Versucht, ", ["count"], " offene Fragen zu lesen"] }]],
@@ -5065,6 +5068,7 @@
   "99787fcc8906b220": "Emoji",
   "997cbb6cff9f632c": "Type a custom answer or extra guidance…",
   "99841eda2d43e218": "Custom assumption",
+  "e336cd10e78d1165": "Fortgefahren mit",
   "99868f19860aac63": "Berechtigungen",
   "99910f405516c793": [
     [
@@ -7616,6 +7620,7 @@
   "e4b437458f47d6e7": "Aktualisiere die Umgebung, um diesen Anbieter zu nutzen",
   "e4bb872214805946": "Dieses benutzerdefinierte Modell existiert nicht mehr.",
   "e4cc0c9d2dab4b7a": "Dieses Projekt hat noch keine gespeicherten Skripte",
+  "ad10da9ef91ba029": "Agent wartet auf deine Antwort",
   "e4d992a3791defa9": "widget",
   "e4dd96709b8fccf9": "Darf sich verbinden",
   "e4e3a0e32860a38a": "Deine Sitzung dort kann keine Kopplungscodes erstellen",
@@ -7853,6 +7858,7 @@
   "ea8701b3facb4a6f": "Keine verbundene Umgebung führt diesen Client auf.",
   "ea920c951eb5d3d8": "Konflikte auflösen",
   "ea9c8b38994ddd5f": "Other (custom answer)",
+  "c8f29e3018c18911": "Eigene Antwort oder zusätzliche Hinweise hinzufügen…",
   "eaa192350a5a77de": "Schneller Worktree-Checkout",
   "ead55509946ea5e7": "Wähle ein Projekt für das, was du geteilt hast",
   "eaddaf7b04ab7acf": "Dieser Diff ist zu groß, um ihn vollständig anzuzeigen.",
@@ -8046,6 +8052,7 @@
   "f080d6e3b4b5fd44": ["Entferne Anhänge, bis es höchstens ", ["max"], " sind."],
   "f08d0c340f114844": "Alte und neue Datei haben keinen Zeilenumbruch am Dateiende.",
   "f0974c4ebb196184": "Gib deine Antwort ein",
+  "0240b16c1c41a3d0": "Eigene Antwort hinzufügen",
   "f0bfc2f4382b2a6c": "Diesen Entwurf löschen?",
   "f0d1a3ad1f6a872f": ["Diese Adresse führt zu ", ["host"], ", einem anderen Rechner. Füge sie stattdessen als eigene Umgebung hinzu."],
   "f0d321812ac7d718": "Wird entfernt…",

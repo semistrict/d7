@@ -7690,6 +7690,205 @@ it("defaults new threads to org_collaborate via ensureDefaultThreadAccess and wo
   expect(patchedBody.workstream.threadDefaults).toBeNull();
 });
 
+it("remembers coordinatorModelSelection on workstreams across edits, stops, and auto-start without waking watchers", async () => {
+  const { orgDo, orgEnv, env, alice } = await createTestOrgHarness();
+  const autoStarted: Array<{
+    readonly workstreamId: string;
+    readonly modelSelection?: unknown;
+  }> = [];
+  const machineDo = {
+    getByName: () => ({
+      describe: async () => ({
+        online: true,
+        environmentId: "env_alice",
+        label: "Alice Mac",
+        threads: [],
+      }),
+      retireWorkstreamCoordinator: async () => undefined,
+      startWorkstreamCoordinator: async (
+        _owner: string,
+        input: { readonly workstreamId: string; readonly modelSelection?: unknown },
+      ) => {
+        autoStarted.push({
+          workstreamId: input.workstreamId,
+          modelSelection: input.modelSelection,
+        });
+        return { started: true as const, environmentId: "env_alice" };
+      },
+      queueWorkstreamNotice: () => true,
+    }),
+  };
+  const userProfileDo = {
+    getByName: () => ({
+      machineList: async () => [{ id: "m_alice", label: "Alice Mac", createdAt: 1, lastSeenAt: 1 }],
+    }),
+  };
+  Object.assign(orgEnv, { MACHINE_DO: machineDo, USER_PROFILE_DO: userProfileDo });
+  const envWithMachines = {
+    ...env,
+    MACHINE_DO: machineDo,
+    USER_PROFILE_DO: userProfileDo,
+  } as unknown as typeof env;
+
+  const initialSelection = {
+    instanceId: "codex",
+    model: "gpt-6.3-astra",
+    options: [
+      { id: "reasoningEffort", value: "high" },
+      { id: "serviceTier", value: "standard" },
+    ],
+  };
+
+  const createRes = await handleDockyardRoutes(
+    new Request("https://acme.d7.example/api/dockyard/workstreams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "L0 Falsim",
+        coordinatorModelSelection: initialSelection,
+      }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(createRes?.status).toBe(201);
+  const created = (await createRes!.json()) as { workstream: WorkstreamSummary };
+  expect(created.workstream.coordinatorModelSelection).toEqual(initialSelection);
+
+  const wsId = created.workstream.id;
+  const eventsBeforePatch = orgDo.listWorkstreamEvents(wsId, {
+    userId: alice.userId,
+    userLogin: alice.githubLogin,
+    canWrite: true,
+  });
+
+  const updatedSelection = {
+    instanceId: "claudeAgent",
+    model: "claude-opus-4-6",
+    options: [
+      { id: "reasoningEffort", value: "max" },
+      { id: "fastMode", value: false },
+    ],
+  };
+  const patchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ coordinatorModelSelection: updatedSelection }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(patchRes?.status).toBe(200);
+  const patched = (await patchRes!.json()) as { workstream: WorkstreamSummary };
+  expect(patched.workstream.coordinatorModelSelection).toEqual(updatedSelection);
+
+  // Changing only coordinatorModelSelection must not emit a noisy workstream.updated watcher event.
+  const eventsAfterPatch = orgDo.listWorkstreamEvents(wsId, {
+    userId: alice.userId,
+    userLogin: alice.githubLogin,
+    canWrite: true,
+  });
+  expect(eventsAfterPatch?.latestSeq).toBe(eventsBeforePatch?.latestSeq);
+
+  // Auto-starting the coordinator forwards the remembered workstream model selection to the machine.
+  await orgDo.addWorkstreamItem(wsId, {
+    kind: "check",
+    title: "CI passes",
+    body: "",
+    status: "failing",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  });
+  expect(autoStarted).toContainEqual({
+    workstreamId: wsId,
+    modelSelection: updatedSelection,
+  });
+
+  // Assigning a coordinator with a new modelSelection updates the remembered selection, and stopping preserves it.
+  const assignSelection = {
+    instanceId: "codex",
+    model: "gpt-6.3-astra",
+    options: [
+      { id: "reasoningEffort", value: "xhigh" },
+      { id: "serviceTier", value: "fast" },
+    ],
+  };
+  const assignRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}/coordinator`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId: "coord-remembered-1",
+        environmentId: "env_alice",
+        modelSelection: assignSelection,
+      }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(assignRes?.status).toBe(200);
+  const assigned = (await assignRes!.json()) as { workstream: WorkstreamSummary };
+  expect(assigned.workstream.coordinatorModelSelection).toEqual(assignSelection);
+
+  const stopRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}/coordinator`, {
+      method: "DELETE",
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(stopRes?.status).toBe(200);
+  const stopped = (await stopRes!.json()) as { workstream: WorkstreamSummary };
+  expect(stopped.workstream.coordinator).toBeNull();
+  expect(stopped.workstream.coordinatorModelSelection).toEqual(assignSelection);
+
+  // Malformed non-null coordinatorModelSelection returns 400 and preserves the saved preference.
+  const emptyPatchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ coordinatorModelSelection: {} }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(emptyPatchRes?.status).toBe(400);
+
+  const badInstancePatchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        coordinatorModelSelection: { instanceId: "bad id", model: "gpt-6.3-astra" },
+      }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(badInstancePatchRes?.status).toBe(400);
+
+  const preservedDetail = await orgDo.getWorkstream(wsId, {
+    userId: alice.userId,
+    userLogin: alice.githubLogin,
+    canWrite: true,
+  });
+  expect(preservedDetail?.workstream.coordinatorModelSelection).toEqual(assignSelection);
+
+  // Explicit null clears the saved preference cleanly.
+  const clearPatchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ coordinatorModelSelection: null }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(clearPatchRes?.status).toBe(200);
+  const cleared = (await clearPatchRes!.json()) as { workstream: WorkstreamSummary };
+  expect(cleared.workstream.coordinatorModelSelection).toBeNull();
+});
+
 it("tracks server-side machine online/offline status strictly per owner without cross-user broadcast", async () => {
   const { orgDo, orgEnv, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
 

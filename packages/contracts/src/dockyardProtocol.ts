@@ -16,6 +16,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { MessageAuthorAttribution } from "./composerContext.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import {
   PullRequestChecksState,
@@ -272,6 +273,7 @@ export const StartCoordinator = Schema.Struct({
   projectRepos: Schema.Array(Schema.String),
   avatarSeed: TrimmedNonEmptyString,
   prompt: Schema.String,
+  modelSelection: Schema.optional(ModelSelection),
 });
 export type StartCoordinator = typeof StartCoordinator.Type;
 
