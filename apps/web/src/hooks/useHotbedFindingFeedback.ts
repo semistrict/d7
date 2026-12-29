@@ -1,5 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { appendHotbedFindingFeedbackToDraft } from "@t3tools/client-runtime/hotbed-reviews";
+import {
+  appendHotbedFindingFeedbackToDraft,
+  resolveHotbedFindingFeedbackEligibility,
+} from "@t3tools/client-runtime/hotbed-reviews";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
@@ -13,7 +16,7 @@ import { useGT, useMessages } from "gt-react";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { newMessageId } from "../lib/utils";
-import { useQuietThreadShell } from "../state/entities";
+import { useQuietThreadShell, useThreadOutline } from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -26,7 +29,8 @@ export interface HotbedFindingFeedbackHandlers {
 
 /**
  * Provides thread-scoped composer staging and direct send handlers for Hotbed review finding
- * interactions. Returns empty handlers when the thread is read-only or has no composer.
+ * interactions. Direct sends require a verified existing server thread and synchronize any
+ * pending composer runtime permission change before dispatch; local drafts only stage to composer.
  */
 export function useHotbedFindingFeedback(
   threadRef: ScopedThreadRef | null,
@@ -39,64 +43,109 @@ export function useHotbedFindingFeedback(
     AuthOrchestrationOperateScope,
   );
   const threadShell = useQuietThreadShell(threadRef);
+  const threadOutline = useThreadOutline(threadRef);
+  const isLocalDraft = useComposerDraftStore(
+    (store) => threadRef !== null && store.getDraftThreadByRef(threadRef) !== null,
+  );
+  const setThreadRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, {
+    label: "hotbed finding runtime mode",
+  });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, {
     label: "hotbed finding feedback",
   });
 
+  const serverThread = threadShell?.source ?? threadOutline?.projection.thread ?? null;
+  const handoff = threadShell?.handoff ?? serverThread?.handoff ?? null;
   const composerClosed =
-    threadShell !== null &&
-    (isProviderNativeSubagentThread(threadShell.source) ||
-      threadHandoffClosesComposer(threadShell.handoff));
-  const canInteract =
-    threadRef !== null && options?.enabled !== false && canOperateScope && !composerClosed;
+    serverThread !== null &&
+    (isProviderNativeSubagentThread(serverThread) || threadHandoffClosesComposer(handoff));
 
-  if (!canInteract) {
+  const eligibility = resolveHotbedFindingFeedbackEligibility({
+    hasTarget: threadRef !== null,
+    enabled: options?.enabled,
+    canOperate: canOperateScope,
+    hasServerThread: serverThread !== null,
+    isLocalDraft,
+    composerClosed,
+  });
+
+  if (threadRef === null || (!eligibility.canAdd && !eligibility.canSend)) {
     return {};
   }
 
-  const onAddToComposer = (text: string): boolean => {
-    const store = useComposerDraftStore.getState();
-    const existingPrompt = store.getComposerDraft(threadRef)?.prompt ?? "";
-    const nextPrompt = appendHotbedFindingFeedbackToDraft(existingPrompt, text);
-    store.setPrompt(threadRef, nextPrompt);
-    return true;
-  };
-
-  const onSendFeedback = async (text: string): Promise<boolean> => {
-    const draft = useComposerDraftStore.getState().getComposerDraft(threadRef);
-    const runtimeMode =
-      draft?.runtimeMode ?? threadShell?.source.runtimeMode ?? DEFAULT_RUNTIME_MODE;
-    const interactionMode = threadShell?.source.interactionMode ?? DEFAULT_INTERACTION_MODE;
-    const result = await startTurn({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        message: {
-          messageId: newMessageId(),
-          role: "user",
-          text,
-          attachments: [],
-        },
-        runtimeMode,
-        interactionMode,
-        dispatchMode: "queue",
-      },
-    });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        const failure = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not send finding feedback`,
-            description: thrownErrorMessage(failure, m) ?? String(failure),
-          }),
-        );
+  const onAddToComposer = eligibility.canAdd
+    ? (text: string): boolean => {
+        const store = useComposerDraftStore.getState();
+        const existingPrompt = store.getComposerDraft(threadRef)?.prompt ?? "";
+        const nextPrompt = appendHotbedFindingFeedbackToDraft(existingPrompt, text);
+        store.setPrompt(threadRef, nextPrompt);
+        return true;
       }
-      return false;
-    }
-    return true;
-  };
+    : undefined;
+
+  const onSendFeedback =
+    eligibility.canSend && serverThread !== null
+      ? async (text: string): Promise<boolean> => {
+          const draft = useComposerDraftStore.getState().getComposerDraft(threadRef);
+          const runtimeMode =
+            draft?.runtimeMode ?? serverThread.runtimeMode ?? DEFAULT_RUNTIME_MODE;
+          const interactionMode = serverThread.interactionMode ?? DEFAULT_INTERACTION_MODE;
+
+          if (draft?.runtimeMode != null && draft.runtimeMode !== serverThread.runtimeMode) {
+            const modeResult = await setThreadRuntimeMode({
+              environmentId: threadRef.environmentId,
+              input: {
+                threadId: threadRef.threadId,
+                runtimeMode: draft.runtimeMode,
+                createdAt: new Date().toISOString(),
+              },
+            });
+            if (modeResult._tag === "Failure") {
+              if (!isAtomCommandInterrupted(modeResult)) {
+                const failure = squashAtomCommandFailure(modeResult);
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: gt`Could not send finding feedback`,
+                    description: thrownErrorMessage(failure, m) ?? String(failure),
+                  }),
+                );
+              }
+              return false;
+            }
+          }
+
+          const result = await startTurn({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              message: {
+                messageId: newMessageId(),
+                role: "user",
+                text,
+                attachments: [],
+              },
+              runtimeMode,
+              interactionMode,
+              dispatchMode: "queue",
+            },
+          });
+          if (result._tag === "Failure") {
+            if (!isAtomCommandInterrupted(result)) {
+              const failure = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Could not send finding feedback`,
+                  description: thrownErrorMessage(failure, m) ?? String(failure),
+                }),
+              );
+            }
+            return false;
+          }
+          return true;
+        }
+      : undefined;
 
   return { onAddToComposer, onSendFeedback };
 }

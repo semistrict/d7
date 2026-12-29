@@ -12,6 +12,8 @@ import {
   hotbedReviewExternalUrl,
   hotbedReviewTriageSummary,
   matchHotbedReviewToSubagent,
+  resolveHotbedFindingFeedbackEligibility,
+  resolveHotbedReviewTargetThreadId,
   sortHotbedFindings,
   sortHotbedReviews,
   type HotbedFindingActionKind,
@@ -50,7 +52,12 @@ import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/prev
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
-import { environmentThreadShells, sendMessage, threadEnvironment } from "../../state/threads.ts";
+import {
+  composerSettingsAtom,
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -61,8 +68,8 @@ const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResu
   Atom.withLabel("mobile-nitro:hotbed-reviews:idle"),
 );
 
-const NULL_THREAD_SHELL_ATOM = Atom.make(null).pipe(
-  Atom.withLabel("mobile-nitro:hotbed-reviews:null-shell"),
+const NULL_THREAD_ATOM = Atom.make(null).pipe(
+  Atom.withLabel("mobile-nitro:hotbed-reviews:null-thread"),
 );
 
 export interface NitroHotbedFindingFeedbackHandlers {
@@ -79,11 +86,26 @@ export function useNitroHotbedFindingFeedback(
     threadId === null ? null : environmentId,
     AuthOrchestrationOperateScope,
   );
+  const threadRef = threadId === null ? null : { environmentId, threadId };
   const threadShell = useAtomValue(
-    threadId === null
-      ? NULL_THREAD_SHELL_ATOM
-      : environmentThreadShells.threadShellAtom({ environmentId, threadId }),
+    threadRef === null ? NULL_THREAD_ATOM : environmentThreadShells.threadShellAtom(threadRef),
   );
+  const threadOutline = useAtomValue(
+    threadRef === null ? NULL_THREAD_ATOM : environmentThreadDetails.threadOutlineAtom(threadRef),
+  );
+
+  const serverThread = threadShell?.source ?? threadOutline?.projection.thread ?? null;
+  const handoff = threadShell?.handoff ?? serverThread?.handoff ?? null;
+  const composerClosed =
+    serverThread !== null &&
+    (isProviderNativeSubagentThread(serverThread) || threadHandoffClosesComposer(handoff));
+
+  const eligibility = resolveHotbedFindingFeedbackEligibility({
+    hasTarget: threadId !== null,
+    canOperate,
+    hasServerThread: serverThread !== null,
+    composerClosed,
+  });
 
   const onAddToComposer = useCallback(
     (text: string): boolean => {
@@ -99,36 +121,56 @@ export function useNitroHotbedFindingFeedback(
 
   const onSendFeedback = useCallback(
     async (text: string): Promise<boolean> => {
-      if (threadId === null) return false;
-      const sent = await sendMessage({
-        environmentId,
-        threadId,
-        text,
-        followUp: "queue",
-      });
-      const result =
-        sent ??
-        (await runAtomCommand(
+      if (threadId === null || serverThread === null) return false;
+      const settings = appAtomRegistry.get(composerSettingsAtom({ environmentId, threadId }));
+      const runtimeMode = settings.runtimeMode ?? serverThread.runtimeMode ?? DEFAULT_RUNTIME_MODE;
+      const interactionMode = serverThread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+
+      if (settings.runtimeMode !== undefined && settings.runtimeMode !== serverThread.runtimeMode) {
+        const modeResult = await runAtomCommand(
           appAtomRegistry,
-          threadEnvironment.startTurn,
+          threadEnvironment.setRuntimeMode,
           {
             environmentId,
             input: {
               threadId,
-              message: {
-                messageId: MessageId.make(randomUUID()),
-                role: "user",
-                text,
-                attachments: [],
-              },
-              runtimeMode: threadShell?.source.runtimeMode ?? DEFAULT_RUNTIME_MODE,
-              interactionMode:
-                threadShell?.source.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
-              dispatchMode: "queue",
+              runtimeMode: settings.runtimeMode,
+              createdAt: new Date().toISOString(),
             },
           },
           { reportFailure: false },
-        ));
+        );
+        if (modeResult._tag === "Failure") {
+          if (!isAtomCommandInterrupted(modeResult)) {
+            alert(
+              m(msg("Could not send finding feedback")),
+              atomCommandFailureMessage(modeResult, m) ?? m(msg("Please try again.")),
+            );
+          }
+          return false;
+        }
+      }
+
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        threadEnvironment.startTurn,
+        {
+          environmentId,
+          input: {
+            threadId,
+            message: {
+              messageId: MessageId.make(randomUUID()),
+              role: "user",
+              text,
+              attachments: [],
+            },
+            runtimeMode,
+            interactionMode,
+            dispatchMode: "queue",
+          },
+        },
+        { reportFailure: false },
+      );
       if (result._tag === "Failure") {
         if (!isAtomCommandInterrupted(result)) {
           alert(
@@ -140,18 +182,17 @@ export function useNitroHotbedFindingFeedback(
       }
       return true;
     },
-    [environmentId, m, threadId, threadShell],
+    [environmentId, m, serverThread, threadId],
   );
 
-  const composerClosed =
-    threadShell !== null &&
-    (isProviderNativeSubagentThread(threadShell.source) ||
-      threadHandoffClosesComposer(threadShell.handoff));
-  if (threadId === null || !canOperate || composerClosed) {
+  if (threadId === null || serverThread === null || (!eligibility.canAdd && !eligibility.canSend)) {
     return {};
   }
 
-  return { onAddToComposer, onSendFeedback };
+  return {
+    onAddToComposer: eligibility.canAdd ? onAddToComposer : undefined,
+    onSendFeedback: eligibility.canSend ? onSendFeedback : undefined,
+  };
 }
 
 function useOpenNitroHotbedUrl(environmentId: EnvironmentId, threadId: ThreadId | null) {
@@ -235,6 +276,7 @@ function NitroHotbedFindingRow(props: {
   const [sending, setSending] = useState(false);
   const [confirmation, setConfirmation] = useState<"added" | "sent" | null>(null);
   const inputRef = useRef<TextInputRef>(null);
+  const sendSeqRef = useRef(0);
 
   const primaryLocation = props.finding.locations[0];
   const hasDetail = Boolean(
@@ -246,6 +288,9 @@ function NitroHotbedFindingRow(props: {
   const canExpand = hasDetail || canInteract;
   const decisionLabel = hotbedFindingDecisionLabel(props.finding.decision, m);
   const actions = hotbedFindingAvailableActions(props.finding);
+  if (selectedAction !== null && !actions.includes(selectedAction)) {
+    setSelectedAction(null);
+  }
   const effectiveAction =
     selectedAction !== null && actions.includes(selectedAction) ? selectedAction : null;
   const payload = formatHotbedFindingFeedbackPrompt({
@@ -274,9 +319,11 @@ function NitroHotbedFindingRow(props: {
   const handleSend = () => {
     if (!payload || !props.findingFeedback?.onSendFeedback || sending) return;
     dismissKeyboard();
+    const seq = ++sendSeqRef.current;
     setSending(true);
     void props.findingFeedback.onSendFeedback(payload).then(
       (ok) => {
+        if (sendSeqRef.current !== seq) return;
         setSending(false);
         if (ok) {
           resetDraft();
@@ -284,6 +331,7 @@ function NitroHotbedFindingRow(props: {
         }
       },
       () => {
+        if (sendSeqRef.current !== seq) return;
         setSending(false);
       },
     );
@@ -408,7 +456,7 @@ function NitroHotbedFindingRow(props: {
               </View>
               <TextInput
                 ref={inputRef}
-                defaultValue=""
+                defaultValue={note}
                 placeholder={placeholder}
                 onTextChanged={(change) => {
                   setNote(change.text);
@@ -583,7 +631,7 @@ export function NitroHotbedReviewExpandableCard(props: {
           ) : null}
           {findings.map((finding) => (
             <NitroHotbedFindingRow
-              key={finding.id}
+              key={`${props.review.id}:${finding.id}`}
               review={props.review}
               finding={finding}
               findingFeedback={props.findingFeedback}
@@ -652,6 +700,7 @@ function NitroSubagentHotbedReviewCardInner(props: {
   if (review === null) return null;
   return (
     <NitroHotbedReviewExpandableCard
+      key={review.id}
       review={review}
       compact
       findingFeedback={findingFeedback}
@@ -660,12 +709,32 @@ function NitroSubagentHotbedReviewCardInner(props: {
   );
 }
 
+function NitroPullRequestHotbedReviewCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly review: HotbedReview;
+  readonly linkedThreadIds: ReadonlyArray<ThreadId>;
+}) {
+  const targetThreadId = resolveHotbedReviewTargetThreadId(props.review, props.linkedThreadIds);
+  const openHotbedUrl = useOpenNitroHotbedUrl(props.environmentId, targetThreadId);
+  const findingFeedback = useNitroHotbedFindingFeedback(props.environmentId, targetThreadId);
+  return (
+    <NitroHotbedReviewExpandableCard
+      review={props.review}
+      findingFeedback={findingFeedback}
+      onOpenUrl={(url) => void openHotbedUrl(url)}
+    />
+  );
+}
+
+const EMPTY_THREAD_IDS: ReadonlyArray<ThreadId> = [];
+
 export function NitroPullRequestHotbedReviewsSection(props: {
   readonly environmentId: EnvironmentId;
   readonly host: string | undefined;
   readonly repository: string;
   readonly headRepository?: string | null | undefined;
   readonly headBranch: string;
+  readonly linkedThreadIds?: ReadonlyArray<ThreadId> | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -690,6 +759,7 @@ export function NitroPullRequestHotbedReviewsSection(props: {
     ? sortHotbedReviews(Option.getOrNull(AsyncResult.value(result))?.reviews ?? [])
     : [];
   if (reviews.length === 0) return null;
+  const linkedThreadIds = props.linkedThreadIds ?? EMPTY_THREAD_IDS;
 
   return (
     <View
@@ -700,10 +770,11 @@ export function NitroPullRequestHotbedReviewsSection(props: {
         {m(msg("Hotbed reviews"))}
       </Text>
       {reviews.map((review) => (
-        <NitroHotbedReviewExpandableCard
+        <NitroPullRequestHotbedReviewCard
           key={review.id}
+          environmentId={props.environmentId}
           review={review}
-          onOpenUrl={(url) => openUrl(url)}
+          linkedThreadIds={linkedThreadIds}
         />
       ))}
     </View>

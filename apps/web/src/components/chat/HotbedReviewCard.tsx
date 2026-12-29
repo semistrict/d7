@@ -107,6 +107,9 @@ function HotbedFindingRow({
   const severityLabel = hotbedFindingSeverityLabel(finding.severity, m);
   const decisionLabel = hotbedFindingDecisionLabel(finding.decision, m);
   const actions = hotbedFindingAvailableActions(finding);
+  if (selectedAction !== null && !actions.includes(selectedAction)) {
+    setSelectedAction(null);
+  }
   const effectiveAction =
     selectedAction !== null && actions.includes(selectedAction) ? selectedAction : null;
   const payload = formatHotbedFindingFeedbackPrompt({
@@ -116,6 +119,7 @@ function HotbedFindingRow({
     note,
   });
   const canSubmit = payload !== null && !sending;
+  const sendSeqRef = useRef(0);
   const sendShortcut =
     typeof navigator !== "undefined" && isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵";
   const addShortcut = "↵";
@@ -131,9 +135,11 @@ function HotbedFindingRow({
 
   const handleSend = () => {
     if (!payload || !findingFeedback?.onSendFeedback || sending) return;
+    const seq = ++sendSeqRef.current;
     setSending(true);
     void findingFeedback.onSendFeedback(payload).then(
       (ok) => {
+        if (sendSeqRef.current !== seq) return;
         setSending(false);
         if (ok) {
           setSelectedAction(null);
@@ -142,6 +148,7 @@ function HotbedFindingRow({
         }
       },
       () => {
+        if (sendSeqRef.current !== seq) return;
         setSending(false);
       },
     );
@@ -415,7 +422,7 @@ function HotbedReviewExpandedBody({
         >
           {findings.map((finding) => (
             <HotbedFindingRow
-              key={finding.id}
+              key={`${review.id}:${finding.id}`}
               review={review}
               finding={finding}
               compact={compact}

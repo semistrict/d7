@@ -4,7 +4,7 @@ import type { HotbedReview, HotbedReviewsResult } from "@t3tools/contracts/hotbe
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { use, useSyncExternalStore } from "react";
+import { use, useState, useSyncExternalStore } from "react";
 
 import { HiddenThreadContext } from "../components/chat/backgroundThread";
 import { isPageInView, subscribePageInView } from "../lib/documentActivity";
@@ -17,6 +17,29 @@ const EMPTY_REVIEWS: ReadonlyArray<HotbedReview> = [];
 const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
   Atom.withLabel("hotbed-reviews:idle"),
 );
+
+function useRetainedScopedReviews(
+  scopeKey: string,
+  supportsHotbed: boolean,
+  liveReviews: ReadonlyArray<HotbedReview> | null,
+): ReadonlyArray<HotbedReview> {
+  // Retain the last reviews for the active scope while polling pauses (tab hidden / brief
+  // reconnect) so expanded review cards and unsent finding feedback stay mounted.
+  const [cached, setCached] = useState<{
+    readonly key: string;
+    readonly reviews: ReadonlyArray<HotbedReview>;
+  }>({ key: scopeKey, reviews: EMPTY_REVIEWS });
+
+  if (liveReviews !== null && (cached.key !== scopeKey || cached.reviews !== liveReviews)) {
+    setCached({ key: scopeKey, reviews: liveReviews });
+  } else if (!supportsHotbed && (cached.key !== scopeKey || cached.reviews.length > 0)) {
+    setCached({ key: scopeKey, reviews: EMPTY_REVIEWS });
+  }
+
+  if (!supportsHotbed) return EMPTY_REVIEWS;
+  if (liveReviews !== null) return liveReviews;
+  return cached.key === scopeKey ? cached.reviews : EMPTY_REVIEWS;
+}
 
 export function useSupportsHotbed(environmentId: EnvironmentId): boolean {
   return useAtomValue(
@@ -56,9 +79,14 @@ export function useThreadHotbedReviews(
   const result = useAtomValue(activeAtom);
   const refresh = useAtomRefresh(activeAtom);
   const data = Option.getOrNull(AsyncResult.value(result));
+  const reviews = useRetainedScopedReviews(
+    `thread:${environmentId}:${threadId}`,
+    supportsHotbed,
+    enabled && data !== null ? data.reviews : null,
+  );
   return {
     supportsHotbed,
-    reviews: connected && data !== null ? data.reviews : EMPTY_REVIEWS,
+    reviews,
     failed: enabled && result._tag === "Failure",
     refresh,
   };
@@ -95,9 +123,14 @@ export function usePullRequestHotbedReviews(
   const result = useAtomValue(activeAtom);
   const refresh = useAtomRefresh(activeAtom);
   const data = Option.getOrNull(AsyncResult.value(result));
+  const reviews = useRetainedScopedReviews(
+    `pr:${environmentId}:${cleanRepo ?? ""}:${cleanBranch ?? ""}`,
+    supportsHotbed && cleanRepo !== null && cleanBranch !== null,
+    enabled && data !== null ? data.reviews : null,
+  );
   return {
     supportsHotbed,
-    reviews: connected && data !== null ? data.reviews : EMPTY_REVIEWS,
+    reviews,
     failed: enabled && result._tag === "Failure",
     refresh,
   };

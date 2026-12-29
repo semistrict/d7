@@ -529,3 +529,53 @@ export function appendHotbedFindingFeedbackToDraft(
   const separator = HOTBED_FINDING_LINE_PREFIX.test(lastNonEmptyLine) ? "\n" : "\n\n";
   return `${trimmedExisting}${separator}${added}`;
 }
+
+export interface HotbedFindingFeedbackEligibility {
+  readonly canAdd: boolean;
+  readonly canSend: boolean;
+}
+
+/**
+ * Resolves whether finding feedback controls may stage to the composer and/or dispatch directly
+ * to the thread. Direct sends require a verified existing server thread; local drafts may only
+ * stage into their composer.
+ */
+export function resolveHotbedFindingFeedbackEligibility(input: {
+  readonly hasTarget: boolean;
+  readonly enabled?: boolean | undefined;
+  readonly canOperate: boolean;
+  readonly hasServerThread: boolean;
+  readonly isLocalDraft?: boolean | undefined;
+  readonly composerClosed: boolean;
+}): HotbedFindingFeedbackEligibility {
+  if (!input.hasTarget || input.enabled === false || !input.canOperate || input.composerClosed) {
+    return { canAdd: false, canSend: false };
+  }
+  return {
+    canAdd: input.hasServerThread || input.isLocalDraft === true,
+    canSend: input.hasServerThread,
+  };
+}
+
+/**
+ * Picks the unambiguous target thread for a review rendered on a Pull Request screen:
+ * prefers a visible linked thread matching the review's implementer or requester thread,
+ * falls back to a sole linked thread, and returns null when multiple threads are ambiguous.
+ */
+export function resolveHotbedReviewTargetThreadId<T extends string>(
+  review: Pick<HotbedReview, "implementerThreadId" | "requestedThreadId">,
+  candidateThreadIds: ReadonlyArray<T>,
+): T | null {
+  if (candidateThreadIds.length === 0) return null;
+  const implementerId = review.implementerThreadId?.trim();
+  if (implementerId) {
+    const match = candidateThreadIds.find((id) => id === implementerId);
+    if (match !== undefined) return match;
+  }
+  const requestedId = review.requestedThreadId?.trim();
+  if (requestedId) {
+    const match = candidateThreadIds.find((id) => id === requestedId);
+    if (match !== undefined) return match;
+  }
+  return candidateThreadIds.length === 1 ? (candidateThreadIds[0] ?? null) : null;
+}

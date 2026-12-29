@@ -34,6 +34,7 @@ import { singlePullRequestMergeAllowed } from "@t3tools/client-runtime/pull-requ
 import { labelColor, TextButton } from "../forge/ForgeUI.tsx";
 import { updatedAgo } from "@t3tools/client-runtime/relative-time";
 import { NitroPullRequestHotbedReviewsSection } from "../thread/NitroHotbedReviews.tsx";
+import { usePullRequestAgent } from "./pullRequestAgent.ts";
 import { PullRequestBody, PullRequestBodyToggle } from "./PullRequestBody.tsx";
 import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton.tsx";
 import {
@@ -1014,6 +1015,8 @@ export function PullRequestStatusCard(props: {
   readonly activity: PullRequestActivity | null;
 }) {
   const { params } = useOverview();
+  const agent = usePullRequestAgent(params, props.pr);
+  const linkedThreadIds = agent.threads.map((thread) => thread.id);
   return (
     <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 20 }}>
       <CardGroup>
@@ -1028,6 +1031,7 @@ export function PullRequestStatusCard(props: {
         repository={params.repository}
         headRepository={props.pr.headRepositoryNameWithOwner}
         headBranch={props.pr.headBranch}
+        linkedThreadIds={linkedThreadIds}
       />
     </View>
   );

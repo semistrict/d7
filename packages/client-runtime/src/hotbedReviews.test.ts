@@ -13,6 +13,8 @@ import {
   hotbedReviewCountsSummary,
   hotbedReviewTriageSummary,
   matchHotbedReviewToSubagent,
+  resolveHotbedFindingFeedbackEligibility,
+  resolveHotbedReviewTargetThreadId,
   sortHotbedFindings,
 } from "./hotbedReviews.ts";
 
@@ -298,5 +300,60 @@ describe("hotbedReviews", () => {
     expect(appendHotbedFindingFeedbackToDraft(`Please check these:\n\n${lineA}`, lineA)).toBe(
       `Please check these:\n\n${lineA}`,
     );
+  });
+
+  it("gates Send on verified server threads while allowing Add on local drafts", () => {
+    expect(
+      resolveHotbedFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: true,
+        composerClosed: false,
+      }),
+    ).toEqual({ canAdd: true, canSend: true });
+
+    expect(
+      resolveHotbedFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: false,
+        isLocalDraft: true,
+        composerClosed: false,
+      }),
+    ).toEqual({ canAdd: true, canSend: false });
+
+    expect(
+      resolveHotbedFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: false,
+        isLocalDraft: false,
+        composerClosed: false,
+      }),
+    ).toEqual({ canAdd: false, canSend: false });
+
+    expect(
+      resolveHotbedFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: true,
+        composerClosed: true,
+      }),
+    ).toEqual({ canAdd: false, canSend: false });
+  });
+
+  it("resolves unambiguous PR review target threads without guessing across multiple threads", () => {
+    expect(
+      resolveHotbedReviewTargetThreadId(
+        { implementerThreadId: "t-impl", requestedThreadId: "t-req" },
+        ["t-other", "t-impl"],
+      ),
+    ).toBe("t-impl");
+    expect(
+      resolveHotbedReviewTargetThreadId({ requestedThreadId: "t-req" }, ["t-other", "t-req"]),
+    ).toBe("t-req");
+    expect(resolveHotbedReviewTargetThreadId({}, ["t-only"])).toBe("t-only");
+    expect(resolveHotbedReviewTargetThreadId({}, ["t-a", "t-b"])).toBeNull();
+    expect(resolveHotbedReviewTargetThreadId({}, [])).toBeNull();
   });
 });

@@ -822,6 +822,7 @@ function HotbedReviewSubagentAttachmentInner({
   const pullRequest = matchHotbedReviewToPullRequest(review, candidates);
   return (
     <HotbedReviewInlineCard
+      key={review.id}
       review={review}
       pullRequest={pullRequest}
       findingFeedback={findingFeedback}

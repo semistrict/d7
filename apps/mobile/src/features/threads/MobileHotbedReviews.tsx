@@ -15,6 +15,8 @@ import {
   hotbedReviewExternalUrl,
   hotbedReviewTriageSummary,
   matchHotbedReviewToSubagent,
+  resolveHotbedFindingFeedbackEligibility,
+  resolveHotbedReviewTargetThreadId,
   sortHotbedFindings,
   sortHotbedReviews,
   type HotbedFindingActionKind,
@@ -41,7 +43,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -53,7 +55,11 @@ import { uuidv4 } from "../../lib/uuid";
 import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
-import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getComposerDraftSnapshot, setComposerDraftText } from "../../state/use-composer-drafts";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -62,9 +68,7 @@ const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResu
   Atom.withLabel("mobile:hotbed-reviews:idle"),
 );
 
-const NULL_THREAD_SHELL_ATOM = Atom.make(null).pipe(
-  Atom.withLabel("mobile:hotbed-reviews:null-shell"),
-);
+const NULL_THREAD_ATOM = Atom.make(null).pipe(Atom.withLabel("mobile:hotbed-reviews:null-thread"));
 
 export interface MobileHotbedFindingFeedbackHandlers {
   readonly onAddToComposer?: ((text: string) => boolean) | undefined;
@@ -81,64 +85,102 @@ export function useMobileHotbedFindingFeedback(
     threadId === null ? null : environmentId,
     AuthOrchestrationOperateScope,
   );
+  const threadRef = threadId === null ? null : scopeThreadRef(environmentId, threadId);
   const threadShell = useAtomValue(
-    threadId === null
-      ? NULL_THREAD_SHELL_ATOM
-      : environmentThreadShells.threadShellAtom(scopeThreadRef(environmentId, threadId)),
+    threadRef === null ? NULL_THREAD_ATOM : environmentThreadShells.threadShellAtom(threadRef),
   );
+  const threadOutline = useAtomValue(
+    threadRef === null ? NULL_THREAD_ATOM : environmentThreadDetails.threadOutlineAtom(threadRef),
+  );
+  const setThreadRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, {
+    reportFailure: false,
+  });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
 
+  const serverThread = threadShell?.source ?? threadOutline?.projection.thread ?? null;
+  const handoff = threadShell?.handoff ?? serverThread?.handoff ?? null;
   const composerClosed =
-    threadShell !== null &&
-    (isProviderNativeSubagentThread(threadShell.source) ||
-      threadHandoffClosesComposer(threadShell.handoff));
-  if (threadId === null || !canOperate || composerClosed) {
+    serverThread !== null &&
+    (isProviderNativeSubagentThread(serverThread) || threadHandoffClosesComposer(handoff));
+
+  const eligibility = resolveHotbedFindingFeedbackEligibility({
+    hasTarget: threadId !== null,
+    canOperate,
+    hasServerThread: serverThread !== null,
+    composerClosed,
+  });
+
+  if (threadId === null || serverThread === null || (!eligibility.canAdd && !eligibility.canSend)) {
     return {};
   }
 
-  const onAddToComposer = (text: string): boolean => {
-    const key = scopedThreadKey({ environmentId, threadId });
-    const existing = getComposerDraftSnapshot(key).text;
-    setComposerDraftText(key, appendHotbedFindingFeedbackToDraft(existing, text));
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    return true;
-  };
-
-  const onSendFeedback = async (text: string): Promise<boolean> => {
-    const key = scopedThreadKey({ environmentId, threadId });
-    const draft = getComposerDraftSnapshot(key);
-    const runtimeMode =
-      draft.runtimeMode ?? threadShell?.source.runtimeMode ?? DEFAULT_RUNTIME_MODE;
-    const interactionMode =
-      threadShell?.source.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
-    const result = await startTurn({
-      environmentId,
-      input: {
-        threadId,
-        message: {
-          messageId: MessageId.make(uuidv4()),
-          role: "user",
-          text,
-          attachments: [],
-        },
-        runtimeMode,
-        interactionMode,
-        dispatchMode: "queue",
-      },
-    });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        const failure = squashAtomCommandFailure(result);
-        Dialog.alert(
-          gt`Could not send finding feedback`,
-          errorDisplayMessage(failure, m) ?? String(failure),
-        );
+  const onAddToComposer = eligibility.canAdd
+    ? (text: string): boolean => {
+        const key = scopedThreadKey({ environmentId, threadId });
+        const existing = getComposerDraftSnapshot(key).text;
+        setComposerDraftText(key, appendHotbedFindingFeedbackToDraft(existing, text));
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        return true;
       }
-      return false;
-    }
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    return true;
-  };
+    : undefined;
+
+  const onSendFeedback = eligibility.canSend
+    ? async (text: string): Promise<boolean> => {
+        const key = scopedThreadKey({ environmentId, threadId });
+        const draft = getComposerDraftSnapshot(key);
+        const runtimeMode = draft.runtimeMode ?? serverThread.runtimeMode ?? DEFAULT_RUNTIME_MODE;
+        const interactionMode = serverThread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+
+        if (draft.runtimeMode !== undefined && draft.runtimeMode !== serverThread.runtimeMode) {
+          const modeResult = await setThreadRuntimeMode({
+            environmentId,
+            input: {
+              threadId,
+              runtimeMode: draft.runtimeMode,
+              createdAt: new Date().toISOString(),
+            },
+          });
+          if (modeResult._tag === "Failure") {
+            if (!isAtomCommandInterrupted(modeResult)) {
+              const failure = squashAtomCommandFailure(modeResult);
+              Dialog.alert(
+                gt`Could not send finding feedback`,
+                errorDisplayMessage(failure, m) ?? String(failure),
+              );
+            }
+            return false;
+          }
+        }
+
+        const result = await startTurn({
+          environmentId,
+          input: {
+            threadId,
+            message: {
+              messageId: MessageId.make(uuidv4()),
+              role: "user",
+              text,
+              attachments: [],
+            },
+            runtimeMode,
+            interactionMode,
+            dispatchMode: "queue",
+          },
+        });
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            const failure = squashAtomCommandFailure(result);
+            Dialog.alert(
+              gt`Could not send finding feedback`,
+              errorDisplayMessage(failure, m) ?? String(failure),
+            );
+          }
+          return false;
+        }
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        return true;
+      }
+    : undefined;
 
   return { onAddToComposer, onSendFeedback };
 }
@@ -217,6 +259,7 @@ function MobileHotbedFindingRow({
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [confirmation, setConfirmation] = useState<"added" | "sent" | null>(null);
+  const sendSeqRef = useRef(0);
 
   const primaryLocation = finding.locations[0];
   const hasDetail = Boolean(
@@ -228,6 +271,9 @@ function MobileHotbedFindingRow({
   const canExpand = hasDetail || canInteract;
   const decisionLabel = hotbedFindingDecisionLabel(finding.decision, m);
   const actions = hotbedFindingAvailableActions(finding);
+  if (selectedAction !== null && !actions.includes(selectedAction)) {
+    setSelectedAction(null);
+  }
   const effectiveAction =
     selectedAction !== null && actions.includes(selectedAction) ? selectedAction : null;
   const payload = formatHotbedFindingFeedbackPrompt({
@@ -249,9 +295,11 @@ function MobileHotbedFindingRow({
 
   const handleSend = () => {
     if (!payload || !findingFeedback?.onSendFeedback || sending) return;
+    const seq = ++sendSeqRef.current;
     setSending(true);
     void findingFeedback.onSendFeedback(payload).then(
       (ok) => {
+        if (sendSeqRef.current !== seq) return;
         setSending(false);
         if (ok) {
           setSelectedAction(null);
@@ -260,6 +308,7 @@ function MobileHotbedFindingRow({
         }
       },
       () => {
+        if (sendSeqRef.current !== seq) return;
         setSending(false);
       },
     );
@@ -501,7 +550,7 @@ export function MobileHotbedReviewExpandableCard({
           ) : null}
           {findings.map((finding) => (
             <MobileHotbedFindingRow
-              key={finding.id}
+              key={`${review.id}:${finding.id}`}
               review={review}
               finding={finding}
               findingFeedback={findingFeedback}
@@ -586,6 +635,7 @@ function MobileSubagentHotbedReviewCardInner({
   if (review === null) return null;
   return (
     <MobileHotbedReviewExpandableCard
+      key={review.id}
       review={review}
       compact
       findingFeedback={findingFeedback}
@@ -594,18 +644,43 @@ function MobileSubagentHotbedReviewCardInner({
   );
 }
 
+function MobilePullRequestHotbedReviewCard({
+  environmentId,
+  review,
+  linkedThreadIds,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly review: HotbedReview;
+  readonly linkedThreadIds: ReadonlyArray<ThreadId>;
+}) {
+  const targetThreadId = resolveHotbedReviewTargetThreadId(review, linkedThreadIds);
+  const openHotbedUrl = useOpenMobileHotbedUrl(environmentId, targetThreadId);
+  const findingFeedback = useMobileHotbedFindingFeedback(environmentId, targetThreadId);
+  return (
+    <MobileHotbedReviewExpandableCard
+      review={review}
+      findingFeedback={findingFeedback}
+      onOpenUrl={(url) => void openHotbedUrl(url)}
+    />
+  );
+}
+
+const EMPTY_THREAD_IDS: ReadonlyArray<ThreadId> = [];
+
 export function MobilePullRequestHotbedReviewsSection({
   environmentId,
   host,
   repository,
   headRepository,
   headBranch,
+  linkedThreadIds = EMPTY_THREAD_IDS,
 }: {
   readonly environmentId: EnvironmentId;
   readonly host: string | undefined;
   readonly repository: string;
   readonly headRepository?: string | null | undefined;
   readonly headBranch: string;
+  readonly linkedThreadIds?: ReadonlyArray<ThreadId> | undefined;
 }) {
   const supportsHotbed = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -636,13 +711,11 @@ export function MobilePullRequestHotbedReviewsSection({
         {gt`Hotbed reviews`}
       </Text>
       {reviews.map((review) => (
-        <MobileHotbedReviewExpandableCard
+        <MobilePullRequestHotbedReviewCard
           key={review.id}
+          environmentId={environmentId}
           review={review}
-          onOpenUrl={(url) => {
-            void Haptics.selectionAsync();
-            void tryOpenExternalUrl(url);
-          }}
+          linkedThreadIds={linkedThreadIds}
         />
       ))}
     </View>
