@@ -1,12 +1,27 @@
 import {
+  CommandId,
+  type ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import {
   DOCKYARD_THREAD_TOOLS_PATH,
   DockyardThreadTool,
 } from "@t3tools/contracts/dockyardProtocol";
-import * as Cache from "effect/Cache";
-import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH,
+  PERSISTENT_THREAD_NAME_MAX_LENGTH,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  formatWorkstreamCoordinatorDescription,
+  formatWorkstreamCoordinatorName,
+  workstreamCoordinatorAvatarSeed,
+} from "@t3tools/contracts/workstreams";
+import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { isPlaceholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -809,6 +825,93 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const ensureCoordinatorPersistentIdentity = Effect.fn(
+    "DockyardTaskClient.ensureCoordinatorPersistentIdentity",
+  )(function* (args: Readonly<Record<string, unknown>>, result: DockyardJsonObject) {
+    if (Option.isNone(orchestrator)) return;
+    const callingThreadId = yield* CallingThread;
+    if (!callingThreadId) return;
+
+    const coordinator =
+      Predicate.isObject(result.coordinator) && !Array.isArray(result.coordinator)
+        ? (result.coordinator as Record<string, unknown>)
+        : null;
+    if (coordinator?.threadId !== callingThreadId) return;
+
+    const rawWorkstreamId =
+      typeof result.workstreamId === "string"
+        ? result.workstreamId.trim()
+        : typeof args.workstreamId === "string"
+          ? args.workstreamId.trim()
+          : "";
+    if (!rawWorkstreamId) return;
+
+    const thread = yield* orchestrator.value
+      .getThreadShell(ThreadId.make(callingThreadId))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (
+      thread === null ||
+      thread.deletedAt !== null ||
+      thread.archivedAt !== null ||
+      thread.lineage.parentThreadId !== null ||
+      thread.persistentIdentity != null
+    ) {
+      return;
+    }
+
+    let workstreamTitle =
+      typeof result.workstreamTitle === "string" ? result.workstreamTitle.trim() : "";
+    if (!workstreamTitle) {
+      const detail = yield* requestJson("GET", workstreamPath(rawWorkstreamId)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const ws =
+        detail !== null &&
+        Predicate.isObject(detail.workstream) &&
+        !Array.isArray(detail.workstream)
+          ? (detail.workstream as Record<string, unknown>)
+          : null;
+      if (typeof ws?.title === "string") {
+        workstreamTitle = ws.title.trim();
+      }
+    }
+
+    const existingTitle = thread.title.trim();
+    const keepExistingTitle =
+      existingTitle.length > 0 &&
+      existingTitle !== "New thread" &&
+      !isPlaceholderThreadTitle(existingTitle);
+    const identityName = keepExistingTitle
+      ? existingTitle.slice(0, PERSISTENT_THREAD_NAME_MAX_LENGTH).trim() ||
+        formatWorkstreamCoordinatorName(workstreamTitle)
+      : formatWorkstreamCoordinatorName(workstreamTitle);
+    const identityDescription = formatWorkstreamCoordinatorDescription(
+      rawWorkstreamId,
+      workstreamTitle,
+    );
+    const rawAvatarSeed =
+      typeof coordinator.avatarSeed === "string" && coordinator.avatarSeed.trim().length > 0
+        ? coordinator.avatarSeed.trim()
+        : workstreamCoordinatorAvatarSeed(rawWorkstreamId);
+    const identityAvatarSeed = rawAvatarSeed
+      .slice(0, PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH)
+      .trim();
+
+    const nowMs = yield* Clock.currentTimeMillis;
+    yield* orchestrator.value.dispatch({
+      type: "thread.persistent-identity.set",
+      commandId: CommandId.make(
+        `server:dockyard-coordinator-identify:${rawWorkstreamId}:${thread.id}:${nowMs}`,
+      ),
+      threadId: thread.id,
+      persistentIdentity: {
+        name: TrimmedNonEmptyString.make(identityName),
+        description: TrimmedNonEmptyString.make(identityDescription),
+        avatarSeed: TrimmedNonEmptyString.make(identityAvatarSeed),
+      },
+    });
+  });
+
   return DockyardTaskClient.of({
     isLinked,
     collectProvenance,
@@ -840,9 +943,16 @@ const make = Effect.gen(function* () {
     listThreadTools: Effect.fn("DockyardTaskClient.listThreadTools")((threadId) =>
       Cache.get(catalogs, threadId).pipe(Effect.orElseSucceed(() => [])),
     ),
-    callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")((name, args) =>
-      requestJson("POST", DOCKYARD_THREAD_TOOLS_PATH, { name, arguments: args }),
-    ),
+    callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")(function* (name, args) {
+      const result = yield* requestJson("POST", DOCKYARD_THREAD_TOOLS_PATH, {
+        name,
+        arguments: args,
+      });
+      if (name === "d7_set_workstream_coordinator" && args.active === true) {
+        yield* ensureCoordinatorPersistentIdentity(args, result).pipe(Effect.ignore);
+      }
+      return result;
+    }),
     getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
       return yield* requestJson("GET", workstreamPath(workstreamId));
     }),

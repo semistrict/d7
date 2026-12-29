@@ -22,6 +22,7 @@ import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DockyardLink from "../../../cloud/DockyardLink.ts";
+import { CallingThread } from "../../../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../../../cloud/DockyardTaskClient.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -184,6 +185,7 @@ const makeHandlerTestLayer = (options: {
   readonly threadShell?: OrchestrationV2ThreadShell | null;
   /** Other threads on this machine. When given, any id that is not listed is unknown. */
   readonly otherThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly dispatched?: Array<unknown>;
   readonly gitLayer?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
   readonly scope?: Partial<McpInvocationContext.McpInvocationScope>;
 }) => {
@@ -207,6 +209,11 @@ const makeHandlerTestLayer = (options: {
             ? shell
             : (options.otherThreads.find(({ id }) => id === threadId) ?? null),
         ),
+      dispatch: (command: unknown) =>
+        Effect.sync(() => {
+          options.dispatched?.push(command);
+          return { sequence: 1 };
+        }),
     } as unknown as Orchestrator.OrchestratorV2["Service"]),
   );
   const envLayer = Layer.succeed(
@@ -1106,4 +1113,148 @@ it.effect("organizes several threads at once, each under its own title, and repo
       writes.filter(({ method }) => method === "DELETE").map(({ url }) => new URL(url).pathname),
     ).toEqual([`/api/dockyard/workstreams/ws_old/threads/${localId}`]);
   }),
+);
+
+it.effect(
+  "d7_set_workstream_coordinator gives an ordinary thread the workstream coordinator persistent identity",
+  () =>
+    Effect.gen(function* () {
+      const dispatched: Array<Record<string, unknown>> = [];
+      const http = makeMockHttpClient(({ method, url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === "/api/dockyard/thread-tools" && method === "POST") {
+          return {
+            status: 200,
+            body: {
+              workstreamId: "ws_sec",
+              workstreamTitle: "Security Minder",
+              coordinator: {
+                threadId: TEST_THREAD_ID,
+                avatarSeed: "workstream-coordinator:ws_sec",
+              },
+              previousThreadId: "d7:coordinator:ws_sec:old",
+              handoff: null,
+            },
+          };
+        }
+        return { status: 404, body: { error: "not found" } };
+      });
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell: {
+          ...makeThreadShell(),
+          title: "Security Minder",
+          persistentIdentity: null,
+        },
+        dispatched,
+      });
+
+      yield* Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        yield* client.callThreadTool("d7_set_workstream_coordinator", {
+          workstreamId: "ws_sec",
+          active: true,
+        });
+      }).pipe(Effect.provideService(CallingThread, TEST_THREAD_ID), Effect.provide(layer));
+
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]).toMatchObject({
+        type: "thread.persistent-identity.set",
+        threadId: TEST_THREAD_ID,
+        persistentIdentity: {
+          name: "Security Minder",
+          description:
+            'Coordinates workstream "Security Minder" (ws_sec): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.',
+          avatarSeed: "workstream-coordinator:ws_sec",
+        },
+      });
+    }),
+);
+
+it.effect(
+  "d7_set_workstream_coordinator names untitled threads from the workstream and preserves existing persistent identities",
+  () =>
+    Effect.gen(function* () {
+      const untitledDispatched: Array<Record<string, unknown>> = [];
+      const http = makeMockHttpClient(({ method, url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === "/api/dockyard/thread-tools" && method === "POST") {
+          return {
+            status: 200,
+            body: {
+              workstreamId: "ws_sec",
+              coordinator: {
+                threadId: TEST_THREAD_ID,
+                avatarSeed: "workstream-coordinator:ws_sec",
+              },
+              previousThreadId: null,
+              handoff: null,
+            },
+          };
+        }
+        if (pathname === "/api/dockyard/workstreams/ws_sec" && method === "GET") {
+          return {
+            status: 200,
+            body: { workstream: { id: "ws_sec", title: "Security Minder" } },
+          };
+        }
+        return { status: 404, body: { error: "not found" } };
+      });
+
+      const untitledLayer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell: {
+          ...makeThreadShell(),
+          title: "New thread",
+          persistentIdentity: null,
+        },
+        dispatched: untitledDispatched,
+      });
+      yield* Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        yield* client.callThreadTool("d7_set_workstream_coordinator", {
+          workstreamId: "ws_sec",
+          active: true,
+        });
+      }).pipe(Effect.provideService(CallingThread, TEST_THREAD_ID), Effect.provide(untitledLayer));
+
+      expect(untitledDispatched).toHaveLength(1);
+      expect(untitledDispatched[0]).toMatchObject({
+        type: "thread.persistent-identity.set",
+        threadId: TEST_THREAD_ID,
+        persistentIdentity: {
+          name: "Security Minder Coordinator",
+          avatarSeed: "workstream-coordinator:ws_sec",
+        },
+      });
+
+      const existingIdentityDispatched: Array<Record<string, unknown>> = [];
+      const existingIdentityLayer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell: {
+          ...makeThreadShell(),
+          title: "Bouncer Fixer",
+          persistentIdentity: {
+            name: "Bouncer Fixer" as never,
+            description: "Owns Bouncer bugs." as never,
+            avatarSeed: "custom-bouncer-seed" as never,
+          },
+        },
+        dispatched: existingIdentityDispatched,
+      });
+      yield* Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        yield* client.callThreadTool("d7_set_workstream_coordinator", {
+          workstreamId: "ws_sec",
+          active: true,
+        });
+      }).pipe(
+        Effect.provideService(CallingThread, TEST_THREAD_ID),
+        Effect.provide(existingIdentityLayer),
+      );
+      expect(existingIdentityDispatched).toHaveLength(0);
+    }),
 );

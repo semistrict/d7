@@ -3665,12 +3665,15 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     );
     expect(becomeCoordRes?.status).toBe(200);
     const becomeCoord = (await becomeCoordRes!.json()) as {
+      workstreamTitle?: string;
       coordinator: WorkstreamSummary["coordinator"];
     };
+    expect(becomeCoord.workstreamTitle).toBe("Falsim coverage");
     expect(becomeCoord.coordinator).toMatchObject({
       threadId: "thread-starter",
       environmentId: "env_alice",
       ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
       leaseState: "active",
     });
     const detail = await orgDo.getWorkstream(fromThread.workstream.id, {

@@ -30,7 +30,11 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
-import { workstreamCoordinatorAvatarSeed } from "@t3tools/contracts/workstreams";
+import {
+  formatWorkstreamCoordinatorDescription,
+  formatWorkstreamCoordinatorName,
+  workstreamCoordinatorAvatarSeed,
+} from "@t3tools/contracts/workstreams";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { formatLegacyNotificationDetail } from "@t3tools/shared/orchestrationV2NotificationDetail";
@@ -153,23 +157,12 @@ export interface CoordinatorLaunchEnv {
   readonly pullRequestSync?: PullRequestSyncReactor.PullRequestSyncReactor["Service"] | undefined;
 }
 
-const COORDINATOR_NAME_MAX_CHARS = 80;
-const COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
-
 function formatCoordinatorIdentity(frame: StartCoordinator) {
-  const cleanTitle = frame.title.trim() || "Workstream";
-  const suffix = " Coordinator";
-  const maxTitleChars = Math.max(1, COORDINATOR_NAME_MAX_CHARS - suffix.length);
-  const name =
-    cleanTitle.length > maxTitleChars
-      ? `${cleanTitle.slice(0, maxTitleChars - 1).trimEnd()}…${suffix}`
-      : `${cleanTitle}${suffix}`;
-  const description =
-    `Coordinates workstream "${cleanTitle}" (${frame.workstreamId}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`.slice(
-      0,
-      COORDINATOR_DESCRIPTION_MAX_CHARS,
-    );
-  return { name, description, avatarSeed: frame.avatarSeed };
+  return {
+    name: formatWorkstreamCoordinatorName(frame.title),
+    description: formatWorkstreamCoordinatorDescription(frame.workstreamId, frame.title),
+    avatarSeed: frame.avatarSeed,
+  };
 }
 
 function filterLocallyWatchedPrNotice(

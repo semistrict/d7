@@ -179,7 +179,11 @@ export async function handleDockyardMultiplayerRoutes(
       return json({ error: "A thread on a linked machine with write access is required." }, 403);
     if (method === "GET") return json({ tools: threadToolCatalog });
     if (method === "POST")
-      return callThreadTool(orgDo, source, await readOptionalJsonObject(request));
+      return callThreadTool(orgDo, source, await readOptionalJsonObject(request), {
+        environmentId: triggeringEnvironmentId,
+        displayName,
+        avatarUrl: session.avatarUrl,
+      });
     return json({ error: "Method not allowed." }, 405);
   }
 

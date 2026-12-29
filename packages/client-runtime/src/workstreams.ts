@@ -6,6 +6,8 @@ import {
 } from "@t3tools/contracts/cloudProjects";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  formatWorkstreamCoordinatorDescription,
+  formatWorkstreamCoordinatorName,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
   type ThreadAccessMode,
@@ -332,9 +334,6 @@ export function overlayLocalWorkstreamThreads(
   });
 }
 
-const COORDINATOR_NAME_MAX_CHARS = 80;
-const COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
-
 export function resolveWorkstreamCoordinatorAvatarSeed(workstream: {
   readonly id: string;
   readonly coordinator?: Pick<WorkstreamCoordinator, "avatarSeed"> | null | undefined;
@@ -405,18 +404,8 @@ export function buildWorkstreamCoordinatorIdentity(workstream: {
   readonly description: string;
   readonly avatarSeed: string;
 } {
-  const cleanTitle = workstream.title.trim() || "Workstream";
-  const suffix = " Coordinator";
-  const maxTitleChars = Math.max(1, COORDINATOR_NAME_MAX_CHARS - suffix.length);
-  const name =
-    cleanTitle.length > maxTitleChars
-      ? `${cleanTitle.slice(0, maxTitleChars - 1).trimEnd()}…${suffix}`
-      : `${cleanTitle}${suffix}`;
-  const description =
-    `Coordinates workstream "${cleanTitle}" (${workstream.id}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`.slice(
-      0,
-      COORDINATOR_DESCRIPTION_MAX_CHARS,
-    );
+  const name = formatWorkstreamCoordinatorName(workstream.title);
+  const description = formatWorkstreamCoordinatorDescription(workstream.id, workstream.title);
   const avatarSeed = resolveWorkstreamCoordinatorAvatarSeed(workstream);
   return { name, description, avatarSeed };
 }

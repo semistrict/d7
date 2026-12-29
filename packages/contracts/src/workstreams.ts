@@ -170,6 +170,29 @@ export const isWorkstreamCoordinatorAvatarSeed = (avatarSeed: string | null | un
   typeof avatarSeed === "string" &&
   avatarSeed.startsWith(WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX);
 
+const WORKSTREAM_COORDINATOR_NAME_MAX_CHARS = 80;
+const WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
+
+export function formatWorkstreamCoordinatorName(workstreamTitle: string): string {
+  const cleanTitle = workstreamTitle.trim() || "Workstream";
+  const suffix = " Coordinator";
+  const maxTitleChars = Math.max(1, WORKSTREAM_COORDINATOR_NAME_MAX_CHARS - suffix.length);
+  return cleanTitle.length > maxTitleChars
+    ? `${cleanTitle.slice(0, maxTitleChars - 1).trimEnd()}…${suffix}`
+    : `${cleanTitle}${suffix}`;
+}
+
+export function formatWorkstreamCoordinatorDescription(
+  workstreamId: string,
+  workstreamTitle: string,
+): string {
+  const cleanTitle = workstreamTitle.trim() || "Workstream";
+  return `Coordinates workstream "${cleanTitle}" (${workstreamId}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`.slice(
+    0,
+    WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS,
+  );
+}
+
 export type WorkstreamCoordinatorLeaseState = "active" | "offline_grace" | "released";
 
 /** Structured running-state checkpoint persisted by a coordinator for seamless takeover. */

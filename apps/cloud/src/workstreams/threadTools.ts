@@ -11,11 +11,18 @@ import {
 } from "../memories/cloudMemories.ts";
 import type { Watcher } from "./workstreamWatches.ts";
 
+export interface ThreadToolContext {
+  readonly environmentId?: string | null;
+  readonly displayName?: string | null;
+  readonly avatarUrl?: string | null;
+}
+
 interface ThreadTool extends DockyardThreadTool {
   execute: (
     org: ReturnType<typeof orgStub>,
     caller: Watcher,
     args: Readonly<Record<string, unknown>>,
+    context?: ThreadToolContext,
   ) => Promise<Response>;
 }
 
@@ -94,7 +101,7 @@ const coordinator: ThreadTool = {
     required: ["workstreamId", "active"],
     additionalProperties: false,
   },
-  async execute(org, caller, args) {
+  async execute(org, caller, args, context) {
     const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
     const active = args.active;
     if (!id || typeof active !== "boolean" || Object.keys(args).length !== 2) {
@@ -106,9 +113,10 @@ const coordinator: ThreadTool = {
       active
         ? {
             threadId: caller.watcher,
+            ...(context?.environmentId ? { environmentId: context.environmentId } : {}),
             ownerUserId: caller.owner,
-            ownerDisplayName: caller.login || caller.owner,
-            ownerAvatarUrl: null,
+            ownerDisplayName: context?.displayName?.trim() || "",
+            ownerAvatarUrl: context?.avatarUrl ?? null,
             ownerLogin: caller.login,
             machineId: caller.machine,
           }
@@ -119,6 +127,7 @@ const coordinator: ThreadTool = {
     return result
       ? Response.json({
           workstreamId: id,
+          workstreamTitle: result.workstream.title,
           coordinator: result.workstream.coordinator ?? null,
           previousThreadId: result.previousThreadId,
           handoff: result.handoff ?? null,
@@ -677,11 +686,12 @@ export function callThreadTool(
   org: ReturnType<typeof orgStub>,
   caller: Watcher,
   body: Record<string, unknown> | null,
+  context?: ThreadToolContext,
 ) {
   const tool = tools.find(({ name }) => name === body?.name);
   if (!tool) return Response.json({ error: "Unknown D7 thread tool." }, { status: 404 });
   const args = body?.arguments;
   if (!args || typeof args !== "object" || Array.isArray(args))
     return Response.json({ error: "Expected a tool arguments object." }, { status: 400 });
-  return tool.execute(org, caller, args as Record<string, unknown>);
+  return tool.execute(org, caller, args as Record<string, unknown>, context);
 }
