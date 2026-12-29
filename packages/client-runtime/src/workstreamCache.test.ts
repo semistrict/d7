@@ -9,8 +9,10 @@ import {
 import {
   applyRelativeTaskReorder,
   buildWorkstreamCoordinatorPrompt,
+  buildWorkstreamHomeData,
   collectWorkstreamTaskProjectFacets,
   collectWorkstreamTaskTagFacets,
+  filterWorkstreamNotes,
   filterWorkstreamTasks,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
@@ -1028,4 +1030,73 @@ it("force-orders tasks by sortOrder, reorders across filtered views, and filters
     "t2",
     "t3",
   ]);
+});
+
+it("filters and sorts workstream notes by search query, author, and sort order", () => {
+  const n1: WorkstreamItemRecord = {
+    id: "n1",
+    workstreamId: workstream.id,
+    kind: "note",
+    title: "Hotbed release checklist",
+    body: "Always verify build 1124 before publishing",
+    status: null,
+    author: { userId: "u1", displayName: "Alice" },
+    createdAt: 100,
+    updatedAt: 100,
+  };
+  const n2: WorkstreamItemRecord = {
+    id: "n2",
+    workstreamId: workstream.id,
+    kind: "note",
+    title: "Daemon install quirk",
+    body: "Use --t3-bin only for local testing",
+    status: null,
+    author: { userId: "u2", displayName: "Bob" },
+    createdAt: 200,
+    updatedAt: 200,
+  };
+  // Server returns notes oldest-first (created_at ASC).
+  const notes = [n1, n2];
+  expect(filterWorkstreamNotes(notes, { sort: "newest" }).map((n) => n.id)).toEqual(["n2", "n1"]);
+  expect(filterWorkstreamNotes(notes, { sort: "oldest" }).map((n) => n.id)).toEqual(["n1", "n2"]);
+  expect(filterWorkstreamNotes(notes, { sort: "title" }).map((n) => n.id)).toEqual(["n2", "n1"]);
+  expect(filterWorkstreamNotes(notes, { searchQuery: "build 1124" }).map((n) => n.id)).toEqual([
+    "n1",
+  ]);
+  expect(filterWorkstreamNotes(notes, { authorIds: new Set(["u2"]) }).map((n) => n.id)).toEqual([
+    "n2",
+  ]);
+
+  // Home data respects section filters (excluding PRs when a summary section filter is active).
+  const prThread: WorkstreamLinkedThread = {
+    threadId: "t_pr",
+    environmentId: "env_1",
+    title: "Ship layout fix",
+    branch: "fix/layout",
+    myRole: "owner",
+    accessMode: "org_view",
+    linkedAt: "2026-12-29T10:00:00.000Z",
+    report: {
+      status: "idle",
+      finishedAt: null,
+      recap: null,
+      pullRequests: [
+        {
+          url: "https://github.com/semistrict/d7/pull/99",
+          repository: "semistrict/d7",
+          number: 99,
+          title: "Fix workstream layout",
+          state: "open",
+          isDraft: false,
+          checks: null,
+          review: null,
+        },
+      ],
+    },
+  };
+  const blockedOnly = buildWorkstreamHomeData({ coordinator: null }, [prThread], [], {
+    sectionFilters: new Set(["blocked"]),
+  });
+  expect(blockedOnly.pullRequests).toEqual([]);
+  expect(blockedOnly.counts.matched).toBe(0);
 });
