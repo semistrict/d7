@@ -9728,6 +9728,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly access: ActiveMemberAccess;
     readonly hasWorkstream: boolean;
     readonly hasActiveThreadWorkstream: boolean;
+    readonly hasNonArchivedThreadWorkstream: boolean;
     readonly isPersonal: boolean | null;
     readonly forgeLogin: string | null;
     readonly projectRepoKeys: ReadonlyArray<string>;
@@ -9742,24 +9743,26 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const hasWorkstream = cleanWorkstreamId
       ? this.getWorkstreamRowSync(cleanWorkstreamId) !== null
       : false;
-    const hasActiveThreadWorkstream = cleanThreadId
+    const linkedStatuses = cleanThreadId
       ? this.ctx.storage.sql
-          .exec<{ found: number }>(
-            `SELECT 1 AS found
+          .exec<{ status: string }>(
+            `SELECT DISTINCT w.status AS status
              FROM org_workstream_threads wt
              INNER JOIN org_workstreams w ON w.id = wt.workstream_id
-             WHERE wt.thread_id = ? AND w.status != 'archived'
-             LIMIT 1`,
+             WHERE wt.thread_id = ? AND w.status != 'archived'`,
             cleanThreadId,
           )
-          .toArray().length > 0
-      : false;
+          .toArray()
+      : [];
+    const hasNonArchivedThreadWorkstream = linkedStatuses.length > 0;
+    const hasActiveThreadWorkstream = linkedStatuses.some((row) => row.status === "active");
     const profile = this.getOrgProfileSync();
     const scope = this.projects.listMachineScopeSync(input.environmentId, cleanOwner);
     return {
       access,
       hasWorkstream,
       hasActiveThreadWorkstream,
+      hasNonArchivedThreadWorkstream,
       isPersonal: profile ? profile.isPersonal : null,
       forgeLogin: this.getOrgForgeLoginSync(),
       projectRepoKeys: scope.projectRepoKeys,

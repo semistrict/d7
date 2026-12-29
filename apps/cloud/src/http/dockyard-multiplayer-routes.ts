@@ -1689,6 +1689,13 @@ export async function handleDockyardMultiplayerRoutes(
   if (threadAccessMatch?.[1]) {
     const threadId = decodeURIComponent(threadAccessMatch[1]);
     if (method === "GET") {
+      const scopedWorkstreamId = url.searchParams.get("workstreamId")?.trim() || null;
+      if (scopedWorkstreamId) {
+        const scopedWs = await orgDo.getWorkstream(scopedWorkstreamId);
+        if (!scopedWs) {
+          return json({ error: "Workstream not found." }, 404);
+        }
+      }
       const access = await orgDo.getThreadAccess(
         threadId,
         session.userId,
@@ -1877,6 +1884,13 @@ export async function handleDockyardMultiplayerRoutes(
   if (wsContextMatch?.[1]) {
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const threadId = decodeURIComponent(wsContextMatch[1]);
+    const scopedWorkstreamId = url.searchParams.get("workstreamId")?.trim() || null;
+    if (scopedWorkstreamId) {
+      const scopedWs = await orgDo.getWorkstream(scopedWorkstreamId);
+      if (!scopedWs) {
+        return json({ error: "Workstream not found." }, 404);
+      }
+    }
     const existingAccess = await orgDo
       .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
       .catch(() => null);

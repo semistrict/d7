@@ -200,38 +200,39 @@ export default {
 
       // 5. Verify browser session cookie, bound to hostOrg on org subdomains
       let session = await readSessionFromRequest(request, env, hostOrg);
-      if (
-        session &&
-        isNav &&
-        hostOrg &&
-        session.sessionMethod === "browser-session-cookie" &&
-        session.cookieOrgId &&
-        session.cookieOrgId !== hostOrg.orgId
-      ) {
+      if (session && isNav && hostOrg && session.sessionMethod === "browser-session-cookie") {
         const profileStub = userProfileStub(env, session.userId);
-        const [entered] = await Promise.all([
-          sealSessionCookie(
-            env,
-            {
-              ...session,
-              orgId: hostOrg.orgId,
-              orgSlug: hostOrg.slug,
-              orgName: hostOrg.name,
-            },
-            isSecureRequest(request),
-            hostInfo.cookieDomain,
-          ),
-          profileStub.setActiveOrgId(hostOrg.orgId).catch(() => {}),
-          typeof profileStub.recordSessionOrg === "function"
-            ? profileStub.recordSessionOrg(session.sessionId, hostOrg.orgId).catch(() => {})
-            : Promise.resolve(),
-        ]);
-        pendingSetCookies.push(entered.cookie);
-        session = {
-          ...entered.session,
-          sessionMethod: "browser-session-cookie",
-          cookieOrgId: hostOrg.orgId,
-        };
+        const cookieNeedsReseal = Boolean(
+          session.cookieOrgId && session.cookieOrgId !== hostOrg.orgId,
+        );
+        const activeOrgSynced = await profileStub
+          .setActiveOrgId(hostOrg.orgId)
+          .then(() => true)
+          .catch(() => false);
+        if (cookieNeedsReseal && activeOrgSynced) {
+          const [entered] = await Promise.all([
+            sealSessionCookie(
+              env,
+              {
+                ...session,
+                orgId: hostOrg.orgId,
+                orgSlug: hostOrg.slug,
+                orgName: hostOrg.name,
+              },
+              isSecureRequest(request),
+              hostInfo.cookieDomain,
+            ),
+            typeof profileStub.recordSessionOrg === "function"
+              ? profileStub.recordSessionOrg(session.sessionId, hostOrg.orgId).catch(() => {})
+              : Promise.resolve(),
+          ]);
+          pendingSetCookies.push(entered.cookie);
+          session = {
+            ...entered.session,
+            sessionMethod: "browser-session-cookie",
+            cookieOrgId: hostOrg.orgId,
+          };
+        }
       }
       if (
         !session &&

@@ -105,7 +105,12 @@ export function repoOwnerNamespace(
   repoCanonicalKey?: string | null | undefined,
 ): string | null {
   if (repoFullName) {
-    const owner = repoFullName.trim().split("/")[0]?.trim().toLowerCase();
+    const parts = repoFullName
+      .trim()
+      .split("/")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const owner = parts.length >= 3 ? parts[1]?.toLowerCase() : parts[0]?.toLowerCase();
     if (owner) return owner;
   }
   if (repoCanonicalKey) {
@@ -176,6 +181,8 @@ export interface ThreadProjectRepoBinding {
   readonly localProjectId: string | null;
   readonly repoCanonicalKey: string | null;
   readonly repoFullName: string | null;
+  /** False when only a bare localProjectId was supplied without a matching project in the shell. */
+  readonly projectKnown?: boolean;
 }
 
 export interface OrgThreadProjectScope {
@@ -186,14 +193,20 @@ export interface OrgThreadProjectScope {
   readonly manualLocalProjectIds: ReadonlySet<string>;
 }
 
+export type ThreadTargetOrgDecision =
+  | { readonly kind: "matched"; readonly orgId: string }
+  | { readonly kind: "ambiguous"; readonly orgIds: ReadonlyArray<string> }
+  | { readonly kind: "unmatched" };
+
 /**
- * Resolves the single unambiguous organization that owns a thread based on its local project and
- * git repository binding, enforcing personal-org forge-login precedence over stale shared-org rows.
+ * Resolves the organization that owns a thread based on its local project and git repository
+ * binding, preserving ambiguity explicitly and refusing to treat an unknown bare `localProjectId`
+ * (missing from shell sync) as personal ownership.
  */
-export function resolveThreadTargetOrgId(
+export function resolveThreadTargetOrgDecision(
   binding: ThreadProjectRepoBinding,
   activeScopes: ReadonlyArray<OrgThreadProjectScope>,
-): string | null {
+): ThreadTargetOrgDecision {
   const sharedScopes = activeScopes.filter((scope) => !scope.isPersonal);
   const personalScopes = activeScopes.filter((scope) => scope.isPersonal);
   const sharedForgeLogins = new Set(
@@ -225,16 +238,33 @@ export function resolveThreadTargetOrgId(
   }
 
   if (matchedShared.length === 1) {
-    return matchedShared[0]!.orgId;
+    return { kind: "matched", orgId: matchedShared[0]!.orgId };
   }
-  if (
-    matchedShared.length === 0 &&
-    personalScopes.length === 1 &&
-    (!repoOwner || !sharedForgeLogins.has(repoOwner))
-  ) {
-    return personalScopes[0]!.orgId;
+  if (matchedShared.length > 1) {
+    return { kind: "ambiguous", orgIds: matchedShared.map((scope) => scope.orgId) };
   }
-  return null;
+
+  const hasRepoIdentity = Boolean(binding.repoCanonicalKey || binding.repoFullName);
+  if (binding.projectKnown === false && !hasRepoIdentity) {
+    return { kind: "unmatched" };
+  }
+
+  if (personalScopes.length === 1 && (!repoOwner || !sharedForgeLogins.has(repoOwner))) {
+    return { kind: "matched", orgId: personalScopes[0]!.orgId };
+  }
+  return { kind: "unmatched" };
+}
+
+/**
+ * Resolves the single unambiguous organization that owns a thread based on its local project and
+ * git repository binding, enforcing personal-org forge-login precedence over stale shared-org rows.
+ */
+export function resolveThreadTargetOrgId(
+  binding: ThreadProjectRepoBinding,
+  activeScopes: ReadonlyArray<OrgThreadProjectScope>,
+): string | null {
+  const decision = resolveThreadTargetOrgDecision(binding, activeScopes);
+  return decision.kind === "matched" ? decision.orgId : null;
 }
 
 /**
@@ -268,6 +298,7 @@ export function syncedShellThreadOrProjectBinding(
         localProjectId: resolvedProjectId,
         repoCanonicalKey: repo.repoCanonicalKey,
         repoFullName: repo.repoFullName,
+        projectKnown: localProject !== undefined,
       };
     }
   }
@@ -280,12 +311,14 @@ export function syncedShellThreadOrProjectBinding(
         localProjectId: cleanProjectId,
         repoCanonicalKey: repo.repoCanonicalKey,
         repoFullName: repo.repoFullName,
+        projectKnown: true,
       };
     }
     return {
       localProjectId: cleanProjectId,
       repoCanonicalKey: null,
       repoFullName: null,
+      projectKnown: false,
     };
   }
 

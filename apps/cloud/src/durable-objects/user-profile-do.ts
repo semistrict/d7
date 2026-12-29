@@ -628,6 +628,12 @@ export class UserProfileDO extends DurableObject<AppEnv> {
   }
 
   async setActiveOrgId(orgId: string | null): Promise<void> {
+    const existing = this.ctx.storage.sql
+      .exec<{ active_org_id: string | null }>(
+        "SELECT active_org_id FROM user_forge_meta WHERE id = 'primary' LIMIT 1",
+      )
+      .toArray()[0];
+    if (existing && existing.active_org_id === orgId) return;
     const now = DateTime.nowUnsafe().epochMilliseconds;
     this.ctx.storage.sql.exec(
       `INSERT INTO user_forge_meta (id, login, active_org_id, profile_url, updated_at)

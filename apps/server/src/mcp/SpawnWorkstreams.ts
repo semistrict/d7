@@ -203,9 +203,9 @@ const make = Effect.gen(function* () {
     const workstream = workstreamIn(yield* client.getWorkstream(workstreamId));
     if (workstream === undefined) return undefined;
     if (parent !== undefined && canShareGroup(parent)) {
-      const joined = (yield* client.listThreadWorkstreams(parent.id)).filter(
-        ({ status }) => status !== "completed" && status !== "archived",
-      );
+      const joined = (yield* client.listThreadWorkstreams(parent.id, {
+        workstreamId: workstream.id,
+      })).filter(({ status }) => status !== "completed" && status !== "archived");
       if (joined.length === 0) {
         yield* linkThread(client, { workstreamId: workstream.id, threadId: parent.id });
       }

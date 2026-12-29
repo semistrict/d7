@@ -225,8 +225,14 @@ const decodeThreadAccess = Schema.decodeUnknownOption(
 
 const workstreamPath = (workstreamId: string, ...segments: ReadonlyArray<string>) =>
   [WORKSTREAMS_PATH, ...[workstreamId, ...segments].map(encodeURIComponent)].join("/");
-const threadPath = (threadId: string, resource: "access" | "workstream-context") =>
-  `/api/dockyard/threads/${encodeURIComponent(threadId)}/${resource}`;
+const threadPath = (
+  threadId: string,
+  resource: "access" | "workstream-context",
+  workstreamId?: string,
+) => {
+  const base = `/api/dockyard/threads/${encodeURIComponent(threadId)}/${resource}`;
+  return workstreamId ? `${base}?workstreamId=${encodeURIComponent(workstreamId)}` : base;
+};
 
 export function sanitizeGitRemoteUrl(rawUrl: string | null | undefined): string | null {
   if (typeof rawUrl !== "string") return null;
@@ -512,10 +518,12 @@ export class DockyardTaskClient extends Context.Service<
     /** Oldest link first. */
     readonly listThreadWorkstreams: (
       threadId: string,
+      options?: { readonly workstreamId?: string | undefined },
     ) => Effect.Effect<ReadonlyArray<ThreadWorkstream>, OrchestratorMcpFailure>;
     /** Dockyard 7's own record of a thread, or null when it has none this account may open. */
     readonly getSharedThread: (
       threadId: string,
+      options?: { readonly workstreamId?: string | undefined },
     ) => Effect.Effect<DockyardLinkWorkstreamThreadPayload | null, OrchestratorMcpFailure>;
     /** How a thread on this machine is linked, or null when no such thread is here. */
     readonly describeThread: (threadId: ThreadId) => Effect.Effect<DescribedLocalThread | null>;
@@ -913,16 +921,22 @@ const make = Effect.gen(function* () {
       },
     ),
     listThreadWorkstreams: Effect.fn("DockyardTaskClient.listThreadWorkstreams")(
-      function* (threadId) {
-        const response = yield* requestJson("GET", threadPath(threadId, "workstream-context"));
+      function* (threadId, options) {
+        const response = yield* requestJson(
+          "GET",
+          threadPath(threadId, "workstream-context", options?.workstreamId),
+        );
         return Option.match(decodeThreadWorkstreams(response), {
           onNone: () => [],
           onSome: ({ workstreams }) => workstreams,
         });
       },
     ),
-    getSharedThread: Effect.fn("DockyardTaskClient.getSharedThread")(function* (threadId) {
-      const { status, text } = yield* request("GET", threadPath(threadId, "access"));
+    getSharedThread: Effect.fn("DockyardTaskClient.getSharedThread")(function* (threadId, options) {
+      const { status, text } = yield* request(
+        "GET",
+        threadPath(threadId, "access", options?.workstreamId),
+      );
       if (status === 404) return null;
       const { access } = yield* parseReply({ status, text }).pipe(
         Effect.map((reply) =>

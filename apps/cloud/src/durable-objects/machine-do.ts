@@ -994,7 +994,12 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (!shell) {
       const cleanProjectId = input.localProjectId?.trim() || null;
       return cleanProjectId
-        ? { localProjectId: cleanProjectId, repoCanonicalKey: null, repoFullName: null }
+        ? {
+            localProjectId: cleanProjectId,
+            repoCanonicalKey: null,
+            repoFullName: null,
+            projectKnown: false,
+          }
         : null;
     }
     try {
