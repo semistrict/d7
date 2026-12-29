@@ -75,7 +75,7 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { CloudMemoriesSection } from "./CloudMemoriesSection";
-import { CloudReviewSettingsSection } from "./CloudReviewSettingsSection";
+import { CloudReviewDefaultReviewerRow } from "./CloudReviewSettingsSection";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState, useRunningAppVersion } from "../../state/desktopUpdate";
@@ -2567,6 +2567,7 @@ export function ThreadsSettingsPanel() {
             )
           }
         />
+        <CloudReviewDefaultReviewerRow />
         <PromptSuggestionsRow />
         <AdvancedSettings
           targetIds={[setting("thread-title-instructions").id, setting("response-streaming").id]}
@@ -2627,7 +2628,6 @@ export function ThreadsSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
       {!isProjectScope ? <CloudMemoriesSection id="cloud-memories" /> : null}
-      {!isProjectScope ? <CloudReviewSettingsSection id="cloud-reviews" /> : null}
     </SettingsPageContainer>
   );
 }

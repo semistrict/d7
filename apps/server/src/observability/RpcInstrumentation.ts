@@ -311,6 +311,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.reviewsRespond]: "server",
   [WS_METHODS.reviewsSubmit]: "server",
   [WS_METHODS.reviewsLifecycle]: "server",
+  [WS_METHODS.reviewsGetSettings]: "server",
+  [WS_METHODS.reviewsUpdateSettings]: "server",
   [WS_METHODS.deviceConfigure]: "device",
   [WS_METHODS.deviceTestHost]: "device",
   [WS_METHODS.deviceEasAccount]: "device",

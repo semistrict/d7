@@ -1,12 +1,15 @@
 import {
   CloudReviewDetailResult,
   CloudReviewError,
+  CloudReviewSettingsResult,
   CloudReviewsResult,
   type CloudPullRequestReviewsInput,
   type CloudReviewDetailInput,
   type CloudReviewLifecycleInput,
   type CloudReviewListInput,
   type CloudReviewRespondInput,
+  type CloudReviewSettingsInput,
+  type CloudReviewSettingsUpdateInput,
   type CloudReviewSubmitInput,
   type CloudReviewTriageInput,
   type CloudThreadReviewsInput,
@@ -33,6 +36,9 @@ function withOrgQuery(pathname: string, orgId?: string): string {
 const decodeReviewsResult = Schema.decodeUnknownEffect(Schema.fromJsonString(CloudReviewsResult));
 const decodeReviewDetailResult = Schema.decodeUnknownEffect(
   Schema.fromJsonString(CloudReviewDetailResult),
+);
+const decodeReviewSettingsResult = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CloudReviewSettingsResult),
 );
 
 function mapStatusToError(status: number): CloudReviewError {
@@ -70,6 +76,12 @@ export class CloudReviews extends Context.Service<
     readonly lifecycle: (
       input: CloudReviewLifecycleInput,
     ) => Effect.Effect<CloudReviewDetailResult, CloudReviewError>;
+    readonly getSettings: (
+      input: CloudReviewSettingsInput,
+    ) => Effect.Effect<CloudReviewSettingsResult, CloudReviewError>;
+    readonly updateSettings: (
+      input: CloudReviewSettingsUpdateInput,
+    ) => Effect.Effect<CloudReviewSettingsResult, CloudReviewError>;
   }
 >()("t3/cloud/CloudReviews") {}
 
@@ -255,6 +267,67 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const callSettings = Effect.fn("CloudReviews.callSettings")(function* (
+    method: "GET" | "PUT",
+    pathname: string,
+    body?: unknown,
+  ): Effect.fn.Return<CloudReviewSettingsResult, CloudReviewError> {
+    const creds = yield* credentials;
+    if (creds === null) {
+      return yield* new CloudReviewError({ reason: "unavailable" });
+    }
+    const reply = yield* request(method, pathname, body).pipe(
+      Effect.mapError((err) =>
+        err.code === "capability_denied"
+          ? new CloudReviewError({ reason: "unauthorized" })
+          : new CloudReviewError({ reason: "failed" }),
+      ),
+    );
+    if (reply.status < 200 || reply.status >= 300) {
+      return yield* mapStatusToError(reply.status);
+    }
+    return yield* decodeReviewSettingsResult(reply.text).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("D7 review settings returned unexpected JSON", { cause }),
+      ),
+      Effect.mapError(() => new CloudReviewError({ reason: "failed" })),
+    );
+  });
+
+  const getSettings = Effect.fn("CloudReviews.getSettings")(function* (
+    input: CloudReviewSettingsInput,
+  ) {
+    const params = new URLSearchParams();
+    if (input.orgId) params.set("orgId", input.orgId);
+    if (input.localProjectId) params.set("localProjectId", input.localProjectId);
+    if (input.repo) params.set("repo", input.repo);
+    const query = params.toString();
+    const basePath = input.projectId
+      ? `/api/dockyard/projects/${encodeURIComponent(input.projectId)}/reviews/settings`
+      : "/api/dockyard/reviews/settings";
+    return yield* callSettings("GET", `${basePath}${query ? `?${query}` : ""}`).pipe(
+      Effect.provideService(CallingLocalProject, input.localProjectId),
+    );
+  });
+
+  const updateSettings = Effect.fn("CloudReviews.updateSettings")(function* (
+    input: CloudReviewSettingsUpdateInput,
+  ) {
+    const params = new URLSearchParams();
+    if (input.orgId) params.set("orgId", input.orgId);
+    if (input.repo) params.set("repo", input.repo);
+    const query = params.toString();
+    const basePath = input.projectId
+      ? `/api/dockyard/projects/${encodeURIComponent(input.projectId)}/reviews/settings`
+      : "/api/dockyard/reviews/settings";
+    return yield* callSettings("PUT", `${basePath}${query ? `?${query}` : ""}`, {
+      defaultReviewer: input.defaultReviewer,
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(input.localProjectId ? { localProjectId: input.localProjectId } : {}),
+      ...(input.repo ? { repo: input.repo } : {}),
+    }).pipe(Effect.provideService(CallingLocalProject, input.localProjectId));
+  });
+
   return CloudReviews.of({
     getThreadReviews,
     getPullRequestReviews,
@@ -264,6 +337,8 @@ const make = Effect.gen(function* () {
     respond,
     submit,
     lifecycle,
+    getSettings,
+    updateSettings,
   });
 });
 
@@ -292,6 +367,12 @@ export const layerNoop = Layer.succeed(
       Effect.fail(new CloudReviewError({ reason: "unavailable" })),
     ),
     lifecycle: Effect.fn("CloudReviews.lifecycle")(() =>
+      Effect.fail(new CloudReviewError({ reason: "unavailable" })),
+    ),
+    getSettings: Effect.fn("CloudReviews.getSettings")(() =>
+      Effect.fail(new CloudReviewError({ reason: "unavailable" })),
+    ),
+    updateSettings: Effect.fn("CloudReviews.updateSettings")(() =>
       Effect.fail(new CloudReviewError({ reason: "unavailable" })),
     ),
   }),

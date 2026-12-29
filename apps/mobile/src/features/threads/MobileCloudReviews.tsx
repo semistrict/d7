@@ -9,9 +9,11 @@ import {
   cloudReviewStateLabel,
   cloudReviewTriageSummary,
   cloudReviewVerdictLabel,
+  defaultReviewerToModelSelection,
   formatCloudFindingFeedbackPrompt,
   formatCloudReviewLocation,
   matchCloudReviewToSubagent,
+  modelSelectionToDefaultReviewer,
   resolveCloudFindingFeedbackEligibility,
   resolveCloudReviewTargetThreadId,
   sortCloudFindings,
@@ -26,17 +28,26 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import {
+  MessageId,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { cloudProjectRepoInfoFromIdentity } from "@t3tools/contracts/cloudProjects";
-import type {
-  CloudFindingQuickAction,
-  CloudReview,
-  CloudReviewDetailResult,
-  CloudReviewFinding,
-  CloudReviewsResult,
-  CloudReviewSubmissionVerdict,
+import {
+  DEFAULT_CLOUD_REVIEWER,
+  type CloudFindingQuickAction,
+  type CloudReview,
+  type CloudReviewDefaultReviewer,
+  type CloudReviewDetailResult,
+  type CloudReviewFinding,
+  type CloudReviewSettingsResult,
+  type CloudReviewsResult,
+  type CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
+import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -55,7 +66,10 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Chip } from "../../components/ui/Chip";
 import * as Dialog from "../../components/ui/Dialog";
+import { buildModelOptions } from "../../lib/modelOptions";
 import { uuidv4 } from "../../lib/uuid";
+import { CatalogPicker } from "../settings/CatalogPicker";
+import { SettingsSection } from "../settings/components/SettingsSection";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import {
@@ -73,6 +87,10 @@ const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult
 const IDLE_CLOUD_REVIEW_DETAIL_ATOM = Atom.make(
   AsyncResult.initial<CloudReviewDetailResult, never>(),
 ).pipe(Atom.withLabel("mobile:cloud-review-detail:idle"));
+
+const IDLE_CLOUD_REVIEW_SETTINGS_ATOM = Atom.make(
+  AsyncResult.initial<CloudReviewSettingsResult, never>(),
+).pipe(Atom.withLabel("mobile:cloud-review-settings:idle"));
 
 const NULL_THREAD_ATOM = Atom.make(null).pipe(Atom.withLabel("mobile:cloud-reviews:null-thread"));
 
@@ -907,6 +925,234 @@ export function MobilePullRequestCloudReviewsSection({
   );
 }
 
+export function MobileDefaultReviewerSection({
+  environmentId,
+  localProjectId = null,
+  repo = null,
+  projectScoped = false,
+  embedded = false,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly localProjectId?: ProjectId | null | undefined;
+  readonly repo?: string | null | undefined;
+  readonly projectScoped?: boolean | undefined;
+  readonly embedded?: boolean | undefined;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const supportsCloudReviews = config?.environment.capabilities.cloudReviews === true;
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const input = projectScoped
+    ? {
+        ...(localProjectId ? { localProjectId } : {}),
+        ...(repo ? { repo } : {}),
+      }
+    : {};
+  const settingsAtom = supportsCloudReviews
+    ? serverEnvironment.cloudReviewSettings({ environmentId, input })
+    : IDLE_CLOUD_REVIEW_SETTINGS_ATOM;
+  const result = useAtomValue(settingsAtom);
+  const refresh = useAtomRefresh(settingsAtom);
+  const runUpdate = useAtomCommand(serverEnvironment.updateCloudReviewSettings, {
+    label: "cloud review settings update",
+    reportFailure: false,
+  });
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  if (!supportsCloudReviews) return null;
+
+  const data = Option.getOrNull(AsyncResult.value(result));
+  if (data === null && AsyncResult.isFailure(result)) return null;
+  const reviewer = data?.defaultReviewer ?? DEFAULT_CLOUD_REVIEWER;
+  const inherited = data?.inherited ?? true;
+  const resolvedProjectId = data?.projectId ?? null;
+  const selection = defaultReviewerToModelSelection(reviewer);
+  const modelOptions = buildModelOptions(config, selection, undefined, localProjectId);
+  const matched = modelOptions.find(
+    (option) =>
+      option.selection.instanceId === selection.instanceId &&
+      (option.selection.model === selection.model || option.slug === selection.model),
+  );
+  const descriptors = matched?.capabilities
+    ? getProviderOptionDescriptors({
+        caps: matched.capabilities,
+        selections: selection.options ?? [],
+      })
+    : [];
+  const optionSuffix =
+    reviewer.options && Object.keys(reviewer.options).length > 0
+      ? Object.values(reviewer.options)
+          .filter((value) => value !== null && value !== undefined && value !== false)
+          .map((value) => String(value))
+          .join(" · ")
+      : "";
+  const modelSummary = matched
+    ? optionSuffix
+      ? `${matched.label} · ${optionSuffix}`
+      : matched.label
+    : optionSuffix
+      ? `${reviewer.providerInstanceId} / ${reviewer.model} · ${optionSuffix}`
+      : `${reviewer.providerInstanceId} / ${reviewer.model}`;
+  const hasProjectTarget = Boolean(resolvedProjectId || repo);
+  const canEdit = canWriteSettings && (!projectScoped || hasProjectTarget);
+
+  const saveReviewer = async (next: CloudReviewDefaultReviewer | null) => {
+    setSaving(true);
+    const outcome = await runUpdate({
+      environmentId,
+      input: {
+        defaultReviewer: next,
+        ...(projectScoped
+          ? {
+              ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+              ...(localProjectId ? { localProjectId } : {}),
+              ...(repo ? { repo } : {}),
+            }
+          : {}),
+      },
+    });
+    setSaving(false);
+    if (outcome._tag === "Success") {
+      refresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(outcome)) {
+      Dialog.alert(
+        next === null
+          ? gt`Could not reset default review model`
+          : gt`Could not save default review model`,
+        errorDisplayMessage(squashAtomCommandFailure(outcome), m),
+      );
+    }
+  };
+
+  const subtitle = projectScoped
+    ? !hasProjectTarget
+      ? gt`Link this project to a repository to override the organization default reviewer.`
+      : inherited
+        ? gt`Inheriting organization default`
+        : gt`Project override`
+    : gt`Default agent and model for code reviews. Projects can override it.`;
+
+  const catalogItems = modelOptions.map((option) => ({
+    id: option.key,
+    name: option.label,
+    subtitle: option.providerLabel,
+    option,
+  }));
+  const currentKey = matched?.key ?? `${selection.instanceId}:${selection.model}`;
+
+  const content = (
+    <View className="gap-2">
+      <Pressable
+        accessibilityRole="button"
+        disabled={saving || !canEdit || data === null}
+        className="flex-row items-center justify-between gap-3 px-4 py-3 active:opacity-70 disabled:opacity-50"
+        onPress={() => setPickerOpen((open) => !open)}
+      >
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text textRole="body" className="text-foreground">
+            {gt`Default review model`}
+          </Text>
+          <Text textRole="footnote" className="text-foreground-muted">
+            {subtitle}
+          </Text>
+        </View>
+        <View className="max-w-[48%] flex-row items-center gap-1.5">
+          <Text textRole="footnote" numberOfLines={1} className="text-right text-foreground-muted">
+            {data === null ? gt`Loading…` : modelSummary}
+          </Text>
+          {canEdit && data !== null ? (
+            <SymbolView
+              name={pickerOpen ? "chevron.down" : "chevron.right"}
+              size={14}
+              tintColorClassName="accent-chevron"
+            />
+          ) : null}
+        </View>
+      </Pressable>
+      {data !== null && !inherited && canEdit ? (
+        <View className="px-4 pb-2">
+          <Pressable
+            accessibilityRole="button"
+            disabled={saving}
+            className="self-start active:opacity-60"
+            onPress={() => void saveReviewer(null)}
+          >
+            <Text className="text-sm font-t3-medium text-primary-text">
+              {projectScoped ? gt`Reset to organization default` : gt`Reset to default`}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {pickerOpen && canEdit && data !== null ? (
+        <View className="gap-3 border-t border-border-subtle px-3 py-3">
+          {descriptors.length > 0 ? (
+            <View className="gap-2 px-1">
+              {descriptors.map((descriptor) =>
+                descriptor.type === "select" ? (
+                  <View key={descriptor.id} className="gap-1">
+                    <Text className="text-xs font-t3-medium text-foreground-muted">
+                      {descriptor.label}
+                    </Text>
+                    <View className="flex-row flex-wrap gap-1.5">
+                      {descriptor.options.map((choice) => {
+                        const selected = descriptor.currentValue === choice.id;
+                        return (
+                          <Chip
+                            key={choice.id}
+                            label={choice.label}
+                            selected={selected}
+                            disabled={saving}
+                            onPress={() => {
+                              const nextOptions = [
+                                ...(selection.options ?? []).filter(
+                                  (entry) => entry.id !== descriptor.id,
+                                ),
+                                { id: descriptor.id, value: choice.id },
+                              ];
+                              void saveReviewer(
+                                modelSelectionToDefaultReviewer({
+                                  ...selection,
+                                  options: nextOptions,
+                                }),
+                              );
+                            }}
+                          />
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : null,
+              )}
+            </View>
+          ) : null}
+          <CatalogPicker
+            items={catalogItems}
+            value={currentKey}
+            disabled={saving}
+            searchLabel={gt`Search review models`}
+            placeholder={gt`Search models…`}
+            empty={gt`No matching models`}
+            showAllLabel={(count) => gt`Show all ${{ count }} models`}
+            describe={(entry) => `${entry.subtitle} · ${entry.option.selection.model}`}
+            onChange={(entry) => {
+              void saveReviewer(modelSelectionToDefaultReviewer(entry.option.selection));
+              setPickerOpen(false);
+            }}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+
+  if (embedded) return content;
+
+  return <SettingsSection title={gt`Cloud reviews`}>{content}</SettingsSection>;
+}
+
 export function MobileProjectCloudReviewsSection({
   member,
 }: {
@@ -931,22 +1177,33 @@ export function MobileProjectCloudReviewsSection({
   const reviews = enabled
     ? sortCloudReviews(Option.getOrNull(AsyncResult.value(result))?.reviews ?? [])
     : [];
-  if (reviews.length === 0) return null;
+  if (!supportsCloudReviews) return null;
 
   return (
-    <View className="gap-1 px-4 py-2.5">
-      <Text accessibilityRole="header" className="font-t3-bold text-xs text-foreground-muted">
+    <View className="gap-1 py-2.5">
+      <Text accessibilityRole="header" className="px-4 font-t3-bold text-xs text-foreground-muted">
         {gt`Reviews`}
       </Text>
-      {reviews.map((review) => (
-        <MobileCloudReviewExpandableCard
-          key={review.id}
-          environmentId={member.environmentId}
-          review={review}
-          showBranchTag
-          onMutated={refresh}
-        />
-      ))}
+      <MobileDefaultReviewerSection
+        environmentId={member.environmentId}
+        localProjectId={member.id}
+        repo={repo}
+        projectScoped
+        embedded
+      />
+      {reviews.length > 0 ? (
+        <View className="gap-1 px-4">
+          {reviews.map((review) => (
+            <MobileCloudReviewExpandableCard
+              key={review.id}
+              environmentId={member.environmentId}
+              review={review}
+              showBranchTag
+              onMutated={refresh}
+            />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

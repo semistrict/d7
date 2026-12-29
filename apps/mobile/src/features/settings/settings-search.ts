@@ -183,6 +183,10 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsThreads: [
     msg("Auto-settle"),
+    msg("Default review model"),
+    msg({ context: "settings search keyword" })`cloud reviews`,
+    msg({ context: "settings search keyword" })`code review`,
+    msg({ context: "settings search keyword" })`reviewer`,
     msg({ context: "settings search keyword" })`new threads`,
     msg({ context: "settings search keyword" })`default workspace`,
     msg({ context: "settings search keyword" })`default permissions`,

@@ -13,9 +13,13 @@ import type {
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
 import type {
+  CloudFindingDecision,
+  CloudFindingQuickAction,
   CloudReview,
   CloudReviewDefaultReviewer,
+  CloudReviewDetail,
   CloudReviewState,
+  CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
@@ -1301,32 +1305,155 @@ export function listCloudReviews(options?: {
   return fetchMultiplayerJson(`${basePath}${query ? `?${query}` : ""}`);
 }
 
-export function getCloudReviewSettings(projectId?: string | null): Promise<
+export interface CloudReviewSettingsTarget {
+  readonly projectId?: string | null | undefined;
+  readonly localProjectId?: string | null | undefined;
+  readonly repo?: string | null | undefined;
+}
+
+function normalizeReviewSettingsTarget(
+  target?: string | null | CloudReviewSettingsTarget,
+): CloudReviewSettingsTarget {
+  if (!target) return {};
+  return typeof target === "string" ? { projectId: target } : target;
+}
+
+export function getCloudReviewSettings(target?: string | null | CloudReviewSettingsTarget): Promise<
   DockyardApiResult<{
     readonly defaultReviewer: CloudReviewDefaultReviewer;
     readonly inherited?: boolean;
+    readonly projectId?: string | null;
   }>
 > {
-  const path = projectId
-    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
-    : "/api/dockyard/reviews/settings";
-  return fetchMultiplayerJson(path);
+  const { projectId, localProjectId, repo } = normalizeReviewSettingsTarget(target);
+  if (projectId) {
+    return fetchMultiplayerJson(
+      `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`,
+    );
+  }
+  const params = new URLSearchParams();
+  if (localProjectId) params.set("localProjectId", localProjectId);
+  if (repo) params.set("repo", repo);
+  const query = params.toString();
+  return fetchMultiplayerJson(`/api/dockyard/reviews/settings${query ? `?${query}` : ""}`);
 }
 
 export function updateCloudReviewSettings(
   defaultReviewer: CloudReviewDefaultReviewer | null,
-  projectId?: string | null,
+  target?: string | null | CloudReviewSettingsTarget,
 ): Promise<
   DockyardApiResult<{
     readonly defaultReviewer: CloudReviewDefaultReviewer;
     readonly inherited?: boolean;
+    readonly projectId?: string | null;
   }>
 > {
-  const path = projectId
-    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
-    : "/api/dockyard/reviews/settings";
-  return fetchMultiplayerJson(path, {
+  const { projectId, localProjectId, repo } = normalizeReviewSettingsTarget(target);
+  if (projectId) {
+    return fetchMultiplayerJson(
+      `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ defaultReviewer }),
+      },
+    );
+  }
+  return fetchMultiplayerJson("/api/dockyard/reviews/settings", {
     method: "PUT",
-    body: JSON.stringify({ defaultReviewer }),
+    body: JSON.stringify({
+      defaultReviewer,
+      ...(localProjectId ? { localProjectId } : {}),
+      ...(repo ? { repo } : {}),
+    }),
   });
+}
+
+function withReviewOrgQuery(path: string, orgId?: string | null): string {
+  const clean = orgId?.trim();
+  if (!clean) return path;
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}orgId=${encodeURIComponent(clean)}`;
+}
+
+export function getCloudReviewDetail(
+  reviewId: string,
+  orgId?: string | null,
+): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}`, orgId),
+  );
+}
+
+export function triageCloudReview(
+  reviewId: string,
+  payload: {
+    readonly findingIds: ReadonlyArray<number>;
+    readonly decision?: CloudFindingDecision;
+    readonly quickAction?: CloudFindingQuickAction;
+    readonly reason?: string;
+    readonly orgId?: string | null;
+  },
+): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/triage`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
+}
+
+export function respondCloudReview(
+  reviewId: string,
+  payload: {
+    readonly body: string;
+    readonly findingId?: number;
+    readonly orgId?: string | null;
+  },
+): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/responses`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
+}
+
+export function submitCloudReview(
+  reviewId: string,
+  payload: {
+    readonly verdict: CloudReviewSubmissionVerdict;
+    readonly comment?: string;
+    readonly orgId?: string | null;
+  },
+): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/submit`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
+}
+
+export function lifecycleCloudReview(
+  reviewId: string,
+  payload: {
+    readonly action: "close" | "reopen" | "cancel";
+    readonly reason?: string;
+    readonly orgId?: string | null;
+  },
+): Promise<DockyardApiResult<{ readonly review: CloudReviewDetail }>> {
+  const { orgId, ...rest } = payload;
+  return fetchMultiplayerJson(
+    withReviewOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/lifecycle`, orgId),
+    {
+      method: "POST",
+      body: JSON.stringify({ ...rest, actorKind: "user" }),
+    },
+  );
 }

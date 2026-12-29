@@ -334,6 +334,30 @@ export const CloudReviewLifecycleInput = Schema.Struct({
 });
 export type CloudReviewLifecycleInput = typeof CloudReviewLifecycleInput.Type;
 
+export const CloudReviewSettingsInput = Schema.Struct({
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
+  projectId: Schema.optionalKey(TrimmedNonEmptyString),
+  localProjectId: Schema.optionalKey(TrimmedNonEmptyString),
+  repo: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type CloudReviewSettingsInput = typeof CloudReviewSettingsInput.Type;
+
+export const CloudReviewSettingsUpdateInput = Schema.Struct({
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
+  projectId: Schema.optionalKey(TrimmedNonEmptyString),
+  localProjectId: Schema.optionalKey(TrimmedNonEmptyString),
+  repo: Schema.optionalKey(TrimmedNonEmptyString),
+  defaultReviewer: Schema.NullOr(CloudReviewDefaultReviewer),
+});
+export type CloudReviewSettingsUpdateInput = typeof CloudReviewSettingsUpdateInput.Type;
+
+export const CloudReviewSettingsResult = Schema.Struct({
+  defaultReviewer: CloudReviewDefaultReviewer,
+  inherited: Schema.Boolean,
+  projectId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type CloudReviewSettingsResult = typeof CloudReviewSettingsResult.Type;
+
 export const CloudReviewErrorReason = Schema.Literals([
   "unavailable",
   "not-found",

@@ -1193,9 +1193,10 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
-  // Share a single DockyardMachine instance across CloudHttp, DockyardProxy, and McpHttpServer.
+  // Share a single DockyardMachine instance across CloudHttp, DockyardProxy, CloudReviews, and McpHttpServer.
   Layer.provide(
-    Layer.mergeAll(PeerLinkRequests.layer, DockyardMachine.layer, ThreadQuestions.layer).pipe(
+    Layer.mergeAll(PeerLinkRequests.layer, CloudReviews.layer, ThreadQuestions.layer).pipe(
+      Layer.provideMerge(DockyardMachine.layer),
       Layer.provideMerge(
         DockyardThreads.layer.pipe(
           Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),
@@ -1214,7 +1215,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(Layer.merge(CloudReviews.layer, layerPullRequestService)),
+  Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),
   Layer.provide(layerIssueService),
   // The same activity instance RunExecutionService reports to, by layer memoization.

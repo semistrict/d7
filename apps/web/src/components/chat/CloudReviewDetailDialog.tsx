@@ -37,8 +37,19 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
-import { useCloudReviewDetail } from "../../hooks/useThreadCloudReviews";
+import {
+  useCloudReviewDetail,
+  useSupportsServerCloudReviews,
+} from "../../hooks/useThreadCloudReviews";
+import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
+import {
+  lifecycleCloudReview,
+  respondCloudReview,
+  submitCloudReview,
+  triageCloudReview,
+} from "../cloud/multiplayer/multiplayerApi";
 import { cn } from "../../lib/utils";
+import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "~/textDirection";
@@ -329,15 +340,28 @@ export function CloudReviewDetailDialog({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const serverSupported = useSupportsServerCloudReviews(environmentId);
+  const connected = useAtomValue(
+    environmentPresentations.presentationAtom(environmentId),
+    (presentation) => presentation?.connection.phase === "connected",
+  );
+  const dockyardContext = useDockyardContext();
+  const useDirectCloud = (!serverSupported || !connected) && dockyardContext !== null;
   const { detail, loading, refresh } = useCloudReviewDetail(
     environmentId,
     review.id,
     open,
     review.orgId,
   );
-  const canOperate = useAtomValue(
+  const serverCanOperate = useAtomValue(
     serverEnvironment.triageCloudReview.permissionAtom(environmentId),
   );
+  const cloudCanOperate = Boolean(
+    dockyardContext &&
+    (dockyardContext.activeOrg.isAdmin ||
+      dockyardContext.activeOrg.permissions.includes("threads:write")),
+  );
+  const canOperate = useDirectCloud ? cloudCanOperate : serverCanOperate;
   const runTriage = useAtomCommand(serverEnvironment.triageCloudReview, {
     label: "cloud review triage",
     reportFailure: false,
@@ -378,6 +402,21 @@ export function CloudReviewDetailDialog({
 
   async function handleQuickAction(findingId: number, quickAction: CloudFindingQuickAction) {
     setBusy(true);
+    if (useDirectCloud) {
+      const res = await triageCloudReview(activeReview.id, {
+        findingIds: [findingId],
+        quickAction,
+        orgId: activeReview.orgId,
+      });
+      setBusy(false);
+      if (res.ok) {
+        refresh();
+        onMutated?.();
+      } else {
+        reportError(res.error, gt`Could not update finding`);
+      }
+      return;
+    }
     const result = await runTriage({
       environmentId,
       input: {
@@ -398,6 +437,21 @@ export function CloudReviewDetailDialog({
 
   async function handleReopenFinding(findingId: number) {
     setBusy(true);
+    if (useDirectCloud) {
+      const res = await triageCloudReview(activeReview.id, {
+        findingIds: [findingId],
+        decision: "open",
+        orgId: activeReview.orgId,
+      });
+      setBusy(false);
+      if (res.ok) {
+        refresh();
+        onMutated?.();
+      } else {
+        reportError(res.error, gt`Could not reopen finding`);
+      }
+      return;
+    }
     const result = await runTriage({
       environmentId,
       input: {
@@ -417,6 +471,20 @@ export function CloudReviewDetailDialog({
   }
 
   async function handleReplyFinding(findingId: number, body: string): Promise<boolean> {
+    if (useDirectCloud) {
+      const res = await respondCloudReview(activeReview.id, {
+        findingId,
+        body,
+        orgId: activeReview.orgId,
+      });
+      if (res.ok) {
+        refresh();
+        onMutated?.();
+        return true;
+      }
+      reportError(res.error, gt`Could not post comment`);
+      return false;
+    }
     const result = await runRespond({
       environmentId,
       input: {
@@ -439,6 +507,22 @@ export function CloudReviewDetailDialog({
 
   async function handleSubmitReview() {
     setBusy(true);
+    if (useDirectCloud) {
+      const res = await submitCloudReview(activeReview.id, {
+        verdict,
+        ...(submitComment.trim() ? { comment: submitComment.trim() } : {}),
+        orgId: activeReview.orgId,
+      });
+      setBusy(false);
+      if (res.ok) {
+        setSubmitComment("");
+        refresh();
+        onMutated?.();
+      } else {
+        reportError(res.error, gt`Could not submit review`);
+      }
+      return;
+    }
     const result = await runSubmit({
       environmentId,
       input: {
@@ -460,6 +544,20 @@ export function CloudReviewDetailDialog({
 
   async function handleLifecycle(action: "close" | "reopen" | "cancel") {
     setBusy(true);
+    if (useDirectCloud) {
+      const res = await lifecycleCloudReview(activeReview.id, {
+        action,
+        orgId: activeReview.orgId,
+      });
+      setBusy(false);
+      if (res.ok) {
+        refresh();
+        onMutated?.();
+      } else {
+        reportError(res.error, gt`Could not update review state`);
+      }
+      return;
+    }
     const result = await runLifecycle({
       environmentId,
       input: {

@@ -5,6 +5,7 @@ import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { cloudProjectRepoInfoFromIdentity } from "@t3tools/contracts/cloudProjects";
 import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
@@ -52,6 +53,7 @@ import {
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
+import { MobileDefaultReviewerSection } from "../threads/MobileCloudReviews";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -393,6 +395,27 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   ))}
                 </SettingsSection>
+                {(() => {
+                  const primaryProject = projectSelected
+                    ? (selectedProject?.members[0]?.project ?? null)
+                    : null;
+                  const repoInfo = primaryProject
+                    ? cloudProjectRepoInfoFromIdentity(primaryProject.repositoryIdentity)
+                    : null;
+                  const projectRepo =
+                    repoInfo?.repoCanonicalKey ??
+                    repoInfo?.repoFullName ??
+                    repoInfo?.remoteUrl ??
+                    null;
+                  return (
+                    <MobileDefaultReviewerSection
+                      environmentId={reference.environment.environmentId}
+                      localProjectId={reference.projectId}
+                      repo={projectRepo}
+                      projectScoped={projectSelected}
+                    />
+                  );
+                })()}
                 <SettingsSection
                   title={gt`Response streaming`}
                   footer={managed("responseStreamingMode")}

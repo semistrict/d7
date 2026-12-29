@@ -3,11 +3,16 @@ import type {
   CloudFindingQuickAction,
   CloudFindingSeverity,
   CloudReview,
+  CloudReviewDefaultReviewer,
   CloudReviewFinding,
   CloudReviewLocation,
+  CloudReviewOptionValue,
   CloudReviewState,
   CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -595,4 +600,104 @@ export function resolveCloudReviewTargetThreadId<T extends string>(
     if (match !== undefined) return match;
   }
   return candidateThreadIds.length === 1 ? (candidateThreadIds[0] ?? null) : null;
+}
+
+export function cloudReviewMatchesThread(
+  review: Pick<CloudReview, "requestedThreadId" | "implementerThreadId" | "reviewers">,
+  threadId: string,
+): boolean {
+  const clean = threadId.trim();
+  if (!clean) return false;
+  return (
+    review.requestedThreadId === clean ||
+    review.implementerThreadId === clean ||
+    review.reviewers.some((reviewer) => reviewer.t3codeThreadId === clean)
+  );
+}
+
+export function cloudReviewMatchesPullRequest(
+  review: Pick<CloudReview, "repo" | "branch">,
+  repo: string | null | undefined,
+  branch: string | null | undefined,
+): boolean {
+  const cleanBranch = branch?.trim();
+  if (!cleanBranch || review.branch?.trim() !== cleanBranch) return false;
+  const targetRepo = canonicalReviewRepo(repo);
+  const reviewRepo = canonicalReviewRepo(review.repo);
+  return reposMatch(targetRepo, reviewRepo);
+}
+
+/**
+ * Merges review lists from two transports (e.g. D7 Cloud live cache and local server RPC),
+ * keeping the fresher revision of each review by id.
+ */
+export function mergeCloudReviews(
+  primary: ReadonlyArray<CloudReview>,
+  secondary: ReadonlyArray<CloudReview>,
+): ReadonlyArray<CloudReview> {
+  if (primary.length === 0) return sortCloudReviews(secondary);
+  if (secondary.length === 0) return sortCloudReviews(primary);
+  const byId = new Map<string, CloudReview>();
+  for (const review of secondary) {
+    byId.set(review.id, review);
+  }
+  for (const review of primary) {
+    const existing = byId.get(review.id);
+    if (!existing) {
+      byId.set(review.id, review);
+      continue;
+    }
+    const existingRev = existing.syncRevision ?? -1;
+    const incomingRev = review.syncRevision ?? -1;
+    const existingAt = existing.updatedAt ?? existing.requestedAt ?? 0;
+    const incomingAt = review.updatedAt ?? review.requestedAt ?? 0;
+    if (incomingRev > existingRev || (incomingRev === existingRev && incomingAt >= existingAt)) {
+      byId.set(review.id, review);
+    }
+  }
+  return sortCloudReviews([...byId.values()]);
+}
+
+function isCloudReviewOptionValue(value: unknown): value is CloudReviewOptionValue {
+  return (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    value === null
+  );
+}
+
+export function defaultReviewerToModelSelection(
+  reviewer: CloudReviewDefaultReviewer,
+): ModelSelection {
+  const options: ProviderOptionSelection[] = [];
+  if (reviewer.options) {
+    for (const [id, value] of Object.entries(reviewer.options)) {
+      if (id.trim().length > 0 && (typeof value === "string" || typeof value === "boolean")) {
+        options.push({ id, value });
+      }
+    }
+  }
+  return {
+    instanceId: ProviderInstanceId.make(reviewer.providerInstanceId),
+    model: reviewer.model,
+    ...(options.length > 0 ? { options } : {}),
+  };
+}
+
+export function modelSelectionToDefaultReviewer(
+  selection: Pick<ModelSelection, "instanceId" | "model" | "options">,
+): CloudReviewDefaultReviewer {
+  const options: Record<string, CloudReviewOptionValue> = {};
+  for (const option of selection.options ?? []) {
+    const id = option.id.trim();
+    if (id.length > 0 && isCloudReviewOptionValue(option.value)) {
+      options[id] = option.value;
+    }
+  }
+  return {
+    providerInstanceId: selection.instanceId,
+    model: selection.model,
+    ...(Object.keys(options).length > 0 ? { options } : {}),
+  };
 }

@@ -5269,6 +5269,8 @@ const layerWsRpc = (
           [WS_METHODS.reviewsRespond]: (input) => cloudReviews.respond(input),
           [WS_METHODS.reviewsSubmit]: (input) => cloudReviews.submit(input),
           [WS_METHODS.reviewsLifecycle]: (input) => cloudReviews.lifecycle(input),
+          [WS_METHODS.reviewsGetSettings]: (input) => cloudReviews.getSettings(input),
+          [WS_METHODS.reviewsUpdateSettings]: (input) => cloudReviews.updateSettings(input),
           [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
             Stream.callback<DiscoveredLocalServerList>((queue) =>
               Effect.gen(function* () {
