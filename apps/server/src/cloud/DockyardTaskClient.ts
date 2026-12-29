@@ -44,6 +44,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import {
+  CallingLocalProject,
   CallingThread,
   type DockyardJsonObject,
   makeDockyardApi,
@@ -1049,12 +1050,14 @@ const make = Effect.gen(function* () {
     ),
     callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")(function* (name, args) {
       let effectiveArgs: Record<string, unknown> = { ...args };
+      let callingLocalProjectId: string | undefined;
       if (name.startsWith("d7_review_")) {
         const callerThreadId = yield* CallingThread;
         if (callerThreadId && Option.isSome(orchestrator)) {
           const thread = yield* orchestrator.value
             .getThreadShell(ThreadId.make(callerThreadId))
             .pipe(Effect.orElseSucceed(() => null));
+          callingLocalProjectId = thread?.projectId;
           const model = thread?.modelSelection.model?.trim() || undefined;
           if (name === "d7_review_request") {
             if (!effectiveArgs.implementerModel && model) {
@@ -1146,7 +1149,7 @@ const make = Effect.gen(function* () {
           name,
           arguments: effectiveArgs,
         },
-      );
+      ).pipe(Effect.provideService(CallingLocalProject, callingLocalProjectId));
       if (name === "d7_set_workstream_coordinator" && args.active === true) {
         yield* ensureCoordinatorPersistentIdentity(args, result).pipe(Effect.ignore);
       }

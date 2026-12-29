@@ -92,7 +92,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 For this project (`semistrict/d7`), ship completed changes via a pull request to `origin/main` by default rather than pushing directly to `main`:
 
-1. Get one round of review by default before merging (use additional rounds for very large or risky changes).
+1. Get one round of native Dockyard 7 code review by default before merging (use additional rounds for very large or risky changes): call `d7_review_request`, delegate with `delegate_task` (`role: "review"`) instructing the reviewer to call `d7_review_start`, `d7_review_findings`, and `d7_review_finish`, and record decisions with `d7_review_triage` (do not use legacy `hotbed review`).
 2. Open a PR (`pull_request_create`) with screenshot or video evidence in the PR body whenever the change affects UI, visuals, or user interactions.
 3. Babysit the PR to green (`watch_pull_request` with `until: "merged"`), fixing check failures and real review/bot findings until checks and bots are green on the latest commit.
 4. Merge the PR yourself (`pull_request_merge`) without waiting for user intervention, then verify the production deployment of the merged commit before handing back.

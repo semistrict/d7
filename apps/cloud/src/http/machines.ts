@@ -389,7 +389,8 @@ async function extractMachineThreadScopeHints(
   let requestedWorkstreamId =
     (wsPathMatch?.[1] ? safeDecodePathSegment(wsPathMatch[1]) : null) ??
     (url.searchParams.get("workstreamId")?.trim() || null);
-  const localProjectId = url.searchParams.get("projectId")?.trim() || null;
+  const headerLocalProjectId = request.headers.get("X-D7-Local-Project-Id")?.trim() || null;
+  let localProjectId = url.searchParams.get("projectId")?.trim() || null;
   let fallbackRepoHint = url.searchParams.get("repo")?.trim() || null;
   const method = request.method.toUpperCase();
   const isCreateWorkstream = method === "POST" && url.pathname === "/api/dockyard/workstreams";
@@ -428,14 +429,27 @@ async function extractMachineThreadScopeHints(
         if (!fallbackRepoHint && typeof body.repo === "string" && body.repo.trim()) {
           fallbackRepoHint = body.repo.trim();
         }
-      } else if (!requestedWorkstreamId && url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
+        if (
+          !localProjectId &&
+          typeof body.localProjectId === "string" &&
+          body.localProjectId.trim()
+        ) {
+          localProjectId = body.localProjectId.trim();
+        }
+      } else if (url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
         const args = body.arguments;
         if (args && typeof args === "object") {
           const wsId = (args as { workstreamId?: unknown }).workstreamId;
-          if (typeof wsId === "string" && wsId.trim()) requestedWorkstreamId = wsId.trim();
+          if (!requestedWorkstreamId && typeof wsId === "string" && wsId.trim()) {
+            requestedWorkstreamId = wsId.trim();
+          }
           const repoArg = (args as { repo?: unknown }).repo;
           if (!fallbackRepoHint && typeof repoArg === "string" && repoArg.trim()) {
             fallbackRepoHint = repoArg.trim();
+          }
+          const localProjectArg = (args as { localProjectId?: unknown }).localProjectId;
+          if (!localProjectId && typeof localProjectArg === "string" && localProjectArg.trim()) {
+            localProjectId = localProjectArg.trim();
           }
         }
       } else if (!fallbackRepoHint && isCreateWorkstream && Array.isArray(body.projectRepos)) {
@@ -445,6 +459,9 @@ async function extractMachineThreadScopeHints(
         if (firstRepo) fallbackRepoHint = firstRepo.trim();
       }
     }
+  }
+  if (!localProjectId) {
+    localProjectId = headerLocalProjectId;
   }
 
   const isImplicitTaskSuggest =
