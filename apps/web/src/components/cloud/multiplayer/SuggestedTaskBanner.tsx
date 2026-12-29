@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import { BotIcon, CalendarClockIcon, CheckIcon, LayersIcon, PlayIcon, XIcon } from "lucide-react";
+import { BotIcon, CalendarClockIcon, CheckIcon, PlayIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";
@@ -24,6 +24,7 @@ import {
 } from "./multiplayerLiveStore";
 import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 
 const AUTO_FILE_WINDOW_MS = 6_000;
@@ -307,7 +308,7 @@ function SuggestedTaskCard({
                 params={{ workstreamId: task.workstreamId }}
                 className="inline-flex max-w-44 items-center gap-1 truncate font-medium text-muted-foreground hover:text-foreground hover:underline"
               >
-                <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+                <WorkstreamAvatar workstreamId={task.workstreamId} size={12} className="size-3" />
                 <span className="truncate">{task.workstreamTitle}</span>
               </Link>
               <span

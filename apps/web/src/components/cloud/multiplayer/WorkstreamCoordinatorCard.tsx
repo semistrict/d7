@@ -1,7 +1,6 @@
 import {
   buildWorkstreamCoordinatorIdentity,
   buildWorkstreamCoordinatorPrompt,
-  resolveWorkstreamCoordinatorAvatarSeed,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamLinkedThread,
@@ -19,7 +18,6 @@ import { useQuietThreadShells } from "~/state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { PersistentAgentAvatar } from "../../PersistentAgentAvatar";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Spinner } from "../../ui/spinner";
@@ -28,6 +26,7 @@ import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { clearWorkstreamCoordinator, setWorkstreamCoordinator } from "./multiplayerApi";
 import { applyWorkstreamThreadsUpdated, applyWorkstreamUpserted } from "./multiplayerLiveStore";
 import { useLaunchOnTarget, type LaunchTarget } from "./threadLaunchTarget";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 function CoordinatorStatusBadge({
   status,
@@ -128,7 +127,6 @@ export function WorkstreamCoordinatorCard({
         })
       : null;
   const coordinatorSeed = workstreamCoordinatorAvatarSeed(workstream.id);
-  const avatarSeed = resolveWorkstreamCoordinatorAvatarSeed(workstream);
   const identity = buildWorkstreamCoordinatorIdentity(workstream);
   const isWorkstreamCoordinatorIdentity = (
     shell: (typeof localShells)[number] | undefined,
@@ -322,8 +320,8 @@ export function WorkstreamCoordinatorCard({
 
   const coordinatorInfo = (
     <>
-      <PersistentAgentAvatar
-        seed={avatarSeed}
+      <WorkstreamAvatar
+        workstream={workstream}
         name={identity.name}
         size={30}
         className="rounded-md"

@@ -61,6 +61,7 @@ import {
   useWorkstreams,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 const EMPTY_MESSAGES: NonNullable<EnvironmentThreadStructure["projection"]["messages"]> = [];
 
@@ -102,7 +103,7 @@ export function ThreadWorkstreamChip({
           data-thread-workstream-chip="true"
           render={<Link to="/workstreams/$workstreamId" params={{ workstreamId: primary.id }} />}
         >
-          <LayersIcon aria-hidden="true" />
+          <WorkstreamAvatar workstream={primary} size={12} className="size-3" />
           <span className="max-w-24 truncate sm:max-w-36">{primary.title}</span>
           {extraCount > 0 ? (
             <span className="tabular-nums text-muted-foreground">+{extraCount}</span>
@@ -911,7 +912,7 @@ function ThreadMultiplayerBarConnected({
                       onClick={() => void handleToggleWorkstreamLink(workstream)}
                       className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
                     >
-                      <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
                       <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                         {workstream.title}
                       </span>

@@ -23,7 +23,6 @@ import {
   ExternalLinkIcon,
   FolderGit2Icon,
   HandIcon,
-  LayersIcon,
   Link2Icon,
   LogOutIcon,
   MessageSquareIcon,
@@ -142,6 +141,7 @@ import {
 } from "./threadLaunchTarget";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
 import { WorkstreamActionsMenu } from "./WorkstreamActionsMenu";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
 import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
 import {
@@ -2201,7 +2201,11 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     <SidebarInset className="flex h-dvh min-w-0 flex-col">
       <WorkspacePageHeader electron={isElectron} className="border-b border-border/60">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <LayersIcon className="size-4 shrink-0 text-muted-foreground" />
+          <WorkstreamAvatar
+            workstream={workstream ?? { id: workstreamId }}
+            size={18}
+            className="size-4.5"
+          />
           {editingTitle && workstream ? (
             <form
               onSubmit={(event) => void handleSaveTitle(event)}

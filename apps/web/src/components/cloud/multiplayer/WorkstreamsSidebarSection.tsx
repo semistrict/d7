@@ -8,7 +8,6 @@ import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-gro
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   filterWorkstreams,
-  resolveWorkstreamCoordinatorAvatarSeed,
   type FilterWorkstreamsThreadLike,
 } from "@t3tools/client-runtime/workstreams";
 import * as Arr from "effect/Array";
@@ -36,7 +35,6 @@ import { useEnvironmentMachines, usePrimaryEnvironmentId } from "~/state/environ
 import type { Project } from "~/types";
 import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
-import { PersistentAgentAvatar } from "../../PersistentAgentAvatar";
 import { RemoteProjectIcon } from "../../ProjectFavicon";
 import { ProjectPicker } from "../../sidebar/SidebarProjectScopeMenu";
 import { Badge } from "../../ui/badge";
@@ -93,6 +91,7 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { getPrimaryProjectRepoSlug } from "./threadLaunchTarget";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 const ALL_ORG_TEAM_VALUE = "__org__";
 
@@ -110,7 +109,6 @@ function WorkstreamSidebarRow({
   const peers = useWorkstreamPeers(workstream.id);
   const totalTasks = workstream.taskCount ?? 0;
   const doneTasks = workstream.doneTaskCount ?? 0;
-  const avatarSeed = resolveWorkstreamCoordinatorAvatarSeed(workstream);
 
   return (
     <SidebarMenuItem>
@@ -127,7 +125,7 @@ function WorkstreamSidebarRow({
           />
         }
       >
-        <PersistentAgentAvatar seed={avatarSeed} size={16} className="size-4" />
+        <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
         <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
         {workstream.teamSlug ? (
           <span className="max-w-20 shrink-0 truncate font-mono text-3xs text-muted-foreground">

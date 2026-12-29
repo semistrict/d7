@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { reconcileCloudAndLocalProjects } from "@t3tools/client-runtime/cloud-projects";
 import { createSharedThreadProjectLookup } from "@t3tools/client-runtime/shared-threads";
 import { part, plural, useGT } from "gt-react";
-import { BookOpenIcon, EyeIcon, LayersIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
+import { BookOpenIcon, EyeIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
 import { useProjects } from "~/state/entities";
 import { RemoteProjectIcon } from "../../ProjectFavicon";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
@@ -23,6 +23,7 @@ import {
   useSharedThreads,
   useWorkstreams,
 } from "./multiplayerLiveStore";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 export interface CommandPaletteMultiplayerGroups {
   readonly workstreamItems: ReadonlyArray<CommandPaletteActionItem>;
@@ -133,7 +134,7 @@ export function useCommandPaletteMultiplayerGroups(input: {
       searchTerms: [ws.title, ws.goal, ws.teamSlug ? `@${ws.teamSlug}` : "", "workstream"].filter(
         (term) => term.length > 0,
       ),
-      icon: <LayersIcon className={ITEM_ICON_CLASS} />,
+      icon: <WorkstreamAvatar workstream={ws} size={16} className={ITEM_ICON_CLASS} />,
       ...(isArchived ? { secondary: true } : {}),
       run: async () => {
         await navigate({

@@ -75,10 +75,7 @@ import {
   threadRuntimeCanArchive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import {
-  resolveWorkstreamCoordinatorAvatarSeed,
-  resolveWorkstreamThreadIds,
-} from "@t3tools/client-runtime/workstreams";
+import { resolveWorkstreamThreadIds } from "@t3tools/client-runtime/workstreams";
 import {
   parseScopedThreadKey,
   scopeProjectRef,
@@ -261,7 +258,6 @@ import {
   type SidebarRouteReveal,
   useActiveRowReveal,
 } from "./sidebar/routeReveal";
-import { PersistentAgentAvatar } from "./PersistentAgentAvatar";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -294,6 +290,7 @@ import {
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { WorkstreamAvatar } from "./cloud/multiplayer/WorkstreamAvatar";
 import {
   SharedThreadsSidebarSection,
   WorkstreamsSidebarSection,
@@ -1265,8 +1262,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const setPersistedWorkstreamScopeId = useUiStateStore(
     (store) => store.setSidebarWorkstreamScopeId,
   );
+  const pendingWorkstreamRouteId =
+    dockyardContext === null
+      ? null
+      : resolvePendingWorkstreamRouteId(routeReveal, routeWorkstreamId);
   const workstreamLookupId =
-    dockyardContext === null ? null : (routeWorkstreamId ?? persistedWorkstreamScopeId);
+    dockyardContext === null ? null : (pendingWorkstreamRouteId ?? persistedWorkstreamScopeId);
   const mergedWorkstreamScopeId = useWorkstreamMergedInto(workstreamLookupId);
   const resolvedWorkstreamLookupId = mergedWorkstreamScopeId ?? workstreamLookupId;
   const workstreamSummary = useWorkstreamById(resolvedWorkstreamLookupId);
@@ -1365,6 +1366,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setPersistedProjectScopeKeys(keys);
     scrollSidebarToTop(sidebarContentRef.current);
   });
+  const setWorkstreamScopeId = useStableCallback((workstreamId: string | null) => {
+    clearSelection();
+    setPersistedWorkstreamScopeId(workstreamId);
+    setPersistedProjectScopeKeys([]);
+    scrollSidebarToTop(sidebarContentRef.current);
+  });
   const clearWorkstreamScope = useStableCallback(() => {
     clearSelection();
     setPersistedWorkstreamScopeId(null);
@@ -1422,12 +1429,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ? null
           : `page:${routeUtilityPathname}`);
 
-  const pendingWorkstreamRouteId =
-    dockyardContext === null
-      ? null
-      : resolvePendingWorkstreamRouteId(routeReveal, routeWorkstreamId);
-  const rawWorkstreamScopeId =
-    dockyardContext === null ? null : (pendingWorkstreamRouteId ?? persistedWorkstreamScopeId);
+  const rawWorkstreamScopeId = workstreamLookupId;
   const candidateWorkstreamScopeId =
     rawWorkstreamScopeId === null
       ? null
@@ -4098,7 +4100,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }}
           >
             <SidebarThreadHeader
-              hasProjects={projects.length > 0 || excludedIds.length > 0}
+              hasProjects={
+                projects.length > 0 || excludedIds.length > 0 || activeWorkstreamScope !== null
+              }
               projectScope={
                 <SidebarProjectScopeMenu
                   triggerRef={projectScopeTriggerRef}
@@ -4107,6 +4111,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onChangeEnvironmentFilter={changeEnvironmentFilter}
                   scopeGroups={scopeGroups}
                   scopedProjectGroups={effectiveScopedProjectGroups}
+                  activeWorkstreamScope={activeWorkstreamScope}
+                  onSetWorkstreamScopeId={setWorkstreamScopeId}
                   projectScopeKeys={effectiveProjectScopeKeys}
                   showProjectEnvironments={showProjectEnvironments}
                   primaryEnvironmentId={primaryEnvironmentId}
@@ -4136,22 +4142,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             {activeWorkstreamScope !== null && !showEmptyState ? (
               <div className="mt-1 flex px-2">
                 <SharedTooltipTrigger
-                  label={<T>Show all threads</T>}
+                  label={<T>Clear workstream filter</T>}
                   render={
                     <Button
                       variant="outline"
                       size="xs"
                       className="max-w-full"
                       data-testid="sidebar-workstream-scope-pill"
-                      onClick={clearWorkstreamScope}
+                      onClick={(event) => {
+                        clearWorkstreamScope();
+                        // Clearing unmounts this button; keyboard clicks (detail 0) keep focus in the header.
+                        if (event.detail === 0) projectScopeTriggerRef.current?.focus();
+                      }}
                     />
                   }
                 >
                   <span className="sr-only">
-                    <T>Show all threads</T>
+                    <T>Clear workstream filter</T>
                   </span>
-                  <PersistentAgentAvatar
-                    seed={resolveWorkstreamCoordinatorAvatarSeed(activeWorkstreamScope)}
+                  <ListFilterIcon aria-hidden />
+                  <WorkstreamAvatar
+                    workstream={activeWorkstreamScope}
                     size={14}
                     className="size-3.5"
                   />
