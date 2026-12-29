@@ -77,6 +77,7 @@ import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
 import { PullRequestDetailTitleRow } from "../pullRequest/PullRequestDetailLayout";
+import { PullRequestOpenThreadButton } from "../pullRequest/PullRequestOpenThreadButton";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
 import {
   PullRequestMarkdown,
@@ -374,11 +375,15 @@ type TimelineItem =
 function LinkedPullRequestRow({
   link,
   scope,
+  environmentId,
+  host,
   onSelect,
 }: {
   link: IssueLinkedPullRequest;
   /** The issue's own repository, left off a pull request that lives in it. */
   scope: string;
+  environmentId: EnvironmentId;
+  host?: string | undefined;
   onSelect: (() => void) | null;
 }) {
   const body = (
@@ -401,21 +406,35 @@ function LinkedPullRequestRow({
     </>
   );
   const className =
-    "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent";
-  return onSelect ? (
-    <button
-      type="button"
-      className={className}
-      onPointerEnter={preloadPullRequestDetailPanel}
-      onFocus={preloadPullRequestDetailPanel}
-      onClick={onSelect}
-    >
-      {body}
-    </button>
-  ) : (
-    <a href={link.url} target="_blank" rel="noopener noreferrer" className={className}>
-      {body}
-    </a>
+    "flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent";
+  return (
+    <div className="flex items-center gap-1">
+      {onSelect ? (
+        <button
+          type="button"
+          className={className}
+          onPointerEnter={preloadPullRequestDetailPanel}
+          onFocus={preloadPullRequestDetailPanel}
+          onClick={onSelect}
+        >
+          {body}
+        </button>
+      ) : (
+        <a href={link.url} target="_blank" rel="noopener noreferrer" className={className}>
+          {body}
+        </a>
+      )}
+      <PullRequestOpenThreadButton
+        target={{
+          url: link.url,
+          host,
+          repository: link.repository,
+          number: link.number,
+          environmentId,
+        }}
+        stopPropagation
+      />
+    </div>
   );
 }
 
@@ -1002,6 +1021,8 @@ export function IssueDetailPanel({
                   key={`${link.repository}#${link.number}`}
                   link={link}
                   scope={detail.scope}
+                  environmentId={environmentId}
+                  host={reference.host}
                   onSelect={
                     onSelectPullRequest
                       ? () =>

@@ -858,7 +858,16 @@ it.effect(
       const http = makeMockHttpClient((request) => {
         const parsed = new URL(request.url);
         if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "POST") {
-          return { status: 201, body: { workstream: { id: "ws_1", title: "Polish" } } };
+          return {
+            status: 201,
+            body: {
+              workstream: {
+                id: "ws_1",
+                title: "Polish",
+                coordinator: { threadId: TEST_THREAD_ID },
+              },
+            },
+          };
         }
         if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "GET") {
           return { status: 200, body: { workstreams: [{ id: "ws_1" }] } };
@@ -905,9 +914,9 @@ it.effect(
           projectRepos: ["semistrict/d7"],
         });
         expect(created).toMatchObject({
-          workstream: { id: "ws_1", title: "Polish" },
-          linkedCurrentThread: false,
-          offerLinkCurrentThread: true,
+          workstream: { id: "ws_1", title: "Polish", coordinator: { threadId: TEST_THREAD_ID } },
+          linkedCurrentThread: true,
+          isCoordinator: true,
         });
 
         const listed = yield* callTool("d7_list_workstreams", { teamSlug: "core-eng" });

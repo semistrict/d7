@@ -14041,7 +14041,6 @@
   "88aafb793b67fa90": "Unit",
   "6df34abe8b67b3e4": "Avoid weekends",
   "72ab6426a32f78c5": "Warn if checks are failing",
-  "81374f12dd250750": "No tasks yet. Add one above to start tracking work together.",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "2832cce5099a459d": "No notes or decisions yet. Post handoffs and decisions here.",
   "add90d534b880b55": "Link thread",
@@ -14250,5 +14249,12 @@
   "b4fef4b4009c66ff": "タスクを削除",
   "cac3c563f5ae63d3": "ワークストリームのスレッドデフォルト設定",
   "873132140dbae970": "フルスレッド作成画面を開く",
-  "ff6c392262a3629b": "スレッドを開始"
+  "ff6c392262a3629b": "スレッドを開始",
+  "9459d687cdcb8d3b": ["スレッドを開く: ", ["title"]],
+  "5be3b0e199c82b09": [["count", "plural", { "other": ["リンクされたスレッド ", ["count"], " 件を開く"] }]],
+  "14d3bbcee0127499": "マージ済み・クローズ済み",
+  "a76a071c564dd82b": "マージ済み",
+  "987796c2241442d7": "クローズ済み",
+  "4e3fc0fd5484575f": "メモを追加",
+  "1d1d4dd34445f93b": "まだタスクがありません。「タスクを追加」をクリックして共同で作業を追跡しましょう。"
 }

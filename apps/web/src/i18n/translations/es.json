@@ -13965,7 +13965,6 @@
   "88aafb793b67fa90": "Unit",
   "6df34abe8b67b3e4": "Avoid weekends",
   "72ab6426a32f78c5": "Warn if checks are failing",
-  "81374f12dd250750": "No tasks yet. Add one above to start tracking work together.",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "2832cce5099a459d": "No notes or decisions yet. Post handoffs and decisions here.",
   "add90d534b880b55": "Link thread",
@@ -14174,5 +14173,12 @@
   "b4fef4b4009c66ff": "Eliminar tarea",
   "cac3c563f5ae63d3": "Valores predeterminados de hilos del flujo de trabajo",
   "873132140dbae970": "Abrir editor completo de hilos",
-  "ff6c392262a3629b": "Iniciar hilo"
+  "ff6c392262a3629b": "Iniciar hilo",
+  "9459d687cdcb8d3b": ["Abrir hilo: ", ["title"]],
+  "5be3b0e199c82b09": [["count", "plural", { "one": ["Abrir ", ["count"], " hilo vinculado"], "other": ["Abrir ", ["count"], " hilos vinculados"] }]],
+  "14d3bbcee0127499": "Fusionados y cerrados",
+  "a76a071c564dd82b": "Fusionados",
+  "987796c2241442d7": "Cerrados",
+  "4e3fc0fd5484575f": "Añadir nota",
+  "1d1d4dd34445f93b": "Aún no hay tareas. Haz clic en Añadir tarea para empezar a hacer seguimiento juntos."
 }

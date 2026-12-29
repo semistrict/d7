@@ -574,6 +574,28 @@ export async function handleDockyardMultiplayerRoutes(
             ? null
             : sanitizeWorkstreamThreadDefaults(body.threadDefaults);
       }
+      if (body.assignCoordinator !== undefined && typeof body.assignCoordinator !== "boolean") {
+        return json({ error: "assignCoordinator must be a boolean." }, 400);
+      }
+      const assignCoordinator = body.assignCoordinator !== false;
+      let coordinatorThread: {
+        readonly environmentId?: string | null;
+        readonly title?: string;
+        readonly branch?: string | null;
+      } | null = null;
+      if (body.coordinatorThread !== undefined && body.coordinatorThread !== null) {
+        if (typeof body.coordinatorThread !== "object" || Array.isArray(body.coordinatorThread)) {
+          return json({ error: "coordinatorThread must be an object." }, 400);
+        }
+        const raw = body.coordinatorThread as Record<string, unknown>;
+        coordinatorThread = {
+          ...(typeof raw.environmentId === "string"
+            ? { environmentId: raw.environmentId.trim() || null }
+            : {}),
+          ...(typeof raw.title === "string" ? { title: raw.title.trim() } : {}),
+          ...(typeof raw.branch === "string" ? { branch: raw.branch.trim() || null } : {}),
+        };
+      }
 
       const workstream = await orgDo.createWorkstream({
         title: body.title,
@@ -588,6 +610,59 @@ export async function handleDockyardMultiplayerRoutes(
         ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
         createdByUserId: session.userId,
       });
+
+      if (source && assignCoordinator && workstream.status !== "archived") {
+        const viewer = { userId: session.userId, userLogin: session.githubLogin, canWrite };
+        const existingAccess = await orgDo
+          .getThreadAccess(source.watcher, session.userId, canWrite, session.githubLogin)
+          .catch(() => null);
+        if (!existingAccess || existingAccess.ownerUserId === session.userId) {
+          const resolvedEnvironmentId =
+            coordinatorThread?.environmentId ??
+            triggeringEnvironmentId ??
+            existingAccess?.environmentId ??
+            null;
+          const resolvedTitle = coordinatorThread?.title || existingAccess?.title || "";
+          const resolvedBranch = coordinatorThread?.branch ?? null;
+          await orgDo
+            .updateThreadAccess({
+              threadId: source.watcher,
+              environmentId: resolvedEnvironmentId,
+              title: resolvedTitle || `${workstream.title} Coordinator`,
+              actingUserId: session.userId,
+              actingDisplayName: displayName,
+              actingAvatarUrl: session.avatarUrl,
+              actingCanWrite: canWrite,
+              actingUserLogin: session.githubLogin,
+              ...(!existingAccess ? { accessMode: DEFAULT_THREAD_ACCESS_MODE } : {}),
+              addCollaboratorUserIds: workstream.participantUserIds,
+              addCollaboratorTeamIds: workstream.participantTeamIds,
+            })
+            .catch(() => null);
+          const assigned = await orgDo
+            .setWorkstreamCoordinator(
+              workstream.id,
+              {
+                threadId: source.watcher,
+                environmentId: resolvedEnvironmentId,
+                ...(resolvedTitle ? { title: resolvedTitle } : {}),
+                branch: resolvedBranch,
+                ownerUserId: session.userId,
+                ownerDisplayName: displayName,
+                ownerAvatarUrl: session.avatarUrl,
+                ownerLogin: session.githubLogin,
+                machineId: source.machine,
+              },
+              viewer,
+              source,
+            )
+            .catch(() => null);
+          if (assigned) {
+            return json({ workstream: assigned.workstream }, 201);
+          }
+        }
+      }
+
       return json({ workstream }, 201);
     }
     return json({ error: "Method not allowed." }, 405);

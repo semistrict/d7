@@ -8413,5 +8413,7 @@
   "7411bdeb7cecff5d": ["¿Cerrar la sesión de los demás clientes en ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["¿Cerrar la sesión de los demás clientes en ", ["count"], " entornos?"],
   "5effc6199cade99e": ["Los vínculos de otros equipos dejan de funcionar: ", ["machines"], "."],
-  "9b6f6a510de51e35": ["En ", ["environments"], " pueden volver a iniciar sesión con D7, porque la aprobación está desactivada."]
+  "9b6f6a510de51e35": ["En ", ["environments"], " pueden volver a iniciar sesión con D7, porque la aprobación está desactivada."],
+  "9459d687cdcb8d3b": ["Abrir hilo: ", ["title"]],
+  "5be3b0e199c82b09": [["count", "plural", { "one": ["Abrir ", ["count"], " hilo vinculado"], "other": ["Abrir ", ["count"], " hilos vinculados"] }]]
 }

@@ -122,6 +122,14 @@ export interface DockyardCreateWorkstreamPayload {
   readonly teamSlug?: string | null | undefined;
   readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
+  readonly assignCoordinator?: boolean | undefined;
+  readonly coordinatorThread?:
+    | {
+        readonly environmentId?: string | null | undefined;
+        readonly title?: string | undefined;
+        readonly branch?: string | null | undefined;
+      }
+    | undefined;
 }
 
 export interface DockyardUpdateWorkstreamPayload {

@@ -257,7 +257,11 @@ export function WorkstreamCoordinatorCard({
 
     applyWorkstreamThreadsUpdated(workstream.id, assigned.data.threads, assigned.data.workstream);
 
-    if (previousLocalShell && previousLocalShell.id !== launched.threadId) {
+    if (
+      previousLocalShell &&
+      previousLocalShell.persistentIdentity &&
+      previousLocalShell.id !== launched.threadId
+    ) {
       void settleThread({
         environmentId: previousLocalShell.environmentId,
         input: { threadId: previousLocalShell.id },
@@ -353,6 +357,9 @@ export function WorkstreamCoordinatorCard({
         </div>
         {activeThreadId ? (
           <div className="flex flex-col gap-0.5">
+            {linked?.title?.trim() && linked.title.trim() !== identity.name ? (
+              <p className="truncate text-xs font-medium text-foreground">{linked.title.trim()}</p>
+            ) : null}
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <DockyardMemberAvatar
                 displayName={coordinator?.ownerDisplayName ?? gt`Member`}

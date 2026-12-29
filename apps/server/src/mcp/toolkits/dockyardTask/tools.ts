@@ -202,7 +202,7 @@ const ListWorkstreamsTool = Tool.make("d7_list_workstreams", {
 
 const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
   description:
-    "Create a shared workstream with a title and brief goal. Defaults projectRepos to the current repo; if linkCurrentThread is omitted, offer to link this thread.",
+    "Create a shared workstream with a title and brief goal. Defaults projectRepos to the current repo and assigns this thread as the workstream's coordinator unless linkCurrentThread is false.",
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
     goal: Schema.optional(
@@ -219,7 +219,10 @@ const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
         .annotate({ description: "Repo slugs (first is primary)." }),
     ),
     linkCurrentThread: Schema.optional(
-      Schema.Boolean.annotate({ description: "Link current thread immediately." }),
+      Schema.Boolean.annotate({
+        description:
+          "Defaults to true (links this thread as the workstream's coordinator); set false to leave this thread out.",
+      }),
     ),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),

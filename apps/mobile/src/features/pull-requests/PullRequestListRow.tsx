@@ -32,6 +32,7 @@ import {
   pullRequestStatus,
 } from "./pullRequestStatus";
 import { PullRequestGlyph } from "./pullRequestGlyphs";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton";
 
 /** A label as list rows show it: small, tinted by its color, truncating. */
 export function ListRowLabel(props: {
@@ -228,6 +229,17 @@ export const PullRequestListRow = memo(
                     </Text>
                   ) : null}
                 </View>
+                <PullRequestOpenThreadButton
+                  target={item}
+                  tintColorClassName={
+                    props.selected
+                      ? selectedThreadRowColors.mutedIconTintClassName
+                      : props.sidebar
+                        ? "accent-drawer-foreground-muted"
+                        : "accent-foreground-muted"
+                  }
+                  textClassName={mutedForeground}
+                />
                 {checks ? (
                   <View className="shrink-0" accessibilityLabel={checksLabel}>
                     <SymbolView name={checks.icon} size={13} tintColorClassName={checks.tint} />

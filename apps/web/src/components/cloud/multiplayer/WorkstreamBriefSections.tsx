@@ -29,6 +29,7 @@ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
+import { PullRequestOpenThreadButton } from "../../pullRequest/PullRequestOpenThreadButton";
 import {
   PullRequestReviewDecisionGlyph,
   PullRequestStateGlyph,
@@ -56,15 +57,18 @@ function CollapsibleWorkstreamSection({
   badge,
   actions,
   dataAttr,
+  defaultCollapsed = false,
   children,
 }: {
   readonly heading: ReactNode;
   readonly badge?: ReactNode;
   readonly actions?: ReactNode;
   readonly dataAttr: "summary" | "pull-requests";
+  readonly defaultCollapsed?: boolean;
   readonly children: ReactNode;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
+  const collapsed = manualCollapsed ?? defaultCollapsed;
   return (
     <section
       data-workstream-summary={dataAttr === "summary" ? "true" : undefined}
@@ -77,7 +81,7 @@ function CollapsibleWorkstreamSection({
             type="button"
             aria-expanded={!collapsed}
             data-workstream-section-toggle={dataAttr}
-            onClick={() => setCollapsed((value) => !value)}
+            onClick={() => setManualCollapsed(!collapsed)}
             className="flex cursor-pointer items-center gap-1.5 rounded-sm text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             {collapsed ? (
@@ -529,7 +533,13 @@ function WorkstreamSummarySection({
   );
 }
 
-function PullRequestRow({ pullRequest }: { readonly pullRequest: WorkstreamPullRequest }) {
+function PullRequestRow({
+  pullRequest,
+  environmentIds,
+}: {
+  readonly pullRequest: WorkstreamPullRequest;
+  readonly environmentIds: ReadonlyMap<string, string>;
+}) {
   const m = useMessages();
   const { url, repository, number, title, state, isDraft, review, threads } = pullRequest;
   const reference = `${repository}#${number}`;
@@ -537,6 +547,10 @@ function PullRequestRow({ pullRequest }: { readonly pullRequest: WorkstreamPullR
     state === "open" && pullRequest.checks !== null
       ? pullRequestChecksStatePresentation(pullRequest.checks, m)
       : null;
+  const explicitThreads = threads.flatMap((thread) => {
+    const environmentId = environmentIds.get(thread.threadId);
+    return environmentId ? [{ environmentId, threadId: thread.threadId, title: thread.title }] : [];
+  });
   return (
     <li className="flex items-center gap-2 px-3 py-2 text-xs">
       {state === null ? (
@@ -580,24 +594,84 @@ function PullRequestRow({ pullRequest }: { readonly pullRequest: WorkstreamPullR
           />
         </SharedTooltipTrigger>
       ) : null}
+      <PullRequestOpenThreadButton
+        threads={explicitThreads}
+        target={{ url, repository, number }}
+        showLabel
+      />
     </li>
+  );
+}
+
+function CollapsibleClosedPullRequests({
+  pullRequests,
+  environmentIds,
+}: {
+  readonly pullRequests: ReadonlyArray<WorkstreamPullRequest>;
+  readonly environmentIds: ReadonlyMap<string, string>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (pullRequests.length === 0) return null;
+  const hasMerged = pullRequests.some(({ state }) => state === "merged");
+  const hasClosed = pullRequests.some(({ state }) => state === "closed");
+  const label =
+    hasMerged && hasClosed ? <T>Merged &amp; closed</T> : hasMerged ? <T>Merged</T> : <T>Closed</T>;
+  return (
+    <div className="flex flex-col border-t border-border">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        data-workstream-pull-requests-closed-toggle="true"
+        onClick={() => setExpanded((value) => !value)}
+        className="flex w-fit cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />
+        {label}
+        <span className="text-2xs tabular-nums">{pullRequests.length}</span>
+        {expanded ? (
+          <ChevronDownIcon aria-hidden className="size-3.5" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3.5" />
+        )}
+      </button>
+      {expanded ? (
+        <ul className="flex flex-col divide-y divide-border border-t border-border">
+          {pullRequests.map((pullRequest) => (
+            <PullRequestRow
+              key={pullRequest.url}
+              pullRequest={pullRequest}
+              environmentIds={environmentIds}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
 function WorkstreamPullRequestsSection({
   workstreamId,
   pullRequests,
+  environmentIds,
 }: {
   readonly workstreamId: string;
   readonly pullRequests: ReadonlyArray<WorkstreamPullRequest>;
+  readonly environmentIds: ReadonlyMap<string, string>;
 }) {
   const gt = useGT();
+  const openPullRequests = pullRequests.filter(
+    ({ state }) => state !== "merged" && state !== "closed",
+  );
+  const closedPullRequests = pullRequests.filter(
+    ({ state }) => state === "merged" || state === "closed",
+  );
   const open = pullRequests.filter(({ state }) => state === "open").length;
   if (pullRequests.length === 0) return null;
   return (
     <CollapsibleWorkstreamSection
       key={workstreamId}
       dataAttr="pull-requests"
+      defaultCollapsed={openPullRequests.length === 0}
       heading={<T>Pull requests</T>}
       badge={
         <>
@@ -615,11 +689,36 @@ function WorkstreamPullRequestsSection({
         </>
       }
     >
-      <ul className="flex max-h-80 flex-col divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card">
-        {pullRequests.map((pullRequest) => (
-          <PullRequestRow key={pullRequest.url} pullRequest={pullRequest} />
-        ))}
-      </ul>
+      <div className="max-h-80 overflow-y-auto rounded-lg border border-border bg-card">
+        {openPullRequests.length > 0 ? (
+          <>
+            <ul className="flex flex-col divide-y divide-border">
+              {openPullRequests.map((pullRequest) => (
+                <PullRequestRow
+                  key={pullRequest.url}
+                  pullRequest={pullRequest}
+                  environmentIds={environmentIds}
+                />
+              ))}
+            </ul>
+            <CollapsibleClosedPullRequests
+              key={workstreamId}
+              pullRequests={closedPullRequests}
+              environmentIds={environmentIds}
+            />
+          </>
+        ) : (
+          <ul className="flex flex-col divide-y divide-border">
+            {closedPullRequests.map((pullRequest) => (
+              <PullRequestRow
+                key={pullRequest.url}
+                pullRequest={pullRequest}
+                environmentIds={environmentIds}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
     </CollapsibleWorkstreamSection>
   );
 }
@@ -647,6 +746,11 @@ export function WorkstreamBriefSections({
   const visible = threads
     .filter(({ myRole }) => myRole !== "none")
     .map((thread) => ({ ...thread, title: thread.title?.trim() || thread.threadId }));
+  const environmentIds = new Map(
+    visible.flatMap(({ threadId, environmentId }) =>
+      environmentId === null ? [] : [[threadId, environmentId] as const],
+    ),
+  );
   return (
     <>
       <WorkstreamSummarySection
@@ -662,6 +766,7 @@ export function WorkstreamBriefSections({
       <WorkstreamPullRequestsSection
         workstreamId={workstream.id}
         pullRequests={workstreamPullRequests(visible)}
+        environmentIds={environmentIds}
       />
     </>
   );

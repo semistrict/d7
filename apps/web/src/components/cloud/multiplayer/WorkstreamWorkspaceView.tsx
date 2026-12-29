@@ -1437,6 +1437,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
 
   const [activeTab, setActiveTab] = useState<WorkstreamTab>("tasks");
+  const [openComposerKey, setOpenComposerKey] = useState<string | null>(null);
   const [expandedDoneWorkstreamId, setExpandedDoneWorkstreamId] = useState<string | null>(null);
   const showDoneTasks = expandedDoneWorkstreamId === workstreamId;
   const [draft, setDraft] = useState<ItemFormDraft>(() =>
@@ -1576,6 +1577,8 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     .filter((thread) => !linkedThreadIds.has(thread.id))
     .slice(0, 20);
 
+  const composerKey = `${workstreamId}:${activeTab}`;
+  const isComposerOpen = openComposerKey === composerKey || !isItemDraftEmpty(currentDraft);
   const canSubmitItem =
     activeTab === "notes"
       ? newTitle.trim().length > 0 || newBody.trim().length > 0
@@ -1711,6 +1714,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     });
 
     setDraft(createEmptyItemDraft(workstreamId, activeTab, submittedDraft.showScheduleOptions));
+    setOpenComposerKey(null);
 
     const result = await createWorkstreamItem(
       workstreamId,
@@ -2758,6 +2762,38 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     </Badge>
                   </button>
                 </div>
+                {isComposerOpen ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    data-workstream-close-composer="true"
+                    onClick={() => {
+                      setDraft(createEmptyItemDraft(workstreamId, activeTab));
+                      setOpenComposerKey(null);
+                    }}
+                  >
+                    <XIcon />
+                    <T>Cancel</T>
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    data-workstream-open-composer="true"
+                    onClick={() => setOpenComposerKey(composerKey)}
+                  >
+                    <PlusIcon />
+                    {activeTab === "tasks" ? (
+                      <T>Add task</T>
+                    ) : activeTab === "checks" ? (
+                      <T>Add check</T>
+                    ) : (
+                      <T>Add note</T>
+                    )}
+                  </Button>
+                )}
               </div>
 
               <div role="tabpanel" className="flex flex-col gap-4">
@@ -2769,280 +2805,286 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     </T>
                   </p>
                 ) : null}
-                <form
-                  onSubmit={(event) => void handleAddItem(event)}
-                  className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="min-w-48 flex-1">
-                      <MentionInput
-                        size="sm"
-                        placeholder={
-                          activeTab === "tasks"
-                            ? gt`Add a task…`
-                            : activeTab === "checks"
-                              ? gt`Add a verification check…`
-                              : gt`Note or decision title…`
-                        }
-                        value={newTitle}
-                        onValueChange={(value) => updateDraft({ title: value })}
-                      />
-                    </div>
-                    {activeTab === "checks" ? (
-                      <div className="w-36">
-                        <Select
-                          value={newCheckStatus}
-                          onValueChange={(value) => {
-                            if (value) updateDraft({ checkStatus: value as WorkstreamCheckStatus });
-                          }}
-                        >
-                          <SelectTrigger size="sm">
-                            <SelectValue>
-                              {newCheckStatus === "passing" ? (
-                                <T>Passing</T>
-                              ) : newCheckStatus === "failing" ? (
-                                <T>Failing</T>
-                              ) : (
+                {isComposerOpen ? (
+                  <form
+                    onSubmit={(event) => void handleAddItem(event)}
+                    className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="min-w-48 flex-1">
+                        <MentionInput
+                          autoFocus
+                          size="sm"
+                          placeholder={
+                            activeTab === "tasks"
+                              ? gt`Add a task…`
+                              : activeTab === "checks"
+                                ? gt`Add a verification check…`
+                                : gt`Note or decision title…`
+                          }
+                          value={newTitle}
+                          onValueChange={(value) => updateDraft({ title: value })}
+                        />
+                      </div>
+                      {activeTab === "checks" ? (
+                        <div className="w-36">
+                          <Select
+                            value={newCheckStatus}
+                            onValueChange={(value) => {
+                              if (value)
+                                updateDraft({ checkStatus: value as WorkstreamCheckStatus });
+                            }}
+                          >
+                            <SelectTrigger size="sm">
+                              <SelectValue>
+                                {newCheckStatus === "passing" ? (
+                                  <T>Passing</T>
+                                ) : newCheckStatus === "failing" ? (
+                                  <T>Failing</T>
+                                ) : (
+                                  <T>Pending</T>
+                                )}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              <SelectItem value="pending">
                                 <T>Pending</T>
-                              )}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            <SelectItem value="pending">
-                              <T>Pending</T>
-                            </SelectItem>
-                            <SelectItem value="passing">
-                              <T>Passing</T>
-                            </SelectItem>
-                            <SelectItem value="failing">
-                              <T>Failing</T>
-                            </SelectItem>
-                          </SelectPopup>
-                        </Select>
-                      </div>
+                              </SelectItem>
+                              <SelectItem value="passing">
+                                <T>Passing</T>
+                              </SelectItem>
+                              <SelectItem value="failing">
+                                <T>Failing</T>
+                              </SelectItem>
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                      ) : null}
+                      <Button size="sm" type="submit" disabled={!canSubmitItem}>
+                        <PlusIcon />
+                        {activeTab === "tasks" ? (
+                          <T>Add task</T>
+                        ) : activeTab === "checks" ? (
+                          <T>Add check</T>
+                        ) : (
+                          <T>Post note</T>
+                        )}
+                      </Button>
+                    </div>
+                    {activeTab === "notes" || newTitle.trim().length > 0 ? (
+                      <MentionTextarea
+                        size="sm"
+                        rows={activeTab === "notes" ? 2 : 1}
+                        placeholder={
+                          activeTab === "notes"
+                            ? gt`Share context, decisions, or handoff notes…`
+                            : gt`Optional details…`
+                        }
+                        value={newBody}
+                        onValueChange={(value) => updateDraft({ body: value })}
+                      />
                     ) : null}
-                    <Button size="sm" type="submit" disabled={!canSubmitItem}>
-                      <PlusIcon />
-                      {activeTab === "tasks" ? (
-                        <T>Add task</T>
-                      ) : activeTab === "checks" ? (
-                        <T>Add check</T>
-                      ) : (
-                        <T>Post note</T>
-                      )}
-                    </Button>
-                  </div>
-                  {activeTab === "notes" || newTitle.trim().length > 0 ? (
-                    <MentionTextarea
-                      size="sm"
-                      rows={activeTab === "notes" ? 2 : 1}
-                      placeholder={
-                        activeTab === "notes"
-                          ? gt`Share context, decisions, or handoff notes…`
-                          : gt`Optional details…`
-                      }
-                      value={newBody}
-                      onValueChange={(value) => updateDraft({ body: value })}
-                    />
-                  ) : null}
-                  {activeTab === "tasks" ? (
-                    <div className="flex flex-col gap-2 pt-0.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost-muted"
-                          data-toggle-task-schedule="true"
-                          onClick={() => updateDraft({ showScheduleOptions: !showScheduleOptions })}
-                        >
-                          {showScheduleOptions ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                          <CalendarClockIcon />
-                          <T>Runbook &amp; Schedule</T>
-                        </Button>
-                      </div>
+                    {activeTab === "tasks" ? (
+                      <div className="flex flex-col gap-2 pt-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost-muted"
+                            data-toggle-task-schedule="true"
+                            onClick={() =>
+                              updateDraft({ showScheduleOptions: !showScheduleOptions })
+                            }
+                          >
+                            {showScheduleOptions ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                            <CalendarClockIcon />
+                            <T>Runbook &amp; Schedule</T>
+                          </Button>
+                        </div>
 
-                      {showScheduleOptions ? (
-                        <div
-                          data-task-schedule-options="true"
-                          className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background/60 p-2.5 text-xs"
-                        >
-                          <div className="flex flex-col gap-1">
-                            <span className="text-2xs font-medium text-muted-foreground">
-                              <T>Prompt / Runbook</T>
-                            </span>
-                            <MentionTextarea
-                              size="sm"
-                              rows={2}
-                              placeholder={gt`Optional agent prompt or step-by-step runbook…`}
-                              value={newPrompt}
-                              onValueChange={(value) => updateDraft({ prompt: value })}
-                            />
-                          </div>
-
-                          <div className="flex flex-wrap items-end gap-2">
-                            <div className="flex w-44 flex-col gap-1">
+                        {showScheduleOptions ? (
+                          <div
+                            data-task-schedule-options="true"
+                            className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background/60 p-2.5 text-xs"
+                          >
+                            <div className="flex flex-col gap-1">
                               <span className="text-2xs font-medium text-muted-foreground">
-                                <T>Trigger</T>
+                                <T>Prompt / Runbook</T>
                               </span>
-                              <Select
-                                value={triggerKind}
-                                onValueChange={(value) => {
-                                  if (value)
-                                    updateDraft({
-                                      triggerKind: value as WorkstreamTaskTriggerKind,
-                                    });
-                                }}
-                              >
-                                <SelectTrigger size="xs">
-                                  <SelectValue>
-                                    {triggerKind === "at_time" ? (
-                                      <T>At date &amp; time</T>
-                                    ) : triggerKind === "after_task" ? (
-                                      <T>After task completes</T>
-                                    ) : (
-                                      <T>Immediate</T>
-                                    )}
-                                  </SelectValue>
-                                </SelectTrigger>
-                                <SelectPopup>
-                                  <SelectItem value="immediate">
-                                    <T>Immediate</T>
-                                  </SelectItem>
-                                  <SelectItem value="at_time">
-                                    <T>At date &amp; time</T>
-                                  </SelectItem>
-                                  <SelectItem value="after_task">
-                                    <T>After task completes</T>
-                                  </SelectItem>
-                                </SelectPopup>
-                              </Select>
+                              <MentionTextarea
+                                size="sm"
+                                rows={2}
+                                placeholder={gt`Optional agent prompt or step-by-step runbook…`}
+                                value={newPrompt}
+                                onValueChange={(value) => updateDraft({ prompt: value })}
+                              />
                             </div>
 
-                            {triggerKind === "at_time" ? (
-                              <div className="flex min-w-48 flex-1 flex-col gap-1">
+                            <div className="flex flex-wrap items-end gap-2">
+                              <div className="flex w-44 flex-col gap-1">
                                 <span className="text-2xs font-medium text-muted-foreground">
-                                  <T>Scheduled time</T>
+                                  <T>Trigger</T>
                                 </span>
-                                <Input
-                                  type="datetime-local"
-                                  size="compact"
-                                  aria-label={gt`Scheduled date and time`}
-                                  value={scheduledAtInput}
-                                  onChange={(event) =>
-                                    updateDraft({ scheduledAtInput: event.target.value })
-                                  }
-                                />
+                                <Select
+                                  value={triggerKind}
+                                  onValueChange={(value) => {
+                                    if (value)
+                                      updateDraft({
+                                        triggerKind: value as WorkstreamTaskTriggerKind,
+                                      });
+                                  }}
+                                >
+                                  <SelectTrigger size="xs">
+                                    <SelectValue>
+                                      {triggerKind === "at_time" ? (
+                                        <T>At date &amp; time</T>
+                                      ) : triggerKind === "after_task" ? (
+                                        <T>After task completes</T>
+                                      ) : (
+                                        <T>Immediate</T>
+                                      )}
+                                    </SelectValue>
+                                  </SelectTrigger>
+                                  <SelectPopup>
+                                    <SelectItem value="immediate">
+                                      <T>Immediate</T>
+                                    </SelectItem>
+                                    <SelectItem value="at_time">
+                                      <T>At date &amp; time</T>
+                                    </SelectItem>
+                                    <SelectItem value="after_task">
+                                      <T>After task completes</T>
+                                    </SelectItem>
+                                  </SelectPopup>
+                                </Select>
                               </div>
-                            ) : null}
 
-                            {triggerKind === "after_task" ? (
-                              <>
-                                <div className="flex min-w-44 flex-1 flex-col gap-1">
+                              {triggerKind === "at_time" ? (
+                                <div className="flex min-w-48 flex-1 flex-col gap-1">
                                   <span className="text-2xs font-medium text-muted-foreground">
-                                    <T>Upstream task</T>
-                                  </span>
-                                  <Select
-                                    value={dependsOnTaskId}
-                                    onValueChange={(value) =>
-                                      updateDraft({ dependsOnTaskId: value ?? "" })
-                                    }
-                                  >
-                                    <SelectTrigger size="xs">
-                                      <SelectValue placeholder={gt`Select upstream task…`}>
-                                        {selectableUpstreamTasks.find(
-                                          (candidate) => candidate.id === dependsOnTaskId,
-                                        )?.title ?? gt`Select upstream task…`}
-                                      </SelectValue>
-                                    </SelectTrigger>
-                                    <SelectPopup>
-                                      {selectableUpstreamTasks.map((candidate) => (
-                                        <SelectItem key={candidate.id} value={candidate.id}>
-                                          {candidate.title}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectPopup>
-                                  </Select>
-                                </div>
-                                <div className="flex w-20 flex-col gap-1">
-                                  <span className="text-2xs font-medium text-muted-foreground">
-                                    <T>Delay</T>
+                                    <T>Scheduled time</T>
                                   </span>
                                   <Input
-                                    type="number"
+                                    type="datetime-local"
                                     size="compact"
-                                    min={0}
-                                    aria-label={gt`Delay amount`}
-                                    value={delayAmount}
+                                    aria-label={gt`Scheduled date and time`}
+                                    value={scheduledAtInput}
                                     onChange={(event) =>
-                                      updateDraft({ delayAmount: event.target.value })
+                                      updateDraft({ scheduledAtInput: event.target.value })
                                     }
                                   />
                                 </div>
-                                <div className="flex w-24 flex-col gap-1">
-                                  <span className="text-2xs font-medium text-muted-foreground">
-                                    <T>Unit</T>
-                                  </span>
-                                  <Select
-                                    value={delayUnit}
-                                    onValueChange={(value) => {
-                                      if (value) updateDraft({ delayUnit: value as DelayUnit });
-                                    }}
-                                  >
-                                    <SelectTrigger size="xs">
-                                      <SelectValue>
-                                        {delayUnit === "days" ? <T>Days</T> : <T>Hours</T>}
-                                      </SelectValue>
-                                    </SelectTrigger>
-                                    <SelectPopup>
-                                      <SelectItem value="hours">
-                                        <T>Hours</T>
-                                      </SelectItem>
-                                      <SelectItem value="days">
-                                        <T>Days</T>
-                                      </SelectItem>
-                                    </SelectPopup>
-                                  </Select>
-                                </div>
-                              </>
-                            ) : null}
-                          </div>
+                              ) : null}
 
-                          <div className="flex flex-wrap items-center gap-4 pt-0.5">
-                            {triggerKind === "after_task" || triggerKind === "at_time" ? (
+                              {triggerKind === "after_task" ? (
+                                <>
+                                  <div className="flex min-w-44 flex-1 flex-col gap-1">
+                                    <span className="text-2xs font-medium text-muted-foreground">
+                                      <T>Upstream task</T>
+                                    </span>
+                                    <Select
+                                      value={dependsOnTaskId}
+                                      onValueChange={(value) =>
+                                        updateDraft({ dependsOnTaskId: value ?? "" })
+                                      }
+                                    >
+                                      <SelectTrigger size="xs">
+                                        <SelectValue placeholder={gt`Select upstream task…`}>
+                                          {selectableUpstreamTasks.find(
+                                            (candidate) => candidate.id === dependsOnTaskId,
+                                          )?.title ?? gt`Select upstream task…`}
+                                        </SelectValue>
+                                      </SelectTrigger>
+                                      <SelectPopup>
+                                        {selectableUpstreamTasks.map((candidate) => (
+                                          <SelectItem key={candidate.id} value={candidate.id}>
+                                            {candidate.title}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectPopup>
+                                    </Select>
+                                  </div>
+                                  <div className="flex w-20 flex-col gap-1">
+                                    <span className="text-2xs font-medium text-muted-foreground">
+                                      <T>Delay</T>
+                                    </span>
+                                    <Input
+                                      type="number"
+                                      size="compact"
+                                      min={0}
+                                      aria-label={gt`Delay amount`}
+                                      value={delayAmount}
+                                      onChange={(event) =>
+                                        updateDraft({ delayAmount: event.target.value })
+                                      }
+                                    />
+                                  </div>
+                                  <div className="flex w-24 flex-col gap-1">
+                                    <span className="text-2xs font-medium text-muted-foreground">
+                                      <T>Unit</T>
+                                    </span>
+                                    <Select
+                                      value={delayUnit}
+                                      onValueChange={(value) => {
+                                        if (value) updateDraft({ delayUnit: value as DelayUnit });
+                                      }}
+                                    >
+                                      <SelectTrigger size="xs">
+                                        <SelectValue>
+                                          {delayUnit === "days" ? <T>Days</T> : <T>Hours</T>}
+                                        </SelectValue>
+                                      </SelectTrigger>
+                                      <SelectPopup>
+                                        <SelectItem value="hours">
+                                          <T>Hours</T>
+                                        </SelectItem>
+                                        <SelectItem value="days">
+                                          <T>Days</T>
+                                        </SelectItem>
+                                      </SelectPopup>
+                                    </Select>
+                                  </div>
+                                </>
+                              ) : null}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-4 pt-0.5">
+                              {triggerKind === "after_task" || triggerKind === "at_time" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => updateDraft({ avoidWeekends: !avoidWeekends })}
+                                  className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                                >
+                                  <CheckboxMark checked={avoidWeekends} />
+                                  <span>
+                                    <T>Avoid weekends</T>
+                                  </span>
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
-                                onClick={() => updateDraft({ avoidWeekends: !avoidWeekends })}
+                                onClick={() =>
+                                  updateDraft({ warnOnFailingChecks: !warnOnFailingChecks })
+                                }
                                 className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
                               >
-                                <CheckboxMark checked={avoidWeekends} />
+                                <CheckboxMark checked={warnOnFailingChecks} />
                                 <span>
-                                  <T>Avoid weekends</T>
+                                  <T>Warn if checks are failing</T>
                                 </span>
                               </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateDraft({ warnOnFailingChecks: !warnOnFailingChecks })
-                              }
-                              className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
-                            >
-                              <CheckboxMark checked={warnOnFailingChecks} />
-                              <span>
-                                <T>Warn if checks are failing</T>
-                              </span>
-                            </button>
+                            </div>
                           </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </form>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </form>
+                ) : null}
 
                 {activeTab === "tasks" ? (
                   tasks.length === 0 ? (
                     <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                      <T>No tasks yet. Add one above to start tracking work together.</T>
+                      <T>No tasks yet. Click Add task to start tracking work together.</T>
                     </p>
                   ) : (
                     <div className="flex flex-col gap-3">

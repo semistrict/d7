@@ -2487,6 +2487,99 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(retired.map(({ threadId }) => threadId)).toEqual(["coord-1", "coord-2", "coord-3"]);
   });
 
+  it("assigns the calling thread as coordinator when a thread creates a workstream", async () => {
+    const { orgDo, orgEnv, env, alice } = await createTestOrgHarness();
+    const machineDo = {
+      getByName: () => ({
+        describe: async () => ({ environmentId: "env_alice", label: "Alice", online: true }),
+        workstreamsChanged: async () => undefined,
+        retireWorkstreamCoordinator: async () => undefined,
+        queueWorkstreamNotice: () => true,
+      }),
+    };
+    Object.assign(orgEnv, { MACHINE_DO: machineDo });
+    const envWithMachines = { ...env, MACHINE_DO: machineDo } as unknown as typeof env;
+    const machineKey = "a".repeat(43);
+    const machineSession: CloudSession = { ...alice, sessionMethod: "machine-proxy" };
+
+    // A thread creating a workstream becomes its coordinator while keeping its own thread title.
+    const fromThreadRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": "thread-starter",
+          "X-D7-Environment-Id": "env_alice",
+        },
+        body: JSON.stringify({
+          title: "Falsim coverage",
+          goal: "Optimize coverage tracking.",
+          coordinatorThread: {
+            environmentId: "env_alice",
+            title: "Making better use of Falsim",
+            branch: "t3/falsim-harness-perf",
+          },
+        }),
+      }),
+      envWithMachines,
+      machineSession,
+    );
+    expect(fromThreadRes?.status).toBe(201);
+    const fromThread = (await fromThreadRes!.json()) as { workstream: WorkstreamSummary };
+    expect(fromThread.workstream.coordinator).toMatchObject({
+      threadId: "thread-starter",
+      environmentId: "env_alice",
+      ownerUserId: alice.userId,
+      leaseState: "active",
+    });
+    const detail = await orgDo.getWorkstream(fromThread.workstream.id, {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(detail?.threads).toContainEqual(
+      expect.objectContaining({
+        threadId: "thread-starter",
+        title: "Making better use of Falsim",
+        branch: "t3/falsim-harness-perf",
+      }),
+    );
+
+    // Explicitly opting out leaves coordinator unassigned.
+    const optOutRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": "thread-starter",
+          "X-D7-Environment-Id": "env_alice",
+        },
+        body: JSON.stringify({
+          title: "Unowned stream",
+          assignCoordinator: false,
+        }),
+      }),
+      envWithMachines,
+      machineSession,
+    );
+    expect(optOutRes?.status).toBe(201);
+    const optOut = (await optOutRes!.json()) as { workstream: WorkstreamSummary };
+    expect(optOut.workstream.coordinator ?? null).toBeNull();
+
+    // Creating a workstream from the web UI (no thread header) leaves coordinator unassigned.
+    const fromUiRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        body: JSON.stringify({ title: "Manual stream" }),
+      }),
+      envWithMachines,
+      alice,
+    );
+    expect(fromUiRes?.status).toBe(201);
+    const fromUi = (await fromUiRes!.json()) as { workstream: WorkstreamSummary };
+    expect(fromUi.workstream.coordinator ?? null).toBeNull();
+  });
+
   it("records unified workstream events, debounces steering wakes with a max-wait cap, auto-starts coordinators on tasks, and routes PR events to open threads", async () => {
     const { orgDo, orgEnv, env, alice, bob, carol, getScheduledAlarm } =
       await createTestOrgHarness();

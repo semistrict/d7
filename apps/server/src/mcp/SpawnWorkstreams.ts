@@ -79,11 +79,20 @@ const make = Effect.gen(function* () {
     const repo = checkouts[0]?.repoFullName;
     const title = request?.title ?? parent.title.slice(0, TITLE_MAX_LENGTH);
     const goal = request?.goal?.trim();
+    const describedParent = yield* client.describeThread(parent.id);
+    const coordinatorThread = {
+      ...(describedParent?.environmentId !== undefined
+        ? { environmentId: describedParent.environmentId }
+        : {}),
+      title: describedParent?.title ?? parent.title,
+      ...(describedParent?.branch !== undefined ? { branch: describedParent.branch } : {}),
+    };
     const created = workstreamIn(
       yield* client.createWorkstream({
         title,
         ...(goal ? { goal } : {}),
         ...(repo ? { projectRepos: [repo] } : {}),
+        coordinatorThread,
       }),
     );
     if (created === undefined) return undefined;

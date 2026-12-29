@@ -60,6 +60,7 @@ import {
 import { PullRequestAvatar } from "../pull-requests/PullRequestPresentation";
 import { ReactionPills } from "../pull-requests/PullRequestReactions";
 import { PullRequestSectionHeading } from "../pull-requests/PullRequestSectionHeading";
+import { PullRequestOpenThreadButton } from "../pull-requests/PullRequestOpenThreadButton";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import { usePullRequestConnected } from "../pull-requests/usePullRequestConnected";
 import { IssueCommentComposer } from "./IssueCommentComposer";
@@ -283,6 +284,15 @@ function LinkedPullRequests(props: {
                   : ""}
               </Text>
             </View>
+            <PullRequestOpenThreadButton
+              target={{
+                url: link.url,
+                host: props.params.host,
+                repository: link.repository,
+                number: link.number,
+                environmentId: props.params.environmentId,
+              }}
+            />
             <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
           </Pressable>
         );

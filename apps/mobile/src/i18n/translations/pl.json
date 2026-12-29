@@ -9051,5 +9051,7 @@
   "7411bdeb7cecff5d": ["Wylogować wszystkich pozostałych klientów na ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Wylogować wszystkich pozostałych klientów w środowiskach (", ["count"], ")?"],
   "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."],
-  "9b6f6a510de51e35": ["W: ", ["environments"], " mogą zalogować się ponownie przez D7, bo zatwierdzanie jest wyłączone."]
+  "9b6f6a510de51e35": ["W: ", ["environments"], " mogą zalogować się ponownie przez D7, bo zatwierdzanie jest wyłączone."],
+  "9459d687cdcb8d3b": ["Otwórz wątek: ", ["title"]],
+  "5be3b0e199c82b09": [["count", "plural", { "one": ["Otwórz ", ["count"], " powiązany wątek"], "few": ["Otwórz ", ["count"], " powiązane wątki"], "many": ["Otwórz ", ["count"], " powiązanych wątków"], "other": ["Otwórz ", ["count"], " powiązanych wątków"] }]]
 }

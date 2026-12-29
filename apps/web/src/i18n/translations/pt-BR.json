@@ -13933,7 +13933,6 @@
   "88aafb793b67fa90": "Unit",
   "6df34abe8b67b3e4": "Avoid weekends",
   "72ab6426a32f78c5": "Warn if checks are failing",
-  "81374f12dd250750": "No tasks yet. Add one above to start tracking work together.",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "2832cce5099a459d": "No notes or decisions yet. Post handoffs and decisions here.",
   "add90d534b880b55": "Link thread",
@@ -14142,5 +14141,12 @@
   "b4fef4b4009c66ff": "Excluir tarefa",
   "cac3c563f5ae63d3": "Padrões de tópico do fluxo de trabalho",
   "873132140dbae970": "Abrir editor completo de tópico",
-  "ff6c392262a3629b": "Iniciar tópico"
+  "ff6c392262a3629b": "Iniciar tópico",
+  "9459d687cdcb8d3b": ["Abrir thread: ", ["title"]],
+  "5be3b0e199c82b09": [["count", "plural", { "one": ["Abrir ", ["count"], " thread vinculada"], "other": ["Abrir ", ["count"], " threads vinculadas"] }]],
+  "14d3bbcee0127499": "Mesclados e fechados",
+  "a76a071c564dd82b": "Mesclados",
+  "987796c2241442d7": "Fechados",
+  "4e3fc0fd5484575f": "Adicionar nota",
+  "1d1d4dd34445f93b": "Nenhuma tarefa ainda. Clique em Adicionar tarefa para começar a acompanhar o trabalho juntos."
 }

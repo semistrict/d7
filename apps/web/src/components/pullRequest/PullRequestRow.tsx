@@ -6,6 +6,7 @@ import { T, useMessages } from "gt-react";
 import { EyeIcon, SearchIcon, type LucideIcon } from "lucide-react";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
 import { PullRequestStackPopover } from "./PullRequestStackPopover";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton";
 import {
   PullRequestSpeedActions,
   type PullRequestSpeedActionResult,
@@ -349,6 +350,7 @@ function PullRequestRowImpl({
           layout="page"
         />
       </button>
+      <PullRequestOpenThreadButton target={entry} stopPropagation className="mr-1.5" />
       {hostActions.size > 0 ? (
         <PullRequestSpeedActions
           entry={entry}

@@ -1,4 +1,4 @@
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   ThreadPullRequestLink,
   ThreadPullRequestSnapshot,
@@ -8,6 +8,8 @@ import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 
 import {
   applyThreadPullRequestLinkUpdate,
+  findLinkedThreadsForPullRequest,
+  mergePullRequestLinkedThreads,
   isBranchPullRequestLinkedElsewhere,
   legacyThreadPullRequestKey,
   linkedPullRequestMenuIcon,
@@ -496,5 +498,73 @@ describe("linkedPullRequestMenuIcon, linkedPullRequestMenuTitle, and truncateEnd
     expect(truncateEnd("abc👩‍👩‍👧‍👦xyz", 7)).toBe("abc…");
     expect(truncateEnd("abc🇺🇸def", 6)).toBe("abc…");
     expect(truncateEnd("cafe\u0301 test", 5)).toBe("caf…");
+  });
+});
+
+describe("findLinkedThreadsForPullRequest and mergePullRequestLinkedThreads", () => {
+  it("finds threads by URL or repo#number, prioritizes active and same-environment threads, and excludes dismissed links", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const threads = [
+      {
+        id: ThreadId.make("thr-archived"),
+        environmentId: envA,
+        title: "Archived work",
+        archivedAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        pullRequests: [link(42)],
+      },
+      {
+        id: ThreadId.make("thr-other-env"),
+        environmentId: envB,
+        title: "Remote active",
+        archivedAt: null,
+        updatedAt: "2026-12-25T00:00:00Z",
+        pullRequests: [link(42)],
+      },
+      {
+        id: ThreadId.make("thr-active"),
+        environmentId: envA,
+        title: "Local active",
+        archivedAt: null,
+        updatedAt: "2026-12-24T00:00:00Z",
+        pullRequests: [link(42)],
+      },
+      {
+        id: ThreadId.make("thr-dismissed"),
+        environmentId: envA,
+        title: "Dismissed stack",
+        archivedAt: null,
+        updatedAt: "2026-12-26T00:00:00Z",
+        pullRequests: [link(42, { source: "stack-dismissed" })],
+      },
+    ];
+
+    const byTarget = findLinkedThreadsForPullRequest(threads, {
+      url: "https://github.com/pingdotgg/t3code/pull/42",
+      environmentId: envA,
+    });
+    expect(byTarget.map((match) => match.threadId)).toEqual([
+      "thr-active",
+      "thr-archived",
+      "thr-other-env",
+    ]);
+
+    const byRepoNumber = findLinkedThreadsForPullRequest(
+      threads,
+      { repository: "pingdotgg/t3code", number: 42 },
+      { excludeThreadId: "thr-active" },
+    );
+    expect(byRepoNumber.map((match) => match.threadId)).toEqual(["thr-other-env", "thr-archived"]);
+
+    const merged = mergePullRequestLinkedThreads(
+      [{ environmentId: "env-ws", threadId: "thr-active", title: "Workstream title" }],
+      byTarget,
+    );
+    expect(merged.map((match) => `${match.environmentId}:${match.threadId}`)).toEqual([
+      "env-ws:thr-active",
+      "env-a:thr-archived",
+      "env-b:thr-other-env",
+    ]);
   });
 });

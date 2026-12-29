@@ -176,14 +176,43 @@ export const makeWorkstreamOperations = (
         input.projectRepos === undefined
           ? (yield* caller.provenance()).checkouts[0]?.repoFullName
           : undefined;
+      const shouldCoordinate = caller.threadId !== undefined && linkCurrentThread !== false;
+      const described = shouldCoordinate ? yield* client.describeThread(caller.threadId) : null;
+      const coordinatorThread =
+        described === null
+          ? undefined
+          : {
+              ...(described.environmentId !== undefined
+                ? { environmentId: described.environmentId }
+                : {}),
+              ...(described.title !== undefined ? { title: described.title } : {}),
+              ...(described.branch !== undefined ? { branch: described.branch } : {}),
+            };
       const created = yield* client.createWorkstream({
         ...input,
         ...(defaultRepo ? { projectRepos: [defaultRepo] } : {}),
+        ...(caller.threadId !== undefined && linkCurrentThread === false
+          ? { assignCoordinator: false }
+          : {}),
+        ...(coordinatorThread ? { coordinatorThread } : {}),
       });
-      if (caller.threadId === undefined || linkCurrentThread === false) return created;
+      if (!shouldCoordinate) return created;
+      const workstreamRecord =
+        typeof created.workstream === "object" && created.workstream !== null
+          ? (created.workstream as Record<string, unknown>)
+          : null;
+      const coordinatorRecord =
+        workstreamRecord &&
+        typeof workstreamRecord.coordinator === "object" &&
+        workstreamRecord.coordinator !== null
+          ? (workstreamRecord.coordinator as Record<string, unknown>)
+          : null;
+      if (coordinatorRecord?.threadId === caller.threadId) {
+        return { ...created, linkedCurrentThread: true, isCoordinator: true };
+      }
       const workstreamId = WorkstreamLinks.workstreamIn(created)?.id;
-      if (linkCurrentThread === true && workstreamId !== undefined) {
-        // The workstream exists either way, so a failed link must not read as a failed create.
+      if (workstreamId !== undefined) {
+        // Fallback when talking to an older cloud worker that does not auto-link on creation.
         return yield* WorkstreamLinks.linkThread(client, {
           workstreamId,
           threadId: caller.threadId,
@@ -198,12 +227,7 @@ export const makeWorkstreamOperations = (
           }),
         );
       }
-      return {
-        ...created,
-        linkedCurrentThread: false,
-        offerLinkCurrentThread: true,
-        hint: "Offer the user the option to move/link this thread into the new workstream using d7_link_workstream_thread.",
-      };
+      return created;
     }),
 
     d7_get_workstream: ({ workstreamId }) => client.getWorkstream(workstreamId),
