@@ -674,7 +674,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     readonly text: string;
     readonly summary: string;
   }): Promise<boolean> {
-    if (this.machine?.owner !== input.owner || !this.link.connected) return false;
+    if (this.machine?.owner !== input.owner) return false;
     if (input.environmentId && this.machine.environmentId !== input.environmentId) return false;
     if (!this.hasThread(input.threadId)) return false;
     this.link.deliver({
@@ -777,7 +777,7 @@ export class MachineDO extends DurableObject<AppEnv> {
               ci_failure: "Hotbed CI failure",
               launch: "Hotbed failure watch",
             }[policy.event]
-          : "Hotbed review",
+          : "Hotbed notice",
         outcome: policy?.event === "ci_failure" ? "failed" : "updated",
       },
     });

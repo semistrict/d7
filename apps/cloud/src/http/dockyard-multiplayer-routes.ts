@@ -171,14 +171,14 @@ export async function handleDockyardMultiplayerRoutes(
   });
   const orgDo = orgStub(env, session.orgId);
 
+  const reviewResponse = await handleDockyardReviewRoutes(request, env, session);
+  if (reviewResponse) return reviewResponse;
+
   const projectResponse = await handleDockyardProjectRoutes(request, env, session);
   if (projectResponse) return projectResponse;
 
   const memoryResponse = await handleDockyardMemoryRoutes(request, env, session);
   if (memoryResponse) return memoryResponse;
-
-  const reviewResponse = await handleDockyardReviewRoutes(request, env, session);
-  if (reviewResponse) return reviewResponse;
 
   const watcher = request.headers.get("X-D7-Thread-Id")?.trim();
   const machine =

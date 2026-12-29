@@ -235,6 +235,7 @@ const schema = defineSchema({
   })
     .commitOrdered()
     .index("byNumber", ["number"])
+    .index("byProject", ["project_id", "updated_at"])
     .index("byThread", ["requested_thread_id", "updated_at"])
     .index("byRepoBranch", ["repo", "branch", "updated_at"])
     .index("byState", ["state", "updated_at"]),
@@ -244,9 +245,10 @@ const schema = defineSchema({
     updated_at: v.number(),
   }).index("byReview", ["review_id"]),
   cloudReviewSettings: defineTable({
+    project_id: v.optional(nullableText),
     default_reviewer_json: nullableText,
     updated_at: v.number(),
-  }),
+  }).index("byProject", ["project_id"]),
 });
 
 type Tables = typeof schema.tables;

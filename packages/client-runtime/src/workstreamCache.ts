@@ -35,7 +35,12 @@ export function workstreamStorage(userId: string) {
   }
 }
 
-const DOCKYARD_CACHE_DB_PREFIXES = ["d7:workstreams:", "d7:projects:", "d7:memories:"] as const;
+const DOCKYARD_CACHE_DB_PREFIXES = [
+  "d7:workstreams:",
+  "d7:projects:",
+  "d7:memories:",
+  "d7:reviews:",
+] as const;
 const TRACKED_CACHE_USERS_KEY = "d7:cached-user-ids:v1";
 
 function readTrackedCacheUserIds(): string[] {
@@ -130,7 +135,7 @@ function parseCacheIdentity(
 
 /**
  * Deletes every Dockyard IndexedDB query cache database (`d7:workstreams:*`, `d7:projects:*`,
- * `d7:memories:*`), even when no signed-in context was loaded in the current page.
+ * `d7:memories:*`, `d7:reviews:*`), even when no signed-in context was loaded in the current page.
  */
 export async function purgeAllDockyardQueryCaches(
   extraUserIds: ReadonlyArray<string> = [],

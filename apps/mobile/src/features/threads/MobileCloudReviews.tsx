@@ -3,18 +3,30 @@ import {
   canonicalReviewRepoFromHostAndSlug,
   cloudFindingDecisionLabel,
   cloudReviewCountsSummary,
+  cloudReviewStateLabel,
   cloudReviewTriageSummary,
+  cloudReviewVerdictLabel,
   formatCloudReviewLocation,
   matchCloudReviewToSubagent,
   sortCloudFindings,
   sortCloudReviews,
 } from "@t3tools/client-runtime/cloud-reviews";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { cloudProjectRepoInfoFromIdentity } from "@t3tools/contracts/cloudProjects";
 import type {
   CloudFindingQuickAction,
   CloudReview,
+  CloudReviewDetailResult,
   CloudReviewsResult,
+  CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -24,13 +36,17 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
   Atom.withLabel("mobile:cloud-reviews:idle"),
 );
+
+const IDLE_CLOUD_REVIEW_DETAIL_ATOM = Atom.make(
+  AsyncResult.initial<CloudReviewDetailResult, never>(),
+).pipe(Atom.withLabel("mobile:cloud-review-detail:idle"));
 
 export function MobileCloudReviewExpandableCard({
   environmentId,
@@ -48,38 +64,141 @@ export function MobileCloudReviewExpandableCard({
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
-  const [busyFindingId, setBusyFindingId] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [verdict, setVerdict] = useState<CloudReviewSubmissionVerdict>("comment");
+  const [commentDraft, setCommentDraft] = useState("");
   const canOperate = useAtomValue(
     serverEnvironment.triageCloudReview.permissionAtom(environmentId),
   );
   const runTriage = useAtomCommand(serverEnvironment.triageCloudReview, { reportFailure: false });
-  const countsSummary = cloudReviewCountsSummary(review, m);
-  const triageSummary = cloudReviewTriageSummary(review, m);
-  const findings = sortCloudFindings(review.findings);
+  const runSubmit = useAtomCommand(serverEnvironment.submitCloudReview, { reportFailure: false });
+  const runLifecycle = useAtomCommand(serverEnvironment.lifecycleCloudReview, {
+    reportFailure: false,
+  });
+
+  const detailAtom = expanded
+    ? serverEnvironment.cloudReviewDetail({
+        environmentId,
+        input: { reviewId: review.id, orgId: review.orgId },
+      })
+    : IDLE_CLOUD_REVIEW_DETAIL_ATOM;
+  const detailResult = useAtomValue(detailAtom);
+  const refreshDetail = useAtomRefresh(detailAtom);
+  const detail = expanded
+    ? (Option.getOrNull(AsyncResult.value(detailResult))?.review ?? null)
+    : null;
+
+  const activeReview = detail ?? review;
+  const countsSummary = cloudReviewCountsSummary(activeReview, m);
+  const triageSummary = cloudReviewTriageSummary(activeReview, m);
+  const findings = sortCloudFindings(activeReview.findings);
+  const responses = detail?.responses ?? [];
+  const walkthroughSteps = detail?.walkthrough?.steps ?? [];
+
+  function reportCommandFailure(
+    result: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
+    fallback: string,
+  ) {
+    if (isAtomCommandInterrupted(result)) return;
+    setErrorText(errorDisplayMessage(squashAtomCommandFailure(result), m) ?? fallback);
+  }
 
   async function handleQuickAction(findingId: number, quickAction: CloudFindingQuickAction) {
-    if (busyFindingId !== null) return;
+    if (busy) return;
     void Haptics.selectionAsync();
-    setBusyFindingId(findingId);
+    setErrorText(null);
+    setBusy(true);
     const result = await runTriage({
       environmentId,
-      input: { reviewId: review.id, findingIds: [findingId], quickAction },
+      input: {
+        reviewId: activeReview.id,
+        orgId: activeReview.orgId,
+        findingIds: [findingId],
+        quickAction,
+      },
     });
-    setBusyFindingId(null);
-    if (result._tag === "Success") onMutated?.();
+    setBusy(false);
+    if (result._tag === "Success") {
+      refreshDetail();
+      onMutated?.();
+    } else {
+      reportCommandFailure(result, gt`Could not update finding.`);
+    }
   }
 
   async function handleReopen(findingId: number) {
-    if (busyFindingId !== null) return;
+    if (busy) return;
     void Haptics.selectionAsync();
-    setBusyFindingId(findingId);
+    setErrorText(null);
+    setBusy(true);
     const result = await runTriage({
       environmentId,
-      input: { reviewId: review.id, findingIds: [findingId], decision: "open" },
+      input: {
+        reviewId: activeReview.id,
+        orgId: activeReview.orgId,
+        findingIds: [findingId],
+        decision: "open",
+      },
     });
-    setBusyFindingId(null);
-    if (result._tag === "Success") onMutated?.();
+    setBusy(false);
+    if (result._tag === "Success") {
+      refreshDetail();
+      onMutated?.();
+    } else {
+      reportCommandFailure(result, gt`Could not reopen finding.`);
+    }
   }
+
+  async function handleSubmitReview() {
+    if (busy) return;
+    const trimmed = commentDraft.trim();
+    if (verdict === "comment" && !trimmed) return;
+    void Haptics.selectionAsync();
+    setErrorText(null);
+    setBusy(true);
+    const result = await runSubmit({
+      environmentId,
+      input: {
+        reviewId: activeReview.id,
+        orgId: activeReview.orgId,
+        verdict,
+        ...(trimmed ? { comment: trimmed } : {}),
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Success") {
+      setCommentDraft("");
+      refreshDetail();
+      onMutated?.();
+    } else {
+      reportCommandFailure(result, gt`Could not submit review feedback.`);
+    }
+  }
+
+  async function handleLifecycle(action: "close" | "reopen" | "cancel") {
+    if (busy) return;
+    void Haptics.selectionAsync();
+    setErrorText(null);
+    setBusy(true);
+    const result = await runLifecycle({
+      environmentId,
+      input: {
+        reviewId: activeReview.id,
+        orgId: activeReview.orgId,
+        action,
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Success") {
+      refreshDetail();
+      onMutated?.();
+    } else {
+      reportCommandFailure(result, gt`Could not update review state.`);
+    }
+  }
+
+  const isClosedOrCancelled = activeReview.state === "closed" || activeReview.state === "cancelled";
 
   return (
     <View
@@ -103,11 +222,11 @@ export function MobileCloudReviewExpandableCard({
             name="checkmark.shield"
             size={14}
             tintColorClassName={
-              review.state === "closed"
+              activeReview.state === "closed"
                 ? "accent-success"
-                : review.state === "failed"
+                : activeReview.state === "failed"
                   ? "accent-danger"
-                  : review.state === "in_progress"
+                  : activeReview.state === "in_progress"
                     ? "accent-info"
                     : "accent-warning"
             }
@@ -115,13 +234,18 @@ export function MobileCloudReviewExpandableCard({
           <View className="min-w-0 flex-1 gap-0.5">
             <Text className="font-t3-medium text-xs" numberOfLines={compact ? 1 : 2}>
               {compact
-                ? `#${review.number} · ${countsSummary}`
-                : `#${review.number} ${review.title}`}
+                ? `#${activeReview.number} · ${countsSummary}`
+                : `#${activeReview.number} ${activeReview.title}`}
             </Text>
             <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
               {compact
-                ? (triageSummary ?? review.title)
-                : [countsSummary, triageSummary, showBranchTag ? review.branch : null]
+                ? (triageSummary ?? activeReview.title)
+                : [
+                    cloudReviewStateLabel(activeReview.state, m),
+                    countsSummary,
+                    triageSummary,
+                    showBranchTag ? activeReview.branch : null,
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
             </Text>
@@ -134,10 +258,12 @@ export function MobileCloudReviewExpandableCard({
         </Pressable>
       </View>
       {expanded ? (
-        <View className="mt-1.5 gap-1.5 border-t border-border/60 pt-1.5">
-          {review.summary ? (
-            <Text className="text-xs text-foreground-muted">{review.summary}</Text>
+        <View className="mt-1.5 gap-2 border-t border-border/60 pt-1.5">
+          {activeReview.summary ? (
+            <Text className="text-xs text-foreground-muted">{activeReview.summary}</Text>
           ) : null}
+          {errorText ? <Text className="text-2xs text-danger-foreground">{errorText}</Text> : null}
+
           {findings.map((finding) => {
             const loc = finding.locations[0];
             const isUnresolved = finding.decision === "open" || finding.decision === "accepted";
@@ -145,7 +271,7 @@ export function MobileCloudReviewExpandableCard({
               <View key={finding.id} className="gap-1 border-t border-border/40 pt-1.5">
                 <View className="flex-row items-baseline justify-between gap-2">
                   <Text className="min-w-0 flex-1 font-t3-medium text-xs" numberOfLines={2}>
-                    {finding.title}
+                    #{finding.id} {finding.title}
                   </Text>
                   <Text className="shrink-0 text-3xs text-foreground-muted">
                     {cloudFindingDecisionLabel(finding.decision, m)}
@@ -154,6 +280,14 @@ export function MobileCloudReviewExpandableCard({
                 {loc ? (
                   <Text className="font-mono text-3xs text-foreground-muted" numberOfLines={1}>
                     {formatCloudReviewLocation(loc)}
+                  </Text>
+                ) : null}
+                {loc?.excerpt ? (
+                  <Text
+                    className="rounded bg-subtle px-2 py-1 font-mono text-3xs text-foreground-muted"
+                    numberOfLines={6}
+                  >
+                    {loc.excerpt}
                   </Text>
                 ) : null}
                 {finding.summary ? (
@@ -167,7 +301,7 @@ export function MobileCloudReviewExpandableCard({
                       <>
                         <Pressable
                           accessibilityRole="button"
-                          disabled={busyFindingId !== null}
+                          disabled={busy}
                           onPress={() => void handleQuickAction(finding.id, "verify")}
                           className="rounded-md border border-border px-2 py-1 active:opacity-60"
                         >
@@ -175,7 +309,7 @@ export function MobileCloudReviewExpandableCard({
                         </Pressable>
                         <Pressable
                           accessibilityRole="button"
-                          disabled={busyFindingId !== null}
+                          disabled={busy}
                           onPress={() => void handleQuickAction(finding.id, "fix_if_verified")}
                           className="rounded-md border border-border px-2 py-1 active:opacity-60"
                         >
@@ -183,7 +317,7 @@ export function MobileCloudReviewExpandableCard({
                         </Pressable>
                         <Pressable
                           accessibilityRole="button"
-                          disabled={busyFindingId !== null}
+                          disabled={busy}
                           onPress={() => void handleQuickAction(finding.id, "wont_fix")}
                           className="rounded-md border border-border px-2 py-1 active:opacity-60"
                         >
@@ -193,7 +327,7 @@ export function MobileCloudReviewExpandableCard({
                     ) : (
                       <Pressable
                         accessibilityRole="button"
-                        disabled={busyFindingId !== null}
+                        disabled={busy}
                         onPress={() => void handleReopen(finding.id)}
                         className="rounded-md border border-border px-2 py-1 active:opacity-60"
                       >
@@ -205,6 +339,118 @@ export function MobileCloudReviewExpandableCard({
               </View>
             );
           })}
+
+          {walkthroughSteps.length > 0 ? (
+            <View className="gap-1 border-t border-border/40 pt-1.5">
+              <Text className="font-t3-medium text-2xs text-foreground-muted">
+                {gt`Walkthrough (${{ count: walkthroughSteps.length }})`}
+              </Text>
+              {walkthroughSteps.map((step) => (
+                <View key={step.index} className="gap-0.5">
+                  <Text className="font-t3-medium text-2xs">
+                    {step.index}. {step.title}
+                  </Text>
+                  {step.narrative ? (
+                    <Text className="text-3xs text-foreground-muted" numberOfLines={3}>
+                      {step.narrative}
+                    </Text>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {responses.length > 0 ? (
+            <View className="gap-1 border-t border-border/40 pt-1.5">
+              <Text className="font-t3-medium text-2xs text-foreground-muted">
+                {gt`Discussion (${{ count: responses.length }})`}
+              </Text>
+              {responses.map((entry) => (
+                <View key={entry.id} className="gap-0.5 rounded bg-subtle/60 px-2 py-1">
+                  <Text className="text-3xs text-foreground-muted">
+                    {[
+                      entry.actorDisplayName ??
+                        entry.actorModel ??
+                        (entry.actorKind === "user" ? gt`User` : gt`Agent`),
+                      entry.verdict ? cloudReviewVerdictLabel(entry.verdict, m) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Text>
+                  <Text className="text-2xs">{entry.body}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {canOperate ? (
+            <View className="gap-1.5 border-t border-border/40 pt-1.5">
+              <AppTextInput
+                multiline
+                value={commentDraft}
+                onChangeText={setCommentDraft}
+                placeholder={gt`Write review feedback…`}
+                className="min-h-14 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+              />
+              <View className="flex-row flex-wrap items-center gap-1.5">
+                {(["comment", "request_changes", "approve"] as const).map((option) => (
+                  <Pressable
+                    key={option}
+                    accessibilityRole="button"
+                    onPress={() => setVerdict(option)}
+                    className={
+                      verdict === option
+                        ? "rounded-md border border-foreground bg-subtle px-2 py-1"
+                        : "rounded-md border border-border px-2 py-1"
+                    }
+                  >
+                    <Text className="text-3xs font-t3-medium">
+                      {cloudReviewVerdictLabel(option, m)}
+                    </Text>
+                  </Pressable>
+                ))}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy || (verdict === "comment" && commentDraft.trim().length === 0)}
+                  onPress={() => void handleSubmitReview()}
+                  className="ml-auto rounded-md bg-foreground px-2.5 py-1 active:opacity-70 disabled:opacity-40"
+                >
+                  <Text className="font-t3-medium text-3xs text-background">{gt`Submit`}</Text>
+                </Pressable>
+              </View>
+              <View className="flex-row flex-wrap gap-1.5 pt-0.5">
+                {isClosedOrCancelled ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={() => void handleLifecycle("reopen")}
+                    className="rounded-md border border-border px-2 py-1 active:opacity-60"
+                  >
+                    <Text className="text-3xs font-t3-medium">{gt`Reopen review`}</Text>
+                  </Pressable>
+                ) : (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => void handleLifecycle("close")}
+                      className="rounded-md border border-border px-2 py-1 active:opacity-60"
+                    >
+                      <Text className="text-3xs font-t3-medium">{gt`Close review`}</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => void handleLifecycle("cancel")}
+                      className="rounded-md border border-border px-2 py-1 active:opacity-60"
+                    >
+                      <Text className="text-3xs text-foreground-muted">{gt`Cancel review`}</Text>
+                    </Pressable>
+                  </>
+                )}
+              </View>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -326,6 +572,50 @@ export function MobilePullRequestCloudReviewsSection({
           key={review.id}
           environmentId={environmentId}
           review={review}
+          onMutated={refresh}
+        />
+      ))}
+    </View>
+  );
+}
+
+export function MobileProjectCloudReviewsSection({
+  member,
+}: {
+  readonly member: EnvironmentProject;
+}) {
+  const gt = useGT();
+  const supportsCloudReviews = useAtomValue(
+    serverEnvironment.configValueAtom(member.environmentId),
+    (config) => config?.environment.capabilities.cloudReviews === true,
+  );
+  const repoInfo = cloudProjectRepoInfoFromIdentity(member.repositoryIdentity);
+  const repo = repoInfo.repoCanonicalKey ?? repoInfo.repoFullName ?? repoInfo.remoteUrl;
+  const enabled = supportsCloudReviews && repo !== null;
+  const activeAtom = enabled
+    ? serverEnvironment.cloudReviewsList({
+        environmentId: member.environmentId,
+        input: { repo, limit: 20 },
+      })
+    : IDLE_CLOUD_REVIEWS_ATOM;
+  const result = useAtomValue(activeAtom);
+  const refresh = useAtomRefresh(activeAtom);
+  const reviews = enabled
+    ? sortCloudReviews(Option.getOrNull(AsyncResult.value(result))?.reviews ?? [])
+    : [];
+  if (reviews.length === 0) return null;
+
+  return (
+    <View className="gap-1 px-4 py-2.5">
+      <Text accessibilityRole="header" className="font-t3-bold text-xs text-foreground-muted">
+        {gt`Reviews`}
+      </Text>
+      {reviews.map((review) => (
+        <MobileCloudReviewExpandableCard
+          key={review.id}
+          environmentId={member.environmentId}
+          review={review}
+          showBranchTag
           onMutated={refresh}
         />
       ))}

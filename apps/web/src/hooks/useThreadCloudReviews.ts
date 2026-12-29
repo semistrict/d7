@@ -135,6 +135,7 @@ export function useCloudReviewDetail(
   environmentId: EnvironmentId,
   reviewId: string | null,
   open: boolean,
+  orgId?: string,
 ) {
   const supportsCloudReviews = useSupportsCloudReviews(environmentId);
   const presentationAtom = environmentPresentations.presentationAtom(environmentId);
@@ -147,7 +148,7 @@ export function useCloudReviewDetail(
     reviewId !== null
       ? serverEnvironment.cloudReviewDetail({
           environmentId,
-          input: { reviewId },
+          input: { reviewId, ...(orgId ? { orgId } : {}) },
         })
       : IDLE_CLOUD_REVIEW_DETAIL_ATOM;
   const activeAtom = enabled ? queryAtom : IDLE_CLOUD_REVIEW_DETAIL_ATOM;

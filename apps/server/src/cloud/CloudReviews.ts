@@ -17,9 +17,16 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { makeDockyardApi } from "./dockyardApi.ts";
+import { CallingThread, makeDockyardApi } from "./dockyardApi.ts";
 
 const EMPTY_REVIEWS_RESULT: CloudReviewsResult = { reviews: [] };
+
+function withOrgQuery(pathname: string, orgId?: string): string {
+  const clean = orgId?.trim();
+  if (!clean) return pathname;
+  const separator = pathname.includes("?") ? "&" : "?";
+  return `${pathname}${separator}orgId=${encodeURIComponent(clean)}`;
+}
 
 const decodeReviewsResult = Schema.decodeUnknownEffect(Schema.fromJsonString(CloudReviewsResult));
 const decodeReviewDetailResult = Schema.decodeUnknownEffect(
@@ -154,7 +161,9 @@ const make = Effect.gen(function* () {
     const params = new URLSearchParams({ threadId: input.threadId });
     if (input.repo) params.set("repo", input.repo);
     if (input.branch) params.set("branch", input.branch);
-    return yield* deduplicatedList(`thread:${params.toString()}`, () => fetchList(params));
+    return yield* deduplicatedList(`thread:${params.toString()}`, () =>
+      fetchList(params).pipe(Effect.provideService(CallingThread, input.threadId)),
+    );
   });
 
   const getPullRequestReviews = Effect.fn("CloudReviews.getPullRequestReviews")(function* (
@@ -167,6 +176,7 @@ const make = Effect.gen(function* () {
 
   const list = Effect.fn("CloudReviews.list")(function* (input: CloudReviewListInput) {
     const params = new URLSearchParams();
+    if (input.orgId) params.set("orgId", input.orgId);
     if (input.threadId) params.set("threadId", input.threadId);
     if (input.repo) params.set("repo", input.repo);
     if (input.branch) params.set("branch", input.branch);
@@ -174,40 +184,47 @@ const make = Effect.gen(function* () {
     if (input.workstreamId) params.set("workstreamId", input.workstreamId);
     if (input.state) params.set("state", input.state);
     if (input.limit !== undefined) params.set("limit", String(Math.trunc(input.limit)));
-    return yield* deduplicatedList(`list:${params.toString()}`, () => fetchList(params));
+    return yield* deduplicatedList(`list:${params.toString()}`, () =>
+      input.threadId
+        ? fetchList(params).pipe(Effect.provideService(CallingThread, input.threadId))
+        : fetchList(params),
+    );
   });
 
   const getDetail = Effect.fn("CloudReviews.getDetail")(function* (input: CloudReviewDetailInput) {
     yield* Effect.annotateCurrentSpan({ reviewId: input.reviewId });
-    return yield* callDetail("GET", `/api/dockyard/reviews/${encodeURIComponent(input.reviewId)}`);
+    return yield* callDetail(
+      "GET",
+      withOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(input.reviewId)}`, input.orgId),
+    );
   });
 
   const triage = Effect.fn("CloudReviews.triage")(function* (input: CloudReviewTriageInput) {
     yield* Effect.annotateCurrentSpan({ reviewId: input.reviewId });
-    const { reviewId, ...payload } = input;
+    const { reviewId, orgId, ...payload } = input;
     return yield* callDetail(
       "POST",
-      `/api/dockyard/reviews/${encodeURIComponent(reviewId)}/triage`,
+      withOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/triage`, orgId),
       { ...payload, actorKind: "user" },
     );
   });
 
   const respond = Effect.fn("CloudReviews.respond")(function* (input: CloudReviewRespondInput) {
     yield* Effect.annotateCurrentSpan({ reviewId: input.reviewId });
-    const { reviewId, ...payload } = input;
+    const { reviewId, orgId, ...payload } = input;
     return yield* callDetail(
       "POST",
-      `/api/dockyard/reviews/${encodeURIComponent(reviewId)}/responses`,
+      withOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/responses`, orgId),
       { ...payload, actorKind: "user" },
     );
   });
 
   const submit = Effect.fn("CloudReviews.submit")(function* (input: CloudReviewSubmitInput) {
     yield* Effect.annotateCurrentSpan({ reviewId: input.reviewId, verdict: input.verdict });
-    const { reviewId, ...payload } = input;
+    const { reviewId, orgId, ...payload } = input;
     return yield* callDetail(
       "POST",
-      `/api/dockyard/reviews/${encodeURIComponent(reviewId)}/submit`,
+      withOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/submit`, orgId),
       { ...payload, actorKind: "user" },
     );
   });
@@ -216,10 +233,10 @@ const make = Effect.gen(function* () {
     input: CloudReviewLifecycleInput,
   ) {
     yield* Effect.annotateCurrentSpan({ reviewId: input.reviewId, action: input.action });
-    const { reviewId, ...payload } = input;
+    const { reviewId, orgId, ...payload } = input;
     return yield* callDetail(
       "POST",
-      `/api/dockyard/reviews/${encodeURIComponent(reviewId)}/lifecycle`,
+      withOrgQuery(`/api/dockyard/reviews/${encodeURIComponent(reviewId)}/lifecycle`, orgId),
       { ...payload, actorKind: "user" },
     );
   });

@@ -254,6 +254,7 @@ export const CloudPullRequestReviewsInput = Schema.Struct({
 export type CloudPullRequestReviewsInput = typeof CloudPullRequestReviewsInput.Type;
 
 export const CloudReviewListInput = Schema.Struct({
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
   threadId: Schema.optionalKey(TrimmedNonEmptyString),
   repo: Schema.optionalKey(TrimmedNonEmptyString),
   branch: Schema.optionalKey(TrimmedNonEmptyString),
@@ -266,6 +267,7 @@ export type CloudReviewListInput = typeof CloudReviewListInput.Type;
 
 export const CloudReviewDetailInput = Schema.Struct({
   reviewId: TrimmedNonEmptyString,
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type CloudReviewDetailInput = typeof CloudReviewDetailInput.Type;
 
@@ -281,6 +283,7 @@ export type CloudReviewDetailResult = typeof CloudReviewDetailResult.Type;
 
 export const CloudReviewTriageInput = Schema.Struct({
   reviewId: TrimmedNonEmptyString,
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
   findingIds: Schema.Array(Schema.Number),
   decision: Schema.optionalKey(CloudFindingDecision),
   quickAction: Schema.optionalKey(CloudFindingQuickAction),
@@ -294,6 +297,7 @@ export type CloudReviewTriageInput = typeof CloudReviewTriageInput.Type;
 
 export const CloudReviewRespondInput = Schema.Struct({
   reviewId: TrimmedNonEmptyString,
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
   body: TrimmedNonEmptyString,
   findingId: Schema.optionalKey(Schema.Number),
   stepIndex: Schema.optionalKey(Schema.Number),
@@ -315,6 +319,7 @@ export type CloudReviewBatchCommentInput = typeof CloudReviewBatchCommentInput.T
 
 export const CloudReviewSubmitInput = Schema.Struct({
   reviewId: TrimmedNonEmptyString,
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
   verdict: CloudReviewSubmissionVerdict,
   comment: Schema.optionalKey(Schema.String),
   comments: Schema.optionalKey(Schema.Array(CloudReviewBatchCommentInput)),
@@ -323,6 +328,7 @@ export type CloudReviewSubmitInput = typeof CloudReviewSubmitInput.Type;
 
 export const CloudReviewLifecycleInput = Schema.Struct({
   reviewId: TrimmedNonEmptyString,
+  orgId: Schema.optionalKey(TrimmedNonEmptyString),
   action: Schema.Literals(["close", "reopen", "cancel"]),
   reason: Schema.optionalKey(Schema.String),
 });

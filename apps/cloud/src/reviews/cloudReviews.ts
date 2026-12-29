@@ -37,6 +37,21 @@ const MAX_EVENTS = 500;
 const MAX_LIST_LIMIT = 100;
 const DEFAULT_LIST_LIMIT = 30;
 const SETTINGS_DOC_ID = "default";
+const FORBIDDEN_PREFIX = "CLOUD_REVIEW_FORBIDDEN:";
+
+export function createCloudReviewForbiddenError(message: string): Error {
+  return new Error(`${FORBIDDEN_PREFIX}${message}`);
+}
+
+export function isCloudReviewForbiddenError(error: unknown): error is Error {
+  return error instanceof Error && error.message.startsWith(FORBIDDEN_PREFIX);
+}
+
+export function stripCloudReviewErrorPrefix(error: Error): string {
+  return error.message.startsWith(FORBIDDEN_PREFIX)
+    ? error.message.slice(FORBIDDEN_PREFIX.length)
+    : error.message;
+}
 
 const UNRESOLVED_DECISIONS = new Set<CloudFindingDecision>(["open", "accepted"]);
 
@@ -53,6 +68,7 @@ export interface CloudReviewRequestInput {
   readonly title: string;
   readonly instructions?: string | null | undefined;
   readonly projectId?: string | null | undefined;
+  readonly localProjectId?: string | null | undefined;
   readonly repo?: string | null | undefined;
   readonly branch?: string | null | undefined;
   readonly base?: string | null | undefined;
@@ -181,7 +197,7 @@ type StoredSettingsRow = {
   readonly updated_at: number;
 };
 
-export function normalizeReviewRepo(raw: string | null | undefined): string | null {
+function normalizeReviewRepo(raw: string | null | undefined): string | null {
   if (!raw) return null;
   let value = raw.trim();
   if (!value) return null;
@@ -395,6 +411,98 @@ function reviewSelectSql(whereClause = ""): string {
   FROM cloudReviews ${whereClause}`;
 }
 
+function reviewSummarySelectSql(whereClause = ""): string {
+  return `SELECT
+    id,
+    json_extract(__doc__, '$.number') AS number,
+    json_extract(__doc__, '$.project_id') AS project_id,
+    json_extract(__doc__, '$.repo') AS repo,
+    json_extract(__doc__, '$.branch') AS branch,
+    json_extract(__doc__, '$.base') AS base,
+    json_extract(__doc__, '$.head') AS head,
+    json_extract(__doc__, '$.snapshot_of') AS snapshot_of,
+    json_extract(__doc__, '$.title') AS title,
+    json_extract(__doc__, '$.instructions') AS instructions,
+    json_extract(__doc__, '$.summary') AS summary,
+    json_extract(__doc__, '$.state') AS state,
+    json_extract(__doc__, '$.model') AS model,
+    json_extract(__doc__, '$.implementer_model') AS implementer_model,
+    json_extract(__doc__, '$.requested_thread_id') AS requested_thread_id,
+    json_extract(__doc__, '$.implementer_thread_id') AS implementer_thread_id,
+    json_extract(__doc__, '$.environment_id') AS environment_id,
+    json_extract(__doc__, '$.workstream_id') AS workstream_id,
+    json_extract(__doc__, '$.requested_by_user_id') AS requested_by_user_id,
+    json_extract(__doc__, '$.requested_by_display_name') AS requested_by_display_name,
+    json_extract(__doc__, '$.requested_by_avatar_url') AS requested_by_avatar_url,
+    json_extract(__doc__, '$.walkthrough_steps') AS walkthrough_steps,
+    json_extract(__doc__, '$.reviewers_json') AS reviewers_json,
+    json_extract(__doc__, '$.findings_json') AS findings_json,
+    json_extract(__doc__, '$.responses_json') AS responses_json,
+    '[]' AS events_json,
+    json_extract(__doc__, '$.requested_at') AS requested_at,
+    json_extract(__doc__, '$.updated_at') AS updated_at,
+    json_extract(__doc__, '$.closed_at') AS closed_at,
+    COALESCE(json_extract(__doc__, '$._commitSeq'), 0) AS sync_revision
+  FROM cloudReviews ${whereClause}`;
+}
+
+function stripReviewerReportMarkdown(
+  reviewers: ReadonlyArray<CloudReviewReviewer>,
+): Array<CloudReviewReviewer> {
+  return reviewers.map(({ reportMarkdown: _report, ...rest }) => rest);
+}
+
+function sanitizeWalkthroughHunk(
+  h: Record<string, unknown>,
+  fallbackId: string,
+): CloudReviewWalkthroughHunk {
+  const hunkId =
+    cleanStr(
+      (typeof h.hunkId === "string" ? h.hunkId : undefined) ??
+        (typeof h.hunk_id === "string" ? h.hunk_id : undefined),
+      64,
+    ) ?? fallbackId;
+  const path = cleanStr(typeof h.path === "string" ? h.path : undefined, 512);
+  const startLineRaw = h.startLine ?? h.line_start;
+  const endLineRaw = h.endLine ?? h.line_end;
+  const note = cleanStr(typeof h.note === "string" ? h.note : undefined, MAX_REASON_CHARS);
+  const diff = cleanStr(typeof h.diff === "string" ? h.diff : undefined, 32_000);
+  const movedFrom = cleanStr(
+    (typeof h.movedFrom === "string" ? h.movedFrom : undefined) ??
+      (typeof h.moved_from === "string" ? h.moved_from : undefined),
+    512,
+  );
+  const rawFolds = Array.isArray(h.folds) ? h.folds : undefined;
+  const folds = rawFolds
+    ?.filter((f): f is Record<string, unknown> => Boolean(f && typeof f === "object"))
+    .filter(
+      (f) =>
+        typeof (f.startLine ?? f.start_line) === "number" &&
+        typeof (f.endLine ?? f.end_line) === "number",
+    )
+    .map((f) => ({
+      startLine: Math.trunc((f.startLine ?? f.start_line) as number),
+      endLine: Math.trunc((f.endLine ?? f.end_line) as number),
+      ...(cleanStr(typeof f.reason === "string" ? f.reason : undefined, 240)
+        ? { reason: cleanStr(typeof f.reason === "string" ? f.reason : undefined, 240)! }
+        : {}),
+    }));
+  return {
+    hunkId,
+    ...(path ? { path } : {}),
+    ...(typeof startLineRaw === "number" && Number.isFinite(startLineRaw) && startLineRaw > 0
+      ? { startLine: Math.trunc(startLineRaw) }
+      : {}),
+    ...(typeof endLineRaw === "number" && Number.isFinite(endLineRaw) && endLineRaw > 0
+      ? { endLine: Math.trunc(endLineRaw) }
+      : {}),
+    ...(note ? { note } : {}),
+    ...(diff ? { diff } : {}),
+    ...(movedFrom ? { movedFrom } : {}),
+    ...(folds && folds.length > 0 ? { folds } : {}),
+  };
+}
+
 export class CloudReviews {
   private readonly sql: SqlStorage;
   private readonly shard: WorkstreamShard;
@@ -404,7 +512,9 @@ export class CloudReviews {
   }
 
   private toSummary(orgId: string, row: StoredCloudReviewRow): CloudReview {
-    const reviewers = parseJsonArray<CloudReviewReviewer>(row.reviewers_json);
+    const reviewers = stripReviewerReportMarkdown(
+      parseJsonArray<CloudReviewReviewer>(row.reviewers_json),
+    );
     const findings = parseJsonArray<CloudReviewFinding>(row.findings_json);
     const responses = parseJsonArray<CloudReviewResponse>(row.responses_json);
     const counts = computeCounts(findings, responses);
@@ -450,11 +560,13 @@ export class CloudReviews {
 
   private toDetail(orgId: string, row: StoredCloudReviewRow): CloudReviewDetail {
     const base = this.toSummary(orgId, row);
+    const fullReviewers = parseJsonArray<CloudReviewReviewer>(row.reviewers_json);
     const responses = parseJsonArray<CloudReviewResponse>(row.responses_json);
     const events = parseJsonArray<CloudReviewEvent>(row.events_json);
     const walkthrough = this.getWalkthroughSync(row.id);
     return {
       ...base,
+      reviewers: fullReviewers,
       responses,
       events,
       walkthrough,
@@ -527,7 +639,12 @@ export class CloudReviews {
     }
   }
 
-  getDefaultReviewerSync(): CloudReviewDefaultReviewer {
+  private settingsDocId(projectId?: string | null): string {
+    const clean = cleanStr(projectId, 128);
+    return clean ? `project:${clean}` : SETTINGS_DOC_ID;
+  }
+
+  private readStoredDefaultReviewerSync(docId: string): CloudReviewDefaultReviewer | null {
     const row =
       this.sql
         .exec<StoredSettingsRow>(
@@ -535,39 +652,75 @@ export class CloudReviews {
             json_extract(__doc__, '$.default_reviewer_json') AS default_reviewer_json,
             json_extract(__doc__, '$.updated_at') AS updated_at
            FROM cloudReviewSettings WHERE id = ?`,
-          SETTINGS_DOC_ID,
+          docId,
         )
         .toArray()[0] ?? null;
-    if (row?.default_reviewer_json) {
-      try {
-        const parsed = JSON.parse(row.default_reviewer_json) as Partial<CloudReviewDefaultReviewer>;
-        if (
-          typeof parsed.providerInstanceId === "string" &&
-          parsed.providerInstanceId.trim() &&
-          typeof parsed.model === "string" &&
-          parsed.model.trim()
-        ) {
-          return {
-            providerInstanceId: parsed.providerInstanceId.trim(),
-            model: parsed.model.trim(),
-            ...(parsed.options &&
-            typeof parsed.options === "object" &&
-            !Array.isArray(parsed.options)
-              ? { options: parsed.options }
-              : {}),
-          };
-        }
-      } catch {
-        // Fall through to built-in default.
+    if (!row?.default_reviewer_json) return null;
+    try {
+      const parsed = JSON.parse(row.default_reviewer_json) as Partial<CloudReviewDefaultReviewer>;
+      if (
+        typeof parsed.providerInstanceId === "string" &&
+        parsed.providerInstanceId.trim() &&
+        typeof parsed.model === "string" &&
+        parsed.model.trim()
+      ) {
+        return {
+          providerInstanceId: parsed.providerInstanceId.trim(),
+          model: parsed.model.trim(),
+          ...(parsed.options && typeof parsed.options === "object" && !Array.isArray(parsed.options)
+            ? { options: parsed.options }
+            : {}),
+        };
       }
+    } catch {
+      return null;
     }
-    return DEFAULT_CLOUD_REVIEWER;
+    return null;
+  }
+
+  getDefaultReviewerSync(projectId?: string | null): CloudReviewDefaultReviewer {
+    const cleanProjectId = cleanStr(projectId, 128);
+    if (cleanProjectId) {
+      const projectOverride = this.readStoredDefaultReviewerSync(
+        this.settingsDocId(cleanProjectId),
+      );
+      if (projectOverride) return projectOverride;
+    }
+    return this.readStoredDefaultReviewerSync(SETTINGS_DOC_ID) ?? DEFAULT_CLOUD_REVIEWER;
+  }
+
+  getDefaultReviewerSettingsSync(projectId?: string | null): {
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited: boolean;
+  } {
+    const cleanProjectId = cleanStr(projectId, 128);
+    if (cleanProjectId) {
+      const projectOverride = this.readStoredDefaultReviewerSync(
+        this.settingsDocId(cleanProjectId),
+      );
+      if (projectOverride) {
+        return { defaultReviewer: projectOverride, inherited: false };
+      }
+      return {
+        defaultReviewer:
+          this.readStoredDefaultReviewerSync(SETTINGS_DOC_ID) ?? DEFAULT_CLOUD_REVIEWER,
+        inherited: true,
+      };
+    }
+    const orgSetting = this.readStoredDefaultReviewerSync(SETTINGS_DOC_ID);
+    return {
+      defaultReviewer: orgSetting ?? DEFAULT_CLOUD_REVIEWER,
+      inherited: orgSetting === null,
+    };
   }
 
   async setDefaultReviewer(
     config: CloudReviewDefaultReviewer | null,
+    projectId?: string | null,
   ): Promise<CloudReviewDefaultReviewer> {
     const now = Date.now();
+    const cleanProjectId = cleanStr(projectId, 128);
+    const docId = this.settingsDocId(cleanProjectId);
     const sanitized =
       config && config.providerInstanceId.trim() && config.model.trim()
         ? {
@@ -582,11 +735,12 @@ export class CloudReviews {
         : null;
     const jsonValue = sanitized ? JSON.stringify(sanitized) : null;
     const existing = this.sql
-      .exec<{ id: string }>("SELECT id FROM cloudReviewSettings WHERE id = ?", SETTINGS_DOC_ID)
+      .exec<{ id: string }>("SELECT id FROM cloudReviewSettings WHERE id = ?", docId)
       .toArray()[0];
     await this.shard.write(async (db) => {
       if (existing) {
-        await db.patch("cloudReviewSettings", SETTINGS_DOC_ID, {
+        await db.patch("cloudReviewSettings", docId, {
+          project_id: cleanProjectId,
           default_reviewer_json: jsonValue,
           updated_at: now,
         });
@@ -594,8 +748,9 @@ export class CloudReviews {
         await db.insert(
           "cloudReviewSettings",
           {
-            _id: SETTINGS_DOC_ID,
+            _id: docId,
             _creationTime: now,
+            project_id: cleanProjectId,
             default_reviewer_json: jsonValue,
             updated_at: now,
           },
@@ -603,7 +758,7 @@ export class CloudReviews {
         );
       }
     });
-    return this.getDefaultReviewerSync();
+    return this.getDefaultReviewerSync(cleanProjectId);
   }
 
   listSync(
@@ -615,7 +770,9 @@ export class CloudReviews {
       readonly projectId?: string | undefined;
       readonly workstreamId?: string | undefined;
       readonly state?: CloudReviewState | undefined;
+      readonly sinceRevision?: number | undefined;
       readonly limit?: number | undefined;
+      readonly filter?: ((review: CloudReview) => boolean) | undefined;
     },
   ): ReadonlyArray<CloudReview> {
     const limit = Math.max(
@@ -636,19 +793,56 @@ export class CloudReviews {
       clauses.push("json_extract(__doc__, '$.state') = ?");
       params.push(options.state);
     }
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.sql
-      .exec<StoredCloudReviewRow>(
-        reviewSelectSql(
-          `${where} ORDER BY json_extract(__doc__, '$.requested_at') DESC, json_extract(__doc__, '$.number') DESC`,
-        ),
-        ...params,
-      )
-      .toArray();
+    if (options?.sinceRevision !== undefined && Number.isFinite(options.sinceRevision)) {
+      clauses.push("COALESCE(json_extract(__doc__, '$._commitSeq'), 0) > ?");
+      params.push(Math.floor(options.sinceRevision));
+    }
 
     const filterThread = options?.threadId?.trim() || undefined;
     const filterRepo = options?.repo?.trim() || undefined;
     const filterBranch = options?.branch?.trim() || undefined;
+    const normRepo = filterRepo ? normalizeReviewRepo(filterRepo) : null;
+    const repoTail = normRepo ? normRepo.split("/").slice(-2).join("/") : null;
+
+    if (filterThread) {
+      const threadClauses = [
+        "json_extract(__doc__, '$.requested_thread_id') = ?",
+        "json_extract(__doc__, '$.implementer_thread_id') = ?",
+        "instr(COALESCE(json_extract(__doc__, '$.reviewers_json'), ''), ?) > 0",
+      ];
+      params.push(filterThread, filterThread, `"t3codeThreadId":"${filterThread}"`);
+      if (filterBranch && normRepo && repoTail) {
+        threadClauses.push(
+          "(json_extract(__doc__, '$.branch') = ? AND (json_extract(__doc__, '$.repo') = ? OR json_extract(__doc__, '$.repo') = ? OR json_extract(__doc__, '$.repo') LIKE ?))",
+        );
+        params.push(filterBranch, normRepo, repoTail, `%/${repoTail}`);
+      }
+      clauses.push(`(${threadClauses.join(" OR ")})`);
+    } else {
+      if (filterBranch) {
+        clauses.push("json_extract(__doc__, '$.branch') = ?");
+        params.push(filterBranch);
+      }
+      if (normRepo && repoTail) {
+        clauses.push(
+          "(json_extract(__doc__, '$.repo') = ? OR json_extract(__doc__, '$.repo') = ? OR json_extract(__doc__, '$.repo') LIKE ?)",
+        );
+        params.push(normRepo, repoTail, `%/${repoTail}`);
+      }
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    // Fetch a bounded window; expand slightly when an external viewer filter is present.
+    const sqlLimit = options?.filter ? Math.min(MAX_LIST_LIMIT * 3, limit * 3) : limit;
+    const rows = this.sql
+      .exec<StoredCloudReviewRow>(
+        reviewSummarySelectSql(
+          `${where} ORDER BY json_extract(__doc__, '$.requested_at') DESC, json_extract(__doc__, '$.number') DESC LIMIT ?`,
+        ),
+        ...params,
+        sqlLimit,
+      )
+      .toArray();
 
     const results: CloudReview[] = [];
     for (const row of rows) {
@@ -667,6 +861,7 @@ export class CloudReviews {
         if (filterRepo && !repoMatches(review.repo, filterRepo)) continue;
         if (filterBranch && review.branch?.trim() !== filterBranch) continue;
       }
+      if (options?.filter && !options.filter(review)) continue;
       results.push(review);
       if (results.length >= limit) break;
     }
@@ -685,6 +880,10 @@ export class CloudReviews {
   ): Promise<CloudReviewDetail> {
     const title = cleanStr(input.title, MAX_TITLE_CHARS);
     if (!title) throw new Error("Review title is required.");
+    const projectId = cleanStr(input.projectId, 128);
+    if (!projectId) {
+      throw new Error("Reviews must belong to a project (projectId is required).");
+    }
     const now = Date.now();
     const id = `rev_${randomToken(12)}`;
     const number = this.nextReviewNumberSync();
@@ -700,7 +899,6 @@ export class CloudReviews {
       cleanStr(input.implementerThreadId ?? requestedThreadId, 256) ?? null;
     const environmentId = cleanStr(input.environmentId, 256) ?? null;
     const workstreamId = cleanStr(input.workstreamId, 256) ?? null;
-    const projectId = cleanStr(input.projectId, 256) ?? null;
     const events = appendEvent(
       [],
       "requested",
@@ -838,23 +1036,25 @@ export class CloudReviews {
     const threadId = cleanStr(selector.threadId, 256);
     const subagent = cleanStr(selector.subagent, 120);
     const model = cleanStr(selector.model, 160);
-    // Prefer an active reviewer matching threadId / subagent / model, searching newest first.
+    const matchesSelector = (r: CloudReviewReviewer): boolean => {
+      if (subagent && r.subagent !== subagent) return false;
+      if (model && r.model !== model) return false;
+      if (threadId && r.t3codeThreadId !== threadId) return false;
+      return Boolean(subagent || model || threadId);
+    };
+    // Prefer an active reviewer matching every supplied selector, searching newest first.
     for (let i = reviewers.length - 1; i >= 0; i -= 1) {
       const r = reviewers[i]!;
-      if (r.state !== "in_progress") continue;
-      if (subagent && r.subagent !== subagent) continue;
-      if (model && r.model && r.model !== model) continue;
-      if (threadId && r.t3codeThreadId && r.t3codeThreadId !== threadId) continue;
-      return i;
+      if (r.state === "in_progress" && matchesSelector(r)) return i;
     }
     for (let i = reviewers.length - 1; i >= 0; i -= 1) {
       const r = reviewers[i]!;
-      if (subagent && r.subagent !== subagent) continue;
-      if (model && r.model && r.model !== model) continue;
-      if (threadId && r.t3codeThreadId && r.t3codeThreadId !== threadId) continue;
-      return i;
+      if (matchesSelector(r)) return i;
     }
-    return reviewers.length === 1 ? 0 : -1;
+    if (!subagent && !model && !threadId && reviewers.length === 1) {
+      return 0;
+    }
+    return -1;
   }
 
   async reportFindings(
@@ -873,6 +1073,9 @@ export class CloudReviews {
   } | null> {
     const row = this.getRowSync(idOrNumber);
     if (!row) return null;
+    if (row.state === "cancelled") {
+      throw new Error("Cannot finish a reviewer on a cancelled review.");
+    }
     const now = Date.now();
     const reviewers = parseJsonArray<CloudReviewReviewer>(row.reviewers_json);
     const findings = parseJsonArray<CloudReviewFinding>(row.findings_json);
@@ -1021,6 +1224,9 @@ export class CloudReviews {
   } | null> {
     const row = this.getRowSync(idOrNumber);
     if (!row) return null;
+    if (row.state === "cancelled") {
+      throw new Error("Cannot finish a reviewer on a cancelled review.");
+    }
     const now = Date.now();
     const reviewers = parseJsonArray<CloudReviewReviewer>(row.reviewers_json);
     const findings = parseJsonArray<CloudReviewFinding>(row.findings_json);
@@ -1078,12 +1284,20 @@ export class CloudReviews {
       now,
     );
 
+    const currentState = normalizeState(row.state);
     const anyActive = nextReviewers.some((r) => r.state === "in_progress");
     const anyDone = nextReviewers.some((r) => r.state === "done");
-    let nextState: CloudReviewState = anyActive ? "in_progress" : anyDone ? "done" : "failed";
+    let nextState: CloudReviewState =
+      currentState === "closed"
+        ? "closed"
+        : anyActive
+          ? "in_progress"
+          : anyDone
+            ? "done"
+            : "failed";
     let closedAt: number | null = row.closed_at;
     let autoClosed = false;
-    if (shouldAutoClose(nextState, nextReviewers, findings)) {
+    if (currentState !== "closed" && shouldAutoClose(nextState, nextReviewers, findings)) {
       nextState = "closed";
       closedAt = now;
       autoClosed = true;
@@ -1461,6 +1675,9 @@ export class CloudReviews {
   } | null> {
     const row = this.getRowSync(idOrNumber);
     if (!row) return null;
+    if (row.state === "cancelled") {
+      throw new Error("Cannot finish a reviewer on a cancelled review.");
+    }
     const now = Date.now();
     const responses = parseJsonArray<CloudReviewResponse>(row.responses_json);
     let nextId = responses.length > 0 ? responses[responses.length - 1]!.id + 1 : 1;
@@ -1572,43 +1789,19 @@ export class CloudReviews {
   ): Promise<CloudReviewDetail | null> {
     const row = this.getRowSync(idOrNumber);
     if (!row) return null;
+    if (row.state === "cancelled") {
+      throw new Error("Cannot finish a reviewer on a cancelled review.");
+    }
     const now = Date.now();
     const steps: CloudReviewWalkthroughStep[] = input.steps.map((step, idx) => {
       const kind =
         step.kind === "supporting" || step.kind === "other" ? step.kind : ("core" as const);
       const narrative = cleanStr(step.narrative, MAX_FINDING_SUMMARY_CHARS);
-      const hunks: CloudReviewWalkthroughHunk[] = (step.hunks ?? []).map((h, hIdx) => {
-        const hunkId = cleanStr(h.hunkId ?? h.hunk_id, 64) ?? `H${idx + 1}_${hIdx + 1}`;
-        const path = cleanStr(h.path, 512);
-        const startLine = h.startLine ?? h.line_start;
-        const endLine = h.endLine ?? h.line_end;
-        const note = cleanStr(h.note, MAX_REASON_CHARS);
-        const diff = cleanStr(h.diff, 32_000);
-        const movedFrom = cleanStr(h.movedFrom ?? h.moved_from, 512);
-        const folds = h.folds
-          ?.filter(
-            (f) =>
-              typeof (f.startLine ?? f.start_line) === "number" &&
-              typeof (f.endLine ?? f.end_line) === "number",
-          )
-          .map((f) => ({
-            startLine: Math.trunc((f.startLine ?? f.start_line)!),
-            endLine: Math.trunc((f.endLine ?? f.end_line)!),
-            ...(cleanStr(f.reason, 240) ? { reason: cleanStr(f.reason, 240)! } : {}),
-          }));
-        return {
-          hunkId,
-          ...(path ? { path } : {}),
-          ...(typeof startLine === "number" && startLine > 0
-            ? { startLine: Math.trunc(startLine) }
-            : {}),
-          ...(typeof endLine === "number" && endLine > 0 ? { endLine: Math.trunc(endLine) } : {}),
-          ...(note ? { note } : {}),
-          ...(diff ? { diff } : {}),
-          ...(movedFrom ? { movedFrom } : {}),
-          ...(folds && folds.length > 0 ? { folds } : {}),
-        };
-      });
+      const hunks: CloudReviewWalkthroughHunk[] = (step.hunks ?? [])
+        .filter((h): h is NonNullable<typeof h> => Boolean(h && typeof h === "object"))
+        .map((h, hIdx) =>
+          sanitizeWalkthroughHunk(h as Record<string, unknown>, `H${idx + 1}_${hIdx + 1}`),
+        );
       return {
         index: idx + 1,
         title: cleanStr(step.title, MAX_TITLE_CHARS) ?? `Step ${idx + 1}`,
@@ -1618,13 +1811,21 @@ export class CloudReviews {
       };
     });
 
+    const sanitizedOtherHunks = Array.isArray(input.otherHunks)
+      ? input.otherHunks
+          .filter((h): h is CloudReviewWalkthroughHunk => Boolean(h && typeof h === "object"))
+          .map((h, idx) => sanitizeWalkthroughHunk(h as Record<string, unknown>, `O${idx + 1}`))
+      : undefined;
+
     const overview = cleanStr(input.overview, MAX_SUMMARY_CHARS);
     const otherSummary = cleanStr(input.otherSummary ?? input.other_summary, MAX_SUMMARY_CHARS);
     const walkthrough: CloudReviewWalkthrough = {
       ...(overview ? { overview } : {}),
       ...(otherSummary ? { otherSummary } : {}),
       steps,
-      ...(input.otherHunks && input.otherHunks.length > 0 ? { otherHunks: input.otherHunks } : {}),
+      ...(sanitizedOtherHunks && sanitizedOtherHunks.length > 0
+        ? { otherHunks: sanitizedOtherHunks }
+        : {}),
       updatedAt: now,
     };
 

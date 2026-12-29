@@ -19,7 +19,9 @@ import {
   stripCloudMemoryErrorPrefix,
 } from "../memories/cloudMemories.ts";
 import {
+  isCloudReviewForbiddenError,
   normalizeDecisionAlias,
+  stripCloudReviewErrorPrefix,
   type CloudReviewFindingInput,
   type CloudReviewWalkthroughInput,
 } from "../reviews/cloudReviews.ts";
@@ -685,13 +687,35 @@ const restoreMemory: ThreadTool = {
   },
 };
 
+function reviewViewer(caller: Watcher) {
+  return {
+    userId: caller.owner,
+    userLogin: caller.login || null,
+    canWrite: true,
+  };
+}
+
+function reviewErrorResponse(error: unknown, fallback: string): Response {
+  const status = isCloudReviewForbiddenError(error) ? 403 : 400;
+  return Response.json(
+    {
+      error: error instanceof Error ? stripCloudReviewErrorPrefix(error) : fallback,
+    },
+    { status },
+  );
+}
+
 function reviewActor(
   caller: Watcher,
   context: ThreadToolContext | undefined,
   args: Readonly<Record<string, unknown>>,
+  options?: { readonly allowAsUser?: boolean },
 ) {
   return {
-    kind: args.asUser === true ? ("user" as const) : ("agent" as const),
+    kind:
+      options?.allowAsUser === true && args.asUser === true
+        ? ("user" as const)
+        : ("agent" as const),
     userId: caller.owner,
     displayName: context?.displayName?.trim() || caller.login || caller.owner,
     avatarUrl: context?.avatarUrl ?? null,
@@ -737,7 +761,14 @@ const requestReviewTool: ThreadTool = {
       snapshotOf: { type: "string", description: "Original HEAD if snapshotted." },
       implementerModel: { type: "string", description: "Exact model ID of the implementer." },
       workstreamId: { type: "string", description: "Optional workstream for deferred findings." },
-      projectId: { type: "string", description: "Optional D7 cloud project id." },
+      projectId: {
+        type: "string",
+        description: "D7 cloud project id (auto-resolved from checkout or repo when omitted).",
+      },
+      localProjectId: {
+        type: "string",
+        description: "Local T3 Code project id used to resolve the linked cloud project.",
+      },
     },
     required: ["title"],
     additionalProperties: false,
@@ -760,6 +791,9 @@ const requestReviewTool: ThreadTool = {
             : {}),
           ...(typeof args.workstreamId === "string" ? { workstreamId: args.workstreamId } : {}),
           ...(typeof args.projectId === "string" ? { projectId: args.projectId } : {}),
+          ...(typeof args.localProjectId === "string"
+            ? { localProjectId: args.localProjectId }
+            : {}),
           requestedThreadId: caller.watcher,
           implementerThreadId: caller.watcher,
           ...(context?.environmentId ? { environmentId: context.environmentId } : {}),
@@ -774,10 +808,7 @@ const requestReviewTool: ThreadTool = {
         { status: 201 },
       );
     } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Could not request review." },
-        { status: 400 },
-      );
+      return reviewErrorResponse(error, "Could not request review.");
     }
   },
 };
@@ -785,7 +816,7 @@ const requestReviewTool: ThreadTool = {
 const listReviewsTool: ThreadTool = {
   name: "d7_review_list",
   description:
-    "List Dockyard 7 cloud code reviews in the organization, optionally filtered by threadId, repo, branch, projectId, workstreamId, or state.",
+    "List Dockyard 7 cloud code reviews in the organization, optionally filtered by projectId, threadId, repo, branch, workstreamId, or state.",
   annotations: { idempotentHint: true, destructiveHint: false },
   inputSchema: {
     type: "object",
@@ -803,7 +834,7 @@ const listReviewsTool: ThreadTool = {
     },
     additionalProperties: false,
   },
-  async execute(org, _caller, args) {
+  async execute(org, caller, args) {
     const state =
       args.state === "requested" ||
       args.state === "in_progress" ||
@@ -813,25 +844,28 @@ const listReviewsTool: ThreadTool = {
       args.state === "closed"
         ? (args.state as CloudReviewState)
         : undefined;
-    const reviews = await org.listCloudReviews({
-      ...(typeof args.threadId === "string" && args.threadId.trim()
-        ? { threadId: args.threadId.trim() }
-        : {}),
-      ...(typeof args.repo === "string" && args.repo.trim() ? { repo: args.repo.trim() } : {}),
-      ...(typeof args.branch === "string" && args.branch.trim()
-        ? { branch: args.branch.trim() }
-        : {}),
-      ...(typeof args.projectId === "string" && args.projectId.trim()
-        ? { projectId: args.projectId.trim() }
-        : {}),
-      ...(typeof args.workstreamId === "string" && args.workstreamId.trim()
-        ? { workstreamId: args.workstreamId.trim() }
-        : {}),
-      ...(state ? { state } : {}),
-      ...(typeof args.limit === "number" && Number.isFinite(args.limit)
-        ? { limit: Math.trunc(args.limit) }
-        : {}),
-    });
+    const reviews = await org.listCloudReviews(
+      {
+        ...(typeof args.threadId === "string" && args.threadId.trim()
+          ? { threadId: args.threadId.trim() }
+          : {}),
+        ...(typeof args.repo === "string" && args.repo.trim() ? { repo: args.repo.trim() } : {}),
+        ...(typeof args.branch === "string" && args.branch.trim()
+          ? { branch: args.branch.trim() }
+          : {}),
+        ...(typeof args.projectId === "string" && args.projectId.trim()
+          ? { projectId: args.projectId.trim() }
+          : {}),
+        ...(typeof args.workstreamId === "string" && args.workstreamId.trim()
+          ? { workstreamId: args.workstreamId.trim() }
+          : {}),
+        ...(state ? { state } : {}),
+        ...(typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? { limit: Math.trunc(args.limit) }
+          : {}),
+      },
+      reviewViewer(caller),
+    );
     return Response.json({ reviews });
   },
 };
@@ -852,10 +886,10 @@ const showReviewTool: ThreadTool = {
     required: ["reviewId"],
     additionalProperties: false,
   },
-  async execute(org, _caller, args) {
+  async execute(org, caller, args) {
     const id = reviewIdArg(args);
     if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
-    const review = await org.getCloudReviewDetail(id);
+    const review = await org.getCloudReviewDetail(id, reviewViewer(caller));
     return review
       ? Response.json({ review })
       : Response.json({ error: "Review not found." }, { status: 404 });
@@ -892,15 +926,13 @@ const startReviewTool: ThreadTool = {
           t3codeThreadId: caller.watcher,
         },
         reviewActor(caller, context, args),
+        reviewViewer(caller),
       );
       return result
         ? Response.json(result)
         : Response.json({ error: "Review not found." }, { status: 404 });
     } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Could not start review." },
-        { status: 400 },
-      );
+      return reviewErrorResponse(error, "Could not start review.");
     }
   },
 };
@@ -975,15 +1007,13 @@ const reportReviewFindingsTool: ThreadTool = {
           findings: args.findings as ReadonlyArray<CloudReviewFindingInput>,
         },
         reviewActor(caller, context, args),
+        reviewViewer(caller),
       );
       return result
         ? Response.json(result)
         : Response.json({ error: "Review not found." }, { status: 404 });
     } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Could not record findings." },
-        { status: 400 },
-      );
+      return reviewErrorResponse(error, "Could not record findings.");
     }
   },
 };
@@ -1011,22 +1041,37 @@ const finishReviewTool: ThreadTool = {
   async execute(org, caller, args, context) {
     const id = reviewIdArg(args);
     if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
-    const result = await org.finishCloudReviewReviewer(
-      id,
-      {
-        ...(typeof args.reviewerId === "number" ? { reviewerId: Math.trunc(args.reviewerId) } : {}),
-        ...(typeof args.model === "string" ? { model: args.model } : {}),
-        ...(typeof args.subagent === "string" ? { subagent: args.subagent } : {}),
-        status: args.status === "failed" ? "failed" : "done",
-        ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
-        ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
-        ...(typeof args.reportMarkdown === "string" ? { reportMarkdown: args.reportMarkdown } : {}),
-      },
-      reviewActor(caller, context, args),
-    );
-    return result
-      ? Response.json(result)
-      : Response.json({ error: "Review not found." }, { status: 404 });
+    try {
+      const result = await org.finishCloudReviewReviewer(
+        id,
+        {
+          ...(typeof args.reviewerId === "number"
+            ? { reviewerId: Math.trunc(args.reviewerId) }
+            : {}),
+          ...(typeof args.model === "string" ? { model: args.model } : {}),
+          ...(typeof args.subagent === "string" ? { subagent: args.subagent } : {}),
+          status: args.status === "failed" ? "failed" : "done",
+          ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          ...(typeof args.reportMarkdown === "string"
+            ? { reportMarkdown: args.reportMarkdown }
+            : {}),
+        },
+        reviewActor(caller, context, args),
+        reviewViewer(caller),
+      );
+      if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
+      return Response.json({
+        ...result,
+        ...(result.deferredFilingSkipped > 0
+          ? {
+              warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
+            }
+          : {}),
+      });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not finish review.");
+    }
   },
 };
 
@@ -1099,15 +1144,19 @@ const triageReviewTool: ThreadTool = {
           ...(typeof args.evidence === "string" ? { evidence: args.evidence } : {}),
         },
         reviewActor(caller, context, args),
+        reviewViewer(caller),
       );
-      return result
-        ? Response.json(result)
-        : Response.json({ error: "Review not found." }, { status: 404 });
+      if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
+      return Response.json({
+        ...result,
+        ...(result.deferredFilingSkipped > 0
+          ? {
+              warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
+            }
+          : {}),
+      });
     } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Could not triage findings." },
-        { status: 400 },
-      );
+      return reviewErrorResponse(error, "Could not triage findings.");
     }
   },
 };
@@ -1136,15 +1185,26 @@ const lifecycleReviewTool: ThreadTool = {
         { status: 400 },
       );
     }
-    const review = await org.lifecycleCloudReview(
-      id,
-      action,
-      typeof args.reason === "string" ? args.reason : undefined,
-      reviewActor(caller, context, args),
-    );
-    return review
-      ? Response.json({ review })
-      : Response.json({ error: "Review not found." }, { status: 404 });
+    try {
+      const result = await org.lifecycleCloudReview(
+        id,
+        action,
+        typeof args.reason === "string" ? args.reason : undefined,
+        reviewActor(caller, context, args),
+        reviewViewer(caller),
+      );
+      if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
+      return Response.json({
+        ...result,
+        ...(result.deferredFilingSkipped > 0
+          ? {
+              warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
+            }
+          : {}),
+      });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not update review lifecycle.");
+    }
   },
 };
 
@@ -1200,55 +1260,66 @@ const respondReviewTool: ThreadTool = {
     const id = reviewIdArg(args);
     if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
     const mode = args.mode === "submit" || args.mode === "list" ? args.mode : "comment";
-    if (mode === "list") {
-      const result = await org.readCloudReviewResponses(id, {
-        unreadOnly: args.unreadOnly === true,
-        markRead: args.markRead === true,
-      });
-      return result
-        ? Response.json(result)
-        : Response.json({ error: "Review not found." }, { status: 404 });
-    }
-    const actor = reviewActor(caller, context, args);
-    if (mode === "submit") {
-      const verdict =
-        args.verdict === "approve" ||
-        args.verdict === "request_changes" ||
-        args.verdict === "comment"
-          ? (args.verdict as CloudReviewSubmissionVerdict)
-          : "comment";
-      const result = await org.submitCloudReview(
+    const viewer = reviewViewer(caller);
+    try {
+      if (mode === "list") {
+        const result = await org.readCloudReviewResponses(
+          id,
+          {
+            unreadOnly: args.unreadOnly === true,
+            markRead: args.markRead === true,
+          },
+          viewer,
+        );
+        return result
+          ? Response.json(result)
+          : Response.json({ error: "Review not found." }, { status: 404 });
+      }
+      const actor = reviewActor(caller, context, args, { allowAsUser: true });
+      if (mode === "submit") {
+        const verdict =
+          args.verdict === "approve" ||
+          args.verdict === "request_changes" ||
+          args.verdict === "comment"
+            ? (args.verdict as CloudReviewSubmissionVerdict)
+            : "comment";
+        const result = await org.submitCloudReview(
+          id,
+          {
+            verdict,
+            ...(typeof args.body === "string" ? { comment: args.body } : {}),
+            ...(Array.isArray(args.comments)
+              ? { comments: args.comments as ReadonlyArray<CloudReviewBatchCommentInput> }
+              : {}),
+          },
+          actor,
+          viewer,
+        );
+        return result
+          ? Response.json(result)
+          : Response.json({ error: "Review not found." }, { status: 404 });
+      }
+      const body = typeof args.body === "string" ? args.body.trim() : "";
+      if (!body) return Response.json({ error: "body is required." }, { status: 400 });
+      const result = await org.respondCloudReview(
         id,
         {
-          verdict,
-          ...(typeof args.body === "string" ? { comment: args.body } : {}),
-          ...(Array.isArray(args.comments)
-            ? { comments: args.comments as ReadonlyArray<CloudReviewBatchCommentInput> }
-            : {}),
+          body,
+          ...(typeof args.findingId === "number" ? { findingId: Math.trunc(args.findingId) } : {}),
+          ...(typeof args.stepIndex === "number" ? { stepIndex: Math.trunc(args.stepIndex) } : {}),
+          ...(typeof args.hunkId === "string" ? { hunkId: args.hunkId } : {}),
+          ...(typeof args.path === "string" ? { path: args.path } : {}),
+          ...(typeof args.line === "number" ? { line: Math.trunc(args.line) } : {}),
         },
         actor,
+        viewer,
       );
       return result
         ? Response.json(result)
         : Response.json({ error: "Review not found." }, { status: 404 });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not respond to review.");
     }
-    const body = typeof args.body === "string" ? args.body.trim() : "";
-    if (!body) return Response.json({ error: "body is required." }, { status: 400 });
-    const result = await org.respondCloudReview(
-      id,
-      {
-        body,
-        ...(typeof args.findingId === "number" ? { findingId: Math.trunc(args.findingId) } : {}),
-        ...(typeof args.stepIndex === "number" ? { stepIndex: Math.trunc(args.stepIndex) } : {}),
-        ...(typeof args.hunkId === "string" ? { hunkId: args.hunkId } : {}),
-        ...(typeof args.path === "string" ? { path: args.path } : {}),
-        ...(typeof args.line === "number" ? { line: Math.trunc(args.line) } : {}),
-      },
-      actor,
-    );
-    return result
-      ? Response.json(result)
-      : Response.json({ error: "Review not found." }, { status: 404 });
   },
 };
 
@@ -1299,30 +1370,36 @@ const walkthroughReviewTool: ThreadTool = {
     const id = reviewIdArg(args);
     if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
     const action = args.action === "set" || Array.isArray(args.steps) ? "set" : "get";
-    if (action === "get") {
-      const detail = await org.getCloudReviewDetail(id);
-      return detail
-        ? Response.json({
-            reviewId: detail.id,
-            number: detail.number,
-            walkthrough: detail.walkthrough,
-          })
-        : Response.json({ error: "Review not found." }, { status: 404 });
-    }
-    if (!Array.isArray(args.steps)) {
-      return Response.json(
-        { error: "steps array is required to set a walkthrough." },
-        { status: 400 },
+    const viewer = reviewViewer(caller);
+    try {
+      if (action === "get") {
+        const detail = await org.getCloudReviewDetail(id, viewer);
+        return detail
+          ? Response.json({
+              reviewId: detail.id,
+              number: detail.number,
+              walkthrough: detail.walkthrough,
+            })
+          : Response.json({ error: "Review not found." }, { status: 404 });
+      }
+      if (!Array.isArray(args.steps)) {
+        return Response.json(
+          { error: "steps array is required to set a walkthrough." },
+          { status: 400 },
+        );
+      }
+      const review = await org.setCloudReviewWalkthrough(
+        id,
+        args as unknown as CloudReviewWalkthroughInput,
+        reviewActor(caller, context, args),
+        viewer,
       );
+      return review
+        ? Response.json({ review })
+        : Response.json({ error: "Review not found." }, { status: 404 });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not update review walkthrough.");
     }
-    const review = await org.setCloudReviewWalkthrough(
-      id,
-      args as unknown as CloudReviewWalkthroughInput,
-      reviewActor(caller, context, args),
-    );
-    return review
-      ? Response.json({ review })
-      : Response.json({ error: "Review not found." }, { status: 404 });
   },
 };
 

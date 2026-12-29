@@ -331,6 +331,10 @@ export class IntegrationDO extends DurableObject<AppEnv> {
       return false;
     }
     const policy = policyOf(r);
+    if (!policy) {
+      this.finish(id, "cancelled", "Replaced by native Dockyard 7 Cloud reviews");
+      return false;
+    }
     const now = Date.now();
     let deadline = now + 30000;
     if (policy) {

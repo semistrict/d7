@@ -34,6 +34,7 @@ import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
 import {
   CloudReviews,
+  createCloudReviewForbiddenError,
   type CloudReviewActor,
   type CloudReviewFindingInput,
   type CloudReviewRequestInput,
@@ -2028,6 +2029,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       workstreams: this.listWorkstreamsSync(),
       projects: this.projects.listSync(this.getOrgId(), userId),
       memories: this.memories.listSync(this.getOrgId()),
+      reviews: this.reviews.listSync(this.getOrgId(), {
+        limit: 100,
+        filter: (review) =>
+          this.resolveCloudReviewAccessSync(review, { userId, userLogin, canWrite }) !== "none",
+      }),
       machineStatuses: this.listMachineStatusesSync(userId),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
@@ -10856,8 +10862,111 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   }
 
   private toCloudReviewSummary(detail: CloudReviewDetail): CloudReview {
-    const { responses: _r, events: _e, walkthrough: _w, ...summary } = detail;
-    return summary;
+    const { responses: _r, events: _e, walkthrough: _w, reviewers, ...rest } = detail;
+    return {
+      ...rest,
+      reviewers: reviewers.map(({ reportMarkdown: _report, ...reviewer }) => reviewer),
+    };
+  }
+
+  private resolveCloudReviewAccessSync(
+    review: Pick<CloudReview, "requestedThreadId" | "implementerThreadId" | "requestedByUserId">,
+    viewer: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): "owner" | "collaborate" | "view" | "none" {
+    const threadIds = [review.requestedThreadId, review.implementerThreadId].filter(
+      (id): id is string => Boolean(id),
+    );
+    const roleRank = { none: 0, view: 1, collaborate: 2, owner: 3 } as const;
+    let sawAccessRow = false;
+    let bestRole: "owner" | "collaborate" | "view" | "none" = "none";
+    const viewerTeamIds =
+      threadIds.length > 0
+        ? this.getUserTeamIds(viewer.userId, viewer.userLogin)
+        : new Set<string>();
+    for (const threadId of threadIds) {
+      const access = this.readThreadAccessRowSync(threadId);
+      if (!access) continue;
+      sawAccessRow = true;
+      const effective = this.resolveEffectiveThreadRoleSync(access, {
+        viewerUserId: viewer.userId,
+        viewerTeamIds,
+        viewerCanWrite: viewer.canWrite,
+      });
+      if (roleRank[effective] > roleRank[bestRole]) {
+        bestRole = effective;
+      }
+    }
+    if (sawAccessRow) {
+      return bestRole;
+    }
+    if (review.requestedByUserId && review.requestedByUserId === viewer.userId) {
+      return "owner";
+    }
+    // Unsynced or unregistered threads default to private to the requester.
+    if (threadIds.length > 0) {
+      return "none";
+    }
+    return viewer.canWrite ? "collaborate" : "view";
+  }
+
+  private assertCloudReviewReadAccessSync(
+    idOrNumber: string | number,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): {
+    readonly review: CloudReviewDetail;
+    readonly role: "owner" | "collaborate" | "view";
+  } | null {
+    const existing = this.reviews.getDetailSync(this.getOrgId(), idOrNumber);
+    if (!existing) return null;
+    if (!viewer) return { review: existing, role: "owner" };
+    const role = this.resolveCloudReviewAccessSync(existing, viewer);
+    if (role === "none") return null;
+    return { review: existing, role };
+  }
+
+  private assertCloudReviewWriteAccessSync(
+    idOrNumber: string | number,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): {
+    readonly review: CloudReviewDetail;
+    readonly role: "owner" | "collaborate";
+  } | null {
+    const access = this.assertCloudReviewReadAccessSync(idOrNumber, viewer);
+    if (!access) return null;
+    if (access.role !== "owner" && access.role !== "collaborate") {
+      throw createCloudReviewForbiddenError(
+        "View-only access: ask the thread owner to enable collaboration.",
+      );
+    }
+    return { review: access.review, role: access.role };
+  }
+
+  private broadcastCloudReviewUpserted(review: CloudReview): void {
+    for (const [socket, recipient] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      const role = this.resolveCloudReviewAccessSync(review, {
+        userId: recipient.userId,
+        userLogin: recipient.userLogin,
+        canWrite: recipient.canWrite,
+      });
+      if (role === "none") continue;
+      this.sendEvent(socket, { type: "review.upserted", review });
+    }
   }
 
   private resolveWorkstreamForReviewSync(review: CloudReviewDetail): string | null {
@@ -10879,12 +10988,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     review: CloudReviewDetail,
     deferredFindings: ReadonlyArray<CloudReviewFinding>,
     actor: CloudReviewActor,
-  ): Promise<CloudReviewDetail> {
-    if (deferredFindings.length === 0) return review;
+  ): Promise<{ readonly review: CloudReviewDetail; readonly deferredFilingSkipped: number }> {
+    if (deferredFindings.length === 0) return { review, deferredFilingSkipped: 0 };
     const workstreamId = this.resolveWorkstreamForReviewSync(review);
-    if (!workstreamId) return review;
+    if (!workstreamId) return { review, deferredFilingSkipped: deferredFindings.length };
     const authorUserId = actor.userId ?? review.requestedByUserId;
-    if (!authorUserId) return review;
+    if (!authorUserId) return { review, deferredFilingSkipped: deferredFindings.length };
     const authorDisplayName =
       actor.displayName ??
       review.requestedByDisplayName ??
@@ -10927,24 +11036,47 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         // Best-effort filing so closing a review never fails if workstream creation fails.
       }
     }
-    if (taskIdByFindingId.size === 0) return review;
-    return (
+    const skipped = Math.max(0, deferredFindings.length - taskIdByFindingId.size);
+    if (taskIdByFindingId.size === 0) return { review, deferredFilingSkipped: skipped };
+    const updated =
       (await this.reviews.attachWorkstreamTasks(this.getOrgId(), review.id, taskIdByFindingId)) ??
-      review
-    );
+      review;
+    return { review: updated, deferredFilingSkipped: skipped };
   }
 
   private notifyOwningThreadOfReviewFeedback(
     review: CloudReviewDetail,
     actor: CloudReviewActor,
+    actorRole: "owner" | "collaborate",
     summary: string,
     text: string,
     deliveryKey: string,
+    viewerLogin?: string | null,
   ): void {
     if (actor.kind !== "user") return;
     const threadId = review.requestedThreadId ?? review.implementerThreadId;
-    const ownerUserId = review.requestedByUserId ?? actor.userId;
-    if (!threadId || !ownerUserId || !this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) return;
+    const threadAccess = threadId ? this.readThreadAccessRowSync(threadId) : null;
+    const ownerUserId = threadAccess?.ownerUserId ?? review.requestedByUserId ?? actor.userId;
+    if (!threadId || !ownerUserId) return;
+    // Non-owner collaborators route through thread prompt suggestions so the thread owner
+    // retains prompt approval over incoming collaborator instructions.
+    if (actor.userId && actor.userId !== ownerUserId) {
+      if (actorRole !== "collaborate") return;
+      this.ctx.waitUntil(
+        this.createThreadPromptSuggestion({
+          threadId,
+          environmentId: review.environmentId ?? null,
+          authorUserId: actor.userId,
+          authorDisplayName: actor.displayName ?? actor.userId,
+          authorAvatarUrl: actor.avatarUrl ?? null,
+          authorLogin: viewerLogin ?? null,
+          authorCanWrite: true,
+          text,
+        }).catch(() => undefined),
+      );
+      return;
+    }
+    if (!this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) return;
     const deliver = async () => {
       const machines = await userProfileStub(this.env, ownerUserId).machineList();
       await Promise.allSettled(
@@ -10963,30 +11095,70 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.ctx.waitUntil(deliver());
   }
 
-  async listCloudReviews(options?: {
-    readonly threadId?: string | undefined;
-    readonly repo?: string | undefined;
-    readonly branch?: string | undefined;
-    readonly projectId?: string | undefined;
-    readonly workstreamId?: string | undefined;
-    readonly state?: CloudReviewState | undefined;
-    readonly limit?: number | undefined;
-  }): Promise<ReadonlyArray<CloudReview>> {
-    return this.reviews.listSync(this.getOrgId(), options);
+  async listCloudReviews(
+    options?: {
+      readonly threadId?: string | undefined;
+      readonly repo?: string | undefined;
+      readonly branch?: string | undefined;
+      readonly projectId?: string | undefined;
+      readonly workstreamId?: string | undefined;
+      readonly state?: CloudReviewState | undefined;
+      readonly sinceRevision?: number | undefined;
+      readonly limit?: number | undefined;
+    },
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<ReadonlyArray<CloudReview>> {
+    return this.reviews.listSync(this.getOrgId(), {
+      ...options,
+      ...(viewer
+        ? { filter: (review) => this.resolveCloudReviewAccessSync(review, viewer) !== "none" }
+        : {}),
+    });
   }
 
-  async getCloudReviewDetail(idOrNumber: string | number): Promise<CloudReviewDetail | null> {
-    return this.reviews.getDetailSync(this.getOrgId(), idOrNumber);
+  async getCloudReviewDetail(
+    idOrNumber: string | number,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<CloudReviewDetail | null> {
+    return this.assertCloudReviewReadAccessSync(idOrNumber, viewer)?.review ?? null;
   }
 
-  async getCloudReviewDefaultReviewer(): Promise<CloudReviewDefaultReviewer> {
-    return this.reviews.getDefaultReviewerSync();
+  async getCloudReviewDefaultReviewer(
+    projectId?: string | null,
+  ): Promise<CloudReviewDefaultReviewer> {
+    return this.reviews.getDefaultReviewerSync(projectId);
+  }
+
+  async getCloudReviewDefaultReviewerSettings(projectId?: string | null): Promise<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited: boolean;
+  }> {
+    return this.reviews.getDefaultReviewerSettingsSync(projectId);
   }
 
   async setCloudReviewDefaultReviewer(
     config: CloudReviewDefaultReviewer | null,
-  ): Promise<CloudReviewDefaultReviewer> {
-    return this.reviews.setDefaultReviewer(config);
+    projectId?: string | null,
+  ): Promise<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited: boolean;
+  }> {
+    if (projectId) {
+      const existing = this.projects.getSync(this.getOrgId(), projectId, null);
+      if (!existing) {
+        throw new Error("Cloud project not found.");
+      }
+    }
+    await this.reviews.setDefaultReviewer(config, projectId);
+    return this.reviews.getDefaultReviewerSettingsSync(projectId);
   }
 
   async requestCloudReview(
@@ -10997,7 +11169,23 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly defaultReviewer: CloudReviewDefaultReviewer;
   }> {
     const orgId = this.getOrgId();
-    let projectId = input.projectId ?? null;
+    let projectId = input.projectId?.trim() || null;
+    let resolvedProject: CloudProject | null = null;
+    if (projectId) {
+      resolvedProject = this.projects.getSync(orgId, projectId, null);
+      if (!resolvedProject) {
+        throw new Error(`Cloud project not found: ${projectId}`);
+      }
+    }
+    if (!projectId && input.environmentId && input.localProjectId) {
+      projectId = this.projects.findProjectIdForCheckoutSync(
+        input.environmentId,
+        input.localProjectId,
+      );
+      if (projectId) {
+        resolvedProject = this.projects.getSync(orgId, projectId, null);
+      }
+    }
     if (!projectId && input.repo) {
       const repoKey = normalizeCloudProjectRepoKey(input.repo);
       const repoSlug = normalizeCloudProjectRepoSlug(input.repo)?.toLowerCase();
@@ -11008,9 +11196,43 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             (repoKey && p.repoCanonicalKey === repoKey) ||
             (repoSlug && p.repoFullName?.toLowerCase() === repoSlug),
         );
-        if (matched) projectId = matched.id;
+        if (matched) {
+          projectId = matched.id;
+          resolvedProject = matched;
+        } else {
+          const derivedSlug = normalizeCloudProjectRepoSlug(input.repo);
+          const derivedTitle = derivedSlug?.split("/").pop() || repoKey || input.repo.trim();
+          const created = await this.projects.create(
+            orgId,
+            {
+              title: derivedTitle,
+              repoCanonicalKey: repoKey,
+              repoFullName: derivedSlug,
+              remoteUrl: input.repo.trim(),
+            },
+            { userId: actor.userId ?? "system" },
+          );
+          projectId = created.project.id;
+          resolvedProject = created.project;
+          if (created.created) {
+            await this.broadcastEvent({
+              type: "project.upserted",
+              project: maskCloudProjectForViewer(created.project, null),
+            });
+          }
+        }
       }
     }
+    if (!projectId) {
+      throw new Error(
+        "Reviews must belong to a cloud project. Provide projectId or repo (or link this checkout to a cloud project).",
+      );
+    }
+    const repo =
+      input.repo?.trim() ||
+      resolvedProject?.remoteUrl ||
+      resolvedProject?.repoFullName ||
+      undefined;
     let workstreamId = input.workstreamId ?? null;
     if (!workstreamId && (input.requestedThreadId ?? actor.threadId)) {
       const links = this.threadLinksSync((input.requestedThreadId ?? actor.threadId)!);
@@ -11022,14 +11244,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
       }
     }
-    const review = await this.reviews.request(orgId, { ...input, projectId, workstreamId }, actor);
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(review),
-    });
+    const review = await this.reviews.request(
+      orgId,
+      { ...input, projectId, ...(repo ? { repo } : {}), workstreamId },
+      actor,
+    );
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(review));
     return {
       review,
-      defaultReviewer: this.reviews.getDefaultReviewerSync(),
+      defaultReviewer: this.reviews.getDefaultReviewerSync(projectId),
     };
   }
 
@@ -11041,16 +11264,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly t3codeThreadId?: string | undefined;
     },
     actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
   ): Promise<{
     readonly review: CloudReviewDetail;
     readonly reviewer: CloudReviewReviewer;
   } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
     const result = await this.reviews.startReviewer(this.getOrgId(), idOrNumber, input, actor);
     if (!result) return null;
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(result.review),
-    });
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
     return result;
   }
 
@@ -11063,16 +11289,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly findings: ReadonlyArray<CloudReviewFindingInput>;
     },
     actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
   ): Promise<{
     readonly review: CloudReviewDetail;
     readonly addedFindings: ReadonlyArray<CloudReviewFinding>;
   } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
     const result = await this.reviews.reportFindings(this.getOrgId(), idOrNumber, input, actor);
     if (!result) return null;
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(result.review),
-    });
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
     return result;
   }
 
@@ -11088,37 +11317,56 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly reportMarkdown?: string | undefined;
     },
     actor: CloudReviewActor,
-  ): Promise<{ readonly review: CloudReviewDetail; readonly autoClosed: boolean } | null> {
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly autoClosed: boolean;
+    readonly deferredFilingSkipped: number;
+  } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
     const result = await this.reviews.finishReviewer(this.getOrgId(), idOrNumber, input, actor);
     if (!result) return null;
-    const review = await this.fileDeferredFindingsAsWorkstreamTasks(
+    const filed = await this.fileDeferredFindingsAsWorkstreamTasks(
       result.review,
       result.deferredToFile,
       actor,
     );
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(review),
-    });
-    return { review, autoClosed: result.autoClosed };
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(filed.review));
+    return {
+      review: filed.review,
+      autoClosed: result.autoClosed,
+      deferredFilingSkipped: filed.deferredFilingSkipped,
+    };
   }
 
   async triageCloudReviewFindings(
     idOrNumber: string | number,
     mutation: CloudReviewTriageMutation,
     actor: CloudReviewActor,
-  ): Promise<{ readonly review: CloudReviewDetail; readonly autoClosed: boolean } | null> {
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly autoClosed: boolean;
+    readonly deferredFilingSkipped: number;
+  } | null> {
+    const access = this.assertCloudReviewWriteAccessSync(idOrNumber, viewer);
+    if (!access) return null;
     const result = await this.reviews.triageFindings(this.getOrgId(), idOrNumber, mutation, actor);
     if (!result) return null;
-    const review = await this.fileDeferredFindingsAsWorkstreamTasks(
+    const filed = await this.fileDeferredFindingsAsWorkstreamTasks(
       result.review,
       result.deferredToFile,
       actor,
     );
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(review),
-    });
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(filed.review));
     if (actor.kind === "user" && mutation.quickAction) {
       const label =
         mutation.quickAction === "verify"
@@ -11129,14 +11377,20 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const ids = result.updatedFindings.map((f) => `#${f.id} (${f.title})`).join(", ");
       const who = actor.displayName ?? "User";
       this.notifyOwningThreadOfReviewFeedback(
-        review,
+        filed.review,
         actor,
-        `D7 review #${review.number}`,
-        `[D7 Review #${review.number}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7_review_show (reviewId: "${review.id}").`,
-        `${review.id}:triage:${Date.now()}`,
+        access.role,
+        `D7 review #${filed.review.number}`,
+        `[D7 Review #${filed.review.number}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7_review_show (reviewId: "${filed.review.id}").`,
+        `${filed.review.id}:triage:${Date.now()}`,
+        viewer?.userLogin,
       );
     }
-    return { review, autoClosed: result.autoClosed };
+    return {
+      review: filed.review,
+      autoClosed: result.autoClosed,
+      deferredFilingSkipped: filed.deferredFilingSkipped,
+    };
   }
 
   async lifecycleCloudReview(
@@ -11144,19 +11398,25 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     action: "close" | "reopen" | "cancel",
     reason: string | undefined,
     actor: CloudReviewActor,
-  ): Promise<CloudReviewDetail | null> {
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly deferredFilingSkipped: number;
+  } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
     const result = await this.reviews.lifecycle(this.getOrgId(), idOrNumber, action, reason, actor);
     if (!result) return null;
-    const review = await this.fileDeferredFindingsAsWorkstreamTasks(
+    const filed = await this.fileDeferredFindingsAsWorkstreamTasks(
       result.review,
       result.deferredToFile,
       actor,
     );
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(review),
-    });
-    return review;
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(filed.review));
+    return filed;
   }
 
   async respondCloudReview(
@@ -11170,16 +11430,20 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly line?: number | undefined;
     },
     actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
   ): Promise<{
     readonly review: CloudReviewDetail;
     readonly response: CloudReviewResponse;
   } | null> {
+    const access = this.assertCloudReviewWriteAccessSync(idOrNumber, viewer);
+    if (!access) return null;
     const result = await this.reviews.addResponse(this.getOrgId(), idOrNumber, input, actor);
     if (!result) return null;
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(result.review),
-    });
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
     const who = actor.displayName ?? "User";
     const loc = input.findingId
       ? ` on finding #${input.findingId}`
@@ -11189,9 +11453,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.notifyOwningThreadOfReviewFeedback(
       result.review,
       actor,
+      access.role,
       `D7 review #${result.review.number}`,
       `[D7 Review #${result.review.number}] ${who} commented${loc}:\n${result.response.body}`,
       `${result.review.id}:resp:${result.response.id}`,
+      viewer?.userLogin,
     );
     return result;
   }
@@ -11204,16 +11470,20 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly comments?: ReadonlyArray<CloudReviewBatchCommentInput> | undefined;
     },
     actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
   ): Promise<{
     readonly review: CloudReviewDetail;
     readonly addedResponses: ReadonlyArray<CloudReviewResponse>;
   } | null> {
+    const access = this.assertCloudReviewWriteAccessSync(idOrNumber, viewer);
+    if (!access) return null;
     const result = await this.reviews.submitReview(this.getOrgId(), idOrNumber, input, actor);
     if (!result) return null;
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(result.review),
-    });
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
     const who = actor.displayName ?? "User";
     const lines = [
       `[D7 Review #${result.review.number}] ${who} submitted review (${input.verdict}):`,
@@ -11229,9 +11499,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.notifyOwningThreadOfReviewFeedback(
       result.review,
       actor,
+      access.role,
       `D7 review #${result.review.number}`,
       lines.join("\n"),
       `${result.review.id}:submit:${result.addedResponses[result.addedResponses.length - 1]?.id ?? Date.now()}`,
+      viewer?.userLogin,
     );
     return result;
   }
@@ -11242,10 +11514,20 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly unreadOnly?: boolean | undefined;
       readonly markRead?: boolean | undefined;
     },
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
   ): Promise<{
     readonly review: CloudReviewDetail;
     readonly responses: ReadonlyArray<CloudReviewResponse>;
   } | null> {
+    if (options?.markRead) {
+      if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
+    } else if (!this.assertCloudReviewReadAccessSync(idOrNumber, viewer)) {
+      return null;
+    }
     return this.reviews.readResponses(this.getOrgId(), idOrNumber, options);
   }
 
@@ -11253,13 +11535,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     idOrNumber: string | number,
     input: CloudReviewWalkthroughInput,
     actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
   ): Promise<CloudReviewDetail | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
     const review = await this.reviews.setWalkthrough(this.getOrgId(), idOrNumber, input, actor);
     if (!review) return null;
-    await this.broadcastEvent({
-      type: "review.upserted",
-      review: this.toCloudReviewSummary(review),
-    });
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(review));
     return review;
   }
 }

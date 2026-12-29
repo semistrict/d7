@@ -1006,6 +1006,9 @@ const make = Effect.gen(function* () {
             if (!effectiveArgs.implementerModel && model) {
               effectiveArgs.implementerModel = model;
             }
+            if (!effectiveArgs.localProjectId && thread?.projectId) {
+              effectiveArgs.localProjectId = thread.projectId;
+            }
             if (
               thread &&
               (!effectiveArgs.repo ||
@@ -1035,17 +1038,36 @@ const make = Effect.gen(function* () {
                   }
                 }
                 if (!effectiveArgs.base && Option.isSome(gitDriver)) {
-                  const baseRef = yield* gitDriver.value
+                  const defaultHead = yield* gitDriver.value
                     .execute({
-                      operation: "DockyardTaskClient.reviewMergeBase",
+                      operation: "DockyardTaskClient.reviewDefaultHead",
                       cwd: primaryPath,
-                      args: ["merge-base", "HEAD", "origin/main"],
+                      args: ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
                       allowNonZeroExit: true,
                       timeoutMs: GIT_INSPECT_TIMEOUT_MS,
                     })
                     .pipe(Effect.orElseSucceed(() => null));
-                  if (baseRef && baseRef.exitCode === 0 && baseRef.stdout.trim()) {
-                    effectiveArgs.base = baseRef.stdout.trim();
+                  const candidates = [
+                    ...(defaultHead && defaultHead.exitCode === 0 && defaultHead.stdout.trim()
+                      ? [defaultHead.stdout.trim()]
+                      : []),
+                    "origin/main",
+                    "origin/master",
+                  ];
+                  for (const ref of new Set(candidates)) {
+                    const baseRef = yield* gitDriver.value
+                      .execute({
+                        operation: "DockyardTaskClient.reviewMergeBase",
+                        cwd: primaryPath,
+                        args: ["merge-base", "HEAD", ref],
+                        allowNonZeroExit: true,
+                        timeoutMs: GIT_INSPECT_TIMEOUT_MS,
+                      })
+                      .pipe(Effect.orElseSucceed(() => null));
+                    if (baseRef && baseRef.exitCode === 0 && baseRef.stdout.trim()) {
+                      effectiveArgs.base = baseRef.stdout.trim();
+                      break;
+                    }
                   }
                 }
               }

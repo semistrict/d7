@@ -354,6 +354,7 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly reviews?: ReadonlyArray<CloudReview>;
       readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;

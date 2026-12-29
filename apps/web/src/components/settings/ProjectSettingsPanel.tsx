@@ -48,6 +48,7 @@ import {
   useCloudProjects,
 } from "../cloud/multiplayer/multiplayerLiveStore";
 import { CloudMemoriesSection } from "./CloudMemoriesSection";
+import { CloudReviewsSection } from "./CloudReviewsSection";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectCloudSection } from "./ProjectCloudSection";
 import { SidePanelsSettings } from "./SidePanelsSettings";
@@ -670,7 +671,13 @@ function ProjectDetail({
         <ProjectDefaultsSettings category="project" />
         <ProjectCloudSection group={group} allMembers={allMembers} />
         {linkedCloudProject ? (
-          <CloudMemoriesSection cloudProjectId={linkedCloudProject.id} />
+          <>
+            <CloudMemoriesSection cloudProjectId={linkedCloudProject.id} />
+            <CloudReviewsSection
+              cloudProjectId={linkedCloudProject.id}
+              environmentId={filePickerProject.environmentId}
+            />
+          </>
         ) : null}
         <ProjectActionsSettings />
         <SidePanelsSettings />

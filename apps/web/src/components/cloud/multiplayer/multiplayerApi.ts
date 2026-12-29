@@ -12,7 +12,11 @@ import type {
   CloudProjectCreateInput,
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
-import type { CloudReview, CloudReviewDefaultReviewer } from "@t3tools/contracts/cloudReviews";
+import type {
+  CloudReview,
+  CloudReviewDefaultReviewer,
+  CloudReviewState,
+} from "@t3tools/contracts/cloudReviews";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
   WorkstreamStatus,
@@ -221,6 +225,7 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly reviews?: ReadonlyArray<CloudReview>;
       readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
@@ -1221,16 +1226,58 @@ export function importCloudMemories(entries: ReadonlyArray<CloudMemoryImportEntr
   });
 }
 
-export function getCloudReviewSettings(): Promise<
-  DockyardApiResult<{ readonly defaultReviewer: CloudReviewDefaultReviewer }>
+export function listCloudReviews(options?: {
+  readonly projectId?: string;
+  readonly threadId?: string;
+  readonly repo?: string;
+  readonly branch?: string;
+  readonly state?: CloudReviewState;
+  readonly sinceRevision?: number;
+  readonly limit?: number;
+}): Promise<DockyardApiResult<{ readonly reviews: ReadonlyArray<CloudReview> }>> {
+  const params = new URLSearchParams();
+  if (options?.threadId) params.set("threadId", options.threadId);
+  if (options?.repo) params.set("repo", options.repo);
+  if (options?.branch) params.set("branch", options.branch);
+  if (options?.state) params.set("state", options.state);
+  if (options?.sinceRevision !== undefined && Number.isFinite(options.sinceRevision)) {
+    params.set("sinceRevision", String(Math.floor(options.sinceRevision)));
+  }
+  if (options?.limit !== undefined && Number.isFinite(options.limit)) {
+    params.set("limit", String(Math.trunc(options.limit)));
+  }
+  const query = params.toString();
+  const basePath = options?.projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(options.projectId)}/reviews`
+    : "/api/dockyard/reviews";
+  return fetchMultiplayerJson(`${basePath}${query ? `?${query}` : ""}`);
+}
+
+export function getCloudReviewSettings(projectId?: string | null): Promise<
+  DockyardApiResult<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited?: boolean;
+  }>
 > {
-  return fetchMultiplayerJson("/api/dockyard/reviews/settings");
+  const path = projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
+    : "/api/dockyard/reviews/settings";
+  return fetchMultiplayerJson(path);
 }
 
 export function updateCloudReviewSettings(
   defaultReviewer: CloudReviewDefaultReviewer | null,
-): Promise<DockyardApiResult<{ readonly defaultReviewer: CloudReviewDefaultReviewer }>> {
-  return fetchMultiplayerJson("/api/dockyard/reviews/settings", {
+  projectId?: string | null,
+): Promise<
+  DockyardApiResult<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited?: boolean;
+  }>
+> {
+  const path = projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
+    : "/api/dockyard/reviews/settings";
+  return fetchMultiplayerJson(path, {
     method: "PUT",
     body: JSON.stringify({ defaultReviewer }),
   });

@@ -329,7 +329,12 @@ export function CloudReviewDetailDialog({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { detail, loading, refresh } = useCloudReviewDetail(environmentId, review.id, open);
+  const { detail, loading, refresh } = useCloudReviewDetail(
+    environmentId,
+    review.id,
+    open,
+    review.orgId,
+  );
   const canOperate = useAtomValue(
     serverEnvironment.triageCloudReview.permissionAtom(environmentId),
   );
@@ -377,6 +382,7 @@ export function CloudReviewDetailDialog({
       environmentId,
       input: {
         reviewId: activeReview.id,
+        orgId: activeReview.orgId,
         findingIds: [findingId],
         quickAction,
       },
@@ -396,6 +402,7 @@ export function CloudReviewDetailDialog({
       environmentId,
       input: {
         reviewId: activeReview.id,
+        orgId: activeReview.orgId,
         findingIds: [findingId],
         decision: "open",
       },
@@ -414,6 +421,7 @@ export function CloudReviewDetailDialog({
       environmentId,
       input: {
         reviewId: activeReview.id,
+        orgId: activeReview.orgId,
         findingId,
         body,
       },
@@ -435,6 +443,7 @@ export function CloudReviewDetailDialog({
       environmentId,
       input: {
         reviewId: activeReview.id,
+        orgId: activeReview.orgId,
         verdict,
         ...(submitComment.trim() ? { comment: submitComment.trim() } : {}),
       },
@@ -455,6 +464,7 @@ export function CloudReviewDetailDialog({
       environmentId,
       input: {
         reviewId: activeReview.id,
+        orgId: activeReview.orgId,
         action,
       },
     });

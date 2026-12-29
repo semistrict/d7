@@ -11,7 +11,9 @@ import { formatOrgMemberLabel } from "../lib/message-author.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
 import {
+  isCloudReviewForbiddenError,
   normalizeDecisionAlias,
+  stripCloudReviewErrorPrefix,
   type CloudReviewActor,
   type CloudReviewFindingInput,
   type CloudReviewWalkthroughInput,
@@ -121,12 +123,31 @@ export async function handleDockyardReviewRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
-  if (pathname !== "/api/dockyard/reviews" && !pathname.startsWith("/api/dockyard/reviews/")) {
+  const projectReviewsMatch = /^\/api\/dockyard\/projects\/([^/]+)\/reviews(\/settings)?$/.exec(
+    pathname,
+  );
+  const scopedProjectId = projectReviewsMatch?.[1]
+    ? decodeURIComponent(projectReviewsMatch[1]).trim() || undefined
+    : undefined;
+  const isProjectReviewsSettings = Boolean(projectReviewsMatch?.[2]);
+  const isProjectReviewsRoot = Boolean(projectReviewsMatch && !projectReviewsMatch[2]);
+
+  if (
+    !projectReviewsMatch &&
+    pathname !== "/api/dockyard/reviews" &&
+    !pathname.startsWith("/api/dockyard/reviews/")
+  ) {
     return null;
   }
 
   const method = request.method.toUpperCase();
   const canWrite = hasDockyardPermission(session, "threads:write");
+  const canManageOrg = hasDockyardPermission(session, "org:manage");
+  const viewer = {
+    userId: session.userId,
+    userLogin: session.githubLogin,
+    canWrite,
+  };
   const displayName = formatOrgMemberLabel({
     userId: session.userId,
     displayName: session.displayName,
@@ -134,14 +155,28 @@ export async function handleDockyardReviewRoutes(
   });
   const orgDo = orgStub(env, session.orgId);
 
-  // GET / PUT /api/dockyard/reviews/settings
-  if (pathname === "/api/dockyard/reviews/settings") {
+  // GET / PUT /api/dockyard/reviews/settings OR /api/dockyard/projects/:projectId/reviews/settings
+  if (pathname === "/api/dockyard/reviews/settings" || isProjectReviewsSettings) {
+    const settingsProjectId =
+      scopedProjectId ?? (url.searchParams.get("projectId")?.trim() || undefined);
     if (method === "GET") {
-      const defaultReviewer = await orgDo.getCloudReviewDefaultReviewer();
-      return json({ defaultReviewer });
+      const settings = await orgDo.getCloudReviewDefaultReviewerSettings(settingsProjectId);
+      return json(settings);
     }
     if (method === "PUT" || method === "PATCH") {
-      if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+      const allowed = settingsProjectId
+        ? hasDockyardPermission(session, "projects:manage") || canManageOrg
+        : canManageOrg;
+      if (!allowed) {
+        return json(
+          {
+            error: settingsProjectId
+              ? "Forbidden: project management permission required."
+              : "Forbidden: organization admin permission required.",
+          },
+          403,
+        );
+      }
       const body = await readJsonObject(request);
       if (!body) return json({ error: "Expected JSON object body." }, 400);
       let next: CloudReviewDefaultReviewer | null = null;
@@ -179,14 +214,21 @@ export async function handleDockyardReviewRoutes(
           ...(options && Object.keys(options).length > 0 ? { options } : {}),
         };
       }
-      const defaultReviewer = await orgDo.setCloudReviewDefaultReviewer(next);
-      return json({ defaultReviewer });
+      try {
+        const settings = await orgDo.setCloudReviewDefaultReviewer(next, settingsProjectId);
+        return json(settings);
+      } catch (error) {
+        return json(
+          { error: error instanceof Error ? error.message : "Could not update review settings." },
+          400,
+        );
+      }
     }
     return json({ error: "Method not allowed." }, 405);
   }
 
-  // GET / POST /api/dockyard/reviews
-  if (pathname === "/api/dockyard/reviews") {
+  // GET / POST /api/dockyard/reviews OR /api/dockyard/projects/:projectId/reviews
+  if (pathname === "/api/dockyard/reviews" || isProjectReviewsRoot) {
     if (method === "GET") {
       const state = parseReviewState(url.searchParams.get("state"));
       if (state === "invalid") {
@@ -197,25 +239,33 @@ export async function handleDockyardReviewRoutes(
         rawLimit !== null && rawLimit.trim() !== "" && Number.isFinite(Number(rawLimit))
           ? Math.trunc(Number(rawLimit))
           : undefined;
-      const reviews = await orgDo.listCloudReviews({
-        ...(url.searchParams.get("threadId")?.trim()
-          ? { threadId: url.searchParams.get("threadId")!.trim() }
-          : {}),
-        ...(url.searchParams.get("repo")?.trim()
-          ? { repo: url.searchParams.get("repo")!.trim() }
-          : {}),
-        ...(url.searchParams.get("branch")?.trim()
-          ? { branch: url.searchParams.get("branch")!.trim() }
-          : {}),
-        ...(url.searchParams.get("projectId")?.trim()
-          ? { projectId: url.searchParams.get("projectId")!.trim() }
-          : {}),
-        ...(url.searchParams.get("workstreamId")?.trim()
-          ? { workstreamId: url.searchParams.get("workstreamId")!.trim() }
-          : {}),
-        ...(state ? { state } : {}),
-        ...(limit !== undefined ? { limit } : {}),
-      });
+      const rawSince = url.searchParams.get("sinceRevision");
+      const sinceRevision =
+        rawSince !== null && rawSince.trim() !== "" && Number.isFinite(Number(rawSince))
+          ? Math.floor(Number(rawSince))
+          : undefined;
+      const projectId = scopedProjectId ?? (url.searchParams.get("projectId")?.trim() || undefined);
+      const reviews = await orgDo.listCloudReviews(
+        {
+          ...(url.searchParams.get("threadId")?.trim()
+            ? { threadId: url.searchParams.get("threadId")!.trim() }
+            : {}),
+          ...(url.searchParams.get("repo")?.trim()
+            ? { repo: url.searchParams.get("repo")!.trim() }
+            : {}),
+          ...(url.searchParams.get("branch")?.trim()
+            ? { branch: url.searchParams.get("branch")!.trim() }
+            : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(url.searchParams.get("workstreamId")?.trim()
+            ? { workstreamId: url.searchParams.get("workstreamId")!.trim() }
+            : {}),
+          ...(state ? { state } : {}),
+          ...(sinceRevision !== undefined ? { sinceRevision } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        viewer,
+      );
       return json({ reviews });
     }
     if (method === "POST") {
@@ -229,12 +279,17 @@ export async function handleDockyardReviewRoutes(
         (typeof body.environmentId === "string" && body.environmentId.trim()) ||
         request.headers.get("X-D7-Environment-Id")?.trim() ||
         undefined;
+      const resolvedProjectId =
+        scopedProjectId ?? (typeof body.projectId === "string" ? body.projectId : undefined);
       try {
         const result = await orgDo.requestCloudReview(
           {
             title,
             ...(typeof body.instructions === "string" ? { instructions: body.instructions } : {}),
-            ...(typeof body.projectId === "string" ? { projectId: body.projectId } : {}),
+            ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+            ...(typeof body.localProjectId === "string"
+              ? { localProjectId: body.localProjectId }
+              : {}),
             ...(typeof body.repo === "string" ? { repo: body.repo } : {}),
             ...(typeof body.branch === "string" ? { branch: body.branch } : {}),
             ...(typeof body.base === "string" ? { base: body.base } : {}),
@@ -279,12 +334,32 @@ export async function handleDockyardReviewRoutes(
         url.searchParams.get("unreadOnly") === "true" || url.searchParams.get("unreadOnly") === "1";
       const markRead =
         url.searchParams.get("markRead") === "true" || url.searchParams.get("markRead") === "1";
-      const result = await orgDo.readCloudReviewResponses(idOrNumber, { unreadOnly, markRead });
-      return result ? json(result) : json({ error: "Review not found." }, 404);
+      if (markRead && !canWrite) {
+        return json({ error: "Forbidden: write permission required." }, 403);
+      }
+      try {
+        const result = await orgDo.readCloudReviewResponses(
+          idOrNumber,
+          { unreadOnly, markRead },
+          viewer,
+        );
+        return result ? json(result) : json({ error: "Review not found." }, 404);
+      } catch (error) {
+        const status = isCloudReviewForbiddenError(error) ? 403 : 400;
+        return json(
+          {
+            error:
+              error instanceof Error
+                ? stripCloudReviewErrorPrefix(error)
+                : "Could not read review responses.",
+          },
+          status,
+        );
+      }
     }
 
     if (action === "walkthrough" && method === "GET") {
-      const detail = await orgDo.getCloudReviewDetail(idOrNumber);
+      const detail = await orgDo.getCloudReviewDetail(idOrNumber, viewer);
       return detail
         ? json({ reviewId: detail.id, number: detail.number, walkthrough: detail.walkthrough })
         : json({ error: "Review not found." }, 404);
@@ -310,6 +385,7 @@ export async function handleDockyardReviewRoutes(
               : {}),
           },
           actor,
+          viewer,
         );
         return result ? json(result) : json({ error: "Review not found." }, 404);
       }
@@ -327,6 +403,7 @@ export async function handleDockyardReviewRoutes(
             findings: body.findings as ReadonlyArray<CloudReviewFindingInput>,
           },
           actor,
+          viewer,
         );
         return result ? json(result) : json({ error: "Review not found." }, 404);
       }
@@ -347,6 +424,7 @@ export async function handleDockyardReviewRoutes(
               : {}),
           },
           actor,
+          viewer,
         );
         return result ? json(result) : json({ error: "Review not found." }, 404);
       }
@@ -381,6 +459,7 @@ export async function handleDockyardReviewRoutes(
             ...(typeof body.evidence === "string" ? { evidence: body.evidence } : {}),
           },
           actor,
+          viewer,
         );
         return result ? json(result) : json({ error: "Review not found." }, 404);
       }
@@ -390,13 +469,14 @@ export async function handleDockyardReviewRoutes(
         if (op !== "close" && op !== "reopen" && op !== "cancel") {
           return json({ error: "action must be close, reopen, or cancel." }, 400);
         }
-        const review = await orgDo.lifecycleCloudReview(
+        const result = await orgDo.lifecycleCloudReview(
           idOrNumber,
           op,
           typeof body.reason === "string" ? body.reason : undefined,
           actor,
+          viewer,
         );
-        return review ? json({ review }) : json({ error: "Review not found." }, 404);
+        return result ? json(result) : json({ error: "Review not found." }, 404);
       }
 
       if (action === "responses") {
@@ -413,6 +493,7 @@ export async function handleDockyardReviewRoutes(
             ...(typeof body.line === "number" ? { line: body.line } : {}),
           },
           actor,
+          viewer,
         );
         return result ? json(result) : json({ error: "Review not found." }, 404);
       }
@@ -434,6 +515,7 @@ export async function handleDockyardReviewRoutes(
             ...(comments ? { comments } : {}),
           },
           actor,
+          viewer,
         );
         return result ? json(result) : json({ error: "Review not found." }, 404);
       }
@@ -446,13 +528,20 @@ export async function handleDockyardReviewRoutes(
           idOrNumber,
           body as unknown as CloudReviewWalkthroughInput,
           actor,
+          viewer,
         );
         return review ? json({ review }) : json({ error: "Review not found." }, 404);
       }
     } catch (error) {
+      const status = isCloudReviewForbiddenError(error) ? 403 : 400;
       return json(
-        { error: error instanceof Error ? error.message : "Review operation failed." },
-        400,
+        {
+          error:
+            error instanceof Error
+              ? stripCloudReviewErrorPrefix(error)
+              : "Review operation failed.",
+        },
+        status,
       );
     }
   }
@@ -462,7 +551,7 @@ export async function handleDockyardReviewRoutes(
   if (singleMatch?.[1]) {
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const idOrNumber = decodeURIComponent(singleMatch[1]);
-    const review = await orgDo.getCloudReviewDetail(idOrNumber);
+    const review = await orgDo.getCloudReviewDetail(idOrNumber, viewer);
     return review ? json({ review }) : json({ error: "Review not found." }, 404);
   }
 

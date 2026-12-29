@@ -1,4 +1,7 @@
-import { DEFAULT_CLOUD_REVIEWER } from "@t3tools/contracts/cloudReviews";
+import {
+  DEFAULT_CLOUD_REVIEWER,
+  type CloudReviewOptionValue,
+} from "@t3tools/contracts/cloudReviews";
 import { T, useGT } from "gt-react";
 import { ShieldCheckIcon } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -20,9 +23,16 @@ export function CloudReviewSettingsSection({ id }: { readonly id?: string }) {
     DEFAULT_CLOUD_REVIEWER.providerInstanceId,
   );
   const [model, setModel] = useState(DEFAULT_CLOUD_REVIEWER.model);
+  const [storedOptions, setStoredOptions] = useState<
+    Readonly<Record<string, CloudReviewOptionValue>> | undefined
+  >(undefined);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const activeOrgId = context?.activeOrg.orgId ?? null;
+  const canManageOrg =
+    Boolean(context?.activeOrg.isAdmin) ||
+    context?.activeOrg.role.toLowerCase() === "admin" ||
+    context?.activeOrg.role.toLowerCase() === "owner";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches organization default reviewer setting from Dockyard 7 REST API when active org changes
   useEffect(() => {
@@ -32,6 +42,7 @@ export function CloudReviewSettingsSection({ id }: { readonly id?: string }) {
       if (cancelled || !res.ok) return;
       setProviderInstanceId(res.data.defaultReviewer.providerInstanceId);
       setModel(res.data.defaultReviewer.model);
+      setStoredOptions(res.data.defaultReviewer.options);
       setLoaded(true);
     });
     return () => {
@@ -55,11 +66,13 @@ export function CloudReviewSettingsSection({ id }: { readonly id?: string }) {
     const res = await updateCloudReviewSettings({
       providerInstanceId: cleanProvider,
       model: cleanModel,
+      ...(storedOptions && Object.keys(storedOptions).length > 0 ? { options: storedOptions } : {}),
     });
     setSaving(false);
     if (res.ok) {
       setProviderInstanceId(res.data.defaultReviewer.providerInstanceId);
       setModel(res.data.defaultReviewer.model);
+      setStoredOptions(res.data.defaultReviewer.options);
       toastManager.add({
         type: "success",
         title: gt`Saved default reviewer`,
@@ -80,6 +93,7 @@ export function CloudReviewSettingsSection({ id }: { readonly id?: string }) {
     if (res.ok) {
       setProviderInstanceId(res.data.defaultReviewer.providerInstanceId);
       setModel(res.data.defaultReviewer.model);
+      setStoredOptions(res.data.defaultReviewer.options);
       toastManager.add({
         type: "success",
         title: gt`Reset default reviewer`,
@@ -107,7 +121,7 @@ export function CloudReviewSettingsSection({ id }: { readonly id?: string }) {
                 aria-label={gt`Default reviewer provider`}
                 placeholder={DEFAULT_CLOUD_REVIEWER.providerInstanceId}
                 value={providerInstanceId}
-                disabled={!loaded || saving}
+                disabled={!loaded || saving || !canManageOrg}
                 onChange={(event) => setProviderInstanceId(event.target.value)}
               />
             </div>
@@ -118,22 +132,26 @@ export function CloudReviewSettingsSection({ id }: { readonly id?: string }) {
                 aria-label={gt`Default reviewer model`}
                 placeholder={DEFAULT_CLOUD_REVIEWER.model}
                 value={model}
-                disabled={!loaded || saving}
+                disabled={!loaded || saving || !canManageOrg}
                 onChange={(event) => setModel(event.target.value)}
               />
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!loaded || saving}
-              onClick={() => void handleReset()}
-            >
-              <T>Reset</T>
-            </Button>
-            <Button size="sm" disabled={!loaded || saving} onClick={() => void handleSave()}>
-              <ShieldCheckIcon aria-hidden className="size-3.5" />
-              <T>Save</T>
-            </Button>
+            {canManageOrg ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!loaded || saving}
+                  onClick={() => void handleReset()}
+                >
+                  <T>Reset</T>
+                </Button>
+                <Button size="sm" disabled={!loaded || saving} onClick={() => void handleSave()}>
+                  <ShieldCheckIcon aria-hidden className="size-3.5" />
+                  <T>Save</T>
+                </Button>
+              </>
+            ) : null}
           </div>
         }
       />

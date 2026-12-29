@@ -374,7 +374,11 @@ async function extractMachineThreadScopeHints(
   );
   const pathThreadId = threadRouteMatch?.[1] ? safeDecodePathSegment(threadRouteMatch[1]) : null;
   const isWorkstreamContextRoute = threadRouteMatch?.[2] === "workstream-context";
-  if (!headerThreadId && !isWorkstreamContextRoute) {
+  const isReviewsRoute =
+    url.pathname === "/api/dockyard/reviews" ||
+    url.pathname.startsWith("/api/dockyard/reviews/") ||
+    /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
+  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute) {
     return null;
   }
 
@@ -455,6 +459,17 @@ async function extractMachineThreadScopeHints(
         url.pathname === "/api/dockyard/projects" ||
         url.pathname === "/api/dockyard/reviews"));
 
+  if (
+    isReviewsRoute &&
+    !headerThreadId &&
+    !targetThreadId &&
+    !requestedWorkstreamId &&
+    !localProjectId &&
+    !fallbackRepoHint
+  ) {
+    return null;
+  }
+
   return {
     headerThreadId,
     targetThreadId,
@@ -512,7 +527,24 @@ export async function authenticateMachineSession(
   let chosen: ForgeOrg | null = null;
   let chosenAccess: ActiveMemberAccess | null = null;
 
-  if (threadScope) {
+  const isReviewsRoute =
+    url.pathname === "/api/dockyard/reviews" ||
+    url.pathname.startsWith("/api/dockyard/reviews/") ||
+    /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
+  const explicitOrgId = isReviewsRoute
+    ? request.headers.get("X-D7-Org-Id")?.trim() || url.searchParams.get("orgId")?.trim() || null
+    : null;
+
+  if (explicitOrgId) {
+    const matchedOrg = cachedOrgs.find((org) => org.orgId === explicitOrgId) ?? null;
+    if (!matchedOrg) return null;
+    const access = await orgStub(env, matchedOrg.orgId)
+      .getActiveMemberAccess(owner)
+      .catch(() => null);
+    if (!access) return null;
+    chosen = matchedOrg;
+    chosenAccess = access;
+  } else if (threadScope) {
     type MachineBindingLookupResult =
       | { readonly status: "ok"; readonly binding: ThreadProjectRepoBinding | null }
       | { readonly status: "failed" };

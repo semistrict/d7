@@ -159,6 +159,10 @@ export async function handleDockyardRoutes(
     pathname.startsWith("/api/dockyard/access-requests/") ||
     pathname === "/api/dockyard/prompt-suggestions" ||
     pathname.startsWith("/api/dockyard/prompt-suggestions/") ||
+    pathname === "/api/dockyard/projects" ||
+    pathname.startsWith("/api/dockyard/projects/") ||
+    pathname === "/api/dockyard/memories" ||
+    pathname.startsWith("/api/dockyard/memories/") ||
     pathname === "/api/dockyard/reviews" ||
     pathname.startsWith("/api/dockyard/reviews/")
   ) {

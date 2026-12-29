@@ -1783,7 +1783,12 @@ const registerCloudTools = Effect.gen(function* () {
       if (!caller) return yield* new Cause.NoSuchElementError();
       const tool = (yield* list).find((candidate) => candidate.name === name);
       if (!tool) return yield* new Cause.NoSuchElementError();
-      const args = withoutUndeclaredToolSummary(payload, tool.inputSchema);
+      const rawArgs = withoutUndeclaredToolSummary(payload, tool.inputSchema);
+      // Delegated reviewer subagents must never impersonate the user via asUser.
+      const args =
+        caller.isSubagent && name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX) && "asUser" in rawArgs
+          ? Object.fromEntries(Object.entries(rawArgs).filter(([key]) => key !== "asUser"))
+          : rawArgs;
       return yield* McpToolAccess.checkCloudThreadTool.pipe(
         Effect.andThen(client.callThreadTool(name, args)),
         Effect.provideService(CallingThread, caller.thread.threadId),

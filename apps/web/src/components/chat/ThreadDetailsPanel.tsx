@@ -326,19 +326,18 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
             ) : null,
           hotbed:
-            density === "full" && !props.draftId ? (
-              <>
-                {visible.hotbed ? (
-                  <ThreadHotbedCommandsPanel
-                    environmentId={props.environmentId}
-                    threadId={props.threadId}
-                  />
-                ) : null}
-                <ThreadCloudReviewsPanel
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                />
-              </>
+            density === "full" && !props.draftId && visible.hotbed ? (
+              <ThreadHotbedCommandsPanel
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+              />
+            ) : null,
+          reviews:
+            density === "full" && !props.draftId && visible.reviews ? (
+              <ThreadCloudReviewsPanel
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+              />
             ) : null,
           automations:
             density === "full" && !props.draftId && visible.automations ? (

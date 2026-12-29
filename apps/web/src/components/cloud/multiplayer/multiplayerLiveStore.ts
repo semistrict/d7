@@ -7,6 +7,10 @@ import {
   CloudProjectsCache,
   cloudProjectsStorage,
 } from "@t3tools/client-runtime/cloud-projects-cache";
+import {
+  CloudReviewsCache,
+  cloudReviewsStorage,
+} from "@t3tools/client-runtime/cloud-reviews-cache";
 import { isOwnSharedThread } from "@t3tools/client-runtime/shared-threads";
 import type {
   CloudMemory,
@@ -42,6 +46,7 @@ import {
   importCloudMemories,
   listCloudMemories,
   listCloudProjects,
+  listCloudReviews,
   listOrgMachineStatuses,
   syncWorkstreams,
   listAccessRequests,
@@ -81,6 +86,7 @@ export interface PresenceEntry {
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
 const EMPTY_CLOUD_PROJECTS: ReadonlyArray<CloudProject> = [];
 const EMPTY_CLOUD_MEMORIES: ReadonlyArray<CloudMemory> = [];
+const EMPTY_CLOUD_REVIEWS: ReadonlyArray<CloudReview> = [];
 const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
 const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
 const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
@@ -136,6 +142,12 @@ let cloudMemoriesCache = new CloudMemoriesCache({
   notify: notifyListeners,
 });
 let cloudMemoriesFetchInFlight = false;
+let cloudReviewsCache = new CloudReviewsCache({
+  userId: null,
+  orgId: null,
+  notify: notifyListeners,
+});
+let cloudReviewsFetchInFlight = false;
 /** Which workstream took over from one that was merged away while this client watched. */
 const mergedInto = new Map<string, string>();
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
@@ -701,6 +713,17 @@ function clearCachedData(): void {
     notify: notifyListeners,
     storage: activeUserId ? cloudMemoriesStorage(activeUserId) : undefined,
   });
+  cloudReviewsFetchInFlight = false;
+  if (!activeUserId) {
+    cloudReviewsCache.clearPersisted();
+  }
+  cloudReviewsCache.close();
+  cloudReviewsCache = new CloudReviewsCache({
+    userId: activeUserId,
+    orgId: activeOrgId,
+    notify: notifyListeners,
+    storage: activeUserId ? cloudReviewsStorage(activeUserId) : undefined,
+  });
   mergedInto.clear();
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
@@ -758,6 +781,9 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       }
       if (event.memories !== undefined) {
         cloudMemoriesCache.snapshot(event.memories);
+      }
+      if (event.reviews !== undefined) {
+        cloudReviewsCache.snapshot(event.reviews);
       }
       if (event.machineStatuses !== undefined) {
         applyMachineStatusesSnapshot(event.machineStatuses);
@@ -830,6 +856,7 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       return;
     }
     case "review.upserted": {
+      cloudReviewsCache.upsert(event.review);
       for (const listener of cloudReviewUpsertedListeners) {
         listener(event.review);
       }
@@ -1002,6 +1029,7 @@ function loadOverHttp(options?: { readonly force?: boolean }): void {
   void loadWorkstreams(options);
   void loadCloudProjects(options);
   void loadCloudMemories(options);
+  void loadCloudReviews(options);
   void loadOrgMachineStatuses(options);
   void loadMentions(options);
   void loadAccessRequests(options);
@@ -1273,6 +1301,10 @@ function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
 
 function getCloudMemoriesSnapshot(): ReadonlyArray<CloudMemory> {
   return cloudMemoriesCache.list;
+}
+
+function getCloudReviewsSnapshot(): ReadonlyArray<CloudReview> {
+  return cloudReviewsCache.list;
 }
 
 export async function createCloudMemoryOptimistic(input: CloudMemoryCreateInput) {
@@ -1818,6 +1850,40 @@ export async function loadCloudMemories(options?: {
   }
 }
 
+export async function loadCloudReviews(options?: {
+  readonly force?: boolean;
+  readonly projectId?: string;
+}): Promise<void> {
+  if (
+    (!options?.force && !options?.projectId && cloudReviewsCache.hydrated) ||
+    cloudReviewsFetchInFlight
+  ) {
+    return;
+  }
+  const isCurrent = trackLoad();
+  cloudReviewsFetchInFlight = true;
+  const cache = cloudReviewsCache;
+  const sinceRevision =
+    !options?.force && !options?.projectId && cache.hydrated && cache.maxSyncRevision > 0
+      ? cache.maxSyncRevision
+      : undefined;
+  const result = await listCloudReviews({
+    ...(options?.projectId ? { projectId: options.projectId } : {}),
+    ...(sinceRevision !== undefined ? { sinceRevision } : {}),
+    limit: 100,
+  });
+  if (cache !== cloudReviewsCache) return;
+  cloudReviewsFetchInFlight = false;
+  if (!isCurrent()) return;
+  if (result.ok) {
+    if (sinceRevision !== undefined || options?.projectId) {
+      cloudReviewsCache.applyDelta(result.data.reviews);
+    } else {
+      cloudReviewsCache.snapshot(result.data.reviews);
+    }
+  }
+}
+
 export async function loadMentions(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && mentionsHydrated) || mentionsFetchInFlight) return;
   const isCurrent = trackLoad();
@@ -2343,6 +2409,14 @@ export function useCloudMemories(): ReadonlyArray<CloudMemory> {
     subscribeMultiplayerLiveStore,
     getCloudMemoriesSnapshot,
     () => EMPTY_CLOUD_MEMORIES,
+  );
+}
+
+export function useCloudReviews(): ReadonlyArray<CloudReview> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getCloudReviewsSnapshot,
+    () => EMPTY_CLOUD_REVIEWS,
   );
 }
 export function getWorkstreamMergedIntoSnapshot(workstreamId: string | null): string | null {

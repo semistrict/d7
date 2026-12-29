@@ -10,7 +10,12 @@ import * as CloudReviews from "./CloudReviews.ts";
 import * as DockyardLink from "./DockyardLink.ts";
 
 function makeTestLayer(
-  handler: (request: { readonly method: string; readonly url: string; readonly body: string }) => {
+  handler: (request: {
+    readonly method: string;
+    readonly url: string;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+  }) => {
     readonly status: number;
     readonly body: unknown;
   },
@@ -22,7 +27,12 @@ function makeTestLayer(
       Effect.sync(() => {
         const rawBody =
           request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-        const reply = handler({ method: request.method, url: request.url, body: rawBody });
+        const reply = handler({
+          method: request.method,
+          url: request.url,
+          headers: request.headers as Readonly<Record<string, string>>,
+          body: rawBody,
+        });
         return HttpClientResponse.fromWeb(
           request,
           new Response(JSON.stringify(reply.body), {
@@ -90,50 +100,69 @@ describe("CloudReviews server service", () => {
     ),
   );
 
-  it.effect("fetches thread reviews, PR reviews, detail, and submits user triage", () => {
-    const calls: Array<{ method: string; url: string; body: string }> = [];
-    const layer = makeTestLayer((req) => {
-      calls.push(req);
-      if (req.method === "GET" && req.url.includes("/api/dockyard/reviews?")) {
-        return { status: 200, body: { reviews: [sampleReview] } };
-      }
-      return {
-        status: 200,
-        body: {
-          review: {
-            ...sampleReview,
-            responses: [],
-            events: [],
-            walkthrough: null,
+  it.effect(
+    "fetches thread reviews with X-D7-Thread-Id, forwards orgId on detail/mutations, and submits user triage",
+    () => {
+      const calls: Array<{
+        method: string;
+        url: string;
+        headers: Readonly<Record<string, string>>;
+        body: string;
+      }> = [];
+      const layer = makeTestLayer((req) => {
+        calls.push(req);
+        if (req.method === "GET" && req.url.includes("/api/dockyard/reviews?")) {
+          return { status: 200, body: { reviews: [sampleReview] } };
+        }
+        return {
+          status: 200,
+          body: {
+            review: {
+              ...sampleReview,
+              responses: [],
+              events: [],
+              walkthrough: null,
+            },
           },
-        },
-      };
-    });
-
-    return Effect.gen(function* () {
-      const service = yield* CloudReviews.CloudReviews;
-      const threadRes = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-1") });
-      expect(threadRes.reviews).toHaveLength(1);
-      expect(threadRes.reviews[0]?.number).toBe(1);
-
-      const prRes = yield* service.getPullRequestReviews({
-        repo: "github.com/semistrict/d7",
-        branch: "t3/move-reviews-into-d7",
+        };
       });
-      expect(prRes.reviews).toHaveLength(1);
 
-      const detailRes = yield* service.triage({
-        reviewId: "rev_1",
-        findingIds: [1],
-        quickAction: "verify",
-      });
-      expect(detailRes.review.id).toBe("rev_1");
-      expect(calls[2]?.method).toBe("POST");
-      expect(JSON.parse(calls[2]!.body)).toMatchObject({
-        findingIds: [1],
-        quickAction: "verify",
-        actorKind: "user",
-      });
-    }).pipe(Effect.provide(layer));
-  });
+      return Effect.gen(function* () {
+        const service = yield* CloudReviews.CloudReviews;
+        const threadRes = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-1") });
+        expect(threadRes.reviews).toHaveLength(1);
+        expect(threadRes.reviews[0]?.number).toBe(1);
+        expect(calls[0]?.headers["x-d7-thread-id"]).toBe("thread-1");
+
+        const prRes = yield* service.getPullRequestReviews({
+          repo: "github.com/semistrict/d7",
+          branch: "t3/move-reviews-into-d7",
+        });
+        expect(prRes.reviews).toHaveLength(1);
+
+        const detailRes = yield* service.getDetail({
+          reviewId: "rev_1",
+          orgId: "org_b",
+        });
+        expect(detailRes.review.id).toBe("rev_1");
+        expect(calls[2]?.url).toContain("/api/dockyard/reviews/rev_1?orgId=org_b");
+
+        const triageRes = yield* service.triage({
+          reviewId: "rev_1",
+          orgId: "org_b",
+          findingIds: [1],
+          quickAction: "verify",
+        });
+        expect(triageRes.review.id).toBe("rev_1");
+        expect(calls[3]?.method).toBe("POST");
+        expect(calls[3]?.url).toContain("/api/dockyard/reviews/rev_1/triage?orgId=org_b");
+        expect(JSON.parse(calls[3]!.body)).toMatchObject({
+          findingIds: [1],
+          quickAction: "verify",
+          actorKind: "user",
+        });
+        expect(JSON.parse(calls[3]!.body)).not.toHaveProperty("orgId");
+      }).pipe(Effect.provide(layer));
+    },
+  );
 });
