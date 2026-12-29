@@ -1704,6 +1704,7 @@ function InboxPreview({
                 >
                   <WorkflowReferenceChip
                     reference={reference}
+                    environmentId={environmentId}
                     open={isShown(reference)}
                     onOpen={(opener) => onOpenLink(reference, opener)}
                   />

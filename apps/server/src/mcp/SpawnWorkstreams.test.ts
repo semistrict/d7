@@ -37,9 +37,11 @@ const fakeDockyard = (options?: {
   readonly workstreams?: ReadonlyArray<FakeWorkstream>;
   readonly refuses?: string;
   readonly createGate?: Effect.Effect<void>;
+  readonly autoAssignCoordinator?: boolean;
 }) => {
   const workstreams = new Map((options?.workstreams ?? []).map((entry) => [entry.id, entry]));
   const follows: Array<[string | undefined, string]> = [];
+  const linkedCalls: Array<string> = [];
   const client = {
     isLinked: Effect.succeed(true),
     collectProvenance: () => Effect.succeed({ checkouts: [{ repoFullName: "acme/app" }] }),
@@ -54,12 +56,15 @@ const fakeDockyard = (options?: {
     createWorkstream: ({ title }: { readonly title: string }) =>
       (options?.createGate ?? Effect.void).pipe(
         Effect.andThen(
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            const caller = yield* CallingThread;
+            const autoAssigned = options?.autoAssignCoordinator === true && caller !== undefined;
             const workstream = {
               id: `ws_new_${workstreams.size}`,
               title,
               status: "active",
-              threads: [],
+              threads: autoAssigned ? [caller] : [],
+              ...(autoAssigned ? { coordinator: { threadId: caller } } : {}),
             };
             workstreams.set(workstream.id, workstream);
             return { workstream };
@@ -74,6 +79,7 @@ const fakeDockyard = (options?: {
       threadId === options?.refuses
         ? Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "No." }))
         : Effect.gen(function* () {
+            linkedCalls.push(threadId);
             if (followLaunch) follows.push([yield* CallingThread, threadId]);
             workstreams.get(id)?.threads.push(threadId);
             return {};
@@ -81,6 +87,7 @@ const fakeDockyard = (options?: {
   } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
   return {
     follows,
+    linkedCalls,
     members: () => [...workstreams.values()].map(({ title, threads }) => ({ title, threads })),
     layer: SpawnWorkstreams.layer.pipe(
       Layer.provide(Layer.succeed(DockyardTaskClient.DockyardTaskClient, client)),
@@ -161,6 +168,19 @@ it.effect("separate, fenced and subagent work leaves workstreams alone", () => {
     expect(dockyard.members()).toEqual([]);
   }).pipe(Effect.provide(dockyard.layer));
 });
+
+it.effect(
+  "skips redundant parent link when cloud already assigns the creator as coordinator",
+  () => {
+    const dockyard = fakeDockyard({ autoAssignCoordinator: true, refuses: PARENT });
+    return Effect.gen(function* () {
+      const result = yield* share({ child: child("a"), request: { title: "Checkout" } });
+      expect(result.workstream).toMatchObject({ title: "Checkout", created: true });
+      expect(dockyard.linkedCalls).toEqual(["thread-a"]);
+      expect(dockyard.members()).toEqual([{ title: "Checkout", threads: [PARENT, "thread-a"] }]);
+    }).pipe(Effect.provide(dockyard.layer));
+  },
+);
 
 it.effect("a workstream made for a thread that cannot join is removed again", () => {
   const dockyard = fakeDockyard({ refuses: "thread-a" });

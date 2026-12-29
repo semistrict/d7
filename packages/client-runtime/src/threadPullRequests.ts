@@ -365,30 +365,30 @@ export function findLinkedThreadsForPullRequest(
   const parsedFromUrl = target.url
     ? sourceControlClients.parseChangeRequestUrl(target.url)?.link
     : undefined;
+  const trimmedHost = target.host?.trim() || null;
   if (parsedFromUrl) {
+    // URL already carries a host: never fall back across hosts on an exact miss.
     rawMatches = index.byFullKey.get(threadPullRequestKeyOf(parsedFromUrl));
-  }
-  if (
-    rawMatches === undefined &&
-    target.host &&
+  } else if (
+    trimmedHost &&
     target.repository &&
     target.number !== undefined &&
     target.number !== null
   ) {
     rawMatches = index.byFullKey.get(
       threadPullRequestKeyOf({
-        host: target.host,
+        host: trimmedHost,
         repository: target.repository,
         number: target.number,
       }),
     );
-  }
-  if (rawMatches === undefined) {
-    const repo = parsedFromUrl?.repository ?? target.repository;
-    const number = parsedFromUrl?.number ?? target.number;
-    if (repo && number !== undefined && number !== null) {
-      rawMatches = index.byRepoNumber.get(repoNumberKey(repo, number));
-    }
+  } else if (
+    !trimmedHost &&
+    target.repository &&
+    target.number !== undefined &&
+    target.number !== null
+  ) {
+    rawMatches = index.byRepoNumber.get(repoNumberKey(target.repository, target.number));
   }
   if (!rawMatches || rawMatches.length === 0) return [];
 

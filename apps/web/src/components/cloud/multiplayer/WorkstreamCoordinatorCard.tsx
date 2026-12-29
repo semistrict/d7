@@ -130,8 +130,13 @@ export function WorkstreamCoordinatorCard({
           minute: "2-digit",
         })
       : null;
-  const avatarSeed = coordinator?.avatarSeed || workstreamCoordinatorAvatarSeed(workstream.id);
+  const coordinatorSeed = workstreamCoordinatorAvatarSeed(workstream.id);
+  const avatarSeed = coordinator?.avatarSeed || coordinatorSeed;
   const identity = buildWorkstreamCoordinatorIdentity(workstream);
+  const isWorkstreamCoordinatorIdentity = (
+    shell: (typeof localShells)[number] | undefined,
+  ): shell is (typeof localShells)[number] =>
+    shell?.persistentIdentity?.avatarSeed === coordinatorSeed;
   const activeThreadId = isReleased ? null : (coordinator?.threadId ?? null);
   const linked = activeThreadId
     ? (threads.find((thread) => thread.threadId === activeThreadId) ?? null)
@@ -202,7 +207,7 @@ export function WorkstreamCoordinatorCard({
           )
         : undefined;
 
-    if (previousLocalShell?.persistentIdentity) {
+    if (isWorkstreamCoordinatorIdentity(previousLocalShell)) {
       const assumed = await assumePersistentIdentity({
         environmentId: launched.environmentId,
         input: {
@@ -259,7 +264,7 @@ export function WorkstreamCoordinatorCard({
 
     if (
       previousLocalShell &&
-      previousLocalShell.persistentIdentity &&
+      isWorkstreamCoordinatorIdentity(previousLocalShell) &&
       previousLocalShell.id !== launched.threadId
     ) {
       void settleThread({
@@ -318,7 +323,7 @@ export function WorkstreamCoordinatorCard({
       const local = localShells.find(
         (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
       );
-      if (local?.persistentIdentity) {
+      if (isWorkstreamCoordinatorIdentity(local)) {
         void setPersistentIdentity({
           environmentId: local.environmentId,
           input: { threadId: ThreadId.make(activeThreadId), persistentIdentity: null },

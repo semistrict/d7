@@ -12,7 +12,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
-import { environmentThreadShells } from "../../state/threads";
+import { quietVisibleThreadShellsAtom } from "../../state/threads";
 import { useOpenThread } from "../threads/thread-inspector-navigation";
 
 export interface PullRequestOpenThreadButtonProps {
@@ -34,14 +34,10 @@ export function PullRequestOpenThreadButton({
 }: PullRequestOpenThreadButtonProps) {
   const gt = useGT();
   const openThread = useOpenThread();
-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
-  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
-  const hidingAnywhere = useAtomValue(environmentThreadShells.anyEnvironmentHidingAtom);
+  const threads = useAtomValue(quietVisibleThreadShellsAtom);
 
   const matches = findLinkedThreadsForPullRequest(threads, target, {
     excludeThreadId,
-    hiddenThreadKeys: hiddenKeys,
-    hidingAnywhere,
   });
 
   if (matches.length === 0) return null;

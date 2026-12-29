@@ -577,7 +577,14 @@ export async function handleDockyardMultiplayerRoutes(
       if (body.assignCoordinator !== undefined && typeof body.assignCoordinator !== "boolean") {
         return json({ error: "assignCoordinator must be a boolean." }, 400);
       }
+      if (
+        body.autoStartCoordinator !== undefined &&
+        typeof body.autoStartCoordinator !== "boolean"
+      ) {
+        return json({ error: "autoStartCoordinator must be a boolean." }, 400);
+      }
       const assignCoordinator = body.assignCoordinator !== false;
+      const autoStartCoordinator = body.autoStartCoordinator === true;
       let coordinatorThread: {
         readonly environmentId?: string | null;
         readonly title?: string;
@@ -613,10 +620,22 @@ export async function handleDockyardMultiplayerRoutes(
 
       if (source && assignCoordinator && workstream.status !== "archived") {
         const viewer = { userId: session.userId, userLogin: session.githubLogin, canWrite };
-        const existingAccess = await orgDo
-          .getThreadAccess(source.watcher, session.userId, canWrite, session.githubLogin)
-          .catch(() => null);
-        if (!existingAccess || existingAccess.ownerUserId === session.userId) {
+        try {
+          const existingAccess = await orgDo.getThreadAccess(
+            source.watcher,
+            session.userId,
+            canWrite,
+            session.githubLogin,
+          );
+          if (existingAccess && existingAccess.ownerUserId !== session.userId) {
+            return json(
+              {
+                workstream,
+                coordinatorError: "Only the thread owner can assign it as coordinator.",
+              },
+              201,
+            );
+          }
           const resolvedEnvironmentId =
             coordinatorThread?.environmentId ??
             triggeringEnvironmentId ??
@@ -624,42 +643,65 @@ export async function handleDockyardMultiplayerRoutes(
             null;
           const resolvedTitle = coordinatorThread?.title || existingAccess?.title || "";
           const resolvedBranch = coordinatorThread?.branch ?? null;
-          await orgDo
-            .updateThreadAccess({
+          await orgDo.updateThreadAccess({
+            threadId: source.watcher,
+            environmentId: resolvedEnvironmentId,
+            title: resolvedTitle || `${workstream.title} Coordinator`,
+            actingUserId: session.userId,
+            actingDisplayName: displayName,
+            actingAvatarUrl: session.avatarUrl,
+            actingCanWrite: canWrite,
+            actingUserLogin: session.githubLogin,
+            ...(!existingAccess ? { accessMode: DEFAULT_THREAD_ACCESS_MODE } : {}),
+            addCollaboratorUserIds: workstream.participantUserIds,
+            addCollaboratorTeamIds: workstream.participantTeamIds,
+          });
+          const assigned = await orgDo.setWorkstreamCoordinator(
+            workstream.id,
+            {
               threadId: source.watcher,
               environmentId: resolvedEnvironmentId,
-              title: resolvedTitle || `${workstream.title} Coordinator`,
-              actingUserId: session.userId,
-              actingDisplayName: displayName,
-              actingAvatarUrl: session.avatarUrl,
-              actingCanWrite: canWrite,
-              actingUserLogin: session.githubLogin,
-              ...(!existingAccess ? { accessMode: DEFAULT_THREAD_ACCESS_MODE } : {}),
-              addCollaboratorUserIds: workstream.participantUserIds,
-              addCollaboratorTeamIds: workstream.participantTeamIds,
-            })
-            .catch(() => null);
-          const assigned = await orgDo
-            .setWorkstreamCoordinator(
-              workstream.id,
+              ...(resolvedTitle ? { title: resolvedTitle } : {}),
+              branch: resolvedBranch,
+              ownerUserId: session.userId,
+              ownerDisplayName: displayName,
+              ownerAvatarUrl: session.avatarUrl,
+              ownerLogin: session.githubLogin,
+              machineId: source.machine,
+            },
+            viewer,
+            source,
+          );
+          if (!assigned) {
+            return json(
               {
-                threadId: source.watcher,
-                environmentId: resolvedEnvironmentId,
-                ...(resolvedTitle ? { title: resolvedTitle } : {}),
-                branch: resolvedBranch,
-                ownerUserId: session.userId,
-                ownerDisplayName: displayName,
-                ownerAvatarUrl: session.avatarUrl,
-                ownerLogin: session.githubLogin,
-                machineId: source.machine,
+                workstream,
+                coordinatorError: "Could not assign calling thread as coordinator.",
               },
-              viewer,
-              source,
-            )
-            .catch(() => null);
-          if (assigned) {
-            return json({ workstream: assigned.workstream }, 201);
+              201,
+            );
           }
+          return json({ workstream: assigned.workstream }, 201);
+        } catch (error) {
+          return json(
+            {
+              workstream,
+              coordinatorError:
+                error instanceof Error
+                  ? error.message
+                  : "Could not assign calling thread as coordinator.",
+            },
+            201,
+          );
+        }
+      }
+
+      if (autoStartCoordinator && workstream.status === "active") {
+        const started = await orgDo
+          .autoStartWorkstreamCoordinator(workstream.id, eventOrigin)
+          .catch(() => null);
+        if (started) {
+          return json({ workstream: started, autoStartedCoordinator: true }, 201);
         }
       }
 

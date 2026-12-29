@@ -17,6 +17,7 @@ import { textDirection } from "../../textDirection";
 import { IssueDetailPanel } from "../issue/IssueDetailPanel";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
+import { PullRequestOpenThreadButton } from "../pullRequest/PullRequestOpenThreadButton";
 import { PULL_REQUEST_STATE_PRESENTATION } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 
@@ -57,11 +58,13 @@ function WorkflowReferenceMark({ reference }: { readonly reference: Shown }) {
 /** A thing the run touched, as a chip that opens it beside the run. */
 export function WorkflowReferenceChip({
   reference,
+  environmentId,
   open,
   small = false,
   onOpen,
 }: {
   readonly reference: Shown;
+  readonly environmentId?: EnvironmentId | undefined;
   /** It shows in the pane now, so another click closes it. */
   readonly open: boolean;
   /** On a step, where the label is enough. */
@@ -71,7 +74,8 @@ export function WorkflowReferenceChip({
   const label = workflowReferenceLabel(reference);
   const title = reference.title === label ? "" : reference.title;
   const name = title === "" ? label : `${label} ${title}`;
-  return (
+  const pullRequest = workflowReferencePullRequest(reference);
+  const chip = (
     <button
       type="button"
       aria-pressed={open}
@@ -91,6 +95,22 @@ export function WorkflowReferenceChip({
         </span>
       )}
     </button>
+  );
+  if (pullRequest === null) return chip;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1">
+      {chip}
+      <PullRequestOpenThreadButton
+        target={{
+          url: reference.url,
+          host: pullRequest.host,
+          repository: pullRequest.repository,
+          number: pullRequest.number,
+          environmentId,
+        }}
+        stopPropagation
+      />
+    </span>
   );
 }
 

@@ -5,13 +5,14 @@ import {
   type PullRequestLookupTarget,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { msg } from "gt-i18n";
+import { msg, part, plural } from "gt-i18n";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text } from "nitro-ui-renderer";
 
-import { m as mNow } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { selectSplitDetail, useSplitRole } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { environmentProjects, environmentThreadShells } from "../../state/threads.ts";
+import { environmentProjects, quietVisibleThreadShellsAtom } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -40,16 +41,14 @@ export function PullRequestOpenThreadButton({
   excludeThreadId,
 }: PullRequestOpenThreadButtonProps) {
   const theme = useTheme();
+  const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const threads = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
-  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
-  const hidingAnywhere = useAtomValue(environmentThreadShells.anyEnvironmentHidingAtom);
+  const splitRole = useSplitRole();
+  const threads = useAtomValue(quietVisibleThreadShellsAtom);
   const projects = useAtomValue(environmentProjects.projectsAtom);
 
   const matches = findLinkedThreadsForPullRequest(threads, target, {
     excludeThreadId,
-    hiddenThreadKeys: hiddenKeys,
-    hidingAnywhere,
   });
 
   if (matches.length === 0) return null;
@@ -66,7 +65,7 @@ export function PullRequestOpenThreadButton({
               project.environmentId === match.environmentId && project.id === shell.projectId,
           )?.title
         : undefined) ?? mNow(msg("Project"));
-    navigation.push("Thread", {
+    selectSplitDetail<DetailRoutes, "Thread">(navigation, splitRole, "Thread", {
       environmentId: match.environmentId as EnvironmentId,
       threadId: match.threadId as ThreadId,
       title: match.title || mNow(msg("Untitled thread")),
@@ -88,12 +87,26 @@ export function PullRequestOpenThreadButton({
     });
   };
 
+  const count = matches.length;
+  const accessibilityTitle =
+    count === 1
+      ? m(msg`Open thread: ${{ title: matches[0]!.title }}`)
+      : m(
+          msg`${plural(
+            { count },
+            {
+              one: part`Open ${{ count }} linked thread`,
+              other: part`Open ${{ count }} linked threads`,
+            },
+          )}`,
+        );
+
   return (
-    <Pressable layout={BUTTON_LAYOUT} onPress={handlePress}>
+    <Pressable layout={BUTTON_LAYOUT} accessibilityTitle={accessibilityTitle} onPress={handlePress}>
       <Icon name="bubble.left.and.text.bubble.right" size={13} color={theme.secondary} />
-      {matches.length > 1 ? (
+      {count > 1 ? (
         <Text fontSize={11} color={theme.secondary}>
-          {String(matches.length)}
+          {String(count)}
         </Text>
       ) : null}
     </Pressable>

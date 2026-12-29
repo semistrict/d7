@@ -10,7 +10,7 @@ import { MessageSquareIcon } from "lucide-react";
 import type { MouseEvent, PointerEvent } from "react";
 
 import { cn } from "~/lib/utils";
-import { useVisibleThreadShells } from "~/state/entities";
+import { useQuietVisibleThreadShells } from "~/state/entities";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -45,7 +45,7 @@ export function PullRequestOpenThreadButton({
 }: PullRequestOpenThreadButtonProps) {
   const gt = useGT();
   const navigate = useNavigate();
-  const visibleThreads = useVisibleThreadShells(target != null);
+  const visibleThreads = useQuietVisibleThreadShells(target != null);
 
   const shellMatches = target
     ? findLinkedThreadsForPullRequest(visibleThreads, target, { excludeThreadId })

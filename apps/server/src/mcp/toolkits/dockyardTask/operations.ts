@@ -176,10 +176,15 @@ export const makeWorkstreamOperations = (
         input.projectRepos === undefined
           ? (yield* caller.provenance()).checkouts[0]?.repoFullName
           : undefined;
-      const shouldCoordinate = caller.threadId !== undefined && linkCurrentThread !== false;
-      const described = shouldCoordinate ? yield* client.describeThread(caller.threadId) : null;
+      const described =
+        caller.threadId !== undefined ? yield* client.describeThread(caller.threadId) : null;
+      const isMainThread = described === null || described.canCoordinate !== false;
+      const shouldCoordinate =
+        caller.threadId !== undefined && linkCurrentThread !== false && isMainThread;
+      const shouldAutoStartOrchestrator =
+        caller.threadId !== undefined && linkCurrentThread !== false && !isMainThread;
       const coordinatorThread =
-        described === null
+        !shouldCoordinate || described === null
           ? undefined
           : {
               ...(described.environmentId !== undefined
@@ -191,12 +196,30 @@ export const makeWorkstreamOperations = (
       const created = yield* client.createWorkstream({
         ...input,
         ...(defaultRepo ? { projectRepos: [defaultRepo] } : {}),
-        ...(caller.threadId !== undefined && linkCurrentThread === false
-          ? { assignCoordinator: false }
-          : {}),
+        ...(caller.threadId !== undefined && !shouldCoordinate ? { assignCoordinator: false } : {}),
+        ...(shouldAutoStartOrchestrator ? { autoStartCoordinator: true } : {}),
         ...(coordinatorThread ? { coordinatorThread } : {}),
       });
-      if (!shouldCoordinate) return created;
+      if (caller.threadId === undefined || linkCurrentThread === false) return created;
+      if (!shouldCoordinate) {
+        if (linkCurrentThread !== true) return created;
+        const workstreamId = WorkstreamLinks.workstreamIn(created)?.id;
+        if (workstreamId === undefined) return created;
+        return yield* WorkstreamLinks.linkThread(client, {
+          workstreamId,
+          threadId: caller.threadId,
+        }).pipe(
+          Effect.match({
+            onSuccess: () => ({ ...created, linkedCurrentThread: true, isCoordinator: false }),
+            onFailure: (error) => ({
+              ...created,
+              linkedCurrentThread: false,
+              isCoordinator: false,
+              linkError: error.message,
+            }),
+          }),
+        );
+      }
       const workstreamRecord =
         typeof created.workstream === "object" && created.workstream !== null
           ? (created.workstream as Record<string, unknown>)
@@ -209,6 +232,14 @@ export const makeWorkstreamOperations = (
           : null;
       if (coordinatorRecord?.threadId === caller.threadId) {
         return { ...created, linkedCurrentThread: true, isCoordinator: true };
+      }
+      if (typeof created.coordinatorError === "string" && created.coordinatorError.length > 0) {
+        return {
+          ...created,
+          linkedCurrentThread: false,
+          isCoordinator: false,
+          coordinatorError: created.coordinatorError,
+        };
       }
       const workstreamId = WorkstreamLinks.workstreamIn(created)?.id;
       if (workstreamId !== undefined) {

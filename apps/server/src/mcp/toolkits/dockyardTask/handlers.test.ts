@@ -2,7 +2,13 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
@@ -896,7 +902,10 @@ it.effect(
       const testLayer = makeHandlerTestLayer({
         credentials: makeCredentials(),
         httpLayer: http.layer,
-        threadShell: makeThreadShell({ providerInstanceId: codexInstanceId }),
+        threadShell: makeThreadShell({
+          providerInstanceId: codexInstanceId,
+          persistentIdentity: null,
+        }),
         scope: {
           thread: {
             threadId: TEST_THREAD_ID,
@@ -978,6 +987,77 @@ it.effect(
         threadId: TEST_THREAD_ID,
         environmentId: TEST_ENV_ID,
       });
+    }),
+);
+
+it.effect(
+  "auto-starts a dedicated coordinator instead of assigning side chats or special threads",
+  () =>
+    Effect.gen(function* () {
+      const specialShells = [
+        makeThreadShell({
+          lineage: {
+            parentThreadId: ThreadId.make("thread-main"),
+            relationshipToParent: "fork",
+            rootThreadId: ThreadId.make("thread-main"),
+            sideChat: true,
+          },
+        }),
+        makeThreadShell({
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: TEST_THREAD_ID,
+            workflowStep: true,
+          },
+        }),
+        makeThreadShell({
+          persistentIdentity: {
+            name: TrimmedNonEmptyString.make("Minder"),
+            description: TrimmedNonEmptyString.make("Watches threads"),
+            avatarSeed: TrimmedNonEmptyString.make("minder"),
+          },
+        }),
+      ];
+
+      for (const shell of specialShells) {
+        const http = makeMockHttpClient(({ method, url }) => {
+          const parsed = new URL(url);
+          if (parsed.pathname === "/api/dockyard/workstreams" && method === "POST") {
+            return {
+              status: 201,
+              body: {
+                workstream: { id: "ws_special", title: "Special" },
+                autoStartedCoordinator: true,
+              },
+            };
+          }
+          return { status: 404, body: { error: "not found" } };
+        });
+        const testLayer = makeHandlerTestLayer({
+          credentials: makeCredentials(),
+          httpLayer: http.layer,
+          threadShell: shell,
+          scope: {
+            thread: {
+              threadId: TEST_THREAD_ID,
+              providerSessionId: "provider-session-1",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+          },
+        });
+        yield* callTool("d7_create_workstream", { title: "Special" }).pipe(
+          Effect.provide(testLayer),
+        );
+        expect(http.requests).toHaveLength(1);
+        expect(http.requests[0]?.body).toMatchObject({
+          assignCoordinator: false,
+          autoStartCoordinator: true,
+        });
+        expect(
+          (http.requests[0]?.body as Record<string, unknown> | undefined)?.coordinatorThread,
+        ).toBeUndefined();
+      }
     }),
 );
 

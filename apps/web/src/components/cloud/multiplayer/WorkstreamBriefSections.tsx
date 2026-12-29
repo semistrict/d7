@@ -603,29 +603,38 @@ function PullRequestRow({
   );
 }
 
-function CollapsibleClosedPullRequests({
+function CollapsiblePullRequestGroup({
+  label,
+  icon,
   pullRequests,
   environmentIds,
+  dataToggleAttr,
+  borderTop = true,
 }: {
+  readonly label: ReactNode;
+  readonly icon: ReactNode;
   readonly pullRequests: ReadonlyArray<WorkstreamPullRequest>;
   readonly environmentIds: ReadonlyMap<string, string>;
+  readonly dataToggleAttr: "closed" | "unknown";
+  readonly borderTop?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   if (pullRequests.length === 0) return null;
-  const hasMerged = pullRequests.some(({ state }) => state === "merged");
-  const hasClosed = pullRequests.some(({ state }) => state === "closed");
-  const label =
-    hasMerged && hasClosed ? <T>Merged &amp; closed</T> : hasMerged ? <T>Merged</T> : <T>Closed</T>;
   return (
-    <div className="flex flex-col border-t border-border">
+    <div className={cn("flex flex-col", borderTop && "border-t border-border")}>
       <button
         type="button"
         aria-expanded={expanded}
-        data-workstream-pull-requests-closed-toggle="true"
+        data-workstream-pull-requests-closed-toggle={
+          dataToggleAttr === "closed" ? "true" : undefined
+        }
+        data-workstream-pull-requests-unknown-toggle={
+          dataToggleAttr === "unknown" ? "true" : undefined
+        }
         onClick={() => setExpanded((value) => !value)}
         className="flex w-fit cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />
+        {icon}
         {label}
         <span className="text-2xs tabular-nums">{pullRequests.length}</span>
         {expanded ? (
@@ -659,19 +668,22 @@ function WorkstreamPullRequestsSection({
   readonly environmentIds: ReadonlyMap<string, string>;
 }) {
   const gt = useGT();
-  const openPullRequests = pullRequests.filter(
-    ({ state }) => state !== "merged" && state !== "closed",
-  );
+  const openPullRequests = pullRequests.filter(({ state }) => state === "open");
+  const unknownPullRequests = pullRequests.filter(({ state }) => state === null);
   const closedPullRequests = pullRequests.filter(
     ({ state }) => state === "merged" || state === "closed",
   );
-  const open = pullRequests.filter(({ state }) => state === "open").length;
+  const open = openPullRequests.length;
   if (pullRequests.length === 0) return null;
+  const hasMerged = closedPullRequests.some(({ state }) => state === "merged");
+  const hasClosed = closedPullRequests.some(({ state }) => state === "closed");
+  const closedLabel =
+    hasMerged && hasClosed ? <T>Merged &amp; closed</T> : hasMerged ? <T>Merged</T> : <T>Closed</T>;
   return (
     <CollapsibleWorkstreamSection
       key={workstreamId}
       dataAttr="pull-requests"
-      defaultCollapsed={openPullRequests.length === 0}
+      defaultCollapsed={open === 0}
       heading={<T>Pull requests</T>}
       badge={
         <>
@@ -690,7 +702,7 @@ function WorkstreamPullRequestsSection({
       }
     >
       <div className="max-h-80 overflow-y-auto rounded-lg border border-border bg-card">
-        {openPullRequests.length > 0 ? (
+        {open > 0 ? (
           <>
             <ul className="flex flex-col divide-y divide-border">
               {openPullRequests.map((pullRequest) => (
@@ -701,15 +713,31 @@ function WorkstreamPullRequestsSection({
                 />
               ))}
             </ul>
-            <CollapsibleClosedPullRequests
-              key={workstreamId}
+            <CollapsiblePullRequestGroup
+              key={`${workstreamId}:unknown`}
+              dataToggleAttr="unknown"
+              label={<T>Status unknown</T>}
+              icon={
+                <PullRequestGlyph.pullRequest
+                  aria-hidden
+                  className="size-3.5 text-muted-foreground"
+                />
+              }
+              pullRequests={unknownPullRequests}
+              environmentIds={environmentIds}
+            />
+            <CollapsiblePullRequestGroup
+              key={`${workstreamId}:closed`}
+              dataToggleAttr="closed"
+              label={closedLabel}
+              icon={<CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />}
               pullRequests={closedPullRequests}
               environmentIds={environmentIds}
             />
           </>
         ) : (
           <ul className="flex flex-col divide-y divide-border">
-            {closedPullRequests.map((pullRequest) => (
+            {[...unknownPullRequests, ...closedPullRequests].map((pullRequest) => (
               <PullRequestRow
                 key={pullRequest.url}
                 pullRequest={pullRequest}

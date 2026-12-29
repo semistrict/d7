@@ -202,7 +202,7 @@ const ListWorkstreamsTool = Tool.make("d7_list_workstreams", {
 
 const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
   description:
-    "Create a shared workstream with a title and brief goal. Defaults projectRepos to the current repo and assigns this thread as the workstream's coordinator unless linkCurrentThread is false.",
+    "Create a shared workstream with a title and brief goal. Defaults projectRepos to the current repo. Assigns a main thread as coordinator (or auto-starts a dedicated coordinator when called from a side chat or special thread) unless linkCurrentThread is false.",
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
     goal: Schema.optional(

@@ -6,6 +6,7 @@ import {
   readWorkflowQuestion,
   workflowAnswer,
   workflowPausedBeat,
+  workflowReferencePullRequest,
   workflowResultLines,
   workflowRunState,
   type WorkflowBeat,
@@ -22,6 +23,7 @@ import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
+import { PullRequestOpenThreadButton } from "../pull-requests/PullRequestOpenThreadButton";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -326,24 +328,42 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             <RelativeTime timestamp={run.startedAt} sentence={workflowStartedAgo(run.workflow)} />
           </Text>
         </View>
-        {run.subject === undefined ? null : (
-          <Pressable
-            accessibilityRole="link"
-            disabled={openSubject === null}
-            onPress={openSubject ?? undefined}
-            className="flex-row items-center gap-1.5 self-start pt-1 active:opacity-60"
-          >
-            <Text
-              className={cn(
-                "text-sm",
-                openSubject === null ? "text-foreground-secondary" : "text-primary-text",
-              )}
-              numberOfLines={1}
-            >
-              {workflowSubjectLine(run.subject)}
-            </Text>
-          </Pressable>
-        )}
+        {run.subject === undefined
+          ? null
+          : (() => {
+              const subjectPr = workflowReferencePullRequest(run.subject);
+              return (
+                <View className="flex-row items-center gap-1.5 pt-1">
+                  <Pressable
+                    accessibilityRole="link"
+                    disabled={openSubject === null}
+                    onPress={openSubject ?? undefined}
+                    className="min-w-0 shrink flex-row items-center gap-1.5 active:opacity-60"
+                  >
+                    <Text
+                      className={cn(
+                        "text-sm",
+                        openSubject === null ? "text-foreground-secondary" : "text-primary-text",
+                      )}
+                      numberOfLines={1}
+                    >
+                      {workflowSubjectLine(run.subject)}
+                    </Text>
+                  </Pressable>
+                  {subjectPr ? (
+                    <PullRequestOpenThreadButton
+                      target={{
+                        url: run.subject.url,
+                        host: subjectPr.host,
+                        repository: subjectPr.repository,
+                        number: subjectPr.number,
+                        environmentId,
+                      }}
+                    />
+                  ) : null}
+                </View>
+              );
+            })()}
       </View>
       {feed === null ? (
         <>

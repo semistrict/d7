@@ -550,6 +550,23 @@ describe("findLinkedThreadsForPullRequest and mergePullRequestLinkedThreads", ()
       "thr-other-env",
     ]);
 
+    const wrongHostByUrl = findLinkedThreadsForPullRequest(threads, {
+      url: "https://git.example/pingdotgg/t3code/pulls/42",
+      host: "github.com",
+      repository: "pingdotgg/t3code",
+      number: 42,
+      environmentId: envA,
+    });
+    expect(wrongHostByUrl).toEqual([]);
+
+    const wrongHostByRef = findLinkedThreadsForPullRequest(threads, {
+      host: "git.example",
+      repository: "pingdotgg/t3code",
+      number: 42,
+      environmentId: envA,
+    });
+    expect(wrongHostByRef).toEqual([]);
+
     const byRepoNumber = findLinkedThreadsForPullRequest(
       threads,
       { repository: "pingdotgg/t3code", number: 42 },

@@ -80,25 +80,44 @@ const make = Effect.gen(function* () {
     const title = request?.title ?? parent.title.slice(0, TITLE_MAX_LENGTH);
     const goal = request?.goal?.trim();
     const describedParent = yield* client.describeThread(parent.id);
-    const coordinatorThread = {
-      ...(describedParent?.environmentId !== undefined
-        ? { environmentId: describedParent.environmentId }
-        : {}),
-      title: describedParent?.title ?? parent.title,
-      ...(describedParent?.branch !== undefined ? { branch: describedParent.branch } : {}),
-    };
-    const created = workstreamIn(
-      yield* client.createWorkstream({
-        title,
-        ...(goal ? { goal } : {}),
-        ...(repo ? { projectRepos: [repo] } : {}),
-        coordinatorThread,
-      }),
-    );
+    const canCoordinate = describedParent?.canCoordinate !== false;
+    const coordinatorThread = canCoordinate
+      ? {
+          ...(describedParent?.environmentId !== undefined
+            ? { environmentId: describedParent.environmentId }
+            : {}),
+          title: describedParent?.title ?? parent.title,
+          ...(describedParent?.branch !== undefined ? { branch: describedParent.branch } : {}),
+        }
+      : undefined;
+    const createdReply = yield* client.createWorkstream({
+      title,
+      ...(goal ? { goal } : {}),
+      ...(repo ? { projectRepos: [repo] } : {}),
+      ...(canCoordinate
+        ? { coordinatorThread }
+        : { assignCoordinator: false, autoStartCoordinator: true }),
+    });
+    const created = workstreamIn(createdReply);
     if (created === undefined) return undefined;
+    const workstreamRecord =
+      typeof createdReply.workstream === "object" && createdReply.workstream !== null
+        ? (createdReply.workstream as Record<string, unknown>)
+        : null;
+    const coordinatorRecord =
+      workstreamRecord &&
+      typeof workstreamRecord.coordinator === "object" &&
+      workstreamRecord.coordinator !== null
+        ? (workstreamRecord.coordinator as Record<string, unknown>)
+        : null;
+    const parentAlreadyLinked = coordinatorRecord?.threadId === parent.id;
     // A workstream made only for these two is worth nothing without both.
-    yield* linkThread(client, { workstreamId: created.id, threadId: parent.id }).pipe(
-      Effect.andThen(linkChild(created.id, child, followLaunch)),
+    const linkBoth = parentAlreadyLinked
+      ? linkChild(created.id, child, followLaunch)
+      : linkThread(client, { workstreamId: created.id, threadId: parent.id }).pipe(
+          Effect.andThen(linkChild(created.id, child, followLaunch)),
+        );
+    yield* linkBoth.pipe(
       Effect.tapError(() => client.deleteWorkstream(created.id).pipe(Effect.ignore)),
     );
     return { id: created.id, title: created.title, created: true };

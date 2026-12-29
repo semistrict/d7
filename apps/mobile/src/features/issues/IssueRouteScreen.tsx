@@ -253,37 +253,41 @@ function LinkedPullRequests(props: {
       {props.links.map((link) => {
         const status = pullRequestStatus(link, m);
         return (
-          <Pressable
+          <View
             key={`${link.repository}#${link.number}`}
-            accessibilityRole="button"
-            accessibilityLabel={gt`${{ status: status.label }} pull request ${{ number: String(link.number) }}, ${{ title: link.title }}`}
-            onPress={() =>
-              sameHost
-                ? navigation.dispatch(
-                    StackActions.push("PullRequest", {
-                      environmentId: props.params.environmentId,
-                      projectId: props.params.projectId,
-                      repository: link.repository,
-                      number: link.number,
-                      ...(props.params.host ? { host: props.params.host } : {}),
-                    }),
-                  )
-                : void tryOpenExternalUrl(link.url)
-            }
-            className="flex-row items-center gap-2 rounded-2xl bg-grouped-card p-3 active:opacity-70"
+            className="flex-row items-center gap-1 rounded-2xl bg-grouped-card pr-3"
           >
-            <SymbolView name={status.icon} size={15} tintColorClassName={status.tint} />
-            <View className="min-w-0 flex-1">
-              <Text className="text-sm" numberOfLines={2}>
-                {link.title}
-              </Text>
-              <Text className="font-mono text-2xs text-foreground-muted" numberOfLines={1}>
-                {link.repository}#{link.number}
-                {link.closesIssue
-                  ? ` · ${gt({ context: "the pull request closes this issue" })`closes`}`
-                  : ""}
-              </Text>
-            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`${{ status: status.label }} pull request ${{ number: String(link.number) }}, ${{ title: link.title }}`}
+              onPress={() =>
+                sameHost
+                  ? navigation.dispatch(
+                      StackActions.push("PullRequest", {
+                        environmentId: props.params.environmentId,
+                        projectId: props.params.projectId,
+                        repository: link.repository,
+                        number: link.number,
+                        ...(props.params.host ? { host: props.params.host } : {}),
+                      }),
+                    )
+                  : void tryOpenExternalUrl(link.url)
+              }
+              className="min-w-0 flex-1 flex-row items-center gap-2 p-3 active:opacity-70"
+            >
+              <SymbolView name={status.icon} size={15} tintColorClassName={status.tint} />
+              <View className="min-w-0 flex-1">
+                <Text className="text-sm" numberOfLines={2}>
+                  {link.title}
+                </Text>
+                <Text className="font-mono text-2xs text-foreground-muted" numberOfLines={1}>
+                  {link.repository}#{link.number}
+                  {link.closesIssue
+                    ? ` · ${gt({ context: "the pull request closes this issue" })`closes`}`
+                    : ""}
+                </Text>
+              </View>
+            </Pressable>
             <PullRequestOpenThreadButton
               target={{
                 url: link.url,
@@ -294,7 +298,7 @@ function LinkedPullRequests(props: {
               }}
             />
             <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
-          </Pressable>
+          </View>
         );
       })}
     </View>
