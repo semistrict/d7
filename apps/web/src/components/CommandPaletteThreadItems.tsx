@@ -1,3 +1,4 @@
+import { isThreadListedAsSettled } from "@t3tools/client-runtime/state/thread-inbox";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
@@ -110,7 +111,7 @@ function PaletteThreadPullRequestNumber({ thread }: { thread: SidebarThreadSumma
     <ThreadSearchPullRequestNumber
       thread={thread}
       query={use(CommandPaletteThreadQueryContext)}
-      settled={thread.settledOverride === "settled"}
+      settled={isThreadListedAsSettled(thread)}
     />
   );
 }

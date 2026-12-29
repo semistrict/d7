@@ -1,7 +1,6 @@
 import { useGT } from "gt-react";
 import {
   EllipsisIcon,
-  LayersIcon,
   MergeIcon,
   MessageSquarePlusIcon,
   SlidersHorizontalIcon,
@@ -26,6 +25,7 @@ import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { mergeWorkstreams, type WorkstreamSummary } from "./multiplayerApi";
 import { applyWorkstreamMerged, useWorkstreams } from "./multiplayerLiveStore";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 export function WorkstreamActionsMenu({
   workstream,
@@ -102,7 +102,7 @@ export function WorkstreamActionsMenu({
             <MenuSubPopup className="max-w-72">
               {others.map((other) => (
                 <MenuItem key={other.id} onClick={() => void handleMerge(other)}>
-                  <LayersIcon />
+                  <WorkstreamAvatar workstream={other} size={16} className="size-4" />
                   <MenuItemLabel>{other.title}</MenuItemLabel>
                 </MenuItem>
               ))}

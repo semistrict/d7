@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT } from "gt-react";
-import { CheckCircle2Icon, LayersIcon, Undo2Icon } from "lucide-react";
+import { CheckCircle2Icon, Undo2Icon } from "lucide-react";
 import { useState } from "react";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";
@@ -9,6 +9,7 @@ import { Input } from "../../ui/input";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { completeWorkstreamTask, releaseWorkstreamTask } from "./multiplayerApi";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 import {
   applyTaskUpdated,
@@ -111,7 +112,7 @@ function ActiveClaimedTaskBannerConnected({ threadId }: { readonly threadId: str
           params={{ workstreamId: claimedTask.workstreamId }}
           className="inline-flex max-w-40 items-center gap-1 truncate text-2xs text-muted-foreground hover:text-foreground hover:underline"
         >
-          <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+          <WorkstreamAvatar workstreamId={claimedTask.workstreamId} size={12} className="size-3" />
           <span className="truncate">{claimedTask.workstreamTitle}</span>
         </Link>
       </div>

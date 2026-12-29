@@ -27,7 +27,11 @@ import { mSource, msg, type M } from "gt-i18n";
 
 import { formatCompactRelativeElapsed, relativeTimeElapsedMs } from "../relativeTime.ts";
 import { resolveThreadProviderStack, type EnvironmentThreadShell } from "./models.ts";
-import { createInboxReturnTracker } from "./threadInbox.ts";
+import {
+  createInboxReturnTracker,
+  isThreadListedAsSettled,
+  isWorkstreamCoordinatorThread,
+} from "./threadInbox.ts";
 import { canMarkThreadUnread } from "./threadSelection.ts";
 import { threadLimitRecoveryOwnsSnooze } from "./threadExecution.ts";
 import { threadHandoffClosesComposer } from "./peerLinks.ts";
@@ -447,15 +451,15 @@ export function getThreadListOrderedSection(input: {
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   for (const thread of visible) {
-    if (thread.persistentIdentity != null) {
+    if (thread.persistentIdentity != null && !isWorkstreamCoordinatorThread(thread)) {
       // Unpinned persistent agents have their own alphabetical band below pins; pinned ones stay pinned regardless of status.
       if (thread.pinnedAt != null) pinned.push(thread);
       continue;
     }
     const snoozed = effectiveSnoozed(thread, { now: input.now });
-    const settled =
-      thread.settledOverride === "settled" &&
-      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
+    const settled = isThreadListedAsSettled(thread, {
+      queued: queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true,
+    });
     const section = resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null });
     if (section === "pinned") pinned.push(thread);
     else if (section === "active") active.push(thread);

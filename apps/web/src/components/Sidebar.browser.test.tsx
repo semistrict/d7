@@ -54,6 +54,11 @@ import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
+import {
+  applyWorkstreamUpserted,
+  resetMultiplayerLiveStoreForTests,
+} from "./cloud/multiplayer/multiplayerLiveStore";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 import { SidebarProvider } from "./ui/sidebar";
@@ -73,6 +78,7 @@ vi.mock("./sidebar/SidebarThreadRow", { spy: true });
 vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
+vi.mock("./cloud/DockyardOrgSwitcher", { spy: true });
 vi.mock("../state/terminalSessions", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -239,6 +245,117 @@ it("offers a way back when the environment filter hides every thread", async () 
   await screen.getByRole("button", { name: "Show all environments" }).click();
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
+});
+
+it("filters and clears threads by workstream from the sidebar scope menu", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  stack.defer(() => resetMultiplayerLiveStoreForTests());
+  resetMultiplayerLiveStoreForTests();
+
+  const web = project("web");
+  const api = project("api");
+  const inWorkstream = threadShell(web.id, 0);
+  const outsideWorkstream = threadShell(api.id, 1);
+  const workstream = {
+    id: "ws_alpha",
+    title: "Alpha launch",
+    goal: "Ship alpha",
+    status: "active" as const,
+    teamId: null,
+    teamSlug: null,
+    coordinator: {
+      threadId: inWorkstream.id,
+      environmentId: inWorkstream.environmentId,
+      ownerUserId: "u1",
+      ownerDisplayName: "Ramon",
+      ownerAvatarUrl: null,
+      provider: "codex",
+      model: "gpt-5",
+      avatarSeed: "ws-alpha-avatar",
+      assignedAt: 1,
+      leaseState: "active" as const,
+      leaseExpiresAt: null,
+      lastSeenAt: 1,
+      handoff: null,
+    },
+  };
+  applyWorkstreamUpserted(workstream);
+
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [],
+    sidebarWorkstreamScopeId: null,
+  });
+  vi.mocked(useDockyardContext).mockReturnValue({
+    forge: {
+      kind: "github",
+      displayName: "GitHub",
+      host: "github.com",
+      orgUrl: "https://github.com/semistrict",
+      membersUrl: "https://github.com/orgs/semistrict/people",
+      teamsUrl: "https://github.com/orgs/semistrict/teams",
+    },
+    user: {
+      userId: "u1",
+      login: "ramon",
+      username: "ramon",
+      githubLogin: "ramon",
+      displayName: "Ramon",
+      avatarUrl: null,
+      profileUrl: "https://github.com/ramon",
+      githubConnected: true,
+      myTeamIds: [],
+      myTeamSlugs: [],
+    },
+    activeOrg: {
+      orgId: "org1",
+      slug: "semistrict",
+      login: "semistrict",
+      name: "semistrict",
+      avatarUrl: null,
+      htmlUrl: "https://github.com/semistrict",
+      isPersonal: false,
+      role: "owner",
+      roles: ["owner"],
+      permissions: [],
+      isAdmin: true,
+    },
+    orgs: [],
+    members: [],
+    teams: [],
+  });
+  vi.mocked(useProjects).mockReturnValue([web, api]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([inWorkstream, outsideWorkstream]);
+  stack.defer(() => vi.mocked(useDockyardContext).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+
+  await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
+  await expect.element(page.getByPlaceholder("Search workstreams and projects...")).toBeVisible();
+  await page.getByRole("option", { name: "Alpha launch" }).click();
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe("ws_alpha");
+
+  await screen.getByRole("combobox", { name: "Workstream: Alpha launch", exact: true }).click();
+  await page.getByRole("option", { name: "Alpha launch" }).click();
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
 });
 
 // regression: #33251 opening a thread outside the project filter reset it to All projects
@@ -1802,5 +1919,79 @@ describe("sidebar thread project name", () => {
     await expect
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
+  });
+
+  it("places a persistent agent avatar in the projectIcon slot on card rows, falling back to the title line when hidden", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+
+    const scratchProject: Project = {
+      ...project("scratch"),
+      title: "No project",
+      isScratch: true,
+    };
+    const coordinatorThread = makeThreadFixture({
+      environmentId: scratchProject.environmentId,
+      projectId: scratchProject.id,
+      id: ThreadId.make("coord-thread"),
+      title: "Rollout Coordinator",
+      hasPendingUserInput: true,
+      persistentIdentity: {
+        name: "Rollout Coordinator",
+        description: "Coordinates rollout",
+        avatarSeed: "workstream-coordinator:ws_rollout",
+      },
+    });
+    vi.mocked(useProjects).mockReturnValue([scratchProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([coordinatorThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+
+    {
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+
+      const card = () =>
+        screen.container.querySelector<HTMLElement>('[data-testid="sidebar-row-card"]');
+      await expect.poll(card).not.toBeNull();
+      const lines = Array.from(card()!.firstElementChild!.children) as Array<HTMLElement>;
+
+      // Default layout: avatar replaces projectIcon on the top line, not duplicated on the title line.
+      expect(
+        lines[0]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).not.toBeNull();
+      expect(
+        lines[1]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).toBeNull();
+    }
+
+    // When projectIcon is hidden, the avatar falls back to the title line.
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: { hidden: ["projectIcon"] },
+    });
+    {
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+
+      const card = () =>
+        screen.container.querySelector<HTMLElement>('[data-testid="sidebar-row-card"]');
+      await expect.poll(card).not.toBeNull();
+      const lines = Array.from(card()!.firstElementChild!.children) as Array<HTMLElement>;
+
+      expect(
+        lines[0]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).toBeNull();
+      expect(
+        lines[1]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).not.toBeNull();
+    }
   });
 });

@@ -2469,14 +2469,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       }}
     />
   ) : undefined;
+  const hasLeadingIcon = Boolean(props.project || thread.persistentIdentity != null);
   const replacesProjectIcon =
     selectionMode &&
     !grouped &&
-    Boolean(props.project) &&
+    hasLeadingIcon &&
     VISIBLE_ROW_LINES.some((line) => rowLayout[line].some((token) => token.id === "projectIcon"));
   const checkboxSize =
-    replacesProjectIcon ||
-    (selectionMode && variant !== "card" && !inFolder && Boolean(props.project))
+    replacesProjectIcon || (selectionMode && variant !== "card" && !inFolder && hasLeadingIcon)
       ? Math.round(metrics.projectIconSize)
       : 22;
   const selectionCheckbox = selectionMode ? (
@@ -3055,11 +3055,12 @@ export function threadRowItemNode(
   token: SidebarRowToken,
   content: ThreadRowItemContent,
   m: M = mSource,
+  options?: { readonly showPersistentAvatarOnTitle?: boolean },
 ): ReactNode {
   const { metrics, tone, project, pr, agents } = content;
   switch (token.id) {
     case "title":
-      return content.persistentAvatarSeed ? (
+      return options?.showPersistentAvatarOnTitle && content.persistentAvatarSeed ? (
         <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
           <PersistentAgentAvatar
             seed={content.persistentAvatarSeed}
@@ -3083,7 +3084,12 @@ export function threadRowItemNode(
         </Text>
       );
     case "projectIcon":
-      return project ? (
+      return content.persistentAvatarSeed ? (
+        <PersistentAgentAvatar
+          seed={content.persistentAvatarSeed}
+          size={Math.round(metrics.projectIconSize)}
+        />
+      ) : project ? (
         <ProjectFavicon
           environmentId={content.environmentId}
           faviconPath={project.faviconPath}
@@ -3295,17 +3301,21 @@ export function ThreadRowLines(props: {
   const titleLine =
     VISIBLE_ROW_LINES.find((line) => layout[line].some((token) => token.id === "title")) ?? "top";
   const titleLineIndex = VISIBLE_ROW_LINES.indexOf(titleLine);
+  const hasLeadingIcon = Boolean(content.persistentAvatarSeed || content.project);
+  const showsProjectIcon = VISIBLE_ROW_LINES.some((line) =>
+    layout[line].some((token) => token.id === "projectIcon"),
+  );
   const nodes = new Map<SidebarRowToken, ReactNode>();
   const itemNode = (token: SidebarRowToken) => {
     if (nodes.has(token)) return nodes.get(token);
     const node =
       token.id === "time" && status !== null
         ? status
-        : token.id === "projectIcon" &&
-            props.projectIconReplacement !== undefined &&
-            content.project
+        : token.id === "projectIcon" && props.projectIconReplacement !== undefined && hasLeadingIcon
           ? props.projectIconReplacement
-          : threadRowItemNode(token, content, m);
+          : threadRowItemNode(token, content, m, {
+              showPersistentAvatarOnTitle: !showsProjectIcon,
+            });
     nodes.set(token, node);
     return node;
   };
@@ -3338,7 +3348,7 @@ export function ThreadRowLines(props: {
       0,
       layout[titleLine].findIndex((token) => token.id === "title"),
     )
-    .some((token) => token.id === "projectIcon" && content.project)
+    .some((token) => token.id === "projectIcon" && hasLeadingIcon)
     ? metrics.projectIconSize + 8
     : 0;
   const renderItems = (tokens: ReadonlyArray<SidebarRowToken>, onTitleLine: boolean) =>

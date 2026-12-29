@@ -1,4 +1,6 @@
 // oxlint-disable effecttsgo/global-timers -- Shelf placement timers run in web and native clients, outside an Effect runtime.
+import { isWorkstreamCoordinatorAvatarSeed } from "@t3tools/contracts/workstreams";
+
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import {
   activeOrderKeyAt,
@@ -7,6 +9,7 @@ import {
   toSortableTimestamp,
 } from "./threadSort.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
+import { resolveThreadListRowStatus, type ThreadListRowStatusInput } from "./threadStatus.ts";
 
 type WorkingThreadInput = Pick<
   EnvironmentThreadShell,
@@ -24,6 +27,73 @@ type WorkingThreadInput = Pick<
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
   return isThreadRunWorking(thread);
+}
+
+export function isWorkstreamCoordinatorThread(thread: {
+  readonly persistentIdentity?: EnvironmentThreadShell["persistentIdentity"];
+}): boolean {
+  return isWorkstreamCoordinatorAvatarSeed(thread.persistentIdentity?.avatarSeed);
+}
+
+type CoordinatorAttentionInput = ThreadListRowStatusInput &
+  Pick<EnvironmentThreadShell, "hasActionableProposedPlan" | "interactionMode">;
+
+function workstreamCoordinatorNeedsUserAttention(thread: CoordinatorAttentionInput): boolean {
+  if (thread.interactionMode === "plan" && thread.hasActionableProposedPlan) return true;
+  const pendingRequest = thread.source?.pendingRuntimeRequest;
+  if (
+    pendingRequest != null &&
+    pendingRequest.kind !== "auth_refresh" &&
+    pendingRequest.kind !== "dynamic_tool_call"
+  ) {
+    return true;
+  }
+  const status = resolveThreadListRowStatus(thread);
+  return (
+    status === "approval" ||
+    status === "input" ||
+    status === "action" ||
+    status === "request" ||
+    status === "failed" ||
+    status === "limited"
+  );
+}
+
+type ThreadListedSettledInput = WorkingThreadInput &
+  CoordinatorAttentionInput &
+  Pick<EnvironmentThreadShell, "pinnedAt" | "settledOverride"> & {
+    readonly persistentIdentity?: EnvironmentThreadShell["persistentIdentity"];
+  };
+
+/**
+ * Workstream coordinators keep running in the background while remaining unsettled on the server
+ * so their workstream watches stay active. When idle and not needing the user, list them in
+ * Settled unless pinned or explicitly reopened.
+ */
+function isIdleWorkstreamCoordinator(
+  thread: ThreadListedSettledInput,
+  options?: {
+    readonly isWorking?: boolean | undefined;
+    readonly queued?: boolean | undefined;
+  },
+): boolean {
+  if (!isWorkstreamCoordinatorThread(thread)) return false;
+  if (thread.pinnedAt != null) return false;
+  if (thread.settledOverride === "active") return false;
+  if (options?.queued === true) return false;
+  if (options?.isWorking ?? isThreadWorking(thread)) return false;
+  return !workstreamCoordinatorNeedsUserAttention(thread);
+}
+
+export function isThreadListedAsSettled(
+  thread: ThreadListedSettledInput,
+  options?: {
+    readonly isWorking?: boolean | undefined;
+    readonly queued?: boolean | undefined;
+  },
+): boolean {
+  if (options?.queued === true) return false;
+  return thread.settledOverride === "settled" || isIdleWorkstreamCoordinator(thread, options);
 }
 
 /** Like `isThreadWorking`, but a pending guest request does not pause the run itself. */
@@ -337,7 +407,10 @@ export function createInboxReturnTracker() {
         const archivedAt = hasPlacement ? (thread.archivedAt ?? null) : null;
         const deletedAt = hasPlacement ? (thread.deletedAt ?? null) : null;
         const pinnedAt = hasPlacement ? (thread.pinnedAt ?? null) : null;
-        const hasPersistentIdentity = hasPlacement && thread.persistentIdentity != null;
+        const hasPersistentIdentity =
+          hasPlacement &&
+          thread.persistentIdentity != null &&
+          !isWorkstreamCoordinatorThread(thread);
         const settledOverride = hasPlacement ? (thread.settledOverride ?? null) : null;
         const settledAt = hasPlacement ? (thread.settledAt ?? null) : null;
         const snoozedAt = hasPlacement ? (thread.snoozedAt ?? null) : null;
@@ -378,7 +451,7 @@ export function createInboxReturnTracker() {
             thread.archivedAt != null ||
             thread.deletedAt != null ||
             thread.pinnedAt != null ||
-            thread.persistentIdentity != null ||
+            (thread.persistentIdentity != null && !isWorkstreamCoordinatorThread(thread)) ||
             thread.settledOverride === "settled" ||
             effectiveSnoozed(thread, {
               // oxlint-disable-next-line effecttsgo/global-date -- Snooze checks compare wall-clock ISO times.
