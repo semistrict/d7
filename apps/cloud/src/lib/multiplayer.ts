@@ -1,6 +1,8 @@
 import {
   WORKSTREAM_TASK_PRIORITIES,
   isWorkstreamTaskPriority,
+  validateWorkstreamTaskProjectRepos,
+  validateWorkstreamTaskTags,
 } from "@t3tools/contracts/workstreams";
 import type {
   OrgPresencePeer,
@@ -199,6 +201,36 @@ export function validateWorkstreamItemPriority(
     ok: false,
     error: `Invalid task priority. Expected one of: ${WORKSTREAM_TASK_PRIORITIES.join(", ")}, or null.`,
   };
+}
+
+export function validateWorkstreamItemTags(
+  kind: WorkstreamItemKind,
+  tags: unknown,
+):
+  | { readonly ok: true; readonly tags: Array<string> }
+  | { readonly ok: false; readonly error: string } {
+  if (tags === undefined || tags === null) {
+    return { ok: true, tags: [] };
+  }
+  if (kind !== "task") {
+    return { ok: false, error: "Only task items can have tags." };
+  }
+  return validateWorkstreamTaskTags(tags);
+}
+
+export function validateWorkstreamItemProjectRepos(
+  kind: WorkstreamItemKind,
+  projectRepos: unknown,
+):
+  | { readonly ok: true; readonly projectRepos: Array<string> }
+  | { readonly ok: false; readonly error: string } {
+  if (projectRepos === undefined || projectRepos === null) {
+    return { ok: true, projectRepos: [] };
+  }
+  if (kind !== "task") {
+    return { ok: false, error: "Only task items can have project associations." };
+  }
+  return validateWorkstreamTaskProjectRepos(projectRepos);
 }
 
 export function createMultiplayerForbiddenError(

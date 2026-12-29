@@ -176,6 +176,9 @@ export interface WorkstreamItemRecord {
   readonly body: string;
   readonly status: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
   readonly priority?: WorkstreamTaskPriority | null;
+  readonly sortOrder?: number | null;
+  readonly tags?: ReadonlyArray<string>;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly author: WorkstreamAuthor;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -227,6 +230,9 @@ export interface WorkstreamContextTask {
   readonly title: string;
   readonly status: WorkstreamTaskStatus;
   readonly priority?: WorkstreamTaskPriority | null;
+  readonly sortOrder?: number | null;
+  readonly tags?: ReadonlyArray<string>;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly claimedBy: string | null;
 }
 
@@ -403,6 +409,13 @@ export type MultiplayerLiveServerEvent =
       readonly type: "workstream.item.deleted";
       readonly workstreamId: string;
       readonly itemId: string;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
+      readonly type: "workstream.items.reordered";
+      readonly workstreamId: string;
+      readonly itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>;
+      readonly updatedAt?: number;
       readonly workstream: WorkstreamSummary;
     }
   | {

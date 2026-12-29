@@ -121,6 +121,7 @@ import {
   surroundSelectionWithMark,
   stepCaretAcrossStyledEdge,
   type IsKnownModel,
+  type IsKnownWorkstream,
   type RichDocMap,
   type RichRun,
   type SkillMeta,
@@ -164,6 +165,8 @@ import {
 } from "@t3tools/client-runtime/composer-editor/draft-history";
 import type { ComposerEditorMode } from "@t3tools/client-runtime/composer-editor/draft-history-cache";
 import { ModelMentionChip, modelMentionKey, modelMentionKeysAtom } from "./chat/ModelMentionChip";
+import { useKnownWorkstreamIds } from "./cloud/multiplayer/multiplayerLiveStore";
+import { WorkstreamContextChip } from "./cloud/multiplayer/WorkstreamContextChip";
 import {
   getTimelinePageScrollKey,
   isTimelineScrollKey,
@@ -533,6 +536,51 @@ const ComposerModelExtension = Node.create({
   },
   addNodeView() {
     return ReactNodeViewRenderer(ComposerModelNodeView);
+  },
+});
+
+function ComposerWorkstreamNodeView({ node }: NodeViewProps) {
+  const actions = use(ComposerContextActionsContext);
+  const workstreamId = String(node.attrs.workstreamId);
+  const source = String(node.attrs.source);
+  return (
+    <NodeViewWrapper
+      as="span"
+      className={CHIP_NODE_SELECTION_CLASS_NAME}
+      contentEditable={false}
+      spellCheck={false}
+      data-composer-workstream-chip={workstreamId}
+    >
+      <WorkstreamContextChip
+        workstreamId={workstreamId}
+        environmentId={actions.environmentId}
+        fallback={source}
+      />
+    </NodeViewWrapper>
+  );
+}
+
+/** `ws_…` from the `@` menu or pasted text; `source` is the exact prompt text. */
+const ComposerWorkstreamExtension = Node.create({
+  name: "composer-workstream",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      workstreamId: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-workstream]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-workstream": "", ...HTMLAttributes }];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerWorkstreamNodeView);
   },
 });
 
@@ -1309,6 +1357,7 @@ function createComposerExtensions(richText: boolean) {
     ComposerSecretExtension,
     ComposerSkillExtension,
     ComposerModelExtension,
+    ComposerWorkstreamExtension,
     ComposerCitationExtension,
     ComposerContextReferenceExtension,
     ComposerChipSelectionExtension,
@@ -1456,10 +1505,14 @@ function ComposerPromptEditorTiptapInner(
 
   const { environmentId } = use(ComposerContextActionsContext);
   const modelKeys = useAtomValue(modelMentionKeysAtom(environmentId ?? ""));
-  // Stable so a skills or models refresh does not rerun the controlled-value effect.
+  const knownWorkstreamIds = useKnownWorkstreamIds();
+  // Stable so a skills, models, or workstreams refresh does not rerun the controlled-value effect.
   const skillLabelFor = useStableCallback((name: string) => composerSkillMeta(skills, name));
   const isKnownModel = useStableCallback((instanceId: string, model: string) =>
     modelKeys.has(modelMentionKey(instanceId, model)),
+  );
+  const isKnownWorkstream = useStableCallback((workstreamId: string) =>
+    knownWorkstreamIds.has(workstreamId),
   );
 
   const initialExpandedCursor = Math.max(0, Math.min(value.length, props.initialExpandedCursor));
@@ -1667,7 +1720,8 @@ function ComposerPromptEditorTiptapInner(
       token?.type === "secret" ||
       token?.type === "mention" ||
       (token?.type === "skill" && skillLabelFor(token.value) !== null) ||
-      (token?.type === "model" && isKnownModel(token.instanceId, token.model));
+      (token?.type === "model" && isKnownModel(token.instanceId, token.model)) ||
+      (token?.type === "workstream" && isKnownWorkstream(token.workstreamId));
     const lastToken = tokens.at(-1);
     if (isChip(lastToken) && lastToken?.end === text.length) {
       text += " ";
@@ -1690,7 +1744,13 @@ function ComposerPromptEditorTiptapInner(
       const nested = ["listItem", "taskItem", "blockquote"].some((name) =>
         hasAncestor($paste, name),
       );
-      const options = { styling: richText, literalText, literalLength, isKnownModel };
+      const options = {
+        styling: richText,
+        literalText,
+        literalLength,
+        isKnownModel,
+        isKnownWorkstream,
+      };
       const pastedList =
         !onNewLine &&
         $paste.parentOffset === 0 &&
@@ -1710,7 +1770,14 @@ function ComposerPromptEditorTiptapInner(
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        {
+          styling: richText,
+          blocks: !nested,
+          literalText,
+          literalLength,
+          isKnownModel,
+          isKnownWorkstream,
+        },
         (content) => {
           editorInstance
             .chain()
@@ -2197,12 +2264,13 @@ function ComposerPromptEditorTiptapInner(
         },
       },
       onUpdate: ({ editor: updated, transaction }) => {
-        // Undo can restore a chip for a skill or model the environment no longer offers.
+        // Undo can restore a chip for a skill, model, or workstream that is no longer available.
         if (!literalText && isHistoryTransaction(transaction)) {
           const stale = skillChipReplacements(
             updated.state.doc,
             skillLabelFor,
             isKnownModel,
+            isKnownWorkstream,
           ).filter(({ node }) => node.isText);
           if (stale.length > 0) {
             replaceSkillChips(updated, stale);
@@ -2403,7 +2471,12 @@ function ComposerPromptEditorTiptapInner(
       editor.view.updateState(restoredState);
       // Edits from another draft or answer were grouped last, so the next edit starts its own step.
       editor.view.dispatch(closeHistory(editor.state.tr));
-      const replacements = skillChipReplacements(editor.state.doc, skillLabelFor, isKnownModel);
+      const replacements = skillChipReplacements(
+        editor.state.doc,
+        skillLabelFor,
+        isKnownModel,
+        isKnownWorkstream,
+      );
       if (replacements.length > 0) replaceSkillChips(editor, replacements);
     };
 
@@ -2440,6 +2513,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                isKnownWorkstream,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2459,6 +2533,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                isKnownWorkstream,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2468,7 +2543,12 @@ function ComposerPromptEditorTiptapInner(
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value, draftKey);
       editor.commands.setContent(
-        buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+        buildDocJson(value, skillLabelFor, {
+          styling: richText,
+          literalText,
+          isKnownModel,
+          isKnownWorkstream,
+        }),
         {
           emitUpdate: false,
         },
@@ -2519,6 +2599,7 @@ function ComposerPromptEditorTiptapInner(
     richText,
     skillLabelFor,
     isKnownModel,
+    isKnownWorkstream,
     value,
   ]);
 
@@ -2561,17 +2642,18 @@ function ComposerPromptEditorTiptapInner(
     [editor],
   );
 
-  // Reconcile loaded or switched provider skills and models without rebuilding citation node views.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- replaces skill and model chip nodes in the Tiptap document when the provider skill or model list loads or changes
+  // Reconcile loaded or switched provider skills, models, and workstreams without rebuilding citation node views.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- replaces skill, model, and workstream chip nodes in the Tiptap document when the available lists load or change
   useEffect(() => {
     if (!editor || literalText) return;
     const replacements = skillChipReplacements(
       editor.state.doc,
       (name) => composerSkillMeta(skills, name),
       (instanceId, model) => modelKeys.has(modelMentionKey(instanceId, model)),
+      (workstreamId) => knownWorkstreamIds.has(workstreamId),
     );
     if (replacements.length > 0) replaceSkillChips(editor, replacements);
-  }, [editor, literalText, modelKeys, skills]);
+  }, [editor, knownWorkstreamIds, literalText, modelKeys, skills]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
   useLayoutEffect(() => {
@@ -2836,6 +2918,7 @@ function insertMarkdownParagraphs(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    isKnownWorkstream?: IsKnownWorkstream;
   },
   insertContent: (content: JSONContent[] | JSONContent) => void,
 ): void {

@@ -328,7 +328,7 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(7_500);
+  expect(totalBytes).toBeLessThan(9_000);
 });
 
 it.effect(
@@ -1330,6 +1330,83 @@ it.effect(
       expect(listUrl.searchParams.get("status")).toBe("review");
       expect(listUrl.searchParams.get("priority")).toBe("urgent");
       expect(listUrl.searchParams.get("search")).toBe("SSRF");
+    }),
+);
+
+it.effect(
+  "forwards task tags, projectRepos, tag/project filters, and d7_reorder_workstream_tasks",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient(() => ({ status: 200, body: { ok: true, tasks: [] } }));
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "gpt-6.3-astra",
+        },
+      });
+      const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell,
+        gitLayer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: codexInstanceId,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        yield* callTool("d7_add_workstream_item", {
+          workstreamId: "ws_sec",
+          kind: "task",
+          title: "Fix Linux read tool injection",
+          tags: ["security", "severity:high", "pr:9"],
+          projectRepos: ["semistrict/d7"],
+        });
+        yield* callTool("d7_update_workstream_item", {
+          workstreamId: "ws_sec",
+          itemId: "wsi_1",
+          tags: ["security", "severity:critical"],
+          projectRepos: ["semistrict/d7", "semistrict/hotbed"],
+        });
+        yield* callTool("d7_reorder_workstream_tasks", {
+          workstreamId: "ws_sec",
+          taskIds: ["wsi_2", "wsi_1"],
+          beforeTaskId: "wsi_3",
+        });
+        yield* callTool("d7_list_tasks", {
+          workstreamId: "ws_sec",
+          tags: ["security", "pr:*"],
+          projectRepo: "semistrict/d7",
+        });
+      }).pipe(Effect.provide(layer));
+
+      expect(http.requests).toHaveLength(4);
+      expect(http.requests[0]?.body).toMatchObject({
+        kind: "task",
+        tags: ["security", "severity:high", "pr:9"],
+        projectRepos: ["semistrict/d7"],
+      });
+      expect(http.requests[1]?.body).toEqual({
+        tags: ["security", "severity:critical"],
+        projectRepos: ["semistrict/d7", "semistrict/hotbed"],
+      });
+      expect(new URL(http.requests[2]!.url).pathname).toBe(
+        "/api/dockyard/workstreams/ws_sec/tasks/reorder",
+      );
+      expect(http.requests[2]?.body).toEqual({
+        taskIds: ["wsi_2", "wsi_1"],
+        beforeTaskId: "wsi_3",
+      });
+      const listUrl = new URL(http.requests[3]!.url);
+      expect(listUrl.searchParams.getAll("tag")).toEqual(["security", "pr:*"]);
+      expect(listUrl.searchParams.get("projectRepo")).toBe("semistrict/d7");
     }),
 );
 

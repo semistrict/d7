@@ -69,6 +69,10 @@ const schema = getSchemaByResolvedExtensions(
       model: { default: "" },
       source: { default: "" },
     }),
+    stubAtom("composer-workstream", {
+      workstreamId: { default: "" },
+      source: { default: "" },
+    }),
     stubAtom("composer-citation", {
       citation: { default: null },
       source: { default: "" },
@@ -137,6 +141,10 @@ const plainSchema = getSchemaByResolvedExtensions(
     stubAtom("composer-model", {
       instanceId: { default: "" },
       model: { default: "" },
+      source: { default: "" },
+    }),
+    stubAtom("composer-workstream", {
+      workstreamId: { default: "" },
       source: { default: "" },
     }),
     stubAtom("composer-citation", {
@@ -617,6 +625,55 @@ describe("model mention chips", () => {
     doc.check();
     expect(modelAttrs(doc)).toEqual(expected);
     expect(serializeEditorDoc(doc).value).toBe(value);
+  });
+});
+
+describe("workstream mention chips", () => {
+  const skillLabelFor = (name: string) => ({ label: name, description: null });
+  const isKnownWorkstream = (workstreamId: string) => workstreamId === "ws_HotbedFixer1234";
+  const workstreamAttrs = (doc: ProseMirrorNode) => {
+    const attrs: unknown[] = [];
+    doc.descendants((node) => {
+      if (node.type.name === "composer-workstream") attrs.push(node.attrs);
+    });
+    return attrs;
+  };
+  const chip = { workstreamId: "ws_HotbedFixer1234", source: "ws_HotbedFixer1234" };
+
+  it.each([
+    ["Add tasks to ws_HotbedFixer1234 please", [chip]],
+    ["Add tasks to ws_HotbedFixer1234", []],
+    ["Add tasks to ws_UnknownWorkstream please", []],
+  ])("chips only a known workstream id followed by whitespace: %s", (value, expected) => {
+    const doc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson(value, skillLabelFor, { isKnownWorkstream }),
+    );
+    doc.check();
+    expect(workstreamAttrs(doc)).toEqual(expected);
+    expect(serializeEditorDoc(doc).value).toBe(value);
+  });
+
+  it("reconciles workstream chips when known workstreams load or clear", () => {
+    const plainDoc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson("Add tasks to ws_HotbedFixer1234 please", skillLabelFor),
+    );
+    expect(workstreamAttrs(plainDoc)).toEqual([]);
+    const upgrades = skillChipReplacements(plainDoc, skillLabelFor, undefined, isKnownWorkstream);
+    expect(upgrades).toHaveLength(1);
+    expect(upgrades[0]?.node.type.name).toBe("composer-workstream");
+
+    const chippedDoc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson("Add tasks to ws_HotbedFixer1234 please", skillLabelFor, {
+        isKnownWorkstream,
+      }),
+    );
+    const downgrades = skillChipReplacements(chippedDoc, skillLabelFor, undefined, () => false);
+    expect(downgrades).toHaveLength(1);
+    expect(downgrades[0]?.node.isText).toBe(true);
+    expect(downgrades[0]?.node.text).toBe("ws_HotbedFixer1234");
   });
 });
 

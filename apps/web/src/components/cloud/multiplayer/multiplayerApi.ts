@@ -296,6 +296,13 @@ export type MultiplayerLiveServerEvent =
       readonly workstream: WorkstreamSummary;
     }
   | {
+      readonly type: "workstream.items.reordered";
+      readonly workstreamId: string;
+      readonly itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>;
+      readonly updatedAt?: number;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
       readonly type: "workstream.threads.updated";
       readonly workstreamId: string;
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
@@ -506,6 +513,8 @@ export function createWorkstreamItem(
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
     readonly priority?: WorkstreamTaskPriority | null | undefined;
+    readonly tags?: ReadonlyArray<string> | undefined;
+    readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
     readonly autoFileAfterMs?: number | null | undefined;
@@ -539,6 +548,8 @@ export function updateWorkstreamItem(
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
     readonly priority?: WorkstreamTaskPriority | null | undefined;
+    readonly tags?: ReadonlyArray<string> | undefined;
+    readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
   },
@@ -570,6 +581,31 @@ export function deleteWorkstreamItem(
     `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}`,
     {
       method: "DELETE",
+    },
+  );
+}
+
+export function reorderWorkstreamTasks(
+  workstreamId: string,
+  input: {
+    readonly taskIds: ReadonlyArray<string>;
+    readonly beforeTaskId?: string | undefined;
+    readonly afterTaskId?: string | undefined;
+    readonly position?: "top" | "bottom" | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly workstream: WorkstreamSummary;
+    readonly taskIds: ReadonlyArray<string>;
+    readonly itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>;
+    readonly updatedAt?: number;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/tasks/reorder`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
     },
   );
 }
@@ -861,6 +897,9 @@ export function suggestOrgTask(input: {
   readonly workstreamTitle?: string | null | undefined;
   readonly title: string;
   readonly body?: string | undefined;
+  readonly priority?: WorkstreamTaskPriority | null | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly prompt?: string | null | undefined;
   readonly autoFileAfterMs?: number | null | undefined;
   readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;

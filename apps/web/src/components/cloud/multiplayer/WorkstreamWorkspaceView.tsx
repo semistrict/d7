@@ -1,6 +1,26 @@
+import {
+  DndContext,
+  type DragEndEvent,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   WORKSTREAM_TASK_PRIORITIES,
+  applyRelativeTaskReorder,
+  collectWorkstreamTaskProjectFacets,
+  collectWorkstreamTaskTagFacets,
   filterWorkstreamTasks,
   isOptimisticWorkstreamItemId,
   isWorkstreamTaskPriority,
@@ -8,6 +28,9 @@ import {
   normalizeWorkstreamTaskStatus,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
+  planRelativeTaskDragReorder,
+  planRelativeTaskMenuMove,
+  type WorkstreamTaskRelativeReorder,
 } from "@t3tools/client-runtime/workstreams";
 import {
   isClosedWorkstreamStatus,
@@ -17,7 +40,10 @@ import {
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
+  ArrowDownIcon,
+  ArrowDownToLineIcon,
   ArrowUpIcon,
+  ArrowUpToLineIcon,
   BellRingIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
@@ -31,6 +57,7 @@ import {
   EllipsisIcon,
   ExternalLinkIcon,
   FolderGit2Icon,
+  GripVerticalIcon,
   HandIcon,
   Link2Icon,
   LogOutIcon,
@@ -43,6 +70,7 @@ import {
   SlidersHorizontalIcon,
   StarIcon,
   StickyNoteIcon,
+  TagIcon,
   Trash2Icon,
   Undo2Icon,
   UserPlusIcon,
@@ -72,6 +100,8 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../../ui/input-gro
 import {
   Menu,
   MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuItemDetail,
   MenuPopup,
@@ -102,6 +132,7 @@ import {
   markMentionsRead,
   pauseWorkstreamTask,
   releaseWorkstreamTask,
+  reorderWorkstreamTasks,
   snoozeWorkstreamTask,
   unlinkWorkstreamThread,
   updateThreadAccess,
@@ -127,6 +158,7 @@ import {
   applyThreadAccessUpdated,
   applyWorkstreamDeleted,
   applyWorkstreamItemDeleted,
+  applyWorkstreamItemsReordered,
   applyWorkstreamItemUpserted,
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
@@ -146,6 +178,12 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { useBeginWorkstreamTask } from "./taskExecution";
+import {
+  TaskProjectPill,
+  TaskProjectsEditorPopover,
+  TaskTagPill,
+  TaskTagsEditorPopover,
+} from "./TaskMetadataBadges";
 import { TaskPriorityBadge, TaskPriorityIcon, TaskPriorityLabel } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
@@ -186,6 +224,8 @@ interface TaskFilterState {
   readonly searchQuery: string;
   readonly statuses: ReadonlyArray<WorkstreamTaskStatus>;
   readonly priorities: ReadonlyArray<WorkstreamTaskPriorityFilter>;
+  readonly tags: ReadonlyArray<string>;
+  readonly projectRepos: ReadonlyArray<string>;
 }
 
 function createEmptyTaskFilters(workstreamId: string): TaskFilterState {
@@ -194,6 +234,8 @@ function createEmptyTaskFilters(workstreamId: string): TaskFilterState {
     searchQuery: "",
     statuses: [],
     priorities: [],
+    tags: [],
+    projectRepos: [],
   };
 }
 
@@ -204,6 +246,8 @@ interface ItemFormDraft {
   readonly body: string;
   readonly prompt: string;
   readonly priority: WorkstreamTaskPriority | null;
+  readonly tags: ReadonlyArray<string>;
+  readonly projectRepos: ReadonlyArray<string>;
   readonly showScheduleOptions: boolean;
   readonly triggerKind: WorkstreamTaskTriggerKind;
   readonly scheduledAtInput: string;
@@ -227,6 +271,8 @@ function createEmptyItemDraft(
     body: "",
     prompt: "",
     priority: null,
+    tags: [],
+    projectRepos: [],
     showScheduleOptions,
     triggerKind: "immediate",
     scheduledAtInput: "",
@@ -245,6 +291,8 @@ function isItemDraftEmpty(draft: ItemFormDraft): boolean {
     draft.body.length === 0 &&
     draft.prompt.length === 0 &&
     draft.priority === null &&
+    draft.tags.length === 0 &&
+    draft.projectRepos.length === 0 &&
     draft.triggerKind === "immediate" &&
     draft.scheduledAtInput.length === 0 &&
     draft.dependsOnTaskId.length === 0 &&
@@ -717,22 +765,20 @@ function WorkstreamParticipantsPopover({
   );
 }
 
-function WorkstreamTaskRow({
-  workstream,
-  item,
-  allTasks,
-  currentUserId,
-  isAdmin,
-  isMutating,
-  runItemMutation,
-  beginningTaskKey,
-  isBeginningAny,
-  onBeginTask,
-  onUninvitedMentions,
-}: {
+interface WorkstreamTaskRowProps {
   readonly workstream: WorkstreamSummary;
   readonly item: WorkstreamItemRecord;
   readonly allTasks: ReadonlyArray<WorkstreamItemRecord>;
+  readonly suggestedTags: ReadonlyArray<string>;
+  readonly localProjectRepos: ReadonlyArray<string>;
+  readonly activeFilterTagsLower: ReadonlySet<string>;
+  readonly activeFilterProjectsLower: ReadonlySet<string>;
+  readonly onToggleTagFilter: (tag: string) => void;
+  readonly onToggleProjectFilter: (repo: string) => void;
+  readonly sortable?: boolean;
+  readonly activeOrderIndex?: number | undefined;
+  readonly activeOrderCount?: number;
+  readonly onMoveOrder?: ((target: "top" | "up" | "down" | "bottom") => void) | undefined;
   readonly currentUserId: string | null;
   readonly isAdmin: boolean;
   readonly isMutating: boolean;
@@ -741,10 +787,44 @@ function WorkstreamTaskRow({
   readonly isBeginningAny: boolean;
   readonly onBeginTask: (task: OrgPickupableTask) => Promise<boolean>;
   readonly onUninvitedMentions: (candidates: ReadonlyArray<UninvitedMentionCandidate>) => void;
-}) {
+}
+
+function WorkstreamTaskRow({
+  workstream,
+  item,
+  allTasks,
+  suggestedTags,
+  localProjectRepos,
+  activeFilterTagsLower,
+  activeFilterProjectsLower,
+  onToggleTagFilter,
+  onToggleProjectFilter,
+  sortable = false,
+  activeOrderIndex,
+  activeOrderCount = 0,
+  onMoveOrder,
+  currentUserId,
+  isAdmin,
+  isMutating,
+  runItemMutation,
+  beginningTaskKey,
+  isBeginningAny,
+  onBeginTask,
+  onUninvitedMentions,
+}: WorkstreamTaskRowProps) {
   const gt = useGT();
   const workstreamId = workstream.id;
   const isOptimistic = isOptimisticWorkstreamItemId(item.id);
+  const canDrag = sortable && !isOptimistic && activeOrderCount > 1;
+  const {
+    attributes: dragAttributes,
+    listeners: dragListeners,
+    setNodeRef: setSortableNodeRef,
+    setActivatorNodeRef: setDragHandleRef,
+    transform: dragTransform,
+    transition: dragTransition,
+    isDragging,
+  } = useSortable({ id: item.id, disabled: !canDrag });
   const taskKey = `${workstreamId}:${item.id}`;
   const isBeginning = beginningTaskKey === taskKey;
   const status: WorkstreamTaskStatus =
@@ -754,6 +834,8 @@ function WorkstreamTaskRow({
   const priority: WorkstreamTaskPriority | null = isWorkstreamTaskPriority(item.priority)
     ? item.priority
     : null;
+  const itemTags = item.tags ?? [];
+  const itemProjectRepos = item.projectRepos ?? [];
   const isDone = status === "done";
   const schedule = item.schedule ?? null;
   const claim = item.claim ?? null;
@@ -918,6 +1000,60 @@ function WorkstreamTaskRow({
     });
   };
 
+  const handleTagsChange = async (nextTags: ReadonlyArray<string>) => {
+    if (isMutating || isOptimistic) return;
+    await runItemMutation(item.id, async () => {
+      const updatedAt = Date.now();
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => ({
+        ...detail,
+        items: detail.items.map((entry) =>
+          entry.id === item.id ? { ...entry, tags: nextTags, updatedAt } : entry,
+        ),
+      }));
+      const result = await updateWorkstreamItem(workstreamId, item.id, { tags: nextTags });
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not update tags`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream),
+      );
+    });
+  };
+
+  const handleProjectReposChange = async (nextProjectRepos: ReadonlyArray<string>) => {
+    if (isMutating || isOptimistic) return;
+    await runItemMutation(item.id, async () => {
+      const updatedAt = Date.now();
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => ({
+        ...detail,
+        items: detail.items.map((entry) =>
+          entry.id === item.id ? { ...entry, projectRepos: nextProjectRepos, updatedAt } : entry,
+        ),
+      }));
+      const result = await updateWorkstreamItem(workstreamId, item.id, {
+        projectRepos: nextProjectRepos,
+      });
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not update task projects`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream),
+      );
+    });
+  };
+
   const handleClaim = async () => {
     if (isMutating || isDone) return;
     await runItemMutation(item.id, async () => {
@@ -1044,19 +1180,41 @@ function WorkstreamTaskRow({
       <T>Done</T>
     );
 
+  const dragStyle =
+    sortable && (dragTransform !== null || dragTransition !== undefined)
+      ? { transform: CSS.Translate.toString(dragTransform), transition: dragTransition }
+      : undefined;
+
   return (
     <div
+      ref={sortable ? setSortableNodeRef : undefined}
+      style={dragStyle}
       data-workstream-task-row={item.id}
       data-workstream-item-row={item.id}
       data-optimistic-item={isOptimistic ? "true" : undefined}
+      data-task-dragging={isDragging ? "true" : undefined}
       className={cn(
         "group/task-row flex flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5",
         schedule?.state === "ready" && !isDone ? "border-warning/40" : "border-border",
         isOptimistic && "opacity-80",
+        isDragging && "relative z-10 shadow-md ring-1 ring-primary/40",
       )}
     >
       <div className="flex items-start justify-between gap-2.5">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          {canDrag ? (
+            <button
+              type="button"
+              ref={setDragHandleRef}
+              {...dragAttributes}
+              {...dragListeners}
+              data-task-drag-handle={item.id}
+              aria-label={gt`Drag to reorder "${{ title: item.title }}"`}
+              className="-ml-1 mt-0.5 inline-flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground/45 opacity-45 transition-opacity hover:text-foreground group-hover/task-row:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
+            >
+              <GripVerticalIcon aria-hidden="true" className="size-3.5" />
+            </button>
+          ) : null}
           <button
             type="button"
             disabled={rowDisabled}
@@ -1101,6 +1259,29 @@ function WorkstreamTaskRow({
                 text={item.body}
                 className="text-xs leading-relaxed text-muted-foreground"
               />
+            ) : null}
+            {itemProjectRepos.length > 0 || itemTags.length > 0 ? (
+              <div
+                data-task-metadata={item.id}
+                className="flex flex-wrap items-center gap-1 pt-0.5"
+              >
+                {itemProjectRepos.map((repo) => (
+                  <TaskProjectPill
+                    key={repo}
+                    repo={repo}
+                    active={activeFilterProjectsLower.has(repo.toLowerCase())}
+                    onClick={() => onToggleProjectFilter(repo)}
+                  />
+                ))}
+                {itemTags.map((tag) => (
+                  <TaskTagPill
+                    key={tag}
+                    tag={tag}
+                    active={activeFilterTagsLower.has(tag.toLowerCase())}
+                    onClick={() => onToggleTagFilter(tag)}
+                  />
+                ))}
+              </div>
             ) : null}
             {isDone && item.outcomeSummary ? (
               <div className="rounded bg-success/8 px-2 py-1 text-2xs text-success-foreground">
@@ -1152,6 +1333,35 @@ function WorkstreamTaskRow({
               }
             />
           ) : null}
+          <span
+            className={cn(
+              itemProjectRepos.length === 0 &&
+                "opacity-45 transition-opacity group-hover/task-row:opacity-100 group-focus-within/task-row:opacity-100",
+            )}
+          >
+            <TaskProjectsEditorPopover
+              projectRepos={itemProjectRepos}
+              workstreamProjectRepos={workstream.projectRepos ?? []}
+              localProjectRepos={localProjectRepos}
+              disabled={rowDisabled}
+              triggerTestId={item.id}
+              onChange={handleProjectReposChange}
+            />
+          </span>
+          <span
+            className={cn(
+              itemTags.length === 0 &&
+                "opacity-45 transition-opacity group-hover/task-row:opacity-100 group-focus-within/task-row:opacity-100",
+            )}
+          >
+            <TaskTagsEditorPopover
+              tags={itemTags}
+              suggestedTags={suggestedTags}
+              disabled={rowDisabled}
+              triggerTestId={item.id}
+              onChange={handleTagsChange}
+            />
+          </span>
           <span
             className={cn(
               priority === null &&
@@ -1294,7 +1504,41 @@ function WorkstreamTaskRow({
                   {schedule.state === "paused" ? <T>Resume schedule</T> : <T>Pause schedule</T>}
                 </MenuItem>
               ) : null}
-              {!isDone && (!claim || canReleaseClaim || canSnooze || hasSchedule) ? (
+              {!isDone && onMoveOrder && activeOrderCount > 1 && activeOrderIndex !== undefined ? (
+                <>
+                  {!claim || canReleaseClaim || canSnooze || hasSchedule ? <MenuSeparator /> : null}
+                  {activeOrderIndex > 0 ? (
+                    <>
+                      <MenuItem onClick={() => onMoveOrder("top")}>
+                        <ArrowUpToLineIcon />
+                        <T>Move to top</T>
+                      </MenuItem>
+                      <MenuItem onClick={() => onMoveOrder("up")}>
+                        <ArrowUpIcon />
+                        <T>Move up</T>
+                      </MenuItem>
+                    </>
+                  ) : null}
+                  {activeOrderIndex < activeOrderCount - 1 ? (
+                    <>
+                      <MenuItem onClick={() => onMoveOrder("down")}>
+                        <ArrowDownIcon />
+                        <T>Move down</T>
+                      </MenuItem>
+                      <MenuItem onClick={() => onMoveOrder("bottom")}>
+                        <ArrowDownToLineIcon />
+                        <T>Move to bottom</T>
+                      </MenuItem>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+              {!isDone &&
+              (!claim ||
+                canReleaseClaim ||
+                canSnooze ||
+                hasSchedule ||
+                (onMoveOrder !== undefined && activeOrderCount > 1)) ? (
                 <MenuSeparator />
               ) : null}
               <MenuItem variant="destructive" onClick={() => void handleDelete()}>
@@ -1655,9 +1899,19 @@ export function WorkstreamWorkspaceView({
     searchQuery: taskSearchQuery,
     statuses: selectedTaskStatusList,
     priorities: selectedTaskPriorityList,
+    tags: selectedTaskTagList,
+    projectRepos: selectedTaskProjectList,
   } = currentTaskFilters;
   const selectedTaskStatuses = new Set<WorkstreamTaskStatus>(selectedTaskStatusList);
   const selectedTaskPriorities = new Set<WorkstreamTaskPriorityFilter>(selectedTaskPriorityList);
+  const selectedTaskTags = new Set<string>(selectedTaskTagList);
+  const selectedTaskTagsLower = new Set<string>(
+    selectedTaskTagList.map((entry) => entry.toLowerCase()),
+  );
+  const selectedTaskProjectRepos = new Set<string>(selectedTaskProjectList);
+  const selectedTaskProjectsLower = new Set<string>(
+    selectedTaskProjectList.map((entry) => entry.toLowerCase()),
+  );
   const updateTaskFilters = (patch: Partial<Omit<TaskFilterState, "workstreamId">>) => {
     setTaskFiltersState((current) => {
       const base =
@@ -1677,9 +1931,27 @@ export function WorkstreamWorkspaceView({
       : [...selectedTaskPriorityList, target];
     updateTaskFilters({ priorities: next });
   };
+  const toggleTaskTagFilter = (target: string) => {
+    const lower = target.toLowerCase();
+    const next = selectedTaskTagsLower.has(lower)
+      ? selectedTaskTagList.filter((entry) => entry.toLowerCase() !== lower)
+      : [...selectedTaskTagList, target];
+    updateTaskFilters({ tags: next });
+  };
+  const toggleTaskProjectFilter = (target: string) => {
+    const lower = target.toLowerCase();
+    const next = selectedTaskProjectsLower.has(lower)
+      ? selectedTaskProjectList.filter((entry) => entry.toLowerCase() !== lower)
+      : [...selectedTaskProjectList, target];
+    updateTaskFilters({ projectRepos: next });
+  };
   const clearTaskFilters = () => {
     setTaskFiltersState(createEmptyTaskFilters(workstreamId));
   };
+  const taskDragSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
   const [draft, setDraft] = useState<ItemFormDraft>(() =>
     createEmptyItemDraft(workstreamId, "tasks"),
   );
@@ -1692,6 +1964,8 @@ export function WorkstreamWorkspaceView({
     body: newBody,
     prompt: newPrompt,
     priority: newPriority,
+    tags: newTags,
+    projectRepos: newProjectRepos,
     showScheduleOptions,
     triggerKind,
     scheduledAtInput,
@@ -1829,17 +2103,34 @@ export function WorkstreamWorkspaceView({
   const tasks = items.filter((item) => item.kind === "task" && item.filingState !== "pending");
   const selectableUpstreamTasks = tasks.filter((item) => !isOptimisticWorkstreamItemId(item.id));
   const { active: allActiveTasks } = partitionWorkstreamTasks(tasks);
+  const allActiveTaskIds = allActiveTasks
+    .filter((item) => !isOptimisticWorkstreamItemId(item.id))
+    .map((item) => item.id);
   const readyTasks = allActiveTasks.filter((item) => item.schedule?.state === "ready");
+  const tagFacets = collectWorkstreamTaskTagFacets(tasks);
+  const suggestedWorkstreamTags = tagFacets.allTags.map((entry) => entry.tag);
+  const projectFacets = collectWorkstreamTaskProjectFacets(tasks, workstream?.projectRepos);
+  const hasAnyTagOptions = tagFacets.allTags.length > 0 || selectedTaskTagList.length > 0;
+  const hasAnyProjectOptions =
+    projectFacets.projects.length > 0 || selectedTaskProjectList.length > 0;
   const hasActiveTaskFilters =
     taskSearchQuery.trim().length > 0 ||
     selectedTaskStatuses.size > 0 ||
-    selectedTaskPriorities.size > 0;
+    selectedTaskPriorities.size > 0 ||
+    selectedTaskTags.size > 0 ||
+    selectedTaskProjectRepos.size > 0;
   const filteredTasks = filterWorkstreamTasks(tasks, {
     searchQuery: taskSearchQuery,
     statuses: selectedTaskStatuses,
     priorities: selectedTaskPriorities,
+    tags: selectedTaskTags,
+    projectRepos: selectedTaskProjectRepos,
   });
   const { active: activeTasks, done: doneTasks } = partitionWorkstreamTasks(filteredTasks);
+  const visibleActiveTaskIds = activeTasks
+    .filter((item) => !isOptimisticWorkstreamItemId(item.id))
+    .map((item) => item.id);
+  const visibleActiveIndexById = new Map(visibleActiveTaskIds.map((id, index) => [id, index]));
   const isFilteringDoneOnly = selectedTaskStatuses.size === 1 && selectedTaskStatuses.has("done");
   const doneTasksExpanded = showDoneTasks || hasActiveTaskFilters;
   const taskStatusCounts: Record<WorkstreamTaskStatus, number> = {
@@ -1950,6 +2241,8 @@ export function WorkstreamWorkspaceView({
     };
     const submittedCheckStatus = newCheckStatus;
     const submittedPriority = kind === "task" ? newPriority : null;
+    const submittedTags = kind === "task" ? [...newTags] : [];
+    const submittedProjectRepos = kind === "task" ? [...newProjectRepos] : [];
     const now = Date.now();
     const expectedAuthorId = context?.user.userId ?? "";
     const existingAuthoritativeIds = new Set(
@@ -1962,6 +2255,10 @@ export function WorkstreamWorkspaceView({
         entry.title === trimmedTitle &&
         entry.body === trimmedBody,
     ).length;
+    const maxActiveSortOrder = allActiveTasks.reduce<number | null>((max, entry) => {
+      if (typeof entry.sortOrder !== "number" || !Number.isFinite(entry.sortOrder)) return max;
+      return max === null ? entry.sortOrder : Math.max(max, entry.sortOrder);
+    }, null);
     const optimisticItem: WorkstreamItemRecord = {
       id: newOptimisticWorkstreamItemId(),
       workstreamId,
@@ -1969,7 +2266,14 @@ export function WorkstreamWorkspaceView({
       title: trimmedTitle,
       body: trimmedBody,
       status: kind === "task" ? "todo" : kind === "check" ? submittedCheckStatus : null,
-      ...(kind === "task" ? { priority: submittedPriority } : {}),
+      ...(kind === "task"
+        ? {
+            priority: submittedPriority,
+            sortOrder: maxActiveSortOrder !== null ? maxActiveSortOrder + 1 : null,
+            tags: submittedTags,
+            projectRepos: submittedProjectRepos,
+          }
+        : {}),
       author: context
         ? {
             userId: context.user.userId,
@@ -2027,6 +2331,10 @@ export function WorkstreamWorkspaceView({
         title: trimmedTitle,
         body: trimmedBody || undefined,
         ...(kind === "task" && submittedPriority !== null ? { priority: submittedPriority } : {}),
+        ...(kind === "task" && submittedTags.length > 0 ? { tags: submittedTags } : {}),
+        ...(kind === "task" && submittedProjectRepos.length > 0
+          ? { projectRepos: submittedProjectRepos }
+          : {}),
         ...(kind === "task" && trimmedPrompt ? { prompt: trimmedPrompt } : {}),
         ...(kind === "task" && schedule ? { schedule } : {}),
         ...(kind === "check" ? { status: submittedCheckStatus } : {}),
@@ -2060,6 +2368,54 @@ export function WorkstreamWorkspaceView({
         workstreamId,
         candidates: result.data.mentions.uninvited,
       });
+    }
+  };
+
+  const handleReorderActiveTasks = async (payload: WorkstreamTaskRelativeReorder | null) => {
+    if (!payload || payload.taskIds.length === 0) return;
+    const optimisticIds = applyRelativeTaskReorder(allActiveTaskIds, payload);
+    const optimisticOrders = optimisticIds
+      ? new Map(optimisticIds.map((id, index) => [id, index]))
+      : null;
+    const optimistic = optimisticOrders
+      ? beginOptimisticWorkstreamUpdate(workstreamId, (current) => ({
+          ...current,
+          items: current.items.map((entry) => {
+            const nextOrder = optimisticOrders.get(entry.id);
+            return nextOrder !== undefined ? { ...entry, sortOrder: nextOrder } : entry;
+          }),
+        }))
+      : null;
+    const result = await reorderWorkstreamTasks(workstreamId, payload);
+    if (!result.ok) {
+      optimistic?.rollback();
+      toastManager.add({
+        type: "error",
+        title: gt`Could not reorder tasks`,
+        description: result.error,
+      });
+      return;
+    }
+    const commit = () =>
+      applyWorkstreamItemsReordered(
+        workstreamId,
+        result.data.itemOrders,
+        result.data.workstream,
+        result.data.updatedAt,
+      );
+    if (optimistic) optimistic.commit(commit);
+    else commit();
+  };
+
+  const handleTaskDragEnd = (event: DragEndEvent) => {
+    if (event.over === null || event.active.id === event.over.id) return;
+    const payload = planRelativeTaskDragReorder(
+      visibleActiveTaskIds,
+      String(event.active.id),
+      String(event.over.id),
+    );
+    if (payload) {
+      void handleReorderActiveTasks(payload);
     }
   };
 
@@ -3233,7 +3589,22 @@ export function WorkstreamWorkspaceView({
                     ) : null}
                     {activeTab === "tasks" ? (
                       <div className="flex flex-col gap-2 pt-0.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <TaskProjectsEditorPopover
+                            projectRepos={newProjectRepos}
+                            workstreamProjectRepos={workstreamProjectRepos}
+                            localProjectRepos={localRepoSlugs}
+                            triggerLabel="full"
+                            triggerTestId="draft"
+                            onChange={(nextRepos) => updateDraft({ projectRepos: nextRepos })}
+                          />
+                          <TaskTagsEditorPopover
+                            tags={newTags}
+                            suggestedTags={suggestedWorkstreamTags}
+                            triggerLabel="full"
+                            triggerTestId="draft"
+                            onChange={(nextTags) => updateDraft({ tags: nextTags })}
+                          />
                           <Button
                             type="button"
                             size="xs"
@@ -3248,6 +3619,32 @@ export function WorkstreamWorkspaceView({
                             <T>Runbook &amp; Schedule</T>
                           </Button>
                         </div>
+                        {newProjectRepos.length > 0 || newTags.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {newProjectRepos.map((repo) => (
+                              <TaskProjectPill
+                                key={repo}
+                                repo={repo}
+                                onRemove={() =>
+                                  updateDraft({
+                                    projectRepos: newProjectRepos.filter((entry) => entry !== repo),
+                                  })
+                                }
+                              />
+                            ))}
+                            {newTags.map((tag) => (
+                              <TaskTagPill
+                                key={tag}
+                                tag={tag}
+                                onRemove={() =>
+                                  updateDraft({
+                                    tags: newTags.filter((entry) => entry !== tag),
+                                  })
+                                }
+                              />
+                            ))}
+                          </div>
+                        ) : null}
 
                         {showScheduleOptions ? (
                           <div
@@ -3470,6 +3867,184 @@ export function WorkstreamWorkspaceView({
                             ) : null}
                           </InputGroup>
                         </div>
+                        {hasAnyProjectOptions ? (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="compact"
+                                  variant={
+                                    selectedTaskProjectRepos.size > 0 ? "secondary" : "outline"
+                                  }
+                                  data-workstream-task-project-filter="true"
+                                  aria-label={gt`Filter tasks by project`}
+                                >
+                                  <FolderGit2Icon />
+                                  {selectedTaskProjectList.length === 0 ? (
+                                    <T>Project</T>
+                                  ) : selectedTaskProjectList.length === 1 ? (
+                                    selectedTaskProjectList[0] === "none" ? (
+                                      <T>No project</T>
+                                    ) : (
+                                      <span className="max-w-32 truncate font-mono">
+                                        {selectedTaskProjectList[0]}
+                                      </span>
+                                    )
+                                  ) : (
+                                    <T>
+                                      Projects (<Var>{selectedTaskProjectList.length}</Var>)
+                                    </T>
+                                  )}
+                                  <ChevronDownIcon />
+                                </Button>
+                              }
+                            />
+                            <MenuPopup align="end">
+                              {projectFacets.projects.map((facet) => (
+                                <MenuCheckboxItem
+                                  key={facet.repo}
+                                  checked={selectedTaskProjectsLower.has(facet.repo.toLowerCase())}
+                                  onCheckedChange={() => toggleTaskProjectFilter(facet.repo)}
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                                    <span className="max-w-44 flex-1 truncate font-mono">
+                                      {facet.repo}
+                                    </span>
+                                    <MenuItemDetail>{facet.count}</MenuItemDetail>
+                                  </span>
+                                </MenuCheckboxItem>
+                              ))}
+                              <MenuSeparator />
+                              <MenuCheckboxItem
+                                checked={selectedTaskProjectsLower.has("none")}
+                                onCheckedChange={() => toggleTaskProjectFilter("none")}
+                              >
+                                <span className="flex items-center gap-2">
+                                  <span className="flex-1">
+                                    <T>No project</T>
+                                  </span>
+                                  <MenuItemDetail>{projectFacets.unassignedCount}</MenuItemDetail>
+                                </span>
+                              </MenuCheckboxItem>
+                              {selectedTaskProjectRepos.size > 0 ? (
+                                <>
+                                  <MenuSeparator />
+                                  <MenuItem onClick={() => updateTaskFilters({ projectRepos: [] })}>
+                                    <XIcon />
+                                    <T>Clear project filter</T>
+                                  </MenuItem>
+                                </>
+                              ) : null}
+                            </MenuPopup>
+                          </Menu>
+                        ) : null}
+                        {hasAnyTagOptions ? (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="compact"
+                                  variant={selectedTaskTags.size > 0 ? "secondary" : "outline"}
+                                  data-workstream-task-tag-filter="true"
+                                  aria-label={gt`Filter tasks by tag`}
+                                >
+                                  <TagIcon />
+                                  {selectedTaskTagList.length === 0 ? (
+                                    <T>Tags</T>
+                                  ) : selectedTaskTagList.length === 1 ? (
+                                    <span className="max-w-32 truncate">
+                                      {selectedTaskTagList[0]}
+                                    </span>
+                                  ) : (
+                                    <T>
+                                      Tags (<Var>{selectedTaskTagList.length}</Var>)
+                                    </T>
+                                  )}
+                                  <ChevronDownIcon />
+                                </Button>
+                              }
+                            />
+                            <MenuPopup align="end">
+                              {tagFacets.freeform.length > 0 ? (
+                                <MenuGroup>
+                                  {tagFacets.keyGroups.length > 0 ? (
+                                    <MenuGroupLabel>
+                                      <T>Tags</T>
+                                    </MenuGroupLabel>
+                                  ) : null}
+                                  {tagFacets.freeform.map((facet) => (
+                                    <MenuCheckboxItem
+                                      key={facet.tag}
+                                      checked={selectedTaskTagsLower.has(facet.tag.toLowerCase())}
+                                      onCheckedChange={() => toggleTaskTagFilter(facet.tag)}
+                                    >
+                                      <span className="flex items-center gap-2">
+                                        <span className="max-w-44 flex-1 truncate">
+                                          {facet.tag}
+                                        </span>
+                                        <MenuItemDetail>{facet.count}</MenuItemDetail>
+                                      </span>
+                                    </MenuCheckboxItem>
+                                  ))}
+                                </MenuGroup>
+                              ) : null}
+                              {tagFacets.keyGroups.map((group, groupIndex) => {
+                                const wildcardFilter = `${group.key}:*`;
+                                return (
+                                  <MenuGroup key={group.key}>
+                                    {groupIndex > 0 || tagFacets.freeform.length > 0 ? (
+                                      <MenuSeparator />
+                                    ) : null}
+                                    <MenuGroupLabel>{group.key}</MenuGroupLabel>
+                                    {group.values.length > 1 ? (
+                                      <MenuCheckboxItem
+                                        checked={selectedTaskTagsLower.has(
+                                          wildcardFilter.toLowerCase(),
+                                        )}
+                                        onCheckedChange={() => toggleTaskTagFilter(wildcardFilter)}
+                                      >
+                                        <span className="flex items-center gap-2">
+                                          <span className="flex-1 text-muted-foreground">
+                                            <T>
+                                              Any <Var>{group.key}</Var>
+                                            </T>
+                                          </span>
+                                          <MenuItemDetail>{group.count}</MenuItemDetail>
+                                        </span>
+                                      </MenuCheckboxItem>
+                                    ) : null}
+                                    {group.values.map((entry) => (
+                                      <MenuCheckboxItem
+                                        key={entry.tag}
+                                        checked={selectedTaskTagsLower.has(entry.tag.toLowerCase())}
+                                        onCheckedChange={() => toggleTaskTagFilter(entry.tag)}
+                                      >
+                                        <span className="flex items-center gap-2">
+                                          <span className="max-w-44 flex-1 truncate">
+                                            {entry.value}
+                                          </span>
+                                          <MenuItemDetail>{entry.count}</MenuItemDetail>
+                                        </span>
+                                      </MenuCheckboxItem>
+                                    ))}
+                                  </MenuGroup>
+                                );
+                              })}
+                              {selectedTaskTags.size > 0 ? (
+                                <>
+                                  <MenuSeparator />
+                                  <MenuItem onClick={() => updateTaskFilters({ tags: [] })}>
+                                    <XIcon />
+                                    <T>Clear tag filter</T>
+                                  </MenuItem>
+                                </>
+                              ) : null}
+                            </MenuPopup>
+                          </Menu>
+                        ) : null}
                         <Menu>
                           <MenuTrigger
                             render={
@@ -3621,6 +4196,12 @@ export function WorkstreamWorkspaceView({
                               workstream={workstream}
                               item={item}
                               allTasks={tasks}
+                              suggestedTags={suggestedWorkstreamTags}
+                              localProjectRepos={localRepoSlugs}
+                              activeFilterTagsLower={selectedTaskTagsLower}
+                              activeFilterProjectsLower={selectedTaskProjectsLower}
+                              onToggleTagFilter={toggleTaskTagFilter}
+                              onToggleProjectFilter={toggleTaskProjectFilter}
                               currentUserId={context?.user.userId ?? null}
                               isAdmin={Boolean(context?.activeOrg.isAdmin)}
                               isMutating={inFlightItemIds.has(item.id)}
@@ -3644,36 +4225,73 @@ export function WorkstreamWorkspaceView({
                       ) : (
                         <>
                           {activeTasks.length > 0 ? (
-                            <div
-                              className="flex flex-col gap-2"
-                              data-workstream-active-tasks="true"
+                            <DndContext
+                              sensors={taskDragSensors}
+                              collisionDetection={closestCenter}
+                              modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+                              onDragEnd={handleTaskDragEnd}
                             >
-                              {activeTasks.map((item) => (
-                                <WorkstreamTaskRow
-                                  key={item.id}
-                                  workstream={workstream}
-                                  item={item}
-                                  allTasks={tasks}
-                                  currentUserId={context?.user.userId ?? null}
-                                  isAdmin={Boolean(context?.activeOrg.isAdmin)}
-                                  isMutating={inFlightItemIds.has(item.id)}
-                                  runItemMutation={runItemMutation}
-                                  beginningTaskKey={beginningTaskKey}
-                                  isBeginningAny={isBeginningAny}
-                                  onBeginTask={(task) =>
-                                    beginTask(task, {
-                                      workstreamGoal: workstream.goal,
-                                      workstreamProjectRepos: workstream.projectRepos,
-                                      workstreamThreadDefaults: workstream.threadDefaults,
-                                      stayInWorkstream: true,
-                                    })
-                                  }
-                                  onUninvitedMentions={(candidates) =>
-                                    setUninvitedState({ workstreamId, candidates })
-                                  }
-                                />
-                              ))}
-                            </div>
+                              <SortableContext
+                                items={visibleActiveTaskIds}
+                                strategy={verticalListSortingStrategy}
+                              >
+                                <div
+                                  className="flex flex-col gap-2"
+                                  data-workstream-active-tasks="true"
+                                >
+                                  {activeTasks.map((item) => {
+                                    const orderIndex = visibleActiveIndexById.get(item.id);
+                                    return (
+                                      <WorkstreamTaskRow
+                                        key={item.id}
+                                        workstream={workstream}
+                                        item={item}
+                                        allTasks={tasks}
+                                        suggestedTags={suggestedWorkstreamTags}
+                                        localProjectRepos={localRepoSlugs}
+                                        activeFilterTagsLower={selectedTaskTagsLower}
+                                        activeFilterProjectsLower={selectedTaskProjectsLower}
+                                        onToggleTagFilter={toggleTaskTagFilter}
+                                        onToggleProjectFilter={toggleTaskProjectFilter}
+                                        sortable
+                                        activeOrderIndex={orderIndex}
+                                        activeOrderCount={visibleActiveTaskIds.length}
+                                        onMoveOrder={
+                                          orderIndex !== undefined
+                                            ? (target) =>
+                                                void handleReorderActiveTasks(
+                                                  planRelativeTaskMenuMove(
+                                                    visibleActiveTaskIds,
+                                                    item.id,
+                                                    target,
+                                                    hasActiveTaskFilters,
+                                                  ),
+                                                )
+                                            : undefined
+                                        }
+                                        currentUserId={context?.user.userId ?? null}
+                                        isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                                        isMutating={inFlightItemIds.has(item.id)}
+                                        runItemMutation={runItemMutation}
+                                        beginningTaskKey={beginningTaskKey}
+                                        isBeginningAny={isBeginningAny}
+                                        onBeginTask={(task) =>
+                                          beginTask(task, {
+                                            workstreamGoal: workstream.goal,
+                                            workstreamProjectRepos: workstream.projectRepos,
+                                            workstreamThreadDefaults: workstream.threadDefaults,
+                                            stayInWorkstream: true,
+                                          })
+                                        }
+                                        onUninvitedMentions={(candidates) =>
+                                          setUninvitedState({ workstreamId, candidates })
+                                        }
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              </SortableContext>
+                            </DndContext>
                           ) : null}
 
                           {doneTasks.length > 0 ? (
@@ -3723,6 +4341,12 @@ export function WorkstreamWorkspaceView({
                                       workstream={workstream}
                                       item={item}
                                       allTasks={tasks}
+                                      suggestedTags={suggestedWorkstreamTags}
+                                      localProjectRepos={localRepoSlugs}
+                                      activeFilterTagsLower={selectedTaskTagsLower}
+                                      activeFilterProjectsLower={selectedTaskProjectsLower}
+                                      onToggleTagFilter={toggleTaskTagFilter}
+                                      onToggleProjectFilter={toggleTaskProjectFilter}
                                       currentUserId={context?.user.userId ?? null}
                                       isAdmin={Boolean(context?.activeOrg.isAdmin)}
                                       isMutating={inFlightItemIds.has(item.id)}

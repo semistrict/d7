@@ -116,6 +116,21 @@ describe("splitPromptIntoComposerSegments", () => {
     ]);
   });
 
+  it("splits workstream id tokens followed by whitespace into workstream segments", () => {
+    expect(splitPromptIntoComposerSegments("Add tasks to ws_HotbedFixer1234 please")).toEqual([
+      { type: "text", text: "Add tasks to " },
+      {
+        type: "workstream",
+        workstreamId: "ws_HotbedFixer1234",
+        source: "ws_HotbedFixer1234",
+      },
+      { type: "text", text: " please" },
+    ]);
+    expect(splitPromptIntoComposerSegments("Add tasks to ws_HotbedFixer1234")).toEqual([
+      { type: "text", text: "Add tasks to ws_HotbedFixer1234" },
+    ]);
+  });
+
   it.each([
     ["Paid $20 for [a.md](a.md) ($$x$$) ok", ["$$x$$"], ["mention"]],
     ["Use $review on [a.md](a.md) and **$$x$$** now", ["$$x$$"], ["skill", "mention"]],

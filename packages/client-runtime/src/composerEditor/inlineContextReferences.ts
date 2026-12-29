@@ -1,4 +1,5 @@
 import type { ComposerContextId, ComposerContextKind } from "@t3tools/contracts/composerContext";
+import { dockyardReferencesToPlainText } from "@t3tools/client-runtime/dockyard-references";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import {
   collectComposerContextReferences,
@@ -59,14 +60,17 @@ export function stripInlineContextReferences(prompt: string): string {
 export function draftPromptPreview(
   prompt: string,
   labelFor: Parameters<typeof replaceComposerContextReferences>[1],
+  workstreamTitleFor?: (workstreamId: string) => string | undefined,
 ): string {
-  return (
-    assistantCitationsToPlainText(
-      composerFileLinksToPlainText(replaceComposerContextReferences(prompt, labelFor)),
-    )
-      .trim()
-      .split("\n", 1)[0] ?? ""
+  const plain = assistantCitationsToPlainText(
+    composerFileLinksToPlainText(replaceComposerContextReferences(prompt, labelFor)),
   );
+  const resolved = workstreamTitleFor
+    ? dockyardReferencesToPlainText(plain, (reference) =>
+        reference.kind === "workstream" ? workstreamTitleFor(reference.id) : undefined,
+      )
+    : plain;
+  return resolved.trim().split("\n", 1)[0] ?? "";
 }
 
 const FENCE_LINE = /^[ \t>]*(?:`{3,}|~{3,})[ \t\r]*$/;

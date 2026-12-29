@@ -63,13 +63,16 @@ import { markdownMathRanges } from "./markdownMath.ts";
 export type SkillMeta = { label: string; description: string | null };
 
 export type IsKnownModel = (instanceId: string, model: string) => boolean;
+export type IsKnownWorkstream = (workstreamId: string) => boolean;
 
 interface ChipResolver {
   skill: (name: string) => SkillMeta | null;
   model: IsKnownModel;
+  workstream: IsKnownWorkstream;
 }
 
 const NO_MODELS: IsKnownModel = () => false;
+const NO_WORKSTREAMS: IsKnownWorkstream = () => false;
 
 const MARK_NESTING_ORDER: RichTextMark[] = ["strike", "bold", "italic", "code"];
 
@@ -935,6 +938,13 @@ function atomJsonForSegment(
       attrs: { instanceId: segment.instanceId, model: segment.model, source: segment.source },
     };
   }
+  if (segment.type === "workstream") {
+    if (!chips.workstream(segment.workstreamId)) return null;
+    return {
+      type: "composer-workstream",
+      attrs: { workstreamId: segment.workstreamId, source: segment.source },
+    };
+  }
   if (segment.type === "citation") {
     return {
       type: "composer-citation",
@@ -1019,9 +1029,14 @@ export function buildTiptapContent(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    isKnownWorkstream?: IsKnownWorkstream;
   },
 ): Record<string, unknown>[] {
-  const chips = { skill: skillLabelFor, model: options?.isKnownModel ?? NO_MODELS };
+  const chips = {
+    skill: skillLabelFor,
+    model: options?.isKnownModel ?? NO_MODELS,
+    workstream: options?.isKnownWorkstream ?? NO_WORKSTREAMS,
+  };
   if (options?.literalText) {
     return value.split("\n").map((line) => ({
       type: "paragraph",
@@ -1315,7 +1330,12 @@ export function endsWithDividerOrClosedCodeBlock(value: string): boolean {
 export function buildDocJson(
   value: string,
   skillLabelFor: (name: string) => SkillMeta | null,
-  options?: { styling?: boolean; literalText?: boolean; isKnownModel?: IsKnownModel },
+  options?: {
+    styling?: boolean;
+    literalText?: boolean;
+    isKnownModel?: IsKnownModel;
+    isKnownWorkstream?: IsKnownWorkstream;
+  },
 ) {
   const content = buildTiptapContent(value, skillLabelFor, options);
   if (content.at(-1)?.type === "horizontalRule") content.push({ type: "paragraph" });
@@ -1352,6 +1372,7 @@ function readAtomSource(node: ProseMirrorNode): string {
     case "composer-secret":
     case "composer-mention":
     case "composer-model":
+    case "composer-workstream":
     case "composer-citation":
     case "composer-context-reference":
       return typeof attrs.source === "string" ? attrs.source : "";
@@ -2096,11 +2117,12 @@ export interface SkillChipReplacement {
 }
 
 function isStaleChip(node: ProseMirrorNode, chips: ChipResolver): boolean {
-  const { skillName, instanceId, model } = node.attrs as Record<string, unknown>;
+  const { skillName, instanceId, model, workstreamId } = node.attrs as Record<string, unknown>;
   if (node.type.name === "composer-skill") {
     return typeof skillName === "string" && skillName !== "" && !chips.skill(skillName);
   }
   if (node.type.name === "composer-model") return !chips.model(String(instanceId), String(model));
+  if (node.type.name === "composer-workstream") return !chips.workstream(String(workstreamId));
   return false;
 }
 
@@ -2112,8 +2134,9 @@ export function skillChipReplacements(
   doc: ProseMirrorNode,
   skillLabelFor: (name: string) => SkillMeta | null,
   isKnownModel: IsKnownModel = NO_MODELS,
+  isKnownWorkstream: IsKnownWorkstream = NO_WORKSTREAMS,
 ): SkillChipReplacement[] {
-  const chips = { skill: skillLabelFor, model: isKnownModel };
+  const chips = { skill: skillLabelFor, model: isKnownModel, workstream: isKnownWorkstream };
   const schema = doc.type.schema;
   const replacements: SkillChipReplacement[] = [];
   doc.descendants((node, pos) => {
@@ -2130,7 +2153,9 @@ export function skillChipReplacements(
   for (const segment of splitPromptIntoComposerSegments(map.value, map.contextReferences)) {
     const start = end;
     end += segment.type === "text" ? segment.text.length : segment.source.length;
-    if (segment.type !== "skill" && segment.type !== "model") continue;
+    if (segment.type !== "skill" && segment.type !== "model" && segment.type !== "workstream") {
+      continue;
+    }
     const atom = atomJsonForSegment(segment, chips);
     const type = atom && schema.nodes[atom.type];
     if (!atom || !type) continue;

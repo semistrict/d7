@@ -85,6 +85,8 @@ export interface PresenceEntry {
 }
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
+const EMPTY_KNOWN_WORKSTREAM_IDS: ReadonlySet<string> = new Set();
+const EMPTY_WORKSTREAM_TITLES: ReadonlyMap<string, string> = new Map();
 const EMPTY_CLOUD_PROJECTS: ReadonlyArray<CloudProject> = [];
 const EMPTY_CLOUD_MEMORIES: ReadonlyArray<CloudMemory> = [];
 const EMPTY_CLOUD_REVIEWS: ReadonlyArray<CloudReview> = [];
@@ -151,6 +153,12 @@ let cloudReviewsCache = new CloudReviewsCache({
 let cloudReviewsFetchInFlight = false;
 /** Which workstream took over from one that was merged away while this client watched. */
 const mergedInto = new Map<string, string>();
+let cachedKnownWorkstreamIdsList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedKnownWorkstreamIdsMergedSize = -1;
+let cachedKnownWorkstreamIds: ReadonlySet<string> = EMPTY_KNOWN_WORKSTREAM_IDS;
+let cachedWorkstreamTitlesList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedWorkstreamTitlesMergedSize = -1;
+let cachedWorkstreamTitles: ReadonlyMap<string, string> = EMPTY_WORKSTREAM_TITLES;
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let onlineOrgPeersSnapshot: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
@@ -880,6 +888,15 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       applyWorkstreamItemDeleted(event.workstreamId, event.itemId, event.workstream);
       return;
     }
+    case "workstream.items.reordered": {
+      applyWorkstreamItemsReordered(
+        event.workstreamId,
+        event.itemOrders,
+        event.workstream,
+        event.updatedAt,
+      );
+      return;
+    }
     case "workstream.threads.updated": {
       applyWorkstreamThreadsUpdated(
         event.workstreamId,
@@ -1285,6 +1302,70 @@ export function onOrgMachineOnline(listener: (environmentId: string) => void): (
 
 export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
+}
+
+function getKnownWorkstreamIdsSnapshot(): ReadonlySet<string> {
+  const list = workstreamCache.list;
+  if (
+    cachedKnownWorkstreamIdsList === list &&
+    cachedKnownWorkstreamIdsMergedSize === mergedInto.size
+  ) {
+    return cachedKnownWorkstreamIds;
+  }
+  cachedKnownWorkstreamIdsList = list;
+  cachedKnownWorkstreamIdsMergedSize = mergedInto.size;
+  if (list.length === 0) {
+    cachedKnownWorkstreamIds = EMPTY_KNOWN_WORKSTREAM_IDS;
+    return cachedKnownWorkstreamIds;
+  }
+  const next = new Set<string>();
+  for (const workstream of list) {
+    next.add(workstream.id);
+  }
+  for (const [sourceId, targetId] of mergedInto) {
+    if (next.has(targetId)) next.add(sourceId);
+  }
+  if (
+    next.size === cachedKnownWorkstreamIds.size &&
+    [...next].every((id) => cachedKnownWorkstreamIds.has(id))
+  ) {
+    return cachedKnownWorkstreamIds;
+  }
+  cachedKnownWorkstreamIds = next;
+  return cachedKnownWorkstreamIds;
+}
+
+export function getWorkstreamTitlesSnapshot(): ReadonlyMap<string, string> {
+  const list = workstreamCache.list;
+  if (cachedWorkstreamTitlesList === list && cachedWorkstreamTitlesMergedSize === mergedInto.size) {
+    return cachedWorkstreamTitles;
+  }
+  cachedWorkstreamTitlesList = list;
+  cachedWorkstreamTitlesMergedSize = mergedInto.size;
+  if (list.length === 0) {
+    cachedWorkstreamTitles = EMPTY_WORKSTREAM_TITLES;
+    return cachedWorkstreamTitles;
+  }
+  const next = new Map<string, string>();
+  for (const workstream of list) {
+    next.set(workstream.id, workstream.title.trim() || workstream.id);
+  }
+  for (const [sourceId, targetId] of mergedInto) {
+    const title = next.get(targetId);
+    if (title !== undefined) next.set(sourceId, title);
+  }
+  if (next.size === cachedWorkstreamTitles.size) {
+    let unchanged = true;
+    for (const [id, title] of next) {
+      if (cachedWorkstreamTitles.get(id) !== title) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return cachedWorkstreamTitles;
+  }
+  cachedWorkstreamTitles = next;
+  return cachedWorkstreamTitles;
 }
 
 function getWorkstreamsHydratedSnapshot(): boolean {
@@ -2178,6 +2259,46 @@ export function applyWorkstreamItemDeleted(
   notifyListeners();
 }
 
+export function applyWorkstreamItemsReordered(
+  workstreamId: string,
+  itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>,
+  workstream: WorkstreamSummary,
+  updatedAt?: number,
+): void {
+  const accepted = workstreamCache.reorderItems(workstreamId, itemOrders, workstream, updatedAt);
+  if (!accepted) return;
+  if (itemOrders.length > 0 && pickupTasks.length > 0) {
+    const orderById = new Map(itemOrders.map((entry) => [entry.id, entry.sortOrder]));
+    let changed = false;
+    const nextPickup = pickupTasks.map((entry) => {
+      if (entry.workstreamId !== workstreamId) return entry;
+      const nextOrder = orderById.get(entry.item.id);
+      if (nextOrder === undefined) return entry;
+      const nextUpdatedAt =
+        typeof updatedAt === "number" && Number.isFinite(updatedAt)
+          ? updatedAt
+          : entry.item.updatedAt;
+      if (entry.item.sortOrder === nextOrder && entry.item.updatedAt === nextUpdatedAt) {
+        return entry;
+      }
+      changed = true;
+      return {
+        ...entry,
+        item: {
+          ...entry.item,
+          sortOrder: nextOrder,
+          ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
+        },
+      };
+    });
+    if (changed) {
+      pickupTasks = sortPickupTasks(nextPickup);
+      rebuildTaskIndexes();
+    }
+  }
+  notifyListeners();
+}
+
 export function applyWorkstreamThreadsUpdated(
   workstreamId: string,
   threads: ReadonlyArray<WorkstreamLinkedThread>,
@@ -2306,6 +2427,23 @@ export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
     subscribeMultiplayerLiveStore,
     getWorkstreamsSnapshot,
     () => EMPTY_WORKSTREAMS,
+  );
+}
+
+export function useKnownWorkstreamIds(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getKnownWorkstreamIdsSnapshot,
+    () => EMPTY_KNOWN_WORKSTREAM_IDS,
+  );
+}
+
+/** Content-stable, merge-aware workstream id → display title map. */
+export function useWorkstreamTitles(): ReadonlyMap<string, string> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamTitlesSnapshot,
+    () => EMPTY_WORKSTREAM_TITLES,
   );
 }
 
@@ -2720,5 +2858,11 @@ export function resetMultiplayerLiveStoreForTests(): void {
   reconnectAttempt = 0;
   lastPresenceSentAt = 0;
   lastHttpRefreshAt = 0;
+  cachedKnownWorkstreamIdsList = null;
+  cachedKnownWorkstreamIdsMergedSize = -1;
+  cachedKnownWorkstreamIds = EMPTY_KNOWN_WORKSTREAM_IDS;
+  cachedWorkstreamTitlesList = null;
+  cachedWorkstreamTitlesMergedSize = -1;
+  cachedWorkstreamTitles = EMPTY_WORKSTREAM_TITLES;
   clearCachedData();
 }

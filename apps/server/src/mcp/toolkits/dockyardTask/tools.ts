@@ -3,7 +3,12 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
 } from "@t3tools/contracts/orchestratorMcp";
-import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
+import {
+  MAX_WORKSTREAM_TASK_PROJECT_REPOS,
+  MAX_WORKSTREAM_TASK_REORDER_IDS,
+  MAX_WORKSTREAM_TASK_TAGS,
+  WORKSTREAM_TASK_PRIORITIES,
+} from "@t3tools/contracts/workstreams";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
@@ -23,6 +28,13 @@ const TaskGateMode = Schema.Literals(["none", "warn_on_failing_checks"]);
 const TaskTriggerKind = Schema.Literals(["immediate", "at_time", "after_task"]);
 const TaskPrioritySchema = Schema.Literals([...WORKSTREAM_TASK_PRIORITIES]);
 const TaskListPriority = Schema.Literals([...WORKSTREAM_TASK_PRIORITIES, "none"]);
+const TaskTagsSchema = Schema.Array(TrimmedNonEmptyString)
+  .check(Schema.isMaxLength(MAX_WORKSTREAM_TASK_TAGS))
+  .annotate({ description: "Freeform or key:value tags." });
+const TaskProjectReposSchema = Schema.Array(TrimmedNonEmptyString)
+  .check(Schema.isMaxLength(MAX_WORKSTREAM_TASK_PROJECT_REPOS))
+  .annotate({ description: "Repo slugs." });
+const TaskReorderPositionSchema = Schema.Literals(["top", "bottom"]);
 const TaskListStatus = Schema.Literals([
   "ready",
   "scheduled",
@@ -85,6 +97,8 @@ const RolloutStageInput = Schema.Struct({
   prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(50_000)),
   summary: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
   priority: Schema.optional(TaskPrioritySchema),
+  tags: Schema.optional(TaskTagsSchema),
+  projectRepos: Schema.optional(TaskProjectReposSchema),
   scheduledAtIso: Schema.optional(
     TrimmedNonEmptyString.annotate({
       description: "Due time (ISO-8601).",
@@ -116,6 +130,8 @@ const SuggestTaskTool = Tool.make("d7_suggest_task", {
       description: "Self-contained instructions.",
     }),
     priority: Schema.optional(TaskPrioritySchema),
+    tags: Schema.optional(TaskTagsSchema),
+    projectRepos: Schema.optional(TaskProjectReposSchema),
     workstreamId: Schema.optional(
       TrimmedNonEmptyString.annotate({
         description: "Defaults to linked workstream or backlog.",
@@ -190,6 +206,14 @@ const ListTasksTool = Tool.make("d7_list_tasks", {
     workstreamId: Schema.optional(TrimmedNonEmptyString),
     status: Schema.optional(TaskListStatus),
     priority: Schema.optional(TaskListPriority),
+    tags: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString)
+        .check(Schema.isMaxLength(MAX_WORKSTREAM_TASK_TAGS))
+        .annotate({ description: "Tags, key:value, or key:*." }),
+    ),
+    projectRepo: Schema.optional(
+      TrimmedNonEmptyString.annotate({ description: "Repo slug or 'none'." }),
+    ),
     search: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
@@ -342,6 +366,8 @@ const AddWorkstreamItemTool = Tool.make("d7_add_workstream_item", {
       }),
     ),
     priority: Schema.optional(TaskPrioritySchema),
+    tags: Schema.optional(TaskTagsSchema),
+    projectRepos: Schema.optional(TaskProjectReposSchema),
     prompt: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(50_000))),
     schedule: Schema.optional(SuggestTaskScheduleInput),
     relevantPaths: Schema.optional(
@@ -374,6 +400,8 @@ const UpdateWorkstreamItemTool = Tool.make("d7_update_workstream_item", {
       }),
     ),
     priority: Schema.optional(TaskListPriority),
+    tags: Schema.optional(TaskTagsSchema),
+    projectRepos: Schema.optional(TaskProjectReposSchema),
     prompt: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(50_000))),
     schedule: Schema.optional(SuggestTaskScheduleInput),
   }),
@@ -383,6 +411,31 @@ const UpdateWorkstreamItemTool = Tool.make("d7_update_workstream_item", {
   dependencies,
 })
   .annotate(Tool.Title, "Update a workstream item")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
+const ReorderWorkstreamTasksTool = Tool.make("d7_reorder_workstream_tasks", {
+  description:
+    "Force-order open tasks in a workstream. Pass `taskIds` in top-to-bottom rank order to pin them at the top (or list all open task ids for a total order), or use `beforeTaskId`, `afterTaskId`, or `position`.",
+  parameters: Schema.Struct({
+    workstreamId: TrimmedNonEmptyString,
+    taskIds: Schema.Array(TrimmedNonEmptyString).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_WORKSTREAM_TASK_REORDER_IDS),
+    ),
+    beforeTaskId: Schema.optional(TrimmedNonEmptyString),
+    afterTaskId: Schema.optional(TrimmedNonEmptyString),
+    position: Schema.optional(TaskReorderPositionSchema),
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Reorder workstream tasks")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
@@ -594,6 +647,7 @@ export const DockyardTaskToolkit = Toolkit.make(
   ListMembersTool,
   AddWorkstreamItemTool,
   UpdateWorkstreamItemTool,
+  ReorderWorkstreamTasksTool,
   DeleteWorkstreamItemTool,
   LinkWorkstreamThreadTool,
   UnlinkWorkstreamThreadTool,

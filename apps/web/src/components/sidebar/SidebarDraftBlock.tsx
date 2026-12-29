@@ -14,6 +14,7 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useShallow } from "zustand/react/shallow";
 import { composerDraftPreview } from "~/lib/terminalContext";
+import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { useTerminalLabelsByThreadKey } from "~/state/terminalSessions";
@@ -144,7 +145,10 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   const composer = props.composer ?? EMPTY_COMPOSER_PARTS;
   const gt = useGT();
   const resolve = useMessages();
-  const promptPreview = composerDraftPreview(composer, resolve);
+  const workstreamTitles = useWorkstreamTitles();
+  const promptPreview = composerDraftPreview(composer, resolve, (workstreamId) =>
+    workstreamTitles.get(workstreamId),
+  );
   // images mirrors persistedAttachments once rehydration finishes; before
   // that only the persisted list is populated, hence max not sum.
   const attachmentCount =
