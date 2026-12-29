@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useSyncExternalStore } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 
@@ -18,6 +18,29 @@ export interface SidebarRouteReveal {
   pendingInPlace?: boolean;
 }
 
+const revealListeners = new WeakMap<SidebarRouteReveal, Set<() => void>>();
+
+function notifySidebarRouteReveal(reveal: SidebarRouteReveal): void {
+  const listeners = revealListeners.get(reveal);
+  if (!listeners) return;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function subscribeSidebarRouteReveal(reveal: SidebarRouteReveal, listener: () => void): () => void {
+  let listeners = revealListeners.get(reveal);
+  if (!listeners) {
+    listeners = new Set();
+    revealListeners.set(reveal, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) revealListeners.delete(reveal);
+  };
+}
+
 function pendingSidebarRouteReveal(
   reveal: SidebarRouteReveal,
   routeKey: string | null,
@@ -33,16 +56,31 @@ function pendingSidebarRouteReveal(
 }
 
 export function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
+  if (reveal.pendingKey === null) return;
   reveal.pendingKey = null;
+  notifySidebarRouteReveal(reveal);
 }
 
-export function resolvePendingWorkstreamRouteId(
+function resolvePendingWorkstreamRouteId(
   reveal: SidebarRouteReveal,
   routeWorkstreamId: string | null,
 ): string | null {
   if (routeWorkstreamId === null) return null;
   const key = `workstream:${routeWorkstreamId}`;
   return reveal.observedKey !== key || reveal.pendingKey === key ? routeWorkstreamId : null;
+}
+
+// React Compiler caches plain calls on the stable `reveal` object across in-place mutations;
+// subscribing through useSyncExternalStore keeps workstream route-reveal completion reactive.
+export function usePendingWorkstreamRouteId(
+  reveal: SidebarRouteReveal,
+  routeWorkstreamId: string | null,
+  enabled: boolean,
+): string | null {
+  return useSyncExternalStore(
+    (listener) => subscribeSidebarRouteReveal(reveal, listener),
+    () => (enabled ? resolvePendingWorkstreamRouteId(reveal, routeWorkstreamId) : null),
+  );
 }
 
 // Each route change and each mount scroll to the open thread once. Render records

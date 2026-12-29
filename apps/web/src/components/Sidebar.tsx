@@ -253,10 +253,10 @@ import { deriveProviderEntriesByEnvironment } from "../providerInstances";
 import { useStableCallback } from "../hooks/useStableCallback";
 import {
   completeSidebarRouteReveal,
-  resolvePendingWorkstreamRouteId,
   resolveSidebarRouteReveal,
   type SidebarRouteReveal,
   useActiveRowReveal,
+  usePendingWorkstreamRouteId,
 } from "./sidebar/routeReveal";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
@@ -1277,10 +1277,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const setPersistedWorkstreamScopeId = useUiStateStore(
     (store) => store.setSidebarWorkstreamScopeId,
   );
-  const pendingWorkstreamRouteId =
-    dockyardContext === null
-      ? null
-      : resolvePendingWorkstreamRouteId(routeReveal, routeWorkstreamId);
+  const pendingWorkstreamRouteId = usePendingWorkstreamRouteId(
+    routeReveal,
+    routeWorkstreamId,
+    dockyardContext !== null,
+  );
   const workstreamLookupId =
     dockyardContext === null ? null : (pendingWorkstreamRouteId ?? persistedWorkstreamScopeId);
   const mergedWorkstreamScopeId = useWorkstreamMergedInto(workstreamLookupId);
