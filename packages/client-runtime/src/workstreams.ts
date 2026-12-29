@@ -1,15 +1,21 @@
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   cloudProjectRepoInfoFromIdentity,
   normalizeCloudProjectRepoKey,
   normalizeCloudProjectRepoSlug,
   type CloudProject,
 } from "@t3tools/contracts/cloudProjects";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
   WORKSTREAM_TASK_PRIORITIES,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
   isWorkstreamTaskPriority,
+  sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
   workstreamTaskPriorityRank,
@@ -18,6 +24,8 @@ import {
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamRevision,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
@@ -27,6 +35,7 @@ import {
   type WorkstreamThreadRuntimeMode,
   type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
+import { createModelSelection } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { foldSearchText } from "@t3tools/shared/path";
 
@@ -38,6 +47,7 @@ export {
   DEFAULT_THREAD_ACCESS_MODE,
   WORKSTREAM_TASK_PRIORITIES,
   isWorkstreamTaskPriority,
+  sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
   type ThreadAccessMode,
@@ -45,6 +55,8 @@ export {
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
@@ -157,6 +169,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly teamSlug: string | null;
   readonly projectRepos?: ReadonlyArray<string>;
   readonly threadDefaults?: WorkstreamThreadDefaults | null;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
   readonly participantUserIds?: ReadonlyArray<string>;
   readonly participantTeamIds?: ReadonlyArray<string>;
   readonly taskCount?: number;
@@ -352,6 +365,110 @@ export function resolveWorkstreamCoordinatorAvatarSeed(workstream: {
   return (
     workstream.coordinator?.avatarSeed?.trim() || workstreamCoordinatorAvatarSeed(workstream.id)
   );
+}
+
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+
+export function toCoordinatorModelSelection(
+  saved: WorkstreamCoordinatorModelSelection | null | undefined,
+): ModelSelection | null {
+  const sanitized = sanitizeWorkstreamCoordinatorModelSelection(saved);
+  if (!sanitized) return null;
+  const instanceId = decodeProviderInstanceId(sanitized.instanceId);
+  if (Option.isNone(instanceId)) return null;
+  return createModelSelection(
+    instanceId.value,
+    sanitized.model,
+    sanitized.options?.map((option) => ({
+      id: TrimmedNonEmptyString.make(option.id),
+      value:
+        typeof option.value === "boolean" ? option.value : TrimmedNonEmptyString.make(option.value),
+    })),
+  );
+}
+
+export interface WorkstreamCoordinatorModelSaveResult {
+  readonly ok: boolean;
+  readonly error?: string | undefined;
+}
+
+/**
+ * Serializes and coalesces coordinator model saves per workstream so rapid picker edits
+ * (e.g. model + effort + tier) never persist out of order on the server.
+ */
+export function createWorkstreamCoordinatorModelSaver<
+  TResult extends WorkstreamCoordinatorModelSaveResult,
+>(
+  save: (workstreamId: string, selection: WorkstreamCoordinatorModelSelection) => Promise<TResult>,
+) {
+  const queues = new Map<
+    string,
+    {
+      inFlight: boolean;
+      pending: {
+        readonly selection: WorkstreamCoordinatorModelSelection;
+        readonly onSettled?: ((result: TResult, isLatest: boolean) => void) | undefined;
+      } | null;
+      waiters: Array<() => void>;
+    }
+  >();
+
+  const drain = async (workstreamId: string): Promise<void> => {
+    const queue = queues.get(workstreamId);
+    if (!queue || queue.inFlight) return;
+    queue.inFlight = true;
+    try {
+      while (queue.pending !== null) {
+        const current = queue.pending;
+        queue.pending = null;
+        const result = await save(workstreamId, current.selection);
+        const isLatest = queue.pending === null;
+        current.onSettled?.(result, isLatest);
+      }
+    } finally {
+      queue.inFlight = false;
+      if (queue.pending !== null) {
+        void drain(workstreamId);
+      } else {
+        const waiters = queue.waiters;
+        queues.delete(workstreamId);
+        for (const resolve of waiters) {
+          resolve();
+        }
+      }
+    }
+  };
+
+  return {
+    enqueue(
+      workstreamId: string,
+      selection: WorkstreamCoordinatorModelSelection,
+      onSettled?: (result: TResult, isLatest: boolean) => void,
+    ): void {
+      let queue = queues.get(workstreamId);
+      if (!queue) {
+        queue = { inFlight: false, pending: null, waiters: [] };
+        queues.set(workstreamId, queue);
+      }
+      queue.pending = { selection, onSettled };
+      if (!queue.inFlight) {
+        void drain(workstreamId);
+      }
+    },
+    hasPendingOrInFlight(workstreamId: string): boolean {
+      const queue = queues.get(workstreamId);
+      return Boolean(queue && (queue.inFlight || queue.pending !== null));
+    },
+    flush(workstreamId: string): Promise<void> {
+      const queue = queues.get(workstreamId);
+      if (!queue || (!queue.inFlight && queue.pending === null)) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        queue.waiters.push(resolve);
+      });
+    },
+  };
 }
 
 /**

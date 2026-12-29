@@ -6,7 +6,9 @@ import {
 import {
   WORKSTREAM_WATCH_EVENT_CATEGORIES,
   WORKSTREAM_WATCH_MAX_FILTER_THREADS,
+  parseWorkstreamCoordinatorModelSelectionInput,
   parseWorkstreamWatchFilter,
+  type WorkstreamCoordinatorModelSelection,
 } from "@t3tools/contracts/workstreams";
 import type { orgStub } from "../env.ts";
 import {
@@ -96,6 +98,8 @@ const watch = (watching: boolean): ThreadTool => ({
   },
 });
 
+const COORDINATOR_ALLOWED_KEYS = new Set(["workstreamId", "active", "modelSelection"]);
+
 const coordinator: ThreadTool = {
   name: "d7_set_workstream_coordinator",
   description:
@@ -109,6 +113,42 @@ const coordinator: ThreadTool = {
         type: "boolean",
         description: "True to assume the coordinator role; false to stop.",
       },
+      modelSelection: {
+        anyOf: [
+          {
+            type: "object",
+            properties: {
+              instanceId: { type: "string", minLength: 1 },
+              model: { type: "string", minLength: 1 },
+              options: {
+                anyOf: [
+                  {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        id: { type: "string", minLength: 1 },
+                        value: { anyOf: [{ type: "string" }, { type: "boolean" }] },
+                      },
+                      required: ["id", "value"],
+                      additionalProperties: false,
+                    },
+                  },
+                  {
+                    type: "object",
+                    additionalProperties: { anyOf: [{ type: "string" }, { type: "boolean" }] },
+                  },
+                ],
+              },
+            },
+            required: ["instanceId", "model"],
+            additionalProperties: false,
+          },
+          { type: "null" },
+        ],
+        description:
+          "Optional model and options to remember on this workstream for future coordinator starts (null clears it).",
+      },
     },
     required: ["workstreamId", "active"],
     additionalProperties: false,
@@ -116,8 +156,26 @@ const coordinator: ThreadTool = {
   async execute(org, caller, args, context) {
     const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
     const active = args.active;
-    if (!id || typeof active !== "boolean" || Object.keys(args).length !== 2) {
-      return Response.json({ error: "Pass workstreamId and boolean active." }, { status: 400 });
+    if (
+      !id ||
+      typeof active !== "boolean" ||
+      Object.keys(args).some((key) => !COORDINATOR_ALLOWED_KEYS.has(key))
+    ) {
+      return Response.json(
+        { error: "Pass workstreamId, boolean active, and optional modelSelection." },
+        { status: 400 },
+      );
+    }
+    let modelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
+    if (args.modelSelection !== undefined) {
+      const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+        args.modelSelection,
+        "modelSelection",
+      );
+      if (!parsed.ok) {
+        return Response.json({ error: parsed.error }, { status: 400 });
+      }
+      modelSelection = parsed.value;
     }
     const viewer = { userId: caller.owner, userLogin: caller.login, canWrite: true };
     const result = await org.setWorkstreamCoordinator(
@@ -126,6 +184,7 @@ const coordinator: ThreadTool = {
         ? {
             threadId: caller.watcher,
             ...(context?.environmentId ? { environmentId: context.environmentId } : {}),
+            ...(modelSelection !== undefined ? { modelSelection } : {}),
             ownerUserId: caller.owner,
             ownerDisplayName: context?.displayName?.trim() || "",
             ownerAvatarUrl: context?.avatarUrl ?? null,

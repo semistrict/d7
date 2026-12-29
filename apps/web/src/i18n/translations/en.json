@@ -12354,6 +12354,7 @@
   "1676c1c52823551b": "Controls how quickly GPT-Live jumps in during pauses in full-duplex conversation.",
   "169a268fe764d054": ["If ", ["provider"], " needs an account, sign in outside D7."],
   "169a5e256b6b89b3": "Coordinator model",
+  "8543f3b667cb6b5b": "Could not save coordinator model",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "16ee16f9dd9da541": "Browse the disk of the Linux in this browser",
   "1711aed1a86c1a6d": "Contributor",

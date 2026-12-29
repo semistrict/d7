@@ -1,5 +1,8 @@
 import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpModelSelection,
+} from "@t3tools/contracts/orchestratorMcp";
 import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -234,6 +237,7 @@ const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
         .check(Schema.isMaxLength(12))
         .annotate({ description: "Repo slugs (first is primary)." }),
     ),
+    coordinatorModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
     linkCurrentThread: Schema.optional(
       Schema.Boolean.annotate({ description: "Link current thread immediately." }),
     ),
@@ -303,6 +307,7 @@ const UpdateWorkstreamTool = Tool.make("d7_update_workstream", {
         .check(Schema.isMaxLength(12))
         .annotate({ description: "Repo slugs (first is primary)." }),
     ),
+    coordinatorModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,

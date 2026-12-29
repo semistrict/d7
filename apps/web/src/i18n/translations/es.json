@@ -12865,6 +12865,7 @@
   "1676c1c52823551b": "Controla qué tan rápido interviene GPT-Live durante las pausas en una conversación dúplex completa.",
   "169a268fe764d054": ["Si ", ["provider"], " necesita una cuenta, inicia sesión fuera de D7."],
   "169a5e256b6b89b3": "Modelo del coordinador",
+  "8543f3b667cb6b5b": "No se pudo guardar el modelo del coordinador",
   "16cf5fe7b00c7c88": "No checks yet. Add verification checks to track readiness.",
   "16ee16f9dd9da541": "Explora el disco del Linux de este navegador",
   "1711aed1a86c1a6d": "Contributor",
