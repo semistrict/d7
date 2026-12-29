@@ -21,7 +21,7 @@ import {
   cloneUrlProtocol,
   withoutRemoteUrlCredentials,
 } from "@t3tools/shared/cloneUrl";
-import { ArrowRightIcon } from "lucide-react";
+import { ArrowRightIcon, GlobeIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { useMessages, T, useGT, Var, plural, part } from "gt-react";
 import { create } from "zustand";
@@ -47,6 +47,7 @@ import { useDebouncedValue } from "../state/queries";
 import { useEnvironmentQuery } from "../state/query";
 import { getEnvironmentBrowsePlatform } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import { GitHubIcon } from "./Icons";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import {
@@ -64,6 +65,8 @@ import { MiddleTruncate } from "./ui/middle-truncate";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { textDirection } from "~/textDirection";
+
+const EMPTY_IGNORED_FILES: ReadonlyMap<string, ProjectIgnoredFile> = new Map();
 
 interface AddProjectToMachineRequest {
   readonly projectRef: ScopedProjectRef;
@@ -131,8 +134,14 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const [protocol, setProtocol] = useState<CloneProtocol | null>(() => cloneUrlProtocol(sourceUrl));
   const sshUrl = cloneUrlForProtocol(sourceUrl, "ssh");
   const httpsUrl = cloneUrlForProtocol(sourceUrl, "https");
-  const remoteUrl =
-    (protocol === "ssh" ? sshUrl : protocol === "https" ? httpsUrl : null) ?? sourceUrl;
+  const isCloudTarget = target?.machine === "cloud";
+  const remoteUrl = isCloudTarget
+    ? (httpsUrl ?? sourceUrl)
+    : ((protocol === "ssh" ? sshUrl : protocol === "https" ? httpsUrl : null) ?? sourceUrl);
+  const repoDisplayName = project?.repositoryIdentity?.displayName ?? project?.title ?? "";
+  const isGitHubRepo =
+    project?.repositoryIdentity?.provider === "github" ||
+    /^https?:\/\/github\.com\//i.test(remoteUrl);
 
   const targetEnvironment = environments.find((env) => env.environmentId === target?.environmentId);
   const defaultPath = getCloneDestinationPath(
@@ -146,7 +155,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const destinationPath = pathOverride ?? defaultPath;
 
   const capabilities = source?.serverConfig?.environment.capabilities;
-  const canListFiles = capabilities?.ignoredFileListing === true;
+  const canListFiles = !isCloudTarget && capabilities?.ignoredFileListing === true;
   const canSearchFiles = canListFiles && capabilities?.ignoredFileSearch === true;
   const allIgnoredFiles = useEnvironmentQuery(
     project && canListFiles
@@ -171,7 +180,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const files = ignoredFiles.data?.files ?? [];
   // Keyed by path with the file kept, so picks made under one search survive the next.
   const [selected, setSelected] = useState<ReadonlyMap<string, ProjectIgnoredFile> | null>(null);
-  const selectedFiles = selected ?? defaultSelection(allIgnoredFiles.data?.files ?? []);
+  const selectedFiles = isCloudTarget
+    ? EMPTY_IGNORED_FILES
+    : (selected ?? defaultSelection(allIgnoredFiles.data?.files ?? []));
   const copyable = files.filter((file) => file.byteLength <= COPYABLE_FILE_MAX_BYTES);
   const allCopyableSelected = copyable.every((file) => selectedFiles.has(file.path));
   const atSelectionLimit = selectedFiles.size >= COPIED_FILES_MAX_COUNT;
@@ -305,30 +316,70 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
         >
           <DialogHeader>
             <DialogTitle>
-              <T>Add to another machine</T>
+              {isCloudTarget ? (
+                target ? (
+                  gt`Clone to ${{ machine: target.label }}`
+                ) : (
+                  <T>Clone to cloud</T>
+                )
+              ) : (
+                <T>Add to another machine</T>
+              )}
             </DialogTitle>
             <DialogDescription>
-              <T>
-                Clone <Var>{project?.repositoryIdentity?.displayName ?? project?.title}</Var> and
-                bring the local files git does not track.
-              </T>
+              {isCloudTarget ? (
+                isGitHubRepo ? (
+                  <T>
+                    Clone <Var>{repoDisplayName}</Var> directly from GitHub over HTTPS.
+                  </T>
+                ) : (
+                  <T>
+                    Clone <Var>{repoDisplayName}</Var> directly over HTTPS.
+                  </T>
+                )
+              ) : (
+                <T>
+                  Clone <Var>{repoDisplayName}</Var> and bring the local files git does not track.
+                </T>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
               <div className="flex min-w-0 flex-col gap-1">
-                <span className="flex min-w-0 items-center gap-1.5 font-medium text-sm">
-                  <EnvironmentMachineIcon
-                    kind={resolveEnvironmentMachineKind(source?.serverConfig ?? null)}
-                    className="size-3.5 shrink-0"
-                  />
-                  <span className="truncate" dir={source ? textDirection(source.label) : undefined}>
-                    {source?.label ?? gt`This machine`}
-                  </span>
-                </span>
-                <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
-                  <MiddleTruncate value={project?.workspaceRoot ?? ""} />
-                </span>
+                {isCloudTarget ? (
+                  <>
+                    <span className="flex min-w-0 items-center gap-1.5 font-medium text-sm">
+                      {isGitHubRepo ? (
+                        <GitHubIcon className="size-3.5 shrink-0" aria-hidden />
+                      ) : (
+                        <GlobeIcon className="size-3.5 shrink-0" aria-hidden />
+                      )}
+                      <span className="truncate">{isGitHubRepo ? "GitHub" : gt`Repository`}</span>
+                    </span>
+                    <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
+                      <MiddleTruncate value={repoDisplayName} />
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex min-w-0 items-center gap-1.5 font-medium text-sm">
+                      <EnvironmentMachineIcon
+                        kind={resolveEnvironmentMachineKind(source?.serverConfig ?? null)}
+                        className="size-3.5 shrink-0"
+                      />
+                      <span
+                        className="truncate"
+                        dir={source ? textDirection(source.label) : undefined}
+                      >
+                        {source?.label ?? gt`This machine`}
+                      </span>
+                    </span>
+                    <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
+                      <MiddleTruncate value={project?.workspaceRoot ?? ""} />
+                    </span>
+                  </>
+                )}
               </div>
               <div className="flex w-28 flex-col items-center gap-0.5 text-muted-foreground text-xs">
                 {/* oxlint-disable-next-line t3code/no-untranslated-copy -- git command name */}
@@ -338,15 +389,17 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                   <ArrowRightIcon className="-ms-1 size-3.5" aria-hidden />
                 </span>
                 <span>
-                  {selectedFiles.size === 0
-                    ? gt`no files`
-                    : gt`${plural(
-                        { count: selectedFiles.size },
-                        {
-                          one: part`+ ${{ count: selectedFiles.size }} file`,
-                          other: part`+ ${{ count: selectedFiles.size }} files`,
-                        },
-                      )}`}
+                  {isCloudTarget
+                    ? "HTTPS"
+                    : selectedFiles.size === 0
+                      ? gt`no files`
+                      : gt`${plural(
+                          { count: selectedFiles.size },
+                          {
+                            one: part`+ ${{ count: selectedFiles.size }} file`,
+                            other: part`+ ${{ count: selectedFiles.size }} files`,
+                          },
+                        )}`}
                 </span>
               </div>
               <div className="flex min-w-0 flex-col gap-1">
@@ -397,10 +450,8 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label>
-                <T>Clone over</T>
-              </Label>
-              {sshUrl && httpsUrl ? (
+              <Label>{isCloudTarget ? <T>Repository</T> : <T>Clone over</T>}</Label>
+              {!isCloudTarget && sshUrl && httpsUrl ? (
                 <ToggleGroup
                   aria-label={gt`Clone protocol`}
                   value={protocol ? [protocol] : []}
@@ -416,6 +467,11 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 </ToggleGroup>
               ) : null}
               <span className="truncate font-mono text-muted-foreground text-xs">{remoteUrl}</span>
+              {isCloudTarget && isGitHubRepo ? (
+                <p className="text-muted-foreground text-xs">
+                  <T>Clones directly from GitHub using your connected GitHub account.</T>
+                </p>
+              ) : null}
             </div>
 
             <div className="flex flex-col gap-1.5">

@@ -11,12 +11,14 @@ import {
   type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import {
+  IsoDateTime,
   MessageId,
+  NonNegativeInt,
+  ProjectId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
-  type IsoDateTime,
 } from "@t3tools/contracts/baseSchemas";
 import {
   DOCKYARD_PROTOCOL_VERSION,
@@ -27,6 +29,10 @@ import {
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
 } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ProjectCloneSnapshot,
+  ProjectCloneStartResult,
+} from "@t3tools/contracts/projectClone";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
   ProviderInteractionMode,
@@ -34,15 +40,18 @@ import type {
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import type { ProviderAuthMethod, ProviderAuthState } from "@t3tools/contracts/providerSetup";
+import type { SourceControlRepositoryInfo } from "@t3tools/contracts/sourceControl";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import { DurableObject } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { requiredScopeForRpcMethod } from "../../../server/src/auth/RpcAuthorization.ts";
 import { DoAgentLoop, type DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop.ts";
 import { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
 import {
+  broadcastShellUpdate,
   CLOUD_DO_AUTH_DESCRIPTOR,
   dispatchCloudDoCommand,
   DoWsRpcHub,
@@ -54,6 +63,7 @@ import {
   type CloudDoTurnIntent,
   type DoWsRpcContext,
   type DoWsRpcProviderAuthHandler,
+  type DoWsRpcSourceControlHandler,
   type DoWsRpcThreadLifecycleEvent,
   type DoWsRpcTurnInput,
   type DoWsRpcTurnResult,
@@ -74,6 +84,18 @@ import {
   saveCodexOAuthCredential,
   startCodexDeviceAuth,
 } from "../lib/cloud-codex-oauth.ts";
+import {
+  buildCloudRepositoryIdentity,
+  cloneGitHubRepoIntoVm,
+  discoverCloudSourceControl,
+  listCloudGitHubBranches,
+  listCloudProjectRepos,
+  lookupCloudGitHubRepository,
+  normalizeCloudCloneDestinationPath,
+  readCloudProjectRepoByProjectId,
+  readCloudProjectRepoByWorkspaceRoot,
+  upsertCloudProjectRepo,
+} from "../lib/cloud-github-clone.ts";
 import {
   buildCloudPiServerProvider,
   buildCloudPiServerSettings,
@@ -307,6 +329,17 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     string,
     { readonly runId: string | null; readonly resolve: (answers: ProviderUserInputAnswers) => void }
   >();
+  readonly #projectClones = new Map<string, ProjectCloneSnapshot>();
+  readonly #cancelledCloneProjectIds = new Set<string>();
+  readonly #lastCloneRequests = new Map<
+    string,
+    {
+      readonly httpsUrl: string;
+      readonly destinationPath: string;
+      readonly repository: SourceControlRepositoryInfo;
+    }
+  >();
+  #projectCloneSeq = 0;
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
@@ -418,6 +451,25 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             org_id TEXT NOT NULL,
             workstream_id TEXT NOT NULL
           )`,
+        ],
+      },
+      {
+        id: "014_cloud_machine_project_repos",
+        statements: [
+          `CREATE TABLE IF NOT EXISTS d7_cloud_do_project_repos (
+            project_id TEXT PRIMARY KEY,
+            workspace_root TEXT NOT NULL,
+            canonical_key TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT 'github',
+            owner TEXT NOT NULL,
+            name TEXT NOT NULL,
+            remote_url TEXT NOT NULL,
+            web_url TEXT NOT NULL,
+            default_branch TEXT,
+            created_at INTEGER NOT NULL
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_d7_cloud_do_project_repos_root
+           ON d7_cloud_do_project_repos(workspace_root)`,
         ],
       },
     ]);
@@ -770,7 +822,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           return { ...shell, projects };
         }),
       );
-      const bytes = new TextEncoder().encode(JSON.stringify(encodeShellSnapshotJson(result)));
+      const projects = result.projects.map((project) => {
+        const identity = this.#getProjectRepositoryIdentity(
+          String(project.id),
+          project.workspaceRoot,
+        );
+        return identity ? { ...project, repositoryIdentity: identity } : project;
+      });
+      const bytes = new TextEncoder().encode(
+        JSON.stringify(encodeShellSnapshotJson({ ...result, projects })),
+      );
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     }
     if (name.startsWith("thread:")) {
@@ -1351,6 +1412,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#activeTurns.clear();
     this.#activeSessionByThread.clear();
     this.#runningRunIds.clear();
+    this.#projectClones.clear();
+    this.#cancelledCloneProjectIds.clear();
+    this.#lastCloneRequests.clear();
 
     for (const ws of this.ctx.getWebSockets()) {
       this.#wsHub.removeSocket(ws);
@@ -2701,7 +2765,27 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   } | null> {
     const machine = this.#machine;
     if (!machine || machine.owner !== owner) return null;
-    return { environmentId: machine.environment_id, bindings: [] };
+    const reposByProjectId = new Map(
+      listCloudProjectRepos(this.#sql).map((row) => [row.project_id, row]),
+    );
+    const runtime = this.#ensureServerRuntime();
+    const shell = await runtime.runPromise(
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        return yield* projections.getShellSnapshot();
+      }),
+    );
+    const bindings = shell.threads.map((thread) => {
+      const localProjectId = thread.projectId ? String(thread.projectId) : null;
+      const repo = localProjectId ? (reposByProjectId.get(localProjectId) ?? null) : null;
+      return {
+        threadId: String(thread.id),
+        localProjectId,
+        repoCanonicalKey: repo?.canonical_key ?? null,
+        repoFullName: repo ? `${repo.owner}/${repo.name}` : null,
+      };
+    });
+    return { environmentId: machine.environment_id, bindings };
   }
 
   revokeCollabSessionSockets(sessionId: string, userId: string): void {
@@ -2750,6 +2834,357 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
   }
 
+  #getProjectRepositoryIdentity(projectId: string, workspaceRoot: string) {
+    const row =
+      readCloudProjectRepoByProjectId(this.#sql, projectId) ??
+      readCloudProjectRepoByWorkspaceRoot(this.#sql, workspaceRoot);
+    return row ? buildCloudRepositoryIdentity(row) : null;
+  }
+
+  #findRepoByCwd(cwd: string) {
+    const normalized = cwd.trim().replace(/\/+$/, "");
+    if (!normalized) return null;
+    const direct = readCloudProjectRepoByWorkspaceRoot(this.#sql, normalized);
+    if (direct) return direct;
+    return (
+      listCloudProjectRepos(this.#sql).find(
+        (row) =>
+          normalized === row.workspace_root || normalized.startsWith(`${row.workspace_root}/`),
+      ) ?? null
+    );
+  }
+
+  #emitProjectCloneSnapshot(snapshot: ProjectCloneSnapshot): void {
+    this.#projectClones.set(String(snapshot.projectId), snapshot);
+    this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
+  }
+
+  #runBackgroundVmClone(
+    machine: CloudMachineRow,
+    input: {
+      readonly projectId: ProjectId;
+      readonly httpsUrl: string;
+      readonly destinationPath: string;
+      readonly repository: SourceControlRepositoryInfo;
+      readonly startedAt: IsoDateTime;
+    },
+  ): void {
+    const projectIdStr = String(input.projectId);
+    const expectedEpoch = this.#enrollmentEpoch;
+    const task = (async () => {
+      try {
+        const vm = await this.#getVm();
+        if (
+          this.#enrollmentEpoch !== expectedEpoch ||
+          !this.#machine ||
+          this.#cancelledCloneProjectIds.has(projectIdStr)
+        ) {
+          return;
+        }
+        this.#emitProjectCloneSnapshot({
+          projectId: input.projectId,
+          remoteUrl: TrimmedNonEmptyString.make(input.httpsUrl),
+          destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
+          repository: input.repository,
+          phase: "running",
+          stage: "receiving",
+          percent: 50,
+          detail: "Cloning from GitHub over HTTPS…",
+          error: null,
+          startedAt: input.startedAt,
+          endedAt: null,
+          sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+        });
+        await cloneGitHubRepoIntoVm({
+          vm,
+          env: this.env,
+          ownerUserId: machine.owner,
+          httpsUrl: input.httpsUrl,
+          destinationPath: input.destinationPath,
+        });
+        if (
+          this.#enrollmentEpoch !== expectedEpoch ||
+          !this.#machine ||
+          this.#cancelledCloneProjectIds.has(projectIdStr)
+        ) {
+          return;
+        }
+        this.#emitProjectCloneSnapshot({
+          projectId: input.projectId,
+          remoteUrl: TrimmedNonEmptyString.make(input.httpsUrl),
+          destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
+          repository: input.repository,
+          phase: "done",
+          stage: "checkout",
+          percent: 100,
+          detail: null,
+          error: null,
+          startedAt: input.startedAt,
+          endedAt: IsoDateTime.make(new Date().toISOString()),
+          sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+        });
+        await broadcastShellUpdate(this.#makeRpcContext(machine)).catch(() => {});
+      } catch (err) {
+        if (
+          this.#enrollmentEpoch !== expectedEpoch ||
+          !this.#machine ||
+          this.#cancelledCloneProjectIds.has(projectIdStr)
+        ) {
+          return;
+        }
+        const message = (err instanceof Error ? err.message : String(err)).slice(0, 1000);
+        this.#emitProjectCloneSnapshot({
+          projectId: input.projectId,
+          remoteUrl: TrimmedNonEmptyString.make(input.httpsUrl),
+          destinationPath: TrimmedNonEmptyString.make(input.destinationPath),
+          repository: input.repository,
+          phase: "failed",
+          stage: "receiving",
+          percent: null,
+          detail: null,
+          error: message,
+          startedAt: input.startedAt,
+          endedAt: IsoDateTime.make(new Date().toISOString()),
+          sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+        });
+      }
+    })();
+    if (typeof this.ctx.waitUntil === "function") {
+      this.ctx.waitUntil(task);
+    }
+  }
+
+  #sourceControlHandler(machine: CloudMachineRow): DoWsRpcSourceControlHandler {
+    return {
+      discover: () => discoverCloudSourceControl(this.env, machine.owner),
+      lookupRepository: async (input) => {
+        if (input.provider && input.provider !== "github") {
+          throw new Error("Dockyard Cloud currently supports cloning GitHub repositories.");
+        }
+        const lookedUp = await lookupCloudGitHubRepository(this.env, machine.owner, {
+          repository: input.repository,
+        });
+        return lookedUp.repository;
+      },
+      checkAppAccess: async () => {
+        const discovery = await discoverCloudSourceControl(this.env, machine.owner);
+        const github = discovery.sourceControlProviders.find((p) => p.kind === "github");
+        return {
+          status: github?.auth.status === "authenticated" ? "covered" : "signed-out",
+        };
+      },
+      cloneRepository: async (input) => {
+        if (input.provider && input.provider !== "github") {
+          throw new Error("Dockyard Cloud currently supports cloning GitHub repositories.");
+        }
+        const lookedUp = await lookupCloudGitHubRepository(this.env, machine.owner, {
+          repository: input.repository,
+          remoteUrl: input.remoteUrl,
+        });
+        const destinationPath = normalizeCloudCloneDestinationPath(
+          input.destinationPath,
+          lookedUp.spec.name,
+        );
+        if (registeredVmFactory) {
+          const vm = await this.#getVm();
+          await cloneGitHubRepoIntoVm({
+            vm,
+            env: this.env,
+            ownerUserId: machine.owner,
+            httpsUrl: lookedUp.spec.httpsUrl,
+            destinationPath,
+          });
+        }
+        return {
+          cwd: destinationPath,
+          remoteUrl: lookedUp.spec.httpsUrl,
+          repository: lookedUp.repository,
+        };
+      },
+      listProjectClones: () => [...this.#projectClones.values()],
+      startProjectClone: async (input): Promise<ProjectCloneStartResult> => {
+        if (input.provider && input.provider !== "github") {
+          throw new Error("Dockyard Cloud currently supports cloning GitHub repositories.");
+        }
+        const lookedUp = await lookupCloudGitHubRepository(this.env, machine.owner, {
+          repository: input.repository,
+          remoteUrl: input.remoteUrl,
+        });
+        const destinationPath = normalizeCloudCloneDestinationPath(
+          input.destinationPath,
+          lookedUp.spec.name,
+        );
+        let workspaceRoot = destinationPath;
+        if (input.subdirectory && input.subdirectory.trim().length > 0) {
+          const subSegments = input.subdirectory
+            .trim()
+            .replaceAll("\\", "/")
+            .split("/")
+            .filter(Boolean);
+          if (subSegments.some((segment) => segment === "." || segment === "..")) {
+            throw new Error("Subdirectory cannot contain '.' or '..' segments.");
+          }
+          if (subSegments.length > 0) {
+            workspaceRoot = `${destinationPath}/${subSegments.join("/")}`;
+          }
+        }
+
+        const runtime = this.#ensureServerRuntime();
+        const existingOwner = await runtime.runPromise(
+          Effect.gen(function* () {
+            const store = yield* ProjectStore.ProjectStoreV2;
+            return yield* store.findActiveByWorkspaceRoot(workspaceRoot);
+          }),
+        );
+        const resolvedProjectId = Option.isSome(existingOwner)
+          ? existingOwner.value.projectId
+          : ProjectId.make(input.projectId || `proj-cloud-${crypto.randomUUID().slice(0, 12)}`);
+        const title = input.title.trim() || lookedUp.spec.name;
+        const rpcCtx = this.#makeRpcContext(machine);
+
+        if (Option.isNone(existingOwner)) {
+          await dispatchCloudDoCommand(rpcCtx, {
+            type: "project.create",
+            commandId: `cmd-clone-proj-${crypto.randomUUID().slice(0, 12)}`,
+            projectId: resolvedProjectId,
+            title,
+            workspaceRoot,
+            defaultModelSelection: this.#defaultModelSelection(),
+          });
+        }
+
+        upsertCloudProjectRepo(this.#sql, {
+          projectId: String(resolvedProjectId),
+          workspaceRoot,
+          spec: lookedUp.spec,
+          defaultBranch: lookedUp.defaultBranch,
+        });
+
+        const startedAt = IsoDateTime.make(new Date().toISOString());
+        const projectIdStr = String(resolvedProjectId);
+        this.#cancelledCloneProjectIds.delete(projectIdStr);
+        this.#lastCloneRequests.set(projectIdStr, {
+          httpsUrl: lookedUp.spec.httpsUrl,
+          destinationPath,
+          repository: lookedUp.repository,
+        });
+
+        if (registeredVmFactory) {
+          this.#emitProjectCloneSnapshot({
+            projectId: resolvedProjectId,
+            remoteUrl: TrimmedNonEmptyString.make(lookedUp.spec.httpsUrl),
+            destinationPath: TrimmedNonEmptyString.make(destinationPath),
+            repository: lookedUp.repository,
+            phase: "running",
+            stage: "connecting",
+            percent: 10,
+            detail: "Connecting to GitHub over HTTPS…",
+            error: null,
+            startedAt,
+            endedAt: null,
+            sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+          });
+          await broadcastShellUpdate(rpcCtx).catch(() => {});
+          this.#runBackgroundVmClone(machine, {
+            projectId: resolvedProjectId,
+            httpsUrl: lookedUp.spec.httpsUrl,
+            destinationPath,
+            repository: lookedUp.repository,
+            startedAt,
+          });
+        } else {
+          this.#emitProjectCloneSnapshot({
+            projectId: resolvedProjectId,
+            remoteUrl: TrimmedNonEmptyString.make(lookedUp.spec.httpsUrl),
+            destinationPath: TrimmedNonEmptyString.make(destinationPath),
+            repository: lookedUp.repository,
+            phase: "done",
+            stage: "checkout",
+            percent: 100,
+            detail: null,
+            error: null,
+            startedAt,
+            endedAt: IsoDateTime.make(new Date().toISOString()),
+            sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+          });
+          await broadcastShellUpdate(rpcCtx).catch(() => {});
+        }
+
+        return {
+          projectId: resolvedProjectId,
+          cwd: TrimmedNonEmptyString.make(destinationPath),
+          remoteUrl: TrimmedNonEmptyString.make(lookedUp.spec.httpsUrl),
+          repository: lookedUp.repository,
+        };
+      },
+      cancelProjectClone: async (projectId) => {
+        const current = this.#projectClones.get(projectId);
+        if (!current || current.phase !== "running") {
+          return { applied: false };
+        }
+        this.#cancelledCloneProjectIds.add(projectId);
+        this.#emitProjectCloneSnapshot({
+          ...current,
+          phase: "cancelled",
+          detail: null,
+          error: null,
+          endedAt: IsoDateTime.make(new Date().toISOString()),
+          sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+        });
+        return { applied: true };
+      },
+      retryProjectClone: async (projectId) => {
+        const current = this.#projectClones.get(projectId);
+        const last = this.#lastCloneRequests.get(projectId);
+        if (!current || !last || current.phase === "running") {
+          return { applied: false };
+        }
+        const resolvedProjectId = ProjectId.make(projectId);
+        const startedAt = IsoDateTime.make(new Date().toISOString());
+        this.#cancelledCloneProjectIds.delete(projectId);
+        if (registeredVmFactory) {
+          this.#emitProjectCloneSnapshot({
+            projectId: resolvedProjectId,
+            remoteUrl: TrimmedNonEmptyString.make(last.httpsUrl),
+            destinationPath: TrimmedNonEmptyString.make(last.destinationPath),
+            repository: last.repository,
+            phase: "running",
+            stage: "connecting",
+            percent: 10,
+            detail: "Retrying GitHub HTTPS clone…",
+            error: null,
+            startedAt,
+            endedAt: null,
+            sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+          });
+          this.#runBackgroundVmClone(machine, {
+            projectId: resolvedProjectId,
+            httpsUrl: last.httpsUrl,
+            destinationPath: last.destinationPath,
+            repository: last.repository,
+            startedAt,
+          });
+        } else {
+          this.#emitProjectCloneSnapshot({
+            projectId: resolvedProjectId,
+            remoteUrl: TrimmedNonEmptyString.make(last.httpsUrl),
+            destinationPath: TrimmedNonEmptyString.make(last.destinationPath),
+            repository: last.repository,
+            phase: "done",
+            stage: "checkout",
+            percent: 100,
+            detail: null,
+            error: null,
+            startedAt,
+            endedAt: IsoDateTime.make(new Date().toISOString()),
+            sequence: NonNegativeInt.make(++this.#projectCloneSeq),
+          });
+        }
+        return { applied: true };
+      },
+    };
+  }
+
   #makeRpcContext(machine: CloudMachineRow): DoWsRpcContext {
     return {
       environmentId: machine.environment_id,
@@ -2767,6 +3202,92 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       getDefaultModelSelection: () => this.#defaultModelSelection(),
       getSettings: () => buildCloudPiServerSettings(),
       providerAuth: this.#providerAuthHandler(),
+      sourceControl: this.#sourceControlHandler(machine),
+      getProjectRepositoryIdentity: (projectId, workspaceRoot) =>
+        this.#getProjectRepositoryIdentity(projectId, workspaceRoot),
+      getVcsStatus: async (cwd) => {
+        const repo = this.#findRepoByCwd(cwd);
+        if (!repo) {
+          return { isRepo: false, refName: null, isDefaultRef: true, hasPrimaryRemote: false };
+        }
+        return {
+          isRepo: true,
+          refName: repo.default_branch ?? "main",
+          isDefaultRef: true,
+          hasPrimaryRemote: true,
+        };
+      },
+      listVcsRefs: async (cwd, query) => {
+        const repo = this.#findRepoByCwd(cwd);
+        if (!repo) {
+          return { refs: [], isRepo: false, hasPrimaryRemote: false };
+        }
+        const listed = await listCloudGitHubBranches(this.env, machine.owner, repo);
+        const q = query?.trim().toLowerCase() ?? "";
+        const refs = q
+          ? listed.branches.filter((b) => b.name.toLowerCase().includes(q))
+          : listed.branches;
+        return {
+          refs,
+          isRepo: listed.isRepo,
+          hasPrimaryRemote: listed.hasOriginRemote,
+        };
+      },
+      writeProjectFile: async (input) => {
+        if (!registeredVmFactory) {
+          throw new Error(
+            "Writing local files is not available on this Dockyard Cloud environment without an attached Linux workspace.",
+          );
+        }
+        const relSegments = input.relativePath
+          .trim()
+          .replaceAll("\\", "/")
+          .split("/")
+          .filter(Boolean);
+        if (
+          relSegments.length === 0 ||
+          input.relativePath.startsWith("/") ||
+          relSegments.some((segment) => segment === "." || segment === "..")
+        ) {
+          throw new Error("Invalid relativePath for projects.writeFile.");
+        }
+        const trimmedCwd = input.cwd.trim().replace(/\/+$/, "");
+        const baseDir =
+          trimmedCwd === "/home/agent/workspace"
+            ? "/home/agent/workspace"
+            : normalizeCloudCloneDestinationPath(trimmedCwd, "workspace");
+        const cleanRel = relSegments.join("/");
+        const fullPath = `${baseDir}/${cleanRel}`;
+        const parentDir = fullPath.slice(0, fullPath.lastIndexOf("/")) || baseDir;
+        const vm = await this.#getVm();
+        let b64: string;
+        if (input.encoding === "base64") {
+          b64 = input.contents;
+        } else {
+          const bytes = new TextEncoder().encode(input.contents);
+          let binary = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          }
+          b64 = btoa(binary);
+        }
+        const res = await vm.exec(
+          "/bin/bash",
+          [
+            "-c",
+            'mkdir -p "$1" && printf %s "$3" | base64 -d > "$2"',
+            "--",
+            parentDir,
+            fullPath,
+            b64,
+          ],
+          { timeout: 15_000 },
+        );
+        if ((res.exitCode ?? 1) !== 0) {
+          throw new Error(res.stderr?.trim() || `Failed to write ${cleanRel}.`);
+        }
+        return { relativePath: cleanRel };
+      },
       runTurn: (turnInput) => this.#runPiDurableTurn(turnInput),
       canExecuteTurn: (runId) => this.#canExecuteTurn(String(runId)),
       isTurnAdmitted: (runId) => {

@@ -635,6 +635,7 @@ export function buildCloudPiServerProvider(
 export function buildCloudPiServerSettings(): ServerSettings {
   return {
     ...DEFAULT_SERVER_SETTINGS,
+    addProjectBaseDirectory: "/home/agent/workspace",
     providerInstances: {
       ...DEFAULT_SERVER_SETTINGS.providerInstances,
       [CLOUD_PI_PROVIDER_INSTANCE_ID]: {

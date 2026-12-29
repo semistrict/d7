@@ -270,6 +270,8 @@ const RunContextSelector = memo(function RunContextSelector({
   );
   const activeEnvironment =
     availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
+  const cloudAddTargets = addTargets.filter((target) => target.machine === "cloud");
+  const otherAddTargets = addTargets.filter((target) => target.machine !== "cloud");
   // A folder no worktree can come from runs threads in place, whatever mode was requested.
   const forceNewWorktree = offersWorkspaceModes && requestedForceNewWorktree;
   const effectiveEnvMode = offersWorkspaceModes ? requestedEnvMode : "local";
@@ -526,7 +528,20 @@ const RunContextSelector = memo(function RunContextSelector({
                   );
                 })}
               </MenuRadioGroup>
-              {addTargets.length > 0 ? (
+              {cloudAddTargets.map((target) => (
+                <MenuItem
+                  key={target.environmentId}
+                  onClick={() => onAddToMachine(target.environmentId)}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <EnvironmentMachineIcon kind="cloud" className="size-3 shrink-0" />
+                    <span className="min-w-0 truncate">
+                      {gt`Clone to ${{ machine: target.label }}`}
+                    </span>
+                  </span>
+                </MenuItem>
+              ))}
+              {otherAddTargets.length > 0 ? (
                 <MenuSub>
                   <MenuSubTrigger>
                     <span className={ADD_TO_MACHINE_LABEL_CLASS}>
@@ -537,7 +552,7 @@ const RunContextSelector = memo(function RunContextSelector({
                     </span>
                   </MenuSubTrigger>
                   <MenuSubPopup {...(!isPanel ? composerFloatingLayerProps : {})}>
-                    {addTargets.map((target) => (
+                    {otherAddTargets.map((target) => (
                       <MenuItem
                         key={target.environmentId}
                         onClick={() => onAddToMachine(target.environmentId)}
@@ -975,7 +990,7 @@ export const BranchToolbar = memo(function BranchToolbar({
                 environmentId={environmentId}
                 availableEnvironments={availableEnvironments}
                 {...(showEnvironmentPicker ? { onEnvironmentChange } : {})}
-                {...(addTargets.length > 0 ? { onAddToMachine: () => onAddToMachine(null) } : {})}
+                {...(addTargets.length > 0 ? { addTargets, onAddToMachine } : {})}
               />
               {showGitControls ? (
                 <Separator

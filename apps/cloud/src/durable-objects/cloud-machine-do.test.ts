@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import { SourceControlDiscoveryResult } from "@t3tools/contracts/sourceControl";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import {
@@ -44,6 +45,9 @@ const decodeThreadProjection = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
 );
 const decodeScheduledTask = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTask));
+const decodeSourceControlDiscovery = Schema.decodeUnknownSync(
+  Schema.toCodecJson(SourceControlDiscoveryResult),
+);
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
 vi.mock("cloudflare:workers", () => ({
@@ -1889,5 +1893,206 @@ describe("CloudMachineDO", () => {
       threads: unknown[];
     };
     expect(parsedShell.threads).toHaveLength(0);
+  });
+
+  it("supports direct GitHub HTTPS clone, repository identity grouping, and VCS refs on CloudMachineDO", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const authHeader = new Headers(init?.headers).get("Authorization");
+      if (url === "https://api.github.com/repos/semistrict/d7") {
+        expect(authHeader).toBe("Bearer gho_cloud_secret_token");
+        return Response.json({
+          full_name: "semistrict/d7",
+          default_branch: "main",
+          html_url: "https://github.com/semistrict/d7",
+          private: true,
+        });
+      }
+      if (url === "https://api.github.com/repos/semistrict/d7/branches?per_page=100") {
+        return Response.json([{ name: "main" }, { name: "feat/cloud-clone" }]);
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    try {
+      const state = createDurableObjectState();
+      const env = makeTestEnv({
+        USER_PROFILE_DO: {
+          getByName: () => ({
+            getFreshForgeToken: async () => ({ accessToken: "gho_cloud_secret_token" }),
+            getProfile: async () => ({ login: "ramon" }),
+            listCachedOrgs: async () => [],
+          }),
+        } as unknown as AppEnv["USER_PROFILE_DO"],
+      });
+      const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
+      expect(machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_clone")).toBe(true);
+
+      const messages: Array<string> = [];
+      let attachment: unknown = {};
+      const socket = {
+        send: (raw: string) => {
+          messages.push(raw);
+        },
+        close: () => {},
+        serializeAttachment: (next: unknown) => {
+          attachment = next;
+        },
+        deserializeAttachment: () => attachment,
+      } as unknown as WebSocket;
+
+      const rpcCall = async (id: string, tag: string, payload: Record<string, unknown> = {}) => {
+        const startIdx = messages.length;
+        await machine.webSocketMessage(
+          socket,
+          JSON.stringify({ _tag: "Request", id, tag, payload }),
+        );
+        return messages
+          .slice(startIdx)
+          .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+          .find((m) => m._tag === "Exit" && m.requestId === id)?.exit as
+          | { _tag: string; value?: unknown; cause?: unknown }
+          | undefined;
+      };
+
+      const discoveryExit = await rpcCall("disc1", WS_METHODS.serverDiscoverSourceControl);
+      expect(discoveryExit?._tag).toBe("Success");
+      const discovery = decodeSourceControlDiscovery(discoveryExit!.value);
+      expect(discovery.sourceControlProviders[0]?.kind).toBe("github");
+      expect(discovery.sourceControlProviders[0]?.auth.status).toBe("authenticated");
+
+      const lookupExit = await rpcCall("look1", WS_METHODS.sourceControlLookupRepository, {
+        provider: "github",
+        repository: "semistrict/d7",
+      });
+      expect(lookupExit?._tag).toBe("Success");
+      expect(lookupExit?.value).toEqual({
+        provider: "github",
+        nameWithOwner: "semistrict/d7",
+        url: "https://github.com/semistrict/d7.git",
+        sshUrl: "git@github.com:semistrict/d7.git",
+      });
+
+      const subStart = messages.length;
+      await machine.webSocketMessage(
+        socket,
+        JSON.stringify({
+          _tag: "Request",
+          id: "sub-clones",
+          tag: WS_METHODS.subscribeProjectClones,
+          payload: {},
+        }),
+      );
+      expect(
+        messages
+          .slice(subStart)
+          .map((raw) => JSON.parse(raw) as { _tag: string; values?: unknown[] })
+          .some((m) => m._tag === "Chunk" && Array.isArray(m.values?.[0])),
+      ).toBe(true);
+
+      const cloneStart = await rpcCall("clone1", WS_METHODS.projectCloneStart, {
+        projectId: "proj-d7-cloud",
+        title: "d7",
+        createdAt: "2026-12-29T00:00:00.000Z",
+        remoteUrl: "git@github.com:semistrict/d7.git",
+        destinationPath: "~/d7",
+      });
+      expect(cloneStart?._tag).toBe("Success");
+      expect(cloneStart?.value).toEqual({
+        projectId: "proj-d7-cloud",
+        cwd: "/home/agent/workspace/d7",
+        remoteUrl: "https://github.com/semistrict/d7.git",
+        repository: {
+          provider: "github",
+          nameWithOwner: "semistrict/d7",
+          url: "https://github.com/semistrict/d7.git",
+          sshUrl: "git@github.com:semistrict/d7.git",
+        },
+      });
+
+      const cloneChunks = messages
+        .map((raw) => JSON.parse(raw) as { _tag: string; requestId?: string; values?: unknown[] })
+        .filter((m) => m._tag === "Chunk" && m.requestId === "sub-clones");
+      const latestCloneList = cloneChunks.at(-1)?.values?.[0] as Array<{
+        projectId: string;
+        phase: string;
+        remoteUrl: string;
+      }>;
+      expect(latestCloneList).toMatchObject([
+        {
+          projectId: "proj-d7-cloud",
+          phase: "done",
+          remoteUrl: "https://github.com/semistrict/d7.git",
+        },
+      ]);
+
+      const shellBuf = await machine.history("usr_alice", "shell");
+      const shellJson = JSON.parse(new TextDecoder().decode(shellBuf!)) as {
+        projects: Array<{
+          id: string;
+          workspaceRoot: string;
+          repositoryIdentity?: { canonicalKey: string; displayName: string } | null;
+        }>;
+      };
+      const clonedProject = shellJson.projects.find((p) => p.id === "proj-d7-cloud");
+      expect(clonedProject?.workspaceRoot).toBe("/home/agent/workspace/d7");
+      expect(clonedProject?.repositoryIdentity).toMatchObject({
+        canonicalKey: "github.com/semistrict/d7",
+        displayName: "semistrict/d7",
+      });
+
+      const refsExit = await rpcCall("refs1", WS_METHODS.vcsListRefs, {
+        cwd: "/home/agent/workspace/d7",
+      });
+      expect(refsExit?._tag).toBe("Success");
+      expect(refsExit?.value).toMatchObject({
+        isRepo: true,
+        hasPrimaryRemote: true,
+        refs: [
+          { name: "main", current: true, isDefault: true, worktreePath: null },
+          { name: "feat/cloud-clone", current: false, isDefault: false, worktreePath: null },
+        ],
+      });
+
+      const execCalls: Array<{
+        cmd: string;
+        args: ReadonlyArray<string>;
+        env?: Record<string, string>;
+      }> = [];
+      registerCloudMachineVmFactory(async () => ({
+        exec: async (cmd, args, opts) => {
+          execCalls.push({ cmd, args, ...(opts?.env ? { env: opts.env } : {}) });
+          if (cmd === "git") {
+            return {
+              stdout: "",
+              stderr: "fatal: auth failed for gho_cloud_secret_token",
+              exitCode: 128,
+            };
+          }
+          return { stdout: "", stderr: "", exitCode: 0 };
+        },
+      }));
+      const directCloneFail = await rpcCall(
+        "clone-vm-fail",
+        WS_METHODS.sourceControlCloneRepository,
+        {
+          remoteUrl: "git@github.com:semistrict/d7.git",
+          destinationPath: "/home/agent/workspace/d7-vm",
+        },
+      );
+      expect(directCloneFail?._tag).toBe("Failure");
+      expect(JSON.stringify(directCloneFail)).not.toContain("gho_cloud_secret_token");
+      const gitCall = execCalls.find((c) => c.cmd === "git");
+      expect(gitCall?.args).toEqual([
+        "clone",
+        "--",
+        "https://github.com/semistrict/d7.git",
+        "/home/agent/workspace/d7-vm",
+      ]);
+      expect(gitCall?.env?.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
+    } finally {
+      registerCloudMachineVmFactory(null);
+      fetchMock.mockRestore();
+    }
   });
 });

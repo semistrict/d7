@@ -14,6 +14,7 @@ import {
   useSetEnvironmentPinned,
 } from "../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
+import type { AddProjectTarget } from "../hooks/useAddProjectTargets";
 import { ADD_TO_MACHINE_LABEL_CLASS, type EnvironmentOption } from "./BranchToolbar.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { ProjectPinButton } from "./ProjectPinButton";
@@ -37,13 +38,15 @@ interface BranchToolbarEnvironmentSelectorProps {
   environmentId: EnvironmentId;
   availableEnvironments: readonly EnvironmentOption[];
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
-  onAddToMachine?: (() => void) | undefined;
+  addTargets?: readonly AddProjectTarget[] | undefined;
+  onAddToMachine?: ((environmentId: EnvironmentId | null) => void) | undefined;
 }
 
 // Action values cannot collide with server-minted environment IDs.
 const AUTO_VALUE = "action:auto";
 const ADD_MACHINE_VALUE = "action:add-machine";
 const environmentValue = (id: EnvironmentId) => `env:${id}`;
+const cloneTargetValue = (id: EnvironmentId) => `clone:${id}`;
 
 export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvironmentSelector({
   autoEnvironmentLabel,
@@ -52,6 +55,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   environmentId,
   availableEnvironments,
   onEnvironmentChange,
+  addTargets,
   onAddToMachine,
 }: BranchToolbarEnvironmentSelectorProps) {
   const gt = useGT();
@@ -68,6 +72,10 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   );
   const activeEnvironment =
     availableEnvironments.find((env) => env.environmentId === environmentId) ?? null;
+  const cloudAddTargets = (addTargets ?? []).filter((target) => target.machine === "cloud");
+  const otherAddTargets = (addTargets ?? []).filter((target) => target.machine !== "cloud");
+  const showAddOtherMachine =
+    onAddToMachine !== undefined && (addTargets === undefined || otherAddTargets.length > 0);
 
   const environmentItems = [
     ...(onAutoEnvironment
@@ -77,7 +85,15 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
       value: environmentValue(env.environmentId),
       label: env.label,
     })),
-    ...(onAddToMachine ? [{ value: ADD_MACHINE_VALUE, label: gt`Add to another machine` }] : []),
+    ...(onAddToMachine
+      ? cloudAddTargets.map((target) => ({
+          value: cloneTargetValue(target.environmentId),
+          label: gt`Clone to ${{ machine: target.label }}`,
+        }))
+      : []),
+    ...(showAddOtherMachine
+      ? [{ value: ADD_MACHINE_VALUE, label: gt`Add to another machine` }]
+      : []),
   ];
 
   // Match the xs control's height and padding: the composer strip has no min-height,
@@ -115,7 +131,9 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
       value={autoEnvironmentLabel ? AUTO_VALUE : environmentValue(environmentId)}
       onValueChange={(value) => {
         if (value === ADD_MACHINE_VALUE) {
-          onAddToMachine?.();
+          onAddToMachine?.(otherAddTargets[0]?.environmentId ?? null);
+        } else if (value?.startsWith("clone:")) {
+          onAddToMachine?.(value.slice(6) as EnvironmentId);
         } else if (value === AUTO_VALUE) {
           onAutoEnvironment?.();
         } else if (value?.startsWith("env:")) {
@@ -241,7 +259,22 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
               </Fragment>
             );
           })}
-          {onAddToMachine ? (
+          {onAddToMachine
+            ? cloudAddTargets.map((target) => (
+                <SelectItem
+                  key={target.environmentId}
+                  value={cloneTargetValue(target.environmentId)}
+                >
+                  <span className="flex w-full min-w-0 items-center gap-1.5">
+                    <EnvironmentMachineIcon kind="cloud" className="size-3 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {gt`Clone to ${{ machine: target.label }}`}
+                    </span>
+                  </span>
+                </SelectItem>
+              ))
+            : null}
+          {showAddOtherMachine ? (
             <SelectItem value={ADD_MACHINE_VALUE}>
               <span className={ADD_TO_MACHINE_LABEL_CLASS}>
                 <PlusIcon aria-hidden="true" className="size-3" />
