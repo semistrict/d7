@@ -2,15 +2,21 @@ import type { CloudReview } from "@t3tools/contracts/cloudReviews";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  appendCloudFindingFeedbackToDraft,
   buildCloudReviewPullRequestCandidates,
   canonicalReviewRepo,
   canonicalReviewRepoFromHostAndSlug,
+  cloudFindingAvailableActions,
+  cloudFindingFeedbackActionLabel,
   cloudReviewCommitRange,
   cloudReviewCountsSummary,
   cloudReviewTriageSummary,
+  formatCloudFindingFeedbackPrompt,
   formatCloudReviewLocation,
   groupCloudReviewsByPullRequest,
   matchCloudReviewToSubagent,
+  resolveCloudFindingFeedbackEligibility,
+  resolveCloudReviewTargetThreadId,
   sortCloudFindings,
 } from "./cloudReviews.ts";
 
@@ -165,5 +171,138 @@ describe("cloudReviews", () => {
     expect(groups[0]?.reviews.map((r) => r.number)).toEqual([10]);
     expect(groups[1]?.pullRequest).toBeNull();
     expect(groups[1]?.reviews.map((r) => r.number)).toEqual([9]);
+  });
+
+  it("offers standard triage actions based on finding decision", () => {
+    expect(cloudFindingAvailableActions({ decision: "open" })).toEqual([
+      "wont_fix",
+      "fix",
+      "defer",
+      "verify",
+    ]);
+    expect(cloudFindingAvailableActions({ decision: "accepted" })).toEqual([
+      "wont_fix",
+      "fix",
+      "defer",
+      "verify",
+    ]);
+    expect(cloudFindingAvailableActions({ decision: "wont_fix" })).toEqual(["reopen", "fix"]);
+    expect(cloudFindingAvailableActions({ decision: "fixed" })).toEqual(["reopen", "fix"]);
+    expect(cloudFindingFeedbackActionLabel("wont_fix")).toBe("Ignore");
+    expect(cloudFindingFeedbackActionLabel("reopen")).toBe("Reopen");
+  });
+
+  it("formats finding feedback combining standard action and freeform note", () => {
+    const review = { number: 2090 };
+    const finding = {
+      id: 7,
+      title: "  ReplaceNode wipes disk  ",
+      locations: [{ path: "crates/vmm/cluster.rs", startLine: 10, endLine: 20 }],
+    };
+
+    expect(formatCloudFindingFeedbackPrompt({ review, finding })).toBeNull();
+    expect(formatCloudFindingFeedbackPrompt({ review, finding, note: "   " })).toBeNull();
+
+    expect(formatCloudFindingFeedbackPrompt({ review, finding, action: "wont_fix" })).toBe(
+      'Review #2090, finding #7 ("ReplaceNode wipes disk", crates/vmm/cluster.rs:10-20): Ignore / won\'t fix.',
+    );
+
+    expect(
+      formatCloudFindingFeedbackPrompt({
+        review,
+        finding,
+        action: "wont_fix",
+        note: "Intended behavior for tests.",
+      }),
+    ).toBe(
+      'Review #2090, finding #7 ("ReplaceNode wipes disk", crates/vmm/cluster.rs:10-20): Ignore / won\'t fix. Intended behavior for tests.',
+    );
+
+    expect(
+      formatCloudFindingFeedbackPrompt({
+        review,
+        finding: { id: 8, title: "Edge case", locations: [] },
+        note: "Add a regression test too.",
+      }),
+    ).toBe('Review #2090, finding #8 ("Edge case"): Add a regression test too.');
+  });
+
+  it("appends finding feedback cleanly and deduplicates identical lines", () => {
+    const line1 = 'Review #2090, finding #1 ("A"): Ignore / won\'t fix.';
+    const line2 = 'Review #2090, finding #2 ("B"): Fix this finding.';
+
+    expect(appendCloudFindingFeedbackToDraft("", line1)).toBe(line1);
+    expect(appendCloudFindingFeedbackToDraft(line1, line1)).toBe(line1);
+    expect(appendCloudFindingFeedbackToDraft(line1, line2)).toBe(`${line1}\n${line2}`);
+    expect(appendCloudFindingFeedbackToDraft("Please check these:", line1)).toBe(
+      `Please check these:\n\n${line1}`,
+    );
+    expect(appendCloudFindingFeedbackToDraft(`Please check these:\n\n${line1}`, line2)).toBe(
+      `Please check these:\n\n${line1}\n${line2}`,
+    );
+  });
+
+  it("gates direct send on verified server thread and composer availability", () => {
+    expect(
+      resolveCloudFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: true,
+        composerClosed: false,
+      }),
+    ).toEqual({ canAdd: true, canSend: true });
+
+    expect(
+      resolveCloudFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: false,
+        isLocalDraft: true,
+        composerClosed: false,
+      }),
+    ).toEqual({ canAdd: true, canSend: false });
+
+    expect(
+      resolveCloudFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: false,
+        isLocalDraft: false,
+        composerClosed: false,
+      }),
+    ).toEqual({ canAdd: false, canSend: false });
+
+    expect(
+      resolveCloudFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: false,
+        hasServerThread: true,
+        composerClosed: false,
+      }),
+    ).toEqual({ canAdd: false, canSend: false });
+
+    expect(
+      resolveCloudFindingFeedbackEligibility({
+        hasTarget: true,
+        canOperate: true,
+        hasServerThread: true,
+        composerClosed: true,
+      }),
+    ).toEqual({ canAdd: false, canSend: false });
+  });
+
+  it("resolves unambiguous PR review target thread IDs", () => {
+    expect(
+      resolveCloudReviewTargetThreadId(
+        { implementerThreadId: "t-impl", requestedThreadId: "t-req" },
+        ["t-req", "t-impl"],
+      ),
+    ).toBe("t-impl");
+    expect(
+      resolveCloudReviewTargetThreadId({ requestedThreadId: "t-req" }, ["t-other", "t-req"]),
+    ).toBe("t-req");
+    expect(resolveCloudReviewTargetThreadId({}, ["t-only"])).toBe("t-only");
+    expect(resolveCloudReviewTargetThreadId({}, ["t-a", "t-b"])).toBeNull();
+    expect(resolveCloudReviewTargetThreadId({ implementerThreadId: "t-missing" }, [])).toBeNull();
   });
 });

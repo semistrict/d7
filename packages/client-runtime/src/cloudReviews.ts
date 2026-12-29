@@ -433,3 +433,166 @@ export function groupCloudReviewsByPullRequest(
   }
   return groups;
 }
+
+export type CloudFindingFeedbackAction = "wont_fix" | "fix" | "defer" | "verify" | "reopen";
+
+const UNRESOLVED_FINDING_ACTIONS: ReadonlyArray<CloudFindingFeedbackAction> = [
+  "wont_fix",
+  "fix",
+  "defer",
+  "verify",
+];
+
+const RESOLVED_FINDING_ACTIONS: ReadonlyArray<CloudFindingFeedbackAction> = ["reopen", "fix"];
+
+export function cloudFindingAvailableActions(
+  finding: Pick<CloudReviewFinding, "decision">,
+): ReadonlyArray<CloudFindingFeedbackAction> {
+  return finding.decision === "open" || finding.decision === "accepted"
+    ? UNRESOLVED_FINDING_ACTIONS
+    : RESOLVED_FINDING_ACTIONS;
+}
+
+export function cloudFindingFeedbackActionLabel(
+  action: CloudFindingFeedbackAction,
+  resolve: M = mSource,
+): string {
+  switch (action) {
+    case "wont_fix":
+      return resolve(msg({ context: "Cloud finding feedback action" })`Ignore`);
+    case "fix":
+      return resolve(msg({ context: "Cloud finding feedback action" })`Fix`);
+    case "defer":
+      return resolve(msg({ context: "Cloud finding feedback action" })`Defer`);
+    case "verify":
+      return resolve(msg({ context: "Cloud finding feedback action" })`Verify`);
+    case "reopen":
+      return resolve(msg({ context: "Cloud finding feedback action" })`Reopen`);
+  }
+}
+
+const FINDING_ACTION_INSTRUCTIONS: Record<CloudFindingFeedbackAction, string> = {
+  wont_fix: "Ignore / won't fix",
+  fix: "Fix this finding",
+  defer: "Defer this finding for later",
+  verify: "Verify whether this finding is valid before acting",
+  reopen: "Reopen and revisit this finding",
+};
+
+export interface CloudFindingFeedbackInput {
+  readonly review: Pick<CloudReview, "number">;
+  readonly finding: Pick<CloudReviewFinding, "id" | "title" | "locations">;
+  readonly action?: CloudFindingFeedbackAction | null | undefined;
+  readonly note?: string | null | undefined;
+}
+
+/**
+ * Formats user feedback on a review finding as an English prompt entry for the thread's agent,
+ * combining an optional standard triage action with an optional freeform note.
+ */
+export function formatCloudFindingFeedbackPrompt(input: CloudFindingFeedbackInput): string | null {
+  const cleanNote = input.note?.trim() ?? "";
+  const action = input.action ?? null;
+  if (action === null && cleanNote.length === 0) return null;
+
+  const cleanTitle = input.finding.title.trim().replace(/\s+/g, " ");
+  const primaryLocation = input.finding.locations[0]
+    ? formatCloudReviewLocation(input.finding.locations[0])
+    : null;
+  const targetDetails = [cleanTitle ? `"${cleanTitle}"` : null, primaryLocation]
+    .filter((part): part is string => part !== null)
+    .join(", ");
+  const header = targetDetails
+    ? `Review #${input.review.number}, finding #${input.finding.id} (${targetDetails})`
+    : `Review #${input.review.number}, finding #${input.finding.id}`;
+
+  if (action !== null) {
+    const instruction = FINDING_ACTION_INSTRUCTIONS[action];
+    return cleanNote.length > 0
+      ? `${header}: ${instruction}. ${cleanNote}`
+      : `${header}: ${instruction}.`;
+  }
+  return `${header}: ${cleanNote}`;
+}
+
+const CLOUD_FINDING_LINE_PREFIX = /^Review #\d+, finding #\d+\b/;
+
+/**
+ * Appends a formatted finding feedback line to an existing composer prompt without duplicating
+ * an identical line already present in the draft.
+ */
+export function appendCloudFindingFeedbackToDraft(
+  existingPrompt: string,
+  feedback: string,
+): string {
+  const added = feedback.trim();
+  if (added.length === 0) return existingPrompt;
+
+  const normalizedExisting = existingPrompt.replace(/\r\n/g, "\n");
+  const normalizedAdded = added.replace(/\r\n/g, "\n");
+  if (`\n${normalizedExisting}\n`.includes(`\n${normalizedAdded}\n`)) {
+    return existingPrompt;
+  }
+
+  const trimmedExisting = existingPrompt.trimEnd();
+  if (trimmedExisting.length === 0) return added;
+
+  const lastNonEmptyLine =
+    trimmedExisting
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .at(-1) ?? "";
+  const separator = CLOUD_FINDING_LINE_PREFIX.test(lastNonEmptyLine) ? "\n" : "\n\n";
+  return `${trimmedExisting}${separator}${added}`;
+}
+
+export interface CloudFindingFeedbackEligibility {
+  readonly canAdd: boolean;
+  readonly canSend: boolean;
+}
+
+/**
+ * Resolves whether finding feedback controls may stage to the composer and/or dispatch directly
+ * to the thread. Direct sends require a verified existing server thread; local drafts may only
+ * stage into their composer.
+ */
+export function resolveCloudFindingFeedbackEligibility(input: {
+  readonly hasTarget: boolean;
+  readonly enabled?: boolean | undefined;
+  readonly canOperate: boolean;
+  readonly hasServerThread: boolean;
+  readonly isLocalDraft?: boolean | undefined;
+  readonly composerClosed: boolean;
+}): CloudFindingFeedbackEligibility {
+  if (!input.hasTarget || input.enabled === false || !input.canOperate || input.composerClosed) {
+    return { canAdd: false, canSend: false };
+  }
+  return {
+    canAdd: input.hasServerThread || input.isLocalDraft === true,
+    canSend: input.hasServerThread,
+  };
+}
+
+/**
+ * Picks the unambiguous target thread for a review rendered on a Pull Request screen:
+ * prefers a visible linked thread matching the review's implementer or requester thread,
+ * falls back to a sole linked thread, and returns null when multiple threads are ambiguous.
+ */
+export function resolveCloudReviewTargetThreadId<T extends string>(
+  review: Pick<CloudReview, "implementerThreadId" | "requestedThreadId">,
+  candidateThreadIds: ReadonlyArray<T>,
+): T | null {
+  if (candidateThreadIds.length === 0) return null;
+  const implementerId = review.implementerThreadId?.trim();
+  if (implementerId) {
+    const match = candidateThreadIds.find((id) => id === implementerId);
+    if (match !== undefined) return match;
+  }
+  const requestedId = review.requestedThreadId?.trim();
+  if (requestedId) {
+    const match = candidateThreadIds.find((id) => id === requestedId);
+    if (match !== undefined) return match;
+  }
+  return candidateThreadIds.length === 1 ? (candidateThreadIds[0] ?? null) : null;
+}

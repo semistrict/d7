@@ -1,47 +1,73 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  appendCloudFindingFeedbackToDraft,
   canonicalReviewRepoFromHostAndSlug,
+  cloudFindingAvailableActions,
   cloudFindingDecisionLabel,
+  cloudFindingFeedbackActionLabel,
   cloudReviewCountsSummary,
   cloudReviewStateLabel,
   cloudReviewTriageSummary,
   cloudReviewVerdictLabel,
+  formatCloudFindingFeedbackPrompt,
   formatCloudReviewLocation,
   matchCloudReviewToSubagent,
+  resolveCloudFindingFeedbackEligibility,
+  resolveCloudReviewTargetThreadId,
   sortCloudFindings,
   sortCloudReviews,
+  type CloudFindingFeedbackAction,
 } from "@t3tools/client-runtime/cloud-reviews";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import {
+  atomCommandFailureMessage,
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { cloudProjectRepoInfoFromIdentity } from "@t3tools/contracts/cloudProjects";
 import type {
   CloudFindingQuickAction,
   CloudReview,
   CloudReviewDetailResult,
+  CloudReviewFinding,
   CloudReviewsResult,
   CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+} from "@t3tools/contracts/providerPolicy";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
-import { useCallback, useState } from "react";
-import { Text, TextInput, View } from "nitro-ui-renderer";
+import { useCallback, useRef, useState } from "react";
+import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { randomUUID } from "../../platform/native.ts";
+import { readComposerDraft } from "../../state/composerDrafts.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
+import {
+  composerSettingsAtom,
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { alert, dismissKeyboard } from "../../ui/uikit.ts";
+import { queueComposerDraft } from "./Composer.tsx";
 
 const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
   Atom.withLabel("mobile-nitro:cloud-reviews:idle"),
@@ -51,8 +77,416 @@ const IDLE_CLOUD_REVIEW_DETAIL_ATOM = Atom.make(
   AsyncResult.initial<CloudReviewDetailResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:cloud-review-detail:idle"));
 
+const NULL_THREAD_ATOM = Atom.make(null).pipe(
+  Atom.withLabel("mobile-nitro:cloud-reviews:null-thread"),
+);
+
+export interface NitroCloudFindingFeedbackHandlers {
+  readonly onAddToComposer?: ((text: string) => boolean) | undefined;
+  readonly onSendFeedback?: ((text: string) => Promise<boolean>) | undefined;
+}
+
+export function useNitroCloudFindingFeedback(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): NitroCloudFindingFeedbackHandlers {
+  const m = useMessages();
+  const canOperate = useEnvironmentScope(
+    threadId === null ? null : environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const threadRef = threadId === null ? null : { environmentId, threadId };
+  const threadShell = useAtomValue(
+    threadRef === null ? NULL_THREAD_ATOM : environmentThreadShells.threadShellAtom(threadRef),
+  );
+  const threadOutline = useAtomValue(
+    threadRef === null ? NULL_THREAD_ATOM : environmentThreadDetails.threadOutlineAtom(threadRef),
+  );
+
+  const serverThread = threadShell?.source ?? threadOutline?.projection.thread ?? null;
+  const handoff = threadShell?.handoff ?? serverThread?.handoff ?? null;
+  const composerClosed =
+    serverThread !== null &&
+    (isProviderNativeSubagentThread(serverThread) || threadHandoffClosesComposer(handoff));
+
+  const eligibility = resolveCloudFindingFeedbackEligibility({
+    hasTarget: threadId !== null,
+    canOperate,
+    hasServerThread: serverThread !== null,
+    composerClosed,
+  });
+
+  const onAddToComposer = useCallback(
+    (text: string): boolean => {
+      if (threadId === null) return false;
+      const key = `${environmentId}:${threadId}`;
+      const existing = readComposerDraft(key).text;
+      const next = appendCloudFindingFeedbackToDraft(existing, text);
+      queueComposerDraft({ environmentId, threadId }, next, "append");
+      return true;
+    },
+    [environmentId, threadId],
+  );
+
+  const onSendFeedback = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (threadId === null || serverThread === null) return false;
+      const settings = appAtomRegistry.get(composerSettingsAtom({ environmentId, threadId }));
+      const runtimeMode = settings.runtimeMode ?? serverThread.runtimeMode ?? DEFAULT_RUNTIME_MODE;
+      const interactionMode = serverThread.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE;
+
+      if (settings.runtimeMode !== undefined && settings.runtimeMode !== serverThread.runtimeMode) {
+        const modeResult = await runAtomCommand(
+          appAtomRegistry,
+          threadEnvironment.setRuntimeMode,
+          {
+            environmentId,
+            input: {
+              threadId,
+              runtimeMode: settings.runtimeMode,
+              createdAt: new Date().toISOString(),
+            },
+          },
+          { reportFailure: false },
+        );
+        if (modeResult._tag === "Failure") {
+          if (!isAtomCommandInterrupted(modeResult)) {
+            alert(
+              m(msg("Could not send finding feedback")),
+              atomCommandFailureMessage(modeResult, m) ?? m(msg("Please try again.")),
+            );
+          }
+          return false;
+        }
+      }
+
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        threadEnvironment.startTurn,
+        {
+          environmentId,
+          input: {
+            threadId,
+            message: {
+              messageId: MessageId.make(randomUUID()),
+              role: "user",
+              text,
+              attachments: [],
+            },
+            runtimeMode,
+            interactionMode,
+            dispatchMode: "queue",
+          },
+        },
+        { reportFailure: false },
+      );
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          alert(
+            m(msg("Could not send finding feedback")),
+            atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+          );
+        }
+        return false;
+      }
+      return true;
+    },
+    [environmentId, m, serverThread, threadId],
+  );
+
+  if (threadId === null || serverThread === null || (!eligibility.canAdd && !eligibility.canSend)) {
+    return {};
+  }
+
+  return {
+    onAddToComposer: eligibility.canAdd ? onAddToComposer : undefined,
+    onSendFeedback: eligibility.canSend ? onSendFeedback : undefined,
+  };
+}
+
+function NitroCloudFindingRow(props: {
+  readonly review: CloudReview;
+  readonly finding: CloudReviewFinding;
+  readonly canOperate: boolean;
+  readonly busy: boolean;
+  readonly onQuickAction: (findingId: number, action: CloudFindingQuickAction) => void;
+  readonly onReopen: (findingId: number) => void;
+  readonly findingFeedback?: NitroCloudFindingFeedbackHandlers | undefined;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [selectedAction, setSelectedAction] = useState<CloudFindingFeedbackAction | null>(null);
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const [confirmation, setConfirmation] = useState<"added" | "sent" | null>(null);
+  const inputRef = useRef<TextInputRef>(null);
+  const sendSeqRef = useRef(0);
+
+  const loc = props.finding.locations[0];
+  const isUnresolved = props.finding.decision === "open" || props.finding.decision === "accepted";
+  const canAdd = props.findingFeedback?.onAddToComposer !== undefined;
+  const canSend = props.findingFeedback?.onSendFeedback !== undefined;
+  const canMessageThread = canAdd || canSend;
+  const actions = cloudFindingAvailableActions(props.finding);
+  if (selectedAction !== null && !actions.includes(selectedAction)) {
+    setSelectedAction(null);
+  }
+  const effectiveAction =
+    selectedAction !== null && actions.includes(selectedAction) ? selectedAction : null;
+  const payload = formatCloudFindingFeedbackPrompt({
+    review: props.review,
+    finding: props.finding,
+    action: effectiveAction,
+    note,
+  });
+  const canSubmit = payload !== null && !sending;
+
+  const handleAddToComposer = () => {
+    if (!payload || !props.findingFeedback?.onAddToComposer || sending) return;
+    if (props.findingFeedback.onAddToComposer(payload)) {
+      setSelectedAction(null);
+      setNote("");
+      inputRef.current?.setText("");
+      setConfirmation("added");
+      dismissKeyboard();
+    }
+  };
+
+  const handleSend = () => {
+    if (!payload || !props.findingFeedback?.onSendFeedback || sending) return;
+    const seq = ++sendSeqRef.current;
+    setSending(true);
+    void props.findingFeedback.onSendFeedback(payload).then(
+      (ok) => {
+        if (sendSeqRef.current !== seq) return;
+        setSending(false);
+        if (ok) {
+          setSelectedAction(null);
+          setNote("");
+          inputRef.current?.setText("");
+          setConfirmation("sent");
+          dismissKeyboard();
+        }
+      },
+      () => {
+        if (sendSeqRef.current !== seq) return;
+        setSending(false);
+      },
+    );
+  };
+
+  return (
+    <View layout={{ gap: 4, paddingTop: 4 }}>
+      <View
+        layout={{
+          flexDirection: "row",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Text
+          fontSize={12}
+          fontWeight="medium"
+          color={theme.foreground}
+          numberOfLines={2}
+          layout={{ flex: 1 }}
+        >
+          {`#${props.finding.id} ${props.finding.title}`}
+        </Text>
+        <Text fontSize={11} color={theme.muted}>
+          {cloudFindingDecisionLabel(props.finding.decision, m)}
+        </Text>
+      </View>
+      {loc ? (
+        <Text fontSize={11} color={theme.muted} numberOfLines={1}>
+          {formatCloudReviewLocation(loc)}
+        </Text>
+      ) : null}
+      {loc?.excerpt ? (
+        <View
+          layout={{ paddingHorizontal: 8, paddingVertical: 4 }}
+          style={{ background: theme.subtle, cornerRadius: 6 }}
+        >
+          <Text fontSize={10} color={theme.muted} numberOfLines={6}>
+            {loc.excerpt}
+          </Text>
+        </View>
+      ) : null}
+      {props.finding.summary ? (
+        <Text fontSize={11} color={theme.muted} numberOfLines={4}>
+          {props.finding.summary}
+        </Text>
+      ) : null}
+      {props.canOperate || canMessageThread ? (
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>
+          {props.canOperate ? (
+            isUnresolved ? (
+              <>
+                <Pressable
+                  disabled={props.busy}
+                  onPress={() => props.onQuickAction(props.finding.id, "verify")}
+                  layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
+                  style={{ borderColor: theme.border, cornerRadius: 6 }}
+                >
+                  <Text fontSize={11} fontWeight="medium" color={theme.foreground}>
+                    {m(msg("Verify"))}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={props.busy}
+                  onPress={() => props.onQuickAction(props.finding.id, "fix_if_verified")}
+                  layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
+                  style={{ borderColor: theme.border, cornerRadius: 6 }}
+                >
+                  <Text fontSize={11} fontWeight="medium" color={theme.foreground}>
+                    {m(msg("Fix if verified"))}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={props.busy}
+                  onPress={() => props.onQuickAction(props.finding.id, "wont_fix")}
+                  layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
+                  style={{ borderColor: theme.border, cornerRadius: 6 }}
+                >
+                  <Text fontSize={11} color={theme.muted}>
+                    {m(msg("Won't fix"))}
+                  </Text>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable
+                disabled={props.busy}
+                onPress={() => props.onReopen(props.finding.id)}
+                layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
+                style={{ borderColor: theme.border, cornerRadius: 6 }}
+              >
+                <Text fontSize={11} color={theme.muted}>
+                  {m(msg("Reopen"))}
+                </Text>
+              </Pressable>
+            )
+          ) : null}
+          {canMessageThread ? (
+            <Pressable
+              onPress={() => setComposerOpen((prev) => !prev)}
+              layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
+              style={{
+                borderColor: composerOpen ? theme.foreground : theme.border,
+                background: composerOpen ? theme.subtle : undefined,
+                cornerRadius: 6,
+              }}
+            >
+              <Text fontSize={11} fontWeight="medium" color={theme.foreground}>
+                {m(msg("Message thread"))}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      {composerOpen && canMessageThread ? (
+        <View
+          layout={{ gap: 6, marginTop: 4, padding: 8, borderWidth: 1 }}
+          style={{ background: theme.subtle, borderColor: theme.border, cornerRadius: 8 }}
+        >
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            {actions.map((action) => {
+              const isSelected = effectiveAction === action;
+              return (
+                <Pressable
+                  key={action}
+                  disabled={sending}
+                  onPress={() => {
+                    setSelectedAction(isSelected ? null : action);
+                    setConfirmation(null);
+                  }}
+                  layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
+                  style={{
+                    borderColor: isSelected ? theme.primary : theme.border,
+                    background: isSelected ? theme.primary : theme.groupedCard,
+                    cornerRadius: 999,
+                  }}
+                >
+                  <Text
+                    fontSize={11}
+                    fontWeight="medium"
+                    color={isSelected ? theme.primaryForeground : theme.foreground}
+                  >
+                    {cloudFindingFeedbackActionLabel(action, m)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {confirmation !== null ? (
+              <Text fontSize={11} fontWeight="medium" color={theme.done}>
+                {confirmation === "added" ? m(msg("Added to composer")) : m(msg("Sent"))}
+              </Text>
+            ) : null}
+          </View>
+          <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View
+              layout={{ flex: 1, paddingHorizontal: 8, paddingVertical: 5, borderWidth: 1 }}
+              style={{ background: theme.groupedCard, borderColor: theme.border, cornerRadius: 6 }}
+            >
+              <TextInput
+                ref={inputRef}
+                defaultValue={note}
+                placeholder={
+                  effectiveAction !== null
+                    ? m(msg("Add an optional note..."))
+                    : m(msg("Add feedback or pick an action..."))
+                }
+                onTextChanged={(change) => {
+                  setNote(change.text);
+                  setConfirmation(null);
+                }}
+                layout={{ minHeight: 22 }}
+              />
+            </View>
+            {canAdd ? (
+              <Pressable
+                disabled={!canSubmit}
+                onPress={handleAddToComposer}
+                layout={{ paddingHorizontal: 10, paddingVertical: 6, borderWidth: 1 }}
+                style={{
+                  background: theme.groupedCard,
+                  borderColor: theme.border,
+                  cornerRadius: 6,
+                  opacity: canSubmit ? 1 : 0.4,
+                }}
+              >
+                <Text fontSize={11} fontWeight="medium" color={theme.foreground}>
+                  {m(msg({ context: "verb, add finding feedback to composer" })`Add`)}
+                </Text>
+              </Pressable>
+            ) : null}
+            {canSend ? (
+              <Pressable
+                disabled={!canSubmit}
+                onPress={handleSend}
+                layout={{ paddingHorizontal: 10, paddingVertical: 6 }}
+                style={{
+                  background: theme.primary,
+                  cornerRadius: 6,
+                  opacity: canSubmit ? 1 : 0.4,
+                }}
+              >
+                <Text fontSize={11} fontWeight="medium" color={theme.primaryForeground}>
+                  {m(msg({ context: "verb, send finding feedback" })`Send`)}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 export function NitroCloudReviewExpandableCard(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null | undefined;
   readonly review: CloudReview;
   readonly compact?: boolean;
   readonly showBranchTag?: boolean;
@@ -60,6 +494,7 @@ export function NitroCloudReviewExpandableCard(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
+  const findingFeedback = useNitroCloudFindingFeedback(props.environmentId, props.threadId ?? null);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -309,104 +744,18 @@ export function NitroCloudReviewExpandableCard(props: {
             </Text>
           ) : null}
 
-          {findings.map((finding) => {
-            const loc = finding.locations[0];
-            const isUnresolved = finding.decision === "open" || finding.decision === "accepted";
-            return (
-              <View key={finding.id} layout={{ gap: 4, paddingTop: 4 }}>
-                <View
-                  layout={{
-                    flexDirection: "row",
-                    alignItems: "baseline",
-                    justifyContent: "space-between",
-                    gap: 8,
-                  }}
-                >
-                  <Text
-                    fontSize={12}
-                    fontWeight="medium"
-                    color={theme.foreground}
-                    numberOfLines={2}
-                    layout={{ flex: 1 }}
-                  >
-                    {`#${finding.id} ${finding.title}`}
-                  </Text>
-                  <Text fontSize={11} color={theme.muted}>
-                    {cloudFindingDecisionLabel(finding.decision, m)}
-                  </Text>
-                </View>
-                {loc ? (
-                  <Text fontSize={11} color={theme.muted} numberOfLines={1}>
-                    {formatCloudReviewLocation(loc)}
-                  </Text>
-                ) : null}
-                {loc?.excerpt ? (
-                  <View
-                    layout={{ paddingHorizontal: 8, paddingVertical: 4 }}
-                    style={{ background: theme.subtle, cornerRadius: 6 }}
-                  >
-                    <Text fontSize={10} color={theme.muted} numberOfLines={6}>
-                      {loc.excerpt}
-                    </Text>
-                  </View>
-                ) : null}
-                {finding.summary ? (
-                  <Text fontSize={11} color={theme.muted} numberOfLines={4}>
-                    {finding.summary}
-                  </Text>
-                ) : null}
-                {canOperate ? (
-                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>
-                    {isUnresolved ? (
-                      <>
-                        <Pressable
-                          disabled={busy}
-                          onPress={() => void handleQuickAction(finding.id, "verify")}
-                          layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
-                          style={{ borderColor: theme.border, cornerRadius: 6 }}
-                        >
-                          <Text fontSize={11} fontWeight="medium" color={theme.foreground}>
-                            {m(msg("Verify"))}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          disabled={busy}
-                          onPress={() => void handleQuickAction(finding.id, "fix_if_verified")}
-                          layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
-                          style={{ borderColor: theme.border, cornerRadius: 6 }}
-                        >
-                          <Text fontSize={11} fontWeight="medium" color={theme.foreground}>
-                            {m(msg("Fix if verified"))}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          disabled={busy}
-                          onPress={() => void handleQuickAction(finding.id, "wont_fix")}
-                          layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
-                          style={{ borderColor: theme.border, cornerRadius: 6 }}
-                        >
-                          <Text fontSize={11} color={theme.muted}>
-                            {m(msg("Won't fix"))}
-                          </Text>
-                        </Pressable>
-                      </>
-                    ) : (
-                      <Pressable
-                        disabled={busy}
-                        onPress={() => void handleReopen(finding.id)}
-                        layout={{ paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1 }}
-                        style={{ borderColor: theme.border, cornerRadius: 6 }}
-                      >
-                        <Text fontSize={11} color={theme.muted}>
-                          {m(msg("Reopen"))}
-                        </Text>
-                      </Pressable>
-                    )}
-                  </View>
-                ) : null}
-              </View>
-            );
-          })}
+          {findings.map((finding) => (
+            <NitroCloudFindingRow
+              key={`${activeReview.id}:${finding.id}`}
+              review={activeReview}
+              finding={finding}
+              canOperate={canOperate}
+              busy={busy}
+              onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+              onReopen={(findingId) => void handleReopen(findingId)}
+              findingFeedback={findingFeedback}
+            />
+          ))}
 
           {walkthroughSteps.length > 0 ? (
             <View layout={{ gap: 4, paddingTop: 4 }}>
@@ -588,7 +937,9 @@ function NitroSubagentCloudReviewCardInner(props: {
   if (review === null) return null;
   return (
     <NitroCloudReviewExpandableCard
+      key={review.id}
       environmentId={props.environmentId}
+      threadId={props.threadId}
       review={review}
       compact
       onMutated={() => appAtomRegistry.refresh(queryAtom)}
@@ -602,6 +953,7 @@ export function NitroPullRequestCloudReviewsSection(props: {
   readonly repository: string;
   readonly headRepository?: string | null | undefined;
   readonly headBranch: string;
+  readonly linkedThreadIds?: ReadonlyArray<ThreadId> | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -638,6 +990,7 @@ export function NitroPullRequestCloudReviewsSection(props: {
         <NitroCloudReviewExpandableCard
           key={review.id}
           environmentId={props.environmentId}
+          threadId={resolveCloudReviewTargetThreadId(review, props.linkedThreadIds ?? [])}
           review={review}
           onMutated={() => {
             if (enabled) appAtomRegistry.refresh(activeAtom);

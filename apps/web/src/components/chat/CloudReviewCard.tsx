@@ -1,13 +1,17 @@
 import {
+  cloudFindingAvailableActions,
   cloudFindingDecisionLabel,
+  cloudFindingFeedbackActionLabel,
   cloudFindingSeverityLabel,
   cloudReviewCommitRange,
   cloudReviewCountsSummary,
   cloudReviewStateLabel,
   cloudReviewTotalFindings,
   cloudReviewTriageSummary,
+  formatCloudFindingFeedbackPrompt,
   formatCloudReviewLocation,
   sortCloudFindings,
+  type CloudFindingFeedbackAction,
   type CloudReviewPullRequestCandidate,
 } from "@t3tools/client-runtime/cloud-reviews";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -20,18 +24,23 @@ import type {
 } from "@t3tools/contracts/cloudReviews";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  ArrowUpIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   FileCode2Icon,
   PanelRightOpenIcon,
+  PlusIcon,
   ShieldCheckIcon,
 } from "lucide-react";
-import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 
-import { cn } from "../../lib/utils";
+import type { CloudFindingFeedbackHandlers } from "../../hooks/useCloudFindingFeedback";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { textDirection } from "~/textDirection";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { CloudReviewDetailDialog } from "./CloudReviewDetailDialog";
 
@@ -68,34 +77,99 @@ function reviewStatusDotClass(review: CloudReview): string {
 }
 
 function CloudFindingRow({
+  review,
   finding,
   compact = false,
+  findingFeedback,
 }: {
+  readonly review: CloudReview;
   readonly finding: CloudReviewFinding;
   readonly compact?: boolean;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
+  const [selectedAction, setSelectedAction] = useState<CloudFindingFeedbackAction | null>(null);
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const [confirmation, setConfirmation] = useState<"added" | "sent" | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
   const primaryLocation = finding.locations[0];
   const hasDetail = Boolean(
     finding.summary || finding.decisionReason || finding.locations.length > 1,
   );
+  const canAdd = findingFeedback?.onAddToComposer !== undefined;
+  const canSend = findingFeedback?.onSendFeedback !== undefined;
+  const canInteract = canAdd || canSend;
+  const canExpand = hasDetail || canInteract;
   const severityLabel = cloudFindingSeverityLabel(finding.severity, m);
   const decisionLabel = cloudFindingDecisionLabel(finding.decision, m);
+  const actions = cloudFindingAvailableActions(finding);
+  if (selectedAction !== null && !actions.includes(selectedAction)) {
+    setSelectedAction(null);
+  }
+  const effectiveAction =
+    selectedAction !== null && actions.includes(selectedAction) ? selectedAction : null;
+  const payload = formatCloudFindingFeedbackPrompt({
+    review,
+    finding,
+    action: effectiveAction,
+    note,
+  });
+  const canSubmit = payload !== null && !sending;
+  const sendSeqRef = useRef(0);
+  const sendShortcut =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵";
+  const addShortcut = "↵";
+
+  const handleAddToComposer = () => {
+    if (!payload || !findingFeedback?.onAddToComposer || sending) return;
+    if (findingFeedback.onAddToComposer(payload)) {
+      setSelectedAction(null);
+      setNote("");
+      setConfirmation("added");
+    }
+  };
+
+  const handleSend = () => {
+    if (!payload || !findingFeedback?.onSendFeedback || sending) return;
+    const seq = ++sendSeqRef.current;
+    setSending(true);
+    void findingFeedback.onSendFeedback(payload).then(
+      (ok) => {
+        if (sendSeqRef.current !== seq) return;
+        setSending(false);
+        if (ok) {
+          setSelectedAction(null);
+          setNote("");
+          setConfirmation("sent");
+        }
+      },
+      () => {
+        if (sendSeqRef.current !== seq) return;
+        setSending(false);
+      },
+    );
+  };
+
+  const placeholder =
+    effectiveAction !== null ? gt`Add an optional note...` : gt`Add feedback or pick an action...`;
 
   return (
     <li className="rounded-md transition-colors hover:bg-muted/40">
       <button
         type="button"
-        disabled={!hasDetail}
-        aria-expanded={hasDetail ? expanded : undefined}
+        disabled={!canExpand}
+        aria-expanded={canExpand ? expanded : undefined}
         onClick={() => {
-          if (hasDetail) setExpanded((prev) => !prev);
+          if (canExpand) setExpanded((prev) => !prev);
         }}
         className={cn(
           "flex w-full items-start gap-2 rounded-md text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           compact ? "px-1.5 py-1" : "px-2 py-1.5",
-          hasDetail ? "cursor-pointer" : "cursor-default",
+          canExpand ? "cursor-pointer" : "cursor-default",
         )}
       >
         <span
@@ -133,10 +207,10 @@ function CloudFindingRow({
           ) : null}
         </span>
       </button>
-      {expanded && hasDetail ? (
+      {expanded && canExpand ? (
         <div
           className={cn(
-            "pb-1.5 text-xs text-muted-foreground",
+            "pb-2 text-xs text-muted-foreground",
             compact ? "pl-5 pr-1.5" : "pl-5.5 pr-2",
           )}
         >
@@ -166,6 +240,132 @@ function CloudFindingRow({
               ))}
             </ul>
           ) : null}
+          {canInteract ? (
+            <div
+              data-cloud-finding-actions={finding.id}
+              className={cn(
+                "flex flex-col gap-1.5",
+                hasDetail && "mt-2 border-t border-border/40 pt-2",
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-1">
+                {actions.map((action) => {
+                  const isSelected = effectiveAction === action;
+                  return (
+                    <Button
+                      key={action}
+                      size="micro"
+                      variant={isSelected ? "default" : "outline"}
+                      aria-pressed={isSelected}
+                      disabled={sending}
+                      onClick={() => {
+                        const next = isSelected ? null : action;
+                        setSelectedAction(next);
+                        setConfirmation(null);
+                        if (next !== null) {
+                          inputRef.current?.focus();
+                        }
+                      }}
+                    >
+                      {cloudFindingFeedbackActionLabel(action, m)}
+                    </Button>
+                  );
+                })}
+                {confirmation !== null ? (
+                  <span
+                    role="status"
+                    className="ml-auto inline-flex items-center gap-1 text-2xs font-medium text-success"
+                  >
+                    <CheckIcon aria-hidden className="size-3 shrink-0" />
+                    {confirmation === "added" ? <T>Added to composer</T> : <T>Sent</T>}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <Input
+                    ref={inputRef}
+                    size="compact"
+                    value={note}
+                    disabled={sending}
+                    placeholder={placeholder}
+                    aria-label={gt`Feedback for finding ${{ title: finding.title }}`}
+                    onChange={(event) => {
+                      setNote(event.target.value);
+                      setConfirmation(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if ((event.metaKey || event.ctrlKey) && canSend) {
+                          handleSend();
+                        } else if (canAdd) {
+                          handleAddToComposer();
+                        } else if (canSend) {
+                          handleSend();
+                        }
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (note.length > 0 || selectedAction !== null) {
+                          setNote("");
+                          setSelectedAction(null);
+                        } else {
+                          event.currentTarget.blur();
+                        }
+                      }
+                    }}
+                  />
+                </div>
+                {canAdd ? (
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size={compact ? "icon-sm" : "compact"}
+                        variant="outline"
+                        disabled={!canSubmit}
+                        aria-label={gt`Add to composer`}
+                        onClick={handleAddToComposer}
+                      >
+                        <PlusIcon aria-hidden className="size-3" />
+                        {compact ? null : (
+                          <T context="verb, add finding feedback to composer">Add</T>
+                        )}
+                      </Button>
+                    }
+                    label={
+                      <T>
+                        Add to composer (<Var>{addShortcut}</Var>)
+                      </T>
+                    }
+                  />
+                ) : null}
+                {canSend ? (
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size={compact ? "icon-sm" : "compact"}
+                        variant="default"
+                        disabled={!canSubmit}
+                        aria-label={gt`Send to thread`}
+                        onClick={handleSend}
+                      >
+                        <ArrowUpIcon aria-hidden className="size-3" />
+                        {compact ? null : <T context="verb, send finding feedback">Send</T>}
+                      </Button>
+                    }
+                    label={
+                      <T>
+                        Send to thread (<Var>{sendShortcut}</Var>)
+                      </T>
+                    }
+                  />
+                ) : null}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </li>
@@ -175,10 +375,12 @@ function CloudFindingRow({
 function CloudReviewExpandedBody({
   review,
   compact = false,
+  findingFeedback,
   onInspect,
 }: {
   readonly review: CloudReview;
   readonly compact?: boolean;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
   readonly onInspect: () => void;
 }) {
   const gt = useGT();
@@ -206,11 +408,17 @@ function CloudReviewExpandedBody({
             "m-0 list-none p-0",
             review.summary && "mt-2",
             "flex flex-col gap-0.5",
-            compact && "max-h-52 overflow-y-auto",
+            compact && "max-h-72 overflow-y-auto",
           )}
         >
           {findings.map((finding) => (
-            <CloudFindingRow key={finding.id} finding={finding} compact={compact} />
+            <CloudFindingRow
+              key={`${review.id}:${finding.id}`}
+              review={review}
+              finding={finding}
+              compact={compact}
+              findingFeedback={findingFeedback}
+            />
           ))}
         </ul>
       ) : totalFindings === 0 ? (
@@ -262,12 +470,14 @@ export function CloudReviewInlineCard({
   environmentId,
   review,
   pullRequest,
+  findingFeedback,
   onOpenPr,
   onMutated,
 }: {
   readonly environmentId: EnvironmentId;
   readonly review: CloudReview;
   readonly pullRequest?: CloudReviewPullRequestCandidate | null;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
   readonly onOpenPr?: ((event: ReactMouseEvent<HTMLElement>, url: string) => void) | undefined;
   readonly onMutated?: (() => void) | undefined;
 }) {
@@ -339,7 +549,11 @@ export function CloudReviewInlineCard({
           />
         </div>
         {expanded ? (
-          <CloudReviewExpandedBody review={review} onInspect={() => setDetailOpen(true)} />
+          <CloudReviewExpandedBody
+            review={review}
+            findingFeedback={findingFeedback}
+            onInspect={() => setDetailOpen(true)}
+          />
         ) : null}
       </div>
       {detailOpen ? (
@@ -362,11 +576,13 @@ export function CloudReviewDetailsItem({
   environmentId,
   review,
   showBranchTag = false,
+  findingFeedback,
   onMutated,
 }: {
   readonly environmentId: EnvironmentId;
   readonly review: CloudReview;
   readonly showBranchTag?: boolean;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
   readonly onMutated?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -449,7 +665,12 @@ export function CloudReviewDetailsItem({
           />
         </div>
         {expanded ? (
-          <CloudReviewExpandedBody review={review} compact onInspect={() => setDetailOpen(true)} />
+          <CloudReviewExpandedBody
+            review={review}
+            compact
+            findingFeedback={findingFeedback}
+            onInspect={() => setDetailOpen(true)}
+          />
         ) : null}
       </li>
       {detailOpen ? (

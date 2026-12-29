@@ -1200,6 +1200,7 @@ export function ThreadBackgroundWorkScreen() {
                   <NitroCloudReviewExpandableCard
                     key={review.id}
                     environmentId={environmentId}
+                    threadId={threadRef.threadId}
                     review={review}
                     showBranchTag={group.pullRequest === null}
                     onMutated={() => {

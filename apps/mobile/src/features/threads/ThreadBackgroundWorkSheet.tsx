@@ -698,6 +698,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                     <MobileCloudReviewExpandableCard
                       key={review.id}
                       environmentId={target.environmentId}
+                      threadId={target.threadId}
                       review={review}
                       showBranchTag={group.pullRequest === null}
                       onMutated={refreshCloudReviews}

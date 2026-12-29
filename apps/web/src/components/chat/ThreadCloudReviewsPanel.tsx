@@ -9,6 +9,7 @@ import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { memo, useState } from "react";
 
+import { useCloudFindingFeedback } from "../../hooks/useCloudFindingFeedback";
 import { useThreadCloudReviews } from "../../hooks/useThreadCloudReviews";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useQuietThreadShell } from "../../state/entities";
@@ -45,6 +46,7 @@ export const ThreadCloudReviewsPanel = memo(function ThreadCloudReviewsPanel(
   const { reviews, failed, refresh } = useThreadCloudReviews(props.environmentId, props.threadId);
   const candidates = useThreadPullRequestCandidates(props.environmentId, props.threadId);
   const openPrLink = useOpenPrLink(threadRef);
+  const findingFeedback = useCloudFindingFeedback(threadRef, { enabled: reviews.length > 0 });
   const [visibleCount, setVisibleCount] = useState(REVIEWS_PAGE_COUNT);
 
   if (reviews.length === 0) return null;
@@ -90,6 +92,7 @@ export const ThreadCloudReviewsPanel = memo(function ThreadCloudReviewsPanel(
                     environmentId={props.environmentId}
                     review={review}
                     showBranchTag={pr === null}
+                    findingFeedback={findingFeedback}
                     onMutated={refresh}
                   />
                 ))}

@@ -8,7 +8,7 @@ import type {
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { use, useEffect, useSyncExternalStore } from "react";
+import { use, useEffect, useState, useSyncExternalStore } from "react";
 
 import { HiddenThreadContext } from "../components/chat/backgroundThread";
 import { onCloudReviewUpserted } from "../components/cloud/multiplayer/multiplayerLiveStore";
@@ -26,6 +26,29 @@ const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult
 const IDLE_CLOUD_REVIEW_DETAIL_ATOM = Atom.make(
   AsyncResult.initial<CloudReviewDetailResult, never>(),
 ).pipe(Atom.withLabel("cloud-review-detail:idle"));
+
+function useRetainedScopedReviews(
+  scopeKey: string,
+  supportsCloudReviews: boolean,
+  liveReviews: ReadonlyArray<CloudReview> | null,
+): ReadonlyArray<CloudReview> {
+  // Retain the last reviews for the active scope while polling pauses (tab hidden / brief
+  // reconnect) so expanded review cards and unsent finding feedback stay mounted.
+  const [cached, setCached] = useState<{
+    readonly key: string;
+    readonly reviews: ReadonlyArray<CloudReview>;
+  }>({ key: scopeKey, reviews: EMPTY_REVIEWS });
+
+  if (liveReviews !== null && (cached.key !== scopeKey || cached.reviews !== liveReviews)) {
+    setCached({ key: scopeKey, reviews: liveReviews });
+  } else if (!supportsCloudReviews && (cached.key !== scopeKey || cached.reviews.length > 0)) {
+    setCached({ key: scopeKey, reviews: EMPTY_REVIEWS });
+  }
+
+  if (!supportsCloudReviews) return EMPTY_REVIEWS;
+  if (liveReviews !== null) return liveReviews;
+  return cached.key === scopeKey ? cached.reviews : EMPTY_REVIEWS;
+}
 
 export function useSupportsCloudReviews(environmentId: EnvironmentId): boolean {
   return useAtomValue(
@@ -77,9 +100,14 @@ export function useThreadCloudReviews(
     });
   }, [enabled, refresh, threadId]);
   const data = Option.getOrNull(AsyncResult.value(result));
+  const reviews = useRetainedScopedReviews(
+    `thread:${environmentId}:${threadId}`,
+    supportsCloudReviews,
+    enabled && data !== null ? data.reviews : null,
+  );
   return {
     supportsCloudReviews,
-    reviews: connected && data !== null ? data.reviews : EMPTY_REVIEWS,
+    reviews,
     failed: enabled && result._tag === "Failure",
     refresh,
   };
@@ -123,9 +151,14 @@ export function usePullRequestCloudReviews(
     });
   }, [cleanBranch, enabled, refresh]);
   const data = Option.getOrNull(AsyncResult.value(result));
+  const reviews = useRetainedScopedReviews(
+    `pr:${environmentId}:${cleanRepo ?? ""}:${cleanBranch ?? ""}`,
+    supportsCloudReviews && cleanRepo !== null && cleanBranch !== null,
+    enabled && data !== null ? data.reviews : null,
+  );
   return {
     supportsCloudReviews,
-    reviews: connected && data !== null ? data.reviews : EMPTY_REVIEWS,
+    reviews,
     failed: enabled && result._tag === "Failure",
     refresh,
   };

@@ -3,11 +3,13 @@ import {
   sortCloudReviews,
 } from "@t3tools/client-runtime/cloud-reviews";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { T, Var } from "gt-react";
 import { ShieldCheckIcon } from "lucide-react";
 import { memo } from "react";
 
+import { useCloudFindingFeedback } from "../../hooks/useCloudFindingFeedback";
 import { usePullRequestCloudReviews } from "../../hooks/useThreadCloudReviews";
 import { CloudReviewDetailsItem } from "../chat/CloudReviewCard";
 
@@ -20,17 +22,20 @@ export const PullRequestCloudReviewsSection = memo(function PullRequestCloudRevi
   reference,
   headBranch,
   headRepository,
+  threadRef,
 }: {
   readonly environmentId: EnvironmentId;
   readonly reference: PullRequestRef;
   readonly headBranch: string;
   readonly headRepository?: string | null | undefined;
+  readonly threadRef: ScopedThreadRef | null;
 }) {
   const repo = canonicalReviewRepoFromHostAndSlug(
     reference.host,
     headRepository ?? reference.repository,
   );
   const { reviews, refresh } = usePullRequestCloudReviews(environmentId, repo, headBranch);
+  const findingFeedback = useCloudFindingFeedback(threadRef, { enabled: reviews.length > 0 });
 
   if (reviews.length === 0) return null;
   const sorted = sortCloudReviews(reviews);
@@ -54,6 +59,7 @@ export const PullRequestCloudReviewsSection = memo(function PullRequestCloudRevi
             key={review.id}
             environmentId={environmentId}
             review={review}
+            findingFeedback={findingFeedback}
             onMutated={refresh}
           />
         ))}
