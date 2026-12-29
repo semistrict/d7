@@ -142,11 +142,13 @@ const LOGIN_SHELL_ENV_NAMES = [
   "AZURE_CONFIG_DIR",
   "GH_CONFIG_DIR",
   "GLAB_CONFIG_DIR",
+  "HOTBED_CONTROLLER",
 ] as const;
 const WINDOWS_PROFILE_ENV_NAMES = [
   "PATH",
   "FNM_DIR",
   "FNM_MULTISHELL_PATH",
+  "HOTBED_CONTROLLER",
   "T3CODE_TELEMETRY_ENABLED",
   "T3CODE_TELEMETRY_TIER",
   "DO_NOT_TRACK",
@@ -529,6 +531,7 @@ const installWindowsEnvironment = Effect.fn("desktop.shellEnvironment.installWin
       config.env.FNM_MULTISHELL_PATH = profile.FNM_MULTISHELL_PATH;
     }
     for (const name of [
+      "HOTBED_CONTROLLER",
       "T3CODE_TELEMETRY_ENABLED",
       "T3CODE_TELEMETRY_TIER",
       "DO_NOT_TRACK",
@@ -640,6 +643,7 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
       "AZURE_CONFIG_DIR",
       "GH_CONFIG_DIR",
       "GLAB_CONFIG_DIR",
+      "HOTBED_CONTROLLER",
       "T3CODE_TELEMETRY_ENABLED",
       "T3CODE_TELEMETRY_TIER",
       "DO_NOT_TRACK",
@@ -756,6 +760,7 @@ const CACHED_ENV_NAMES = [
   "HOMEBREW_REPOSITORY",
   "JAVA_HOME",
   "PNPM_HOME",
+  "HOTBED_CONTROLLER",
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",

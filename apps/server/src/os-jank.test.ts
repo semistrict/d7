@@ -71,6 +71,42 @@ it.effect("hydrates PATH when the desktop handoff is absent", () =>
   }),
 );
 
+it.effect(
+  "hydrates HOTBED_CONTROLLER from the login shell without overriding an inherited value",
+  () =>
+    Effect.gen(function* () {
+      const missing: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+      const explicit: NodeJS.ProcessEnv = {
+        SHELL: "/bin/zsh",
+        PATH: "/usr/bin",
+        HOTBED_CONTROLLER: "https://explicit.example.com",
+      };
+
+      for (const env of [missing, explicit]) {
+        yield* fixPath().pipe(
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(HostProcess.Environment, env),
+          Effect.provideService(PosixShellProbe, () =>
+            Effect.succeed(
+              [
+                "__T3CODE_ENV_PATH_START__",
+                "/opt/tools/bin",
+                "__T3CODE_ENV_PATH_END__",
+                "__T3CODE_ENV_HOTBED_CONTROLLER_START__",
+                "https://hotbed.example.com",
+                "__T3CODE_ENV_HOTBED_CONTROLLER_END__",
+              ].join("\n"),
+            ),
+          ),
+          Effect.provide(NodeServices.layer),
+        );
+      }
+
+      assert.equal(missing.HOTBED_CONTROLLER, "https://hotbed.example.com");
+      assert.equal(explicit.HOTBED_CONTROLLER, "https://explicit.example.com");
+    }),
+);
+
 // The inherited PATH already holds the absolute fallback dirs, so each case only
 // depends on whether the fixture HOME has ~/.local/bin, not on this host.
 it.effect("falls back to existing CLI dirs when probes return no PATH", () =>
