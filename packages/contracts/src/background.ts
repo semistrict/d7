@@ -64,6 +64,12 @@ export type ClientKind = typeof ClientKind.Type;
 export const ClientActivityClientId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type ClientActivityClientId = typeof ClientActivityClientId.Type;
 
+export const ClientThreadInteraction = Schema.Struct({
+  threadId: ThreadId,
+  at: Schema.DateTimeUtc,
+});
+export type ClientThreadInteraction = typeof ClientThreadInteraction.Type;
+
 export const ClientActivityReportInput = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
   clientId: ClientActivityClientId,
@@ -77,6 +83,7 @@ export const ClientActivityReportInput = Schema.Struct({
   ttlMs: Schema.optionalKey(Schema.Number),
   observedAt: Schema.DateTimeUtc,
   lastInteractionAt: Schema.optionalKey(Schema.DateTimeUtc),
+  lastThreadInteraction: Schema.optionalKey(ClientThreadInteraction),
 });
 export type ClientActivityReportInput = typeof ClientActivityReportInput.Type;
 

@@ -5,7 +5,7 @@ import {
   type EnvironmentRpcSubscriptionObservation,
 } from "@t3tools/client-runtime/rpc";
 import type { BackgroundScope, ClientActivityReportInput } from "@t3tools/contracts/background";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -40,6 +40,21 @@ const ACTIVE_PRESENCE_SKIP_WINDOW_NANOS = 5_000_000_000n;
 const RECENT_INTERACTION_WINDOW_MS = LEASE_TTL_MS;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
 
+interface ThreadInteractionRecord {
+  readonly threadId: ThreadId;
+  readonly atMs: number;
+}
+
+interface InteractionSnapshot {
+  readonly lastInteractionAtMs: number;
+  readonly lastThreadInteraction: ThreadInteractionRecord | undefined;
+}
+
+interface ThreadSurfaceRegistration {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
 interface ReportStateKey {
   readonly entry: unknown;
   readonly generation: number | undefined;
@@ -47,12 +62,11 @@ interface ReportStateKey {
   readonly fingerprint: string;
 }
 
-interface LastSentReport extends ReportStateKey {
+interface LastSentReport extends ReportStateKey, InteractionSnapshot {
   readonly sentAtNanos: bigint;
-  readonly lastInteractionAtMs: number;
 }
 
-interface ReportAttempt extends ReportStateKey {
+interface ReportAttempt extends ReportStateKey, InteractionSnapshot {
   readonly attemptSeq: number;
   readonly isRetry: boolean;
 }
@@ -78,6 +92,10 @@ interface RetainedScope {
 
 const retainedScopes = new Map<string, RetainedScope>();
 const retainedScopeListeners = new Set<() => void>();
+const threadSurfacesByWindow = new Map<Window, ThreadSurfaceRegistration>();
+const surfaceWindowListeners = new Set<
+  (surfaceWindow: Window, action: "attach" | "detach") => void
+>();
 let activePresenceCount = 0;
 
 export function retainActiveUserPresence(): () => void {
@@ -85,6 +103,54 @@ export function retainActiveUserPresence(): () => void {
   return () => {
     activePresenceCount = Math.max(0, activePresenceCount - 1);
   };
+}
+
+/**
+ * Associates a window (main window or thread pop-out) with the server thread currently displayed
+ * in it so user interactions in that window update only that thread's inactivity timer.
+ */
+export function registerThreadInteractionSurface(
+  surfaceWindow: Window,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): () => void {
+  const entry: ThreadSurfaceRegistration = { environmentId, threadId };
+  const hadWindow = threadSurfacesByWindow.has(surfaceWindow);
+  threadSurfacesByWindow.set(surfaceWindow, entry);
+  if (!hadWindow && typeof window !== "undefined" && surfaceWindow !== window) {
+    for (const listener of surfaceWindowListeners) {
+      try {
+        listener(surfaceWindow, "attach");
+      } catch {}
+    }
+  }
+  return () => {
+    if (threadSurfacesByWindow.get(surfaceWindow) !== entry) return;
+    threadSurfacesByWindow.delete(surfaceWindow);
+    if (typeof window !== "undefined" && surfaceWindow !== window) {
+      for (const listener of surfaceWindowListeners) {
+        try {
+          listener(surfaceWindow, "detach");
+        } catch {}
+      }
+    }
+  };
+}
+
+function hasUnsentFreshInteraction(
+  sent: InteractionSnapshot,
+  current: InteractionSnapshot,
+  throttleMs: number,
+): boolean {
+  if (current.lastInteractionAtMs - sent.lastInteractionAtMs >= throttleMs) {
+    return true;
+  }
+  if (current.lastThreadInteraction === undefined) return false;
+  if (sent.lastThreadInteraction === undefined) return true;
+  return (
+    current.lastThreadInteraction.threadId !== sent.lastThreadInteraction.threadId ||
+    current.lastThreadInteraction.atMs - sent.lastThreadInteraction.atMs >= throttleMs
+  );
 }
 
 function notifyRetainedScopesChanged(): void {
@@ -135,7 +201,7 @@ function wasRecentlyInteracted(lastInteractionAtMs: number, observedAtMs: number
 
 function createActivityReport(
   environmentId: EnvironmentId,
-  lastInteractionAtMs: number,
+  interaction: InteractionSnapshot,
   observedAtMs: number,
 ): ClientActivityReportInput {
   const scopes = [...BASELINE_SCOPES];
@@ -158,12 +224,20 @@ function createActivityReport(
     clientKind: resolveClientKind(),
     visible: isPageInView(window),
     focused: document.hasFocus(),
-    recentlyInteracted: wasRecentlyInteracted(lastInteractionAtMs, observedAtMs),
+    recentlyInteracted: wasRecentlyInteracted(interaction.lastInteractionAtMs, observedAtMs),
     appState: isPageInView(window) ? "active" : "background",
     scopes,
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(observedAtMs),
-    lastInteractionAt: DateTime.makeUnsafe(lastInteractionAtMs),
+    lastInteractionAt: DateTime.makeUnsafe(interaction.lastInteractionAtMs),
+    ...(interaction.lastThreadInteraction === undefined
+      ? {}
+      : {
+          lastThreadInteraction: {
+            threadId: interaction.lastThreadInteraction.threadId,
+            at: DateTime.makeUnsafe(interaction.lastThreadInteraction.atMs),
+          },
+        }),
   };
 }
 
@@ -338,18 +412,62 @@ export const layer = Layer.effectDiscard(
     };
     let lastInteractionAtMs = clock.currentTimeMillisUnsafe();
     let lastPresenceRequestAtMs = lastInteractionAtMs;
-    const recordInteraction = () => {
+    const lastThreadInteractionByEnv = new Map<EnvironmentId, ThreadInteractionRecord>();
+    const currentInteractionSnapshot = (environmentId: EnvironmentId): InteractionSnapshot => ({
+      lastInteractionAtMs,
+      lastThreadInteraction: lastThreadInteractionByEnv.get(environmentId),
+    });
+    const recordInteractionForWindow = (surfaceWindow: Window) => {
       const observedAtMs = clock.currentTimeMillisUnsafe();
       const wasRecent = wasRecentlyInteracted(lastInteractionAtMs, observedAtMs);
       lastInteractionAtMs = observedAtMs;
+      const surface = threadSurfacesByWindow.get(surfaceWindow);
+      let switchedThread = false;
+      if (surface !== undefined) {
+        const previousThread = lastThreadInteractionByEnv.get(surface.environmentId);
+        switchedThread = previousThread?.threadId !== surface.threadId;
+        lastThreadInteractionByEnv.set(surface.environmentId, {
+          threadId: surface.threadId,
+          atMs: observedAtMs,
+        });
+      }
       const throttleMs =
         activePresenceCount > 0 ? ACTIVE_PRESENCE_THROTTLE_MS : INTERACTION_PRESENCE_THROTTLE_MS;
-      if (!wasRecent || observedAtMs - lastPresenceRequestAtMs >= throttleMs) {
+      if (!wasRecent || switchedThread || observedAtMs - lastPresenceRequestAtMs >= throttleMs) {
         lastPresenceRequestAtMs = observedAtMs;
         requestReport();
       }
     };
     const passiveListenerOptions = { passive: true } as const;
+    const interactionHandlersByWindow = new Map<Window, () => void>();
+    const attachInteractionListeners = (targetWindow: Window) => {
+      if (interactionHandlersByWindow.has(targetWindow)) return;
+      const handler = () => recordInteractionForWindow(targetWindow);
+      interactionHandlersByWindow.set(targetWindow, handler);
+      targetWindow.addEventListener("pointermove", handler);
+      targetWindow.addEventListener("pointerdown", handler, passiveListenerOptions);
+      targetWindow.addEventListener("keydown", handler);
+      targetWindow.addEventListener("wheel", handler, passiveListenerOptions);
+      targetWindow.addEventListener("touchstart", handler, passiveListenerOptions);
+    };
+    const detachInteractionListeners = (targetWindow: Window) => {
+      const handler = interactionHandlersByWindow.get(targetWindow);
+      if (handler === undefined) return;
+      interactionHandlersByWindow.delete(targetWindow);
+      targetWindow.removeEventListener("pointermove", handler);
+      targetWindow.removeEventListener("pointerdown", handler);
+      targetWindow.removeEventListener("keydown", handler);
+      targetWindow.removeEventListener("wheel", handler);
+      targetWindow.removeEventListener("touchstart", handler);
+    };
+    const handleSurfaceWindowChange = (surfaceWindow: Window, action: "attach" | "detach") => {
+      if (disposed) return;
+      if (action === "attach") {
+        attachInteractionListeners(surfaceWindow);
+      } else {
+        detachInteractionListeners(surfaceWindow);
+      }
+    };
 
     const syncStateWatchers = Effect.fn("BackgroundActivityReporter.syncStateWatchers")(function* (
       entries: ReadonlyMap<EnvironmentId, { readonly enabled: boolean }>,
@@ -502,8 +620,8 @@ export const layer = Layer.effectDiscard(
           const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
           const observedAtMs = yield* Clock.currentTimeMillis;
           const observedAtNanos = yield* Clock.monotonicTimeNanos;
-          const payloadInteractionAtMs = lastInteractionAtMs;
-          const payload = createActivityReport(environmentId, payloadInteractionAtMs, observedAtMs);
+          const payloadInteraction = currentInteractionSnapshot(environmentId);
+          const payload = createActivityReport(environmentId, payloadInteraction, observedAtMs);
           if (attemptIsRetry && !payload.visible) {
             return;
           }
@@ -521,7 +639,7 @@ export const layer = Layer.effectDiscard(
               : INTERACTION_PRESENCE_THROTTLE_MS;
           const hasFreshInteraction =
             previous !== undefined &&
-            payloadInteractionAtMs - previous.lastInteractionAtMs >= interactionThrottleMs;
+            hasUnsentFreshInteraction(previous, payloadInteraction, interactionThrottleMs);
           const skipWindowNanos =
             activePresenceCount > 0
               ? ACTIVE_PRESENCE_SKIP_WINDOW_NANOS
@@ -553,6 +671,8 @@ export const layer = Layer.effectDiscard(
             reassertEpoch: attemptReassertEpoch,
             fingerprint,
             isRetry: attemptIsRetry,
+            lastInteractionAtMs: payloadInteraction.lastInteractionAtMs,
+            lastThreadInteraction: payloadInteraction.lastThreadInteraction,
           };
           latestAttemptByEnvironment.set(environmentId, attempt);
           // Invalidate the cached fingerprint as soon as a new report goes on the wire so a
@@ -603,8 +723,23 @@ export const layer = Layer.effectDiscard(
                     reassertEpoch: attemptReassertEpoch,
                     fingerprint,
                     sentAtNanos: observedAtNanos,
-                    lastInteractionAtMs: payloadInteractionAtMs,
+                    lastInteractionAtMs: payloadInteraction.lastInteractionAtMs,
+                    lastThreadInteraction: payloadInteraction.lastThreadInteraction,
                   });
+                  // Flush a newer interaction that arrived while this report was in flight.
+                  const flushThrottleMs =
+                    activePresenceCount > 0
+                      ? ACTIVE_PRESENCE_THROTTLE_MS
+                      : INTERACTION_PRESENCE_THROTTLE_MS;
+                  if (
+                    hasUnsentFreshInteraction(
+                      attempt,
+                      currentInteractionSnapshot(environmentId),
+                      flushThrottleMs,
+                    )
+                  ) {
+                    requestReport();
+                  }
                 }
               }),
             ),
@@ -632,15 +767,17 @@ export const layer = Layer.effectDiscard(
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         retainedScopeListeners.add(requestReport);
+        surfaceWindowListeners.add(handleSurfaceWindowChange);
         stopWatchingView = subscribePageInView(handleVisibilityChange, window);
         window.addEventListener("focus", requestReport);
         window.addEventListener("blur", requestReport);
         window.addEventListener("online", handleOnline);
-        window.addEventListener("pointermove", recordInteraction);
-        window.addEventListener("pointerdown", recordInteraction, passiveListenerOptions);
-        window.addEventListener("keydown", recordInteraction);
-        window.addEventListener("wheel", recordInteraction, passiveListenerOptions);
-        window.addEventListener("touchstart", recordInteraction, passiveListenerOptions);
+        attachInteractionListeners(window);
+        for (const surfaceWindow of threadSurfacesByWindow.keys()) {
+          if (surfaceWindow !== window) {
+            attachInteractionListeners(surfaceWindow);
+          }
+        }
       }),
       () =>
         Effect.sync(() => {
@@ -650,15 +787,14 @@ export const layer = Layer.effectDiscard(
             cancelPendingLookup(environmentId);
           }
           retainedScopeListeners.delete(requestReport);
+          surfaceWindowListeners.delete(handleSurfaceWindowChange);
           stopWatchingView();
           window.removeEventListener("focus", requestReport);
           window.removeEventListener("blur", requestReport);
           window.removeEventListener("online", handleOnline);
-          window.removeEventListener("pointermove", recordInteraction);
-          window.removeEventListener("pointerdown", recordInteraction);
-          window.removeEventListener("keydown", recordInteraction);
-          window.removeEventListener("wheel", recordInteraction);
-          window.removeEventListener("touchstart", recordInteraction);
+          for (const targetWindow of interactionHandlersByWindow.keys()) {
+            detachInteractionListeners(targetWindow);
+          }
         }),
     );
 

@@ -300,6 +300,7 @@ import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { registerThreadInteractionSurface } from "~/lib/backgroundActivityReporter";
 import {
   lockSelectionDuringTimelineDrag,
   TIMELINE_SELECTION_DRAG_LOCK_CLASS,
@@ -1165,6 +1166,11 @@ export default function ChatView(props: ChatViewProps) {
       )
     : undefined;
   const isServerThread = serverThread !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this window's active thread for per-thread interaction tracking
+  useEffect(() => {
+    if (embedded || !isServerThread) return;
+    return registerThreadInteractionSurface(view, environmentId, threadId);
+  }, [embedded, environmentId, isServerThread, threadId, view]);
   const serverThreadProviders = serverThread
     ? (providersByEnvironment.get(serverThread.environmentId) ?? [])
     : [];

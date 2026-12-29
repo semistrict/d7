@@ -1,4 +1,5 @@
 import { BackgroundActivity } from "@t3tools/client-runtime/rpc";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import { AppState } from "react-native";
 
@@ -21,6 +22,13 @@ const activity = BackgroundActivity.makeBackgroundActivity({
   ),
   appState,
 });
+
+export function recordThreadInteraction(
+  ref: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null | undefined,
+): void {
+  if (!ref) return;
+  activity.recordInteraction(ref);
+}
 
 export const layerObserver = activity.layerObserver;
 export const layerReporter = activity.layerReporter;

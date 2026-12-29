@@ -1,4 +1,5 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import { recordThreadInteraction } from "../../connection/backgroundActivity.ts";
 import { cutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1430,6 +1431,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 actions: {
                   items: headerActions,
                   onSelect: (id) => {
+                    recordThreadInteraction(threadRef);
                     if (id === "back-to-agents") {
                       inspectorPreview?.onBackToAgents?.();
                     } else if (id === "maximize") {
@@ -2183,8 +2185,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       workspaceRoot: cwd,
       canQuote,
       canQuoteBase,
-      onQuote: (citation) => insertComposerCitation(threadRef, citation),
+      onQuote: (citation) => {
+        recordThreadInteraction(threadRef);
+        return insertComposerCitation(threadRef, citation);
+      },
       copyWorkRow: (request, onCopied) => {
+        recordThreadInteraction(threadRef);
         let coordinator = workRowCopyRef.current;
         if (coordinator === null) {
           coordinator = createWorkRowCopyCoordinator({ onCopyStart: notifyClipboardWriteStart });
@@ -2209,18 +2215,27 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         });
       },
       toggleRow: (rowId, groupId) => {
+        recordThreadInteraction(threadRef);
         setExpandedRows((current) => toggled(current, rowId));
         // A lone call stands in for its group: they open and close together.
         if (groupId !== undefined) setExpandedGroups((current) => toggled(current, groupId));
       },
-      toggleGroup: (groupId) => setExpandedGroups((current) => toggled(current, groupId)),
+      toggleGroup: (groupId) => {
+        recordThreadInteraction(threadRef);
+        setExpandedGroups((current) => toggled(current, groupId));
+      },
       openAgents,
-      toggleFold: (runId, deferredWorkItemIds) => foldExpansion.toggle(runId, deferredWorkItemIds),
-      loadEarlier: () =>
-        void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
+      toggleFold: (runId, deferredWorkItemIds) => {
+        recordThreadInteraction(threadRef);
+        return foldExpansion.toggle(runId, deferredWorkItemIds);
+      },
+      loadEarlier: () => {
+        recordThreadInteraction(threadRef);
+        return void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
           environmentId,
           input: { threadId },
-        }),
+        });
+      },
       threadUserQuestions,
       userInputItemsByRequestId,
     }),

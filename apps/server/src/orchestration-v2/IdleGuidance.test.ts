@@ -24,12 +24,11 @@ import {
 } from "@t3tools/contracts/settings";
 import { UserQuestionId, type UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -501,6 +500,7 @@ describe("IdleGuidanceReactor", () => {
     readonly records?: IdleGuidanceRecords;
     readonly shell?: IdleGuidanceShell | null;
     readonly questions?: ReadonlyArray<UserQuestionRecord>;
+    readonly onGetThreadRecords?: () => Effect.Effect<void>;
     readonly hasMcpSession?: boolean;
     readonly hasPendingWake?: boolean;
     readonly owesBackgroundWake?: boolean;
@@ -533,7 +533,10 @@ describe("IdleGuidanceReactor", () => {
       ProjectionStore.ProjectionStoreV2,
       ProjectionStore.ProjectionStoreV2.of({
         getThread: () => Effect.succeed(records.thread),
-        getThreadRecords: () => Effect.succeed(records),
+        getThreadRecords: () =>
+          options.onGetThreadRecords === undefined
+            ? Effect.succeed(records)
+            : options.onGetThreadRecords().pipe(Effect.as(records)),
         getThreadShell: () => Effect.succeed(shell),
       } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
     );
@@ -650,7 +653,7 @@ describe("IdleGuidanceReactor", () => {
   );
 
   it.effect(
-    "resets the 2-minute timer on thread interaction and ignores stale heartbeats or other threads",
+    "resets the 2-minute timer on thread interaction, preserves pre-hide input, and ignores timestamp-less renewals or other threads",
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -664,8 +667,80 @@ describe("IdleGuidanceReactor", () => {
           yield* reactor.start();
           yield* Effect.yieldNow;
 
-          const viewScope = yield* Scope.make();
-          yield* Scope.provide(activity.viewThread("client-1", threadId), viewScope);
+          yield* PubSub.publish(eventsPubSub, {
+            id: EventId.make("evt-completed-1"),
+            type: "run.updated",
+            threadId,
+            runId,
+            occurredAt: at(),
+            payload: data.runs[0]!,
+          });
+
+          // Fresh interaction on this thread at t=60s resets the deadline to t=180s.
+          yield* TestClock.adjust("60 seconds");
+          yield* activity.reportClientActivity("client-1", true, 0, {
+            hasInteractionTimestamp: true,
+            threadInteraction: { threadId, idleMs: 0 },
+          });
+
+          // A hidden transition at t=150s that carries a fresh interaction timestamp must still
+          // reset the deadline to t=270s.
+          yield* TestClock.adjust("90 seconds");
+          expect(dispatched).toHaveLength(0);
+          yield* activity.reportClientActivity("client-1", false, 0, {
+            hasInteractionTimestamp: true,
+            threadInteraction: { threadId, idleMs: 0 },
+          });
+
+          // A stale hidden heartbeat at t=225s reporting the t=150s interaction (idleMs=75s)
+          // must NOT reset the deadline.
+          yield* TestClock.adjust("75 seconds");
+          yield* activity.reportClientActivity("client-1", false, 75_000, {
+            hasInteractionTimestamp: true,
+            threadInteraction: { threadId, idleMs: 75_000 },
+          });
+
+          // A timestamp-less lease renewal (e.g. idle mobile heartbeat) must NOT reset it.
+          yield* activity.reportClientActivity("mobile-1", true, 0);
+
+          // Activity on a different thread must NOT reset this thread's timer.
+          yield* activity.recordActivity("client-2", ThreadId.make("other-thread"));
+          yield* activity.reportClientActivity("client-2", true, 0, {
+            hasInteractionTimestamp: true,
+            threadInteraction: { threadId: ThreadId.make("other-thread"), idleMs: 0 },
+          });
+
+          // t=269s: still within 2 minutes of the t=150s interaction.
+          yield* TestClock.adjust("44 seconds");
+          expect(dispatched).toHaveLength(0);
+
+          // t=270s: 2 full minutes after the last real interaction on this thread.
+          yield* TestClock.adjust("1 second");
+          expect(dispatched).toHaveLength(1);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeTestLayer({ dispatched, eventsPubSub, records: data })),
+        );
+      }),
+  );
+
+  it.effect(
+    "rechecks thread activity after async eligibility reads and defers dispatch if input arrived",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const eventsPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const data = baseRecords();
+        const firstReadStarted = yield* Deferred.make<void>();
+        const releaseFirstRead = yield* Deferred.make<void>();
+        let readCount = 0;
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* IdleGuidanceReactor.IdleGuidanceReactor;
+          const activity = yield* ClientActivity.ClientActivity;
+          yield* reactor.start();
+          yield* Effect.yieldNow;
 
           yield* PubSub.publish(eventsPubSub, {
             id: EventId.make("evt-completed-1"),
@@ -676,38 +751,42 @@ describe("IdleGuidanceReactor", () => {
             payload: data.runs[0]!,
           });
 
-          // Fresh interaction while viewing the thread at t=60s resets the deadline to t=180s.
-          yield* TestClock.adjust("60 seconds");
-          yield* activity.reportClientActivity("client-1", true, 0);
+          // Reach initial 2m deadline; eligibility read pauses in flight.
+          yield* TestClock.adjust("120 seconds");
+          yield* Deferred.await(firstReadStarted);
 
-          // Another interaction via thread command at t=150s resets the deadline to t=270s.
-          yield* TestClock.adjust("90 seconds");
-          expect(dispatched).toHaveLength(0);
+          // User interacts on the thread while the async read is in flight.
           yield* activity.recordActivity("client-1", threadId);
-
-          // A stale periodic heartbeat at t=225s reporting the t=150s interaction (idleMs=75s)
-          // must NOT reset the deadline.
-          yield* TestClock.adjust("75 seconds");
-          yield* activity.reportClientActivity("client-1", true, 75_000);
-
-          // Activity on a different thread from another client must NOT reset this thread's timer.
-          yield* activity.recordActivity("client-2", ThreadId.make("other-thread"));
-
-          // Leaving the thread stops subsequent client activity from resetting this thread's timer.
-          yield* Scope.close(viewScope, Exit.void);
-          yield* TestClock.adjust("30 seconds");
-          yield* activity.reportClientActivity("client-1", true, 0);
-
-          // t=269s: still within 2 minutes of the t=150s interaction.
-          yield* TestClock.adjust("14 seconds");
+          yield* Deferred.succeed(releaseFirstRead, undefined);
+          yield* Effect.yieldNow;
           expect(dispatched).toHaveLength(0);
 
-          // t=270s: 2 full minutes after the last real interaction on this thread.
+          // Another 119s later: still waiting out the reset 2-minute window.
+          yield* TestClock.adjust("119 seconds");
+          expect(dispatched).toHaveLength(0);
+
+          // At t=240s: 2 full minutes after the in-flight interaction, now dispatches.
           yield* TestClock.adjust("1 second");
           expect(dispatched).toHaveLength(1);
+          expect(readCount).toBe(2);
         }).pipe(
           Effect.scoped,
-          Effect.provide(makeTestLayer({ dispatched, eventsPubSub, records: data })),
+          Effect.provide(
+            makeTestLayer({
+              dispatched,
+              eventsPubSub,
+              records: data,
+              onGetThreadRecords: () => {
+                readCount += 1;
+                if (readCount === 1) {
+                  return Deferred.succeed(firstReadStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseFirstRead)),
+                  );
+                }
+                return Effect.void;
+              },
+            }),
+          ),
         );
       }),
   );
