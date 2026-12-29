@@ -155,6 +155,9 @@ function createMachineAuthEnv(options: {
         readonly rejectScopeRpc?: boolean;
         readonly rejectWorkstreamRpc?: boolean;
         readonly rejectThreadContextRpc?: boolean;
+        readonly legacyThreadContexts?: Readonly<
+          Record<string, ReadonlyArray<{ readonly workstreamId: string; readonly status: string }>>
+        >;
       }
     >
   >;
@@ -239,6 +242,9 @@ function createMachineAuthEnv(options: {
                 const routing = options.routingByOrg?.[orgId];
                 if (routing?.rejectThreadContextRpc) {
                   throw new Error("getThreadWorkstreamContext failed");
+                }
+                if (routing?.legacyThreadContexts && threadId in routing.legacyThreadContexts) {
+                  return [...(routing.legacyThreadContexts[threadId] ?? [])];
                 }
                 const entries: Array<{ workstreamId: string; status: string }> = [];
                 if (routing?.activeThreadIds?.includes(threadId)) {
@@ -1005,6 +1011,123 @@ describe("authenticateMachineSession", () => {
       );
       expect(failedSuggest).toBeNull();
     }
+
+    // Failed active-link probe on one org must fail closed on implicit memory writes instead of
+    // routing to a completed link in the project-owning org.
+    const failedActiveMemoryEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs.slice(0, 2),
+      activeAccessByOrg: {
+        gh_user_349160: baseAccess.gh_user_349160,
+        gh_org_langchain: baseAccess.gh_org_langchain,
+      },
+      threadBindings: {
+        thr_shared_completed: {
+          localProjectId: "proj_openswe",
+          repoCanonicalKey: "github.com/langchain-ai/open-swe",
+          repoFullName: "langchain-ai/open-swe",
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: {
+          rejectRoutingRpc: true,
+          rejectThreadContextRpc: true,
+          isPersonal: true,
+          forgeLogin: "semistrict",
+        },
+        gh_org_langchain: {
+          nonArchivedThreadIds: ["thr_shared_completed"],
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+        },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/memories", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_shared_completed",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Must not route to completed link" }),
+        }),
+        failedActiveMemoryEnv,
+      ),
+    ).toBeNull();
+
+    // Capped legacy getThreadWorkstreamContext page (10 completed entries) cannot prove absence
+    // of an 11th active link during v1 rollout, so implicit suggestTask fails closed.
+    const cappedLegacyContextEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs.slice(0, 2),
+      activeAccessByOrg: {
+        gh_user_349160: baseAccess.gh_user_349160,
+        gh_org_langchain: baseAccess.gh_org_langchain,
+      },
+      threadBindings: {
+        thr_many_completed: {
+          localProjectId: "proj_openswe",
+          repoCanonicalKey: "github.com/langchain-ai/open-swe",
+          repoFullName: "langchain-ai/open-swe",
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: {
+          legacyV1RoutingRpc: true,
+          nonArchivedThreadIds: ["thr_many_completed"],
+          legacyThreadContexts: {
+            thr_many_completed: Array.from({ length: 10 }, (_, idx) => ({
+              workstreamId: `ws_old_${idx}`,
+              status: "completed",
+            })),
+          },
+          isPersonal: true,
+          forgeLogin: "semistrict",
+        },
+        gh_org_langchain: {
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+        },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_many_completed",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Must fail closed on capped context page" }),
+        }),
+        cappedLegacyContextEnv,
+      ),
+    ).toBeNull();
 
     // 12. Ambiguous active thread links without a unique project winner fail closed on implicit
     // writes (task suggest and memory writes) regardless of browser activeOrgId.

@@ -653,10 +653,13 @@ export async function authenticateMachineSession(
           userId: owner,
           canWrite: true,
         });
+        const hasActiveThreadWorkstream = contexts.some((entry) => entry.status === "active");
+        // OrgDO.getThreadWorkstreamContext caps at MAX_LINKED_WORKSTREAMS_PER_THREAD (10) oldest
+        // non-archived links, so a full page with no active entry cannot prove absence.
         return {
-          hasActiveThreadWorkstream: contexts.some((entry) => entry.status === "active"),
+          hasActiveThreadWorkstream,
           hasNonArchivedThreadWorkstream: contexts.length > 0,
-          unavailable: false,
+          unavailable: !hasActiveThreadWorkstream && contexts.length >= 10,
         };
       } catch {
         return {
@@ -915,18 +918,17 @@ export async function authenticateMachineSession(
         const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
         if (activeMatch.kind === "matched") {
           chosenEntry = activeMatch.entry;
-        } else if (activeMatch.kind === "ambiguous") {
+        } else if (activeMatch.kind === "ambiguous" || hadFailedThreadLinkProbe) {
+          // If another org's active-link probe failed, that org could hold the sole active link,
+          // which takes precedence over completed/paused links and project fallback.
           chosenEntry = null;
         } else {
-          const nonArchivedMatch = resolveUniqueThreadWriteMatch(
-            nonArchivedThreadWorkstreamMatches,
-          );
+          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
           if (nonArchivedMatch.kind === "matched") {
             chosenEntry = nonArchivedMatch.entry;
           } else if (
             nonArchivedMatch.kind === "ambiguous" ||
             hadFailedScopeProbe ||
-            hadFailedThreadLinkProbe ||
             bindingLookupFailed ||
             projectDecision.kind === "ambiguous"
           ) {
