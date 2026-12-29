@@ -248,8 +248,7 @@ it("offers a way back when the environment filter hides every thread", async () 
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
 });
 
-it("filters and clears threads by workstream from the sidebar scope menu", async () => {
-  using stack = new DisposableStack();
+function setupWorkstreamScopeTest(stack: DisposableStack) {
   const ui = useUiStateStore.getState();
   stack.defer(() => useUiStateStore.setState(ui, true));
   stack.defer(() => resetMultiplayerLiveStoreForTests());
@@ -259,11 +258,11 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
   const api = project("api");
   const inWorkstream = threadShell(web.id, 0);
   const outsideWorkstream = threadShell(api.id, 1);
-  const workstream = {
+  applyWorkstreamUpserted({
     id: "ws_alpha",
     title: "Alpha launch",
     goal: "Ship alpha",
-    status: "active" as const,
+    status: "active",
     teamId: null,
     teamSlug: null,
     coordinator: {
@@ -272,17 +271,12 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
       ownerUserId: "u1",
       ownerDisplayName: "Ramon",
       ownerAvatarUrl: null,
-      provider: "codex",
-      model: "gpt-5",
       avatarSeed: "ws-alpha-avatar",
       assignedAt: 1,
-      leaseState: "active" as const,
+      leaseState: "active",
       leaseExpiresAt: null,
-      lastSeenAt: 1,
-      handoff: null,
     },
-  };
-  applyWorkstreamUpserted(workstream);
+  });
 
   useUiStateStore.setState({
     sidebarProjectScopeKeys: [],
@@ -332,6 +326,11 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
   stack.defer(() => vi.mocked(useDockyardContext).mockRestore());
   stack.defer(() => vi.mocked(useProjects).mockRestore());
   stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+}
+
+it("filters and clears threads by workstream from the sidebar scope menu", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
 
   await using screen = await render(
     <SidebarProvider>
@@ -353,6 +352,46 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
 
   await screen.getByRole("combobox", { name: "Workstream: Alpha launch", exact: true }).click();
   await page.getByRole("option", { name: "Alpha launch" }).click();
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+});
+
+it("clears the workstream filter pill while staying on the workstream route", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+
+  const routeReveal = { observedKey: null, pendingKey: null };
+  const root = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={routeReveal} />
+      </SidebarProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute: () => root, path: "/" }),
+      createRoute({ getParentRoute: () => root, path: "/workstreams/$workstreamId" }),
+    ]),
+    history: createMemoryHistory({ initialEntries: ["/workstreams/ws_alpha"] }),
+    disableGlobalCatchBoundary: true,
+  });
+
+  await using screen = await render(
+    <I18nProvider>
+      <RouterProvider router={router} />
+    </I18nProvider>,
+    { router: false },
+  );
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe("ws_alpha");
+
+  await screen.getByTestId("sidebar-workstream-scope-pill").click();
 
   await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
