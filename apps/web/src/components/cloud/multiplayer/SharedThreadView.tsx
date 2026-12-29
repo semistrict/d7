@@ -14,6 +14,7 @@ import { useHasSoftwareKeyboard, useSoftwareKeyboardOpen } from "~/hooks/useSoft
 import type { DockyardTeam } from "~/lib/dockyardApi";
 import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
 import { cn } from "~/lib/utils";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { ReadOnlyThreadTimeline } from "../../chat/ReadOnlyThreadTimeline";
 import { OwnerMessageAuthorContext } from "../../chat/TimelineRowParts";
@@ -1077,17 +1078,22 @@ function SharedThreadViewSession({
       data-shared-thread-view="true"
       className="flex h-full min-h-0 flex-1 flex-col bg-background text-foreground"
     >
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 px-4 py-2.5">
+      <header
+        className={cn(
+          "@container/shared-thread-header flex min-h-[var(--workspace-topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-border/70 py-2 pl-(--workspace-gutter-start) pr-(--workspace-gutter-end) sm:gap-3",
+          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+        )}
+      >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <h1
-              className="min-w-0 truncate text-sm font-medium text-foreground"
+              className="min-w-0 max-w-full truncate text-sm font-medium text-foreground"
               dir={textDirection(threadTitle)}
             >
               {threadTitle}
             </h1>
             {!isBlockedState ? (
-              <>
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 {stream.meta?.live && stream.connectionStatus === "connected" ? (
                   <Badge variant="success" size="sm">
                     <span aria-hidden className="size-1.5 rounded-full bg-success" />
@@ -1116,7 +1122,7 @@ function SharedThreadViewSession({
                   </Badge>
                 ) : null}
                 <ThreadWorkstreamChip linkedWorkstreams={access?.linkedWorkstreams} />
-              </>
+              </div>
             ) : null}
           </div>
           {subtitle && !isBlockedState ? (
@@ -1124,9 +1130,11 @@ function SharedThreadViewSession({
           ) : null}
         </div>
         {!isBlockedState ? (
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             <SharedThreadSidePanelMenu panels={sidePanels} onOpen={setOpenSidePanelId} />
-            <PeerAvatarStack peers={threadPeers} size="sm" />
+            <span className="hidden @[34rem]/shared-thread-header:inline-flex">
+              <PeerAvatarStack peers={threadPeers} size="sm" />
+            </span>
             <SharedThreadParticipantsPopover
               open={participantsOpen}
               onOpenChange={setParticipantsOpen}

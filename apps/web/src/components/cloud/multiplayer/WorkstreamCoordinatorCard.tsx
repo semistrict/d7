@@ -695,181 +695,183 @@ export function WorkstreamCoordinatorCard({
   return (
     <section
       data-workstream-coordinator="true"
-      className="flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-lg border border-border bg-card"
+      className="@container/coordinator overflow-hidden rounded-lg border border-border bg-card"
     >
-      {canOpen && openEnvironmentId && activeThreadId ? (
-        <Link
-          to="/$environmentId/$threadId"
-          params={{ environmentId: openEnvironmentId, threadId: activeThreadId }}
-          data-workstream-coordinator-open="true"
-          className="group flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          {coordinatorInfo}
-        </Link>
-      ) : (
-        <div className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2">
-          {coordinatorInfo}
-        </div>
-      )}
+      <div className="flex flex-col @[46rem]/coordinator:flex-row @[46rem]/coordinator:items-center @[46rem]/coordinator:justify-between @[46rem]/coordinator:gap-2">
+        {canOpen && openEnvironmentId && activeThreadId ? (
+          <Link
+            to="/$environmentId/$threadId"
+            params={{ environmentId: openEnvironmentId, threadId: activeThreadId }}
+            data-workstream-coordinator-open="true"
+            className="group flex min-w-0 flex-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @[46rem]/coordinator:pr-2"
+          >
+            {coordinatorInfo}
+          </Link>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 @[46rem]/coordinator:pr-2">
+            {coordinatorInfo}
+          </div>
+        )}
 
-      {!isClosed ? (
-        <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
-          {canWrite ? (
-            <Button
-              type="button"
-              size="xs"
-              variant={persistentAgent ? "outline" : "ghost-muted"}
-              data-workstream-persistent-agent-configure="true"
-              disabled={busyAction !== null}
-              onClick={openAgentDialog}
-            >
-              <BotIcon />
-              {persistentAgent ? <T>Roster settings</T> : <T>Publish agent</T>}
-            </Button>
-          ) : null}
-          {canWrite &&
-          coordinatorModelSelection &&
-          providerEntries.length > 0 &&
-          targetEnvironmentId ? (
-            <div
-              className="flex items-center gap-1"
-              data-workstream-coordinator-model-picker="true"
-            >
-              <ProviderModelPicker
-                environmentId={targetEnvironmentId}
-                activeInstanceId={coordinatorModelSelection.instanceId}
-                model={coordinatorModelSelection.model}
-                lockedProvider={null}
-                instanceEntries={providerEntries}
-                modelOptionsByInstance={modelOptionsByInstance}
-                size="xs"
-                popupAlign="end"
-                isComposerOwned={false}
-                disabled={busyAction !== null}
-                settingLabel={gt`Coordinator model`}
-                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                onOpenProviderSetup={(instanceId) => {
-                  void navigate({
-                    to: "/settings/providers",
-                    search: { environmentId: targetEnvironmentId, instanceId },
-                  });
-                }}
-                onInstanceModelChange={(instanceId, model) =>
-                  handleSelectCoordinatorModel(
-                    pickModelSelection(coordinatorModelSelection, instanceId, model),
-                  )
-                }
-              />
-              {activeProviderEntry ? (
-                <TraitsPicker
-                  size="xs"
-                  provider={activeProviderEntry.driverKind}
-                  instanceId={coordinatorModelSelection.instanceId}
-                  models={activeProviderEntry.models}
-                  model={coordinatorModelSelection.model}
-                  modelOptions={coordinatorModelSelection.options ?? []}
-                  closeOnClick={false}
-                  allowPromptInjectedEffort={false}
-                  disabled={busyAction !== null}
-                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                  onModelOptionsChange={(options) =>
-                    handleSelectCoordinatorModel(
-                      createModelSelection(
-                        coordinatorModelSelection.instanceId,
-                        coordinatorModelSelection.model,
-                        options,
-                      ),
-                    )
-                  }
-                />
-              ) : null}
-            </div>
-          ) : null}
-          {!activeThreadId ? (
-            canWrite ? (
+        {!isClosed ? (
+          <div className="flex flex-wrap items-center gap-1.5 px-4 pt-0 pb-3 @[46rem]/coordinator:py-3 @[46rem]/coordinator:pr-4 @[46rem]/coordinator:pl-2">
+            {canWrite ? (
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
-                data-workstream-coordinator-start="true"
+                variant={persistentAgent ? "outline" : "ghost-muted"}
+                data-workstream-persistent-agent-configure="true"
                 disabled={busyAction !== null}
-                aria-busy={busyAction === "start"}
-                onClick={() => void handleAssignCoordinator("start")}
+                onClick={openAgentDialog}
               >
-                {busyAction === "start" ? <Spinner size="xs" /> : <PlayIcon />}
-                <T>Start coordinator</T>
+                <BotIcon />
+                {persistentAgent ? <T>Roster settings</T> : <T>Publish agent</T>}
               </Button>
-            ) : null
-          ) : (
-            <>
-              {canWrite ? (
-                isOwner ? (
-                  <Button
-                    type="button"
+            ) : null}
+            {canWrite &&
+            coordinatorModelSelection &&
+            providerEntries.length > 0 &&
+            targetEnvironmentId ? (
+              <div
+                className="flex items-center gap-1"
+                data-workstream-coordinator-model-picker="true"
+              >
+                <ProviderModelPicker
+                  environmentId={targetEnvironmentId}
+                  activeInstanceId={coordinatorModelSelection.instanceId}
+                  model={coordinatorModelSelection.model}
+                  lockedProvider={null}
+                  instanceEntries={providerEntries}
+                  modelOptionsByInstance={modelOptionsByInstance}
+                  size="xs"
+                  popupAlign="end"
+                  isComposerOwned={false}
+                  disabled={busyAction !== null}
+                  settingLabel={gt`Coordinator model`}
+                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                  onOpenProviderSetup={(instanceId) => {
+                    void navigate({
+                      to: "/settings/providers",
+                      search: { environmentId: targetEnvironmentId, instanceId },
+                    });
+                  }}
+                  onInstanceModelChange={(instanceId, model) =>
+                    handleSelectCoordinatorModel(
+                      pickModelSelection(coordinatorModelSelection, instanceId, model),
+                    )
+                  }
+                />
+                {activeProviderEntry ? (
+                  <TraitsPicker
                     size="xs"
-                    variant={threadGone ? "outline" : "ghost-muted"}
-                    data-workstream-coordinator-restart="true"
+                    provider={activeProviderEntry.driverKind}
+                    instanceId={coordinatorModelSelection.instanceId}
+                    models={activeProviderEntry.models}
+                    model={coordinatorModelSelection.model}
+                    modelOptions={coordinatorModelSelection.options ?? []}
+                    closeOnClick={false}
+                    allowPromptInjectedEffort={false}
                     disabled={busyAction !== null}
-                    aria-busy={busyAction === "restart"}
-                    onClick={() => void handleAssignCoordinator("restart")}
-                  >
-                    {busyAction === "restart" ? (
-                      <Spinner size="xs" />
-                    ) : threadGone ? (
-                      <PlayIcon />
-                    ) : (
-                      <RefreshCwIcon />
-                    )}
-                    {threadGone ? <T>Start coordinator</T> : <T>Restart fresh</T>}
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    data-workstream-coordinator-takeover="true"
-                    disabled={busyAction !== null}
-                    aria-busy={busyAction === "takeover"}
-                    onClick={() => void handleAssignCoordinator("takeover")}
-                  >
-                    {busyAction === "takeover" ? <Spinner size="xs" /> : <ArrowRightLeftIcon />}
-                    <T>Take over</T>
-                  </Button>
-                )
-              ) : null}
-              {canWrite ? (
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    onModelOptionsChange={(options) =>
+                      handleSelectCoordinatorModel(
+                        createModelSelection(
+                          coordinatorModelSelection.instanceId,
+                          coordinatorModelSelection.model,
+                          options,
+                        ),
+                      )
+                    }
+                  />
+                ) : null}
+              </div>
+            ) : null}
+            {!activeThreadId ? (
+              canWrite ? (
                 <Button
                   type="button"
                   size="xs"
-                  variant="ghost-muted"
-                  data-workstream-coordinator-stop="true"
+                  variant="outline"
+                  data-workstream-coordinator-start="true"
                   disabled={busyAction !== null}
-                  aria-busy={busyAction === "stop"}
-                  onClick={() => void handleStopCoordinator()}
+                  aria-busy={busyAction === "start"}
+                  onClick={() => void handleAssignCoordinator("start")}
                 >
-                  {busyAction === "stop" ? <Spinner size="xs" /> : <SquareIcon />}
-                  <T>Stop</T>
+                  {busyAction === "start" ? <Spinner size="xs" /> : <PlayIcon />}
+                  <T>Start coordinator</T>
                 </Button>
-              ) : null}
-            </>
-          )}
-        </div>
-      ) : activeThreadId && canWrite ? (
-        <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            data-workstream-coordinator-stop="true"
-            disabled={busyAction !== null}
-            aria-busy={busyAction === "stop"}
-            onClick={() => void handleStopCoordinator()}
-          >
-            {busyAction === "stop" ? <Spinner size="xs" /> : <SquareIcon />}
-            <T>Stop</T>
-          </Button>
-        </div>
-      ) : null}
+              ) : null
+            ) : (
+              <>
+                {canWrite ? (
+                  isOwner ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={threadGone ? "outline" : "ghost-muted"}
+                      data-workstream-coordinator-restart="true"
+                      disabled={busyAction !== null}
+                      aria-busy={busyAction === "restart"}
+                      onClick={() => void handleAssignCoordinator("restart")}
+                    >
+                      {busyAction === "restart" ? (
+                        <Spinner size="xs" />
+                      ) : threadGone ? (
+                        <PlayIcon />
+                      ) : (
+                        <RefreshCwIcon />
+                      )}
+                      {threadGone ? <T>Start coordinator</T> : <T>Restart fresh</T>}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-workstream-coordinator-takeover="true"
+                      disabled={busyAction !== null}
+                      aria-busy={busyAction === "takeover"}
+                      onClick={() => void handleAssignCoordinator("takeover")}
+                    >
+                      {busyAction === "takeover" ? <Spinner size="xs" /> : <ArrowRightLeftIcon />}
+                      <T>Take over</T>
+                    </Button>
+                  )
+                ) : null}
+                {canWrite ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    data-workstream-coordinator-stop="true"
+                    disabled={busyAction !== null}
+                    aria-busy={busyAction === "stop"}
+                    onClick={() => void handleStopCoordinator()}
+                  >
+                    {busyAction === "stop" ? <Spinner size="xs" /> : <SquareIcon />}
+                    <T>Stop</T>
+                  </Button>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : activeThreadId && canWrite ? (
+          <div className="flex flex-wrap items-center gap-1.5 px-4 pt-0 pb-3 @[46rem]/coordinator:py-3 @[46rem]/coordinator:pr-4 @[46rem]/coordinator:pl-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              data-workstream-coordinator-stop="true"
+              disabled={busyAction !== null}
+              aria-busy={busyAction === "stop"}
+              onClick={() => void handleStopCoordinator()}
+            >
+              {busyAction === "stop" ? <Spinner size="xs" /> : <SquareIcon />}
+              <T>Stop</T>
+            </Button>
+          </div>
+        ) : null}
+      </div>
 
       <Dialog
         open={agentDialogOpen}

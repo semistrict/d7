@@ -16,7 +16,7 @@ import {
   Share2Icon,
   UsersIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { type DockyardContext } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
@@ -30,6 +30,17 @@ import { ThreadHoverCardPopup } from "../../ThreadHoverCard";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemDetail,
+  MenuItemLabel,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Spinner } from "../../ui/spinner";
@@ -142,6 +153,22 @@ export function ThreadWorkstreamChip({
   );
 }
 
+const THREAD_LINK_COPY_TARGET = {
+  target: "thread link",
+  unavailableMessage: msg("Clipboard API is unavailable while copying thread link."),
+  failureMessage: msg("Failed to copy thread link to the clipboard."),
+} as const;
+
+function buildThreadShareUrl(
+  context: DockyardContext,
+  linkOrigin: string | null | undefined,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): string {
+  const shareOrigin = resolveDockyardShareOrigin(context, linkOrigin);
+  return `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+}
+
 export function ThreadAccessSharePopover({
   context,
   environmentId,
@@ -149,6 +176,10 @@ export function ThreadAccessSharePopover({
   threadTitle,
   access,
   onLeft,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  anchor,
+  hideTrigger = false,
 }: {
   readonly context: DockyardContext;
   readonly environmentId: EnvironmentId;
@@ -156,18 +187,20 @@ export function ThreadAccessSharePopover({
   readonly threadTitle?: string | null | undefined;
   readonly access: ThreadAccessSummary | null | undefined;
   readonly onLeft?: () => void;
+  readonly open?: boolean | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
+  readonly anchor?: RefObject<HTMLElement | null> | undefined;
+  readonly hideTrigger?: boolean | undefined;
 }) {
   const gt = useGT();
   const linkState = useLocalDockyardLinkState(environmentId);
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = controlledOnOpenChange ?? setUncontrolledOpen;
   const [savingAccess, setSavingAccess] = useState(false);
 
   const { copyToClipboard, isCopied } = useCopyToClipboard({
-    target: {
-      target: "thread link",
-      unavailableMessage: msg("Clipboard API is unavailable while copying thread link."),
-      failureMessage: msg("Failed to copy thread link to the clipboard."),
-    },
+    target: THREAD_LINK_COPY_TARGET,
   });
 
   const effectiveAccessMode: ThreadAccessMode = access?.accessMode ?? "private";
@@ -180,8 +213,7 @@ export function ThreadAccessSharePopover({
   const ownerUserId = access?.ownerUserId ?? context.user.userId;
   const normalizedTitle = threadTitle?.trim() || null;
 
-  const shareOrigin = resolveDockyardShareOrigin(context, linkState?.origin);
-  const shareUrl = `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+  const shareUrl = buildThreadShareUrl(context, linkState?.origin, environmentId, threadId);
 
   const saveAccess = async (patch: {
     readonly accessMode?: ThreadAccessMode;
@@ -258,26 +290,28 @@ export function ThreadAccessSharePopover({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <Button
-            size="xs"
-            variant={effectiveAccessMode === "private" ? "ghost-muted" : "outline"}
-            data-thread-access-trigger="true"
-            aria-label={gt`Share and thread access`}
-          >
-            {effectiveAccessMode === "org_collaborate" ? (
-              <GlobeIcon />
-            ) : effectiveAccessMode === "org_view" ? (
-              <EyeIcon />
-            ) : (
-              <LockIcon />
-            )}
-            <span className="hidden sm:inline">{accessButtonLabel}</span>
-          </Button>
-        }
-      />
-      <PopoverPopup align="end" width="md" padding="compact">
+      {hideTrigger ? null : (
+        <PopoverTrigger
+          render={
+            <Button
+              size="xs"
+              variant={effectiveAccessMode === "private" ? "ghost-muted" : "outline"}
+              data-thread-access-trigger="true"
+              aria-label={gt`Share and thread access`}
+            >
+              {effectiveAccessMode === "org_collaborate" ? (
+                <GlobeIcon />
+              ) : effectiveAccessMode === "org_view" ? (
+                <EyeIcon />
+              ) : (
+                <LockIcon />
+              )}
+              <span className="hidden sm:inline">{accessButtonLabel}</span>
+            </Button>
+          }
+        />
+      )}
+      <PopoverPopup align="end" width="md" padding="compact" anchor={anchor}>
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-1.5">
@@ -471,10 +505,12 @@ function ThreadMultiplayerBarConnected({
   context,
   environmentId,
   threadId,
+  compact = false,
 }: {
   readonly context: DockyardContext;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly compact?: boolean;
 }) {
   const gt = useGT();
   const threadRef = scopeThreadRef(environmentId, threadId);
@@ -490,10 +526,16 @@ function ThreadMultiplayerBarConnected({
   const workstreams = useWorkstreams();
   const mentions = useMentions();
   const followingUserId = useFollowingUserId();
+  const linkState = useLocalDockyardLinkState(environmentId);
+  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [savingLeave, setSavingLeave] = useState(false);
   const [linkWorkstreamOpen, setLinkWorkstreamOpen] = useState(false);
   const [linkingWorkstreamId, setLinkingWorkstreamId] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const { copyToClipboard } = useCopyToClipboard({
+    target: THREAD_LINK_COPY_TARGET,
+  });
 
   const visibleWorkstreams = workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const hasUnreadThreadMentions = mentions.some(
@@ -737,34 +779,166 @@ function ThreadMultiplayerBarConnected({
         ? [pendingDraftWorkstream]
         : undefined;
 
+  const effectiveAccessMode: ThreadAccessMode = access?.accessMode ?? "private";
+  const accessLabel =
+    effectiveAccessMode === "org_collaborate"
+      ? gt`Org: Suggest`
+      : effectiveAccessMode === "org_view"
+        ? gt`Org: View`
+        : gt`Private`;
+  const shareUrl = buildThreadShareUrl(context, linkState?.origin, environmentId, threadId);
+  const popoverAnchor = compact ? overflowTriggerRef : undefined;
+
   return (
     <div
       className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]"
       data-thread-multiplayer-bar="true"
     >
-      <ThreadWorkstreamChip linkedWorkstreams={effectiveLinkedWorkstreams} />
-      <PeerAvatarStack peers={threadPeers} size="sm" />
+      {compact ? (
+        <Menu>
+          <SharedTooltipTrigger
+            render={
+              <MenuTrigger
+                render={
+                  <Button
+                    ref={overflowTriggerRef}
+                    size="xs"
+                    variant={effectiveAccessMode === "private" ? "ghost-muted" : "outline"}
+                    data-thread-multiplayer-overflow-trigger="true"
+                    aria-label={gt`Thread collaboration and sharing`}
+                  />
+                }
+              />
+            }
+            label={gt`Thread collaboration and sharing`}
+            side="bottom"
+          >
+            <UsersIcon />
+            <span className="tabular-nums">{totalParticipantCount}</span>
+            {threadPeers.length > 0 ? (
+              <span aria-hidden className="size-1.5 rounded-full bg-success" />
+            ) : null}
+          </SharedTooltipTrigger>
+          <MenuPopup align="end">
+            {effectiveLinkedWorkstreams && effectiveLinkedWorkstreams.length > 0 ? (
+              <>
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    <T>Workstreams</T>
+                  </MenuGroupLabel>
+                  {effectiveLinkedWorkstreams.map((ws) => (
+                    <MenuItem
+                      key={ws.id}
+                      render={
+                        <Link to="/workstreams/$workstreamId" params={{ workstreamId: ws.id }} />
+                      }
+                    >
+                      <WorkstreamAvatar workstream={ws} size={16} className="size-4" />
+                      <MenuItemLabel>{ws.title}</MenuItemLabel>
+                    </MenuItem>
+                  ))}
+                </MenuGroup>
+                <MenuSeparator />
+              </>
+            ) : null}
+            {threadPeers.length > 0 ? (
+              <>
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    <T>Viewing now</T>
+                  </MenuGroupLabel>
+                  {threadPeers.map((peer) => {
+                    const isFollowing = followingUserId === peer.userId;
+                    return (
+                      <MenuItem
+                        key={peer.userId}
+                        onClick={() => {
+                          if (isFollowing) stopFollowingPeer();
+                          else startFollowingPeer(peer.userId);
+                        }}
+                      >
+                        <DockyardMemberAvatar
+                          displayName={peer.displayName}
+                          avatarUrl={peer.avatarUrl}
+                          size="xs"
+                          tone="info"
+                        />
+                        <MenuItemLabel>{peer.displayName}</MenuItemLabel>
+                        <MenuItemDetail>
+                          {isFollowing ? <T>Following</T> : <T>Follow</T>}
+                        </MenuItemDetail>
+                      </MenuItem>
+                    );
+                  })}
+                </MenuGroup>
+                <MenuSeparator />
+              </>
+            ) : null}
+            <MenuItem onClick={() => setParticipantsOpen(true)}>
+              <UsersIcon />
+              <MenuItemLabel>
+                <T>Participants</T>
+              </MenuItemLabel>
+              <MenuItemDetail>{totalParticipantCount}</MenuItemDetail>
+            </MenuItem>
+            {visibleWorkstreams.length > 0 ? (
+              <MenuItem onClick={() => setLinkWorkstreamOpen(true)}>
+                <LayersIcon />
+                <MenuItemLabel>
+                  <T>Link to workstream</T>
+                </MenuItemLabel>
+              </MenuItem>
+            ) : null}
+            <MenuItem onClick={() => setShareOpen(true)}>
+              {effectiveAccessMode === "org_collaborate" ? (
+                <GlobeIcon />
+              ) : effectiveAccessMode === "org_view" ? (
+                <EyeIcon />
+              ) : (
+                <LockIcon />
+              )}
+              <MenuItemLabel>
+                <T>Share &amp; access</T>
+              </MenuItemLabel>
+              <MenuItemDetail>{accessLabel}</MenuItemDetail>
+            </MenuItem>
+            <MenuItem onClick={() => copyToClipboard(shareUrl, undefined)}>
+              <CopyIcon />
+              <MenuItemLabel>
+                <T>Copy thread link</T>
+              </MenuItemLabel>
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      ) : (
+        <>
+          <ThreadWorkstreamChip linkedWorkstreams={effectiveLinkedWorkstreams} />
+          <PeerAvatarStack peers={threadPeers} size="sm" />
+        </>
+      )}
 
       <Popover open={participantsOpen} onOpenChange={setParticipantsOpen}>
-        <PopoverTrigger
-          render={
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              aria-label={gt`${plural(
-                { count: totalParticipantCount },
-                {
-                  one: part`${{ count: totalParticipantCount }} participant`,
-                  other: part`${{ count: totalParticipantCount }} participants`,
-                },
-              )}`}
-            >
-              <UsersIcon />
-              <span className="tabular-nums">{totalParticipantCount}</span>
-            </Button>
-          }
-        />
-        <PopoverPopup align="end" width="md" padding="compact">
+        {compact ? null : (
+          <PopoverTrigger
+            render={
+              <Button
+                size="xs"
+                variant="ghost-muted"
+                aria-label={gt`${plural(
+                  { count: totalParticipantCount },
+                  {
+                    one: part`${{ count: totalParticipantCount }} participant`,
+                    other: part`${{ count: totalParticipantCount }} participants`,
+                  },
+                )}`}
+              >
+                <UsersIcon />
+                <span className="tabular-nums">{totalParticipantCount}</span>
+              </Button>
+            }
+          />
+        )}
+        <PopoverPopup align="end" width="md" padding="compact" anchor={popoverAnchor}>
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-1.5">
@@ -897,19 +1071,21 @@ function ThreadMultiplayerBarConnected({
 
       {visibleWorkstreams.length > 0 ? (
         <Popover open={linkWorkstreamOpen} onOpenChange={setLinkWorkstreamOpen}>
-          <PopoverTrigger
-            render={
-              <Button
-                size="xs"
-                variant="ghost-muted"
-                data-thread-link-workstream-trigger="true"
-                aria-label={gt`Link to workstream`}
-              >
-                <LayersIcon />
-              </Button>
-            }
-          />
-          <PopoverPopup align="end" width="md" padding="compact">
+          {compact ? null : (
+            <PopoverTrigger
+              render={
+                <Button
+                  size="xs"
+                  variant="ghost-muted"
+                  data-thread-link-workstream-trigger="true"
+                  aria-label={gt`Link to workstream`}
+                >
+                  <LayersIcon />
+                </Button>
+              }
+            />
+          )}
+          <PopoverPopup align="end" width="md" padding="compact" anchor={popoverAnchor}>
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 px-1">
                 <div className="flex items-center gap-1.5">
@@ -959,6 +1135,10 @@ function ThreadMultiplayerBarConnected({
         threadId={threadId}
         threadTitle={threadTitle}
         access={access}
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        anchor={popoverAnchor}
+        hideTrigger={compact}
       />
     </div>
   );
@@ -967,9 +1147,11 @@ function ThreadMultiplayerBarConnected({
 export function ThreadMultiplayerBar({
   environmentId,
   threadId,
+  compact = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly compact?: boolean;
 }) {
   const gt = useGT();
   const context = useDockyardContext();
@@ -978,15 +1160,17 @@ export function ThreadMultiplayerBar({
     if (!signInOffered) return null;
     return (
       <Button
-        size="xs"
+        size={compact ? "icon-xs" : "xs"}
         variant="ghost-muted"
         aria-label={gt`Sign in to Dockyard 7 to share this thread`}
         render={<Link {...DOCKYARD_SIGN_IN_TARGET} />}
       >
         <Share2Icon />
-        <span className="hidden sm:inline">
-          <T>Sign in to share</T>
-        </span>
+        {compact ? null : (
+          <span className="hidden sm:inline">
+            <T>Sign in to share</T>
+          </span>
+        )}
       </Button>
     );
   }
@@ -996,6 +1180,7 @@ export function ThreadMultiplayerBar({
       context={context}
       environmentId={environmentId}
       threadId={threadId}
+      compact={compact}
     />
   );
 }

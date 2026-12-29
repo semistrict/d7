@@ -532,7 +532,7 @@ function InstanceSessionManagement(
             >
               <SelectTrigger
                 aria-label={gt`Project for ACP providers`}
-                className="min-w-48"
+                className="min-w-0 sm:min-w-48"
                 size="xs"
               >
                 <SelectValue

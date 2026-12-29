@@ -24,6 +24,7 @@ import { cn } from "~/lib/utils";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { DialogWindow } from "../DialogWindow";
 import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   Dialog,
   DialogDescription,
@@ -193,9 +194,45 @@ function GuestShareDialog({
 }
 
 /** Header status for a shared thread, with the way to end the share. */
-export function GuestShareIndicator({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function GuestShareIndicator({
+  threadRef,
+  compact = false,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly compact?: boolean;
+}) {
+  const gt = useGT();
   const share = useThreadGuestShare(threadRef);
   if (share === null) return null;
+  if (compact) {
+    return (
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              size="icon-xs"
+              variant="outline"
+              aria-label={gt`Guest share status`}
+              data-guest-share-compact-trigger="true"
+            >
+              <UserIcon aria-hidden />
+            </Button>
+          }
+        />
+        <PopoverPopup align="end" width="sm" padding="compact">
+          <div className="flex flex-col gap-2 text-xs text-muted-foreground">
+            <div className="flex min-w-0 items-start gap-1.5">
+              <UserIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <GuestShareStatus share={share} className="min-w-0 flex-1 wrap-anywhere" />
+            </div>
+            <div className="flex justify-end">
+              <StopSharingButton threadRef={threadRef} shareId={share.id} />
+            </div>
+          </div>
+        </PopoverPopup>
+      </Popover>
+    );
+  }
   return (
     <div className="flex shrink-0 items-center gap-1 text-muted-foreground text-xs">
       <UserIcon aria-hidden className="size-3.5" />
@@ -245,19 +282,25 @@ export function StopSharingButton({
   );
 }
 
-function GuestShareStatus({ share }: { readonly share: ThreadGuestShare }) {
+function GuestShareStatus({
+  share,
+  className,
+}: {
+  readonly share: ThreadGuestShare;
+  readonly className?: string;
+}) {
   const gt = useGT();
   const expired = useDeadlinePassed(Date.parse(share.expiresAt));
   // The share stays on the thread after it expires, until the owner clears it.
   if (expired) {
     return (
-      <span>
+      <span className={className}>
         <T>Guest link expired</T>
       </span>
     );
   }
   return (
-    <span>
+    <span className={className}>
       {share.guestName !== null
         ? gt`${{ guestName: share.guestName }} is a guest`
         : gt`Guest link active`}
