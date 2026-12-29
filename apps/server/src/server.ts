@@ -1042,6 +1042,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
   Layer.provideMerge(ThreadViewers.layer),
   Layer.provideMerge(layerResourceDiagnostics),
+  Layer.provideMerge(HotbedCommands.layer.pipe(Layer.provide(ProcessRunner.layer))),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
   // Layers memoize by reference, so this is the same policy the settings layer reads.
@@ -1156,10 +1157,9 @@ const layerMakeRoutes = Layer.mergeAll(
   ProviderAutoUpdate.layer,
 ).pipe(
   Layer.provide(
-    Layer.mergeAll(
+    Layer.merge(
       McpEventClient.layer.pipe(Layer.provide(ProjectStore.layer)),
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
-      HotbedCommands.layer.pipe(Layer.provide(ProcessRunner.layer)),
     ),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above, and what
