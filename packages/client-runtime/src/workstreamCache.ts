@@ -1,4 +1,4 @@
-import { WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
+import { isClosedWorkstreamStatus, WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
 import { createIndexedDbQueryCache, type QueryCacheAdapter } from "@lunora/client";
 import type {
   WorkstreamDetail,
@@ -602,7 +602,7 @@ export class WorkstreamCache {
     if (!this.options.storage) return;
     const fetchBatch = this.options.fetchBatch;
     const remaining = list
-      .filter((ws) => ws.status !== "archived")
+      .filter((ws) => !isClosedWorkstreamStatus(ws.status))
       .map((ws) => ws.id)
       .reverse();
     while (remaining.length && !this.closed && generation === this.syncGeneration) {
@@ -676,7 +676,7 @@ export class WorkstreamCache {
     if (
       !staleSummary &&
       this.options.storage &&
-      workstream.status !== "archived" &&
+      !isClosedWorkstreamStatus(workstream.status) &&
       !this.rawDetails.has(workstream.id)
     )
       void this.load(workstream.id);

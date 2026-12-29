@@ -1,5 +1,6 @@
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  isClosedWorkstreamStatus,
   parseWorkstreamCoordinatorModelSelectionInput,
   parseWorkstreamWatchFilter,
   sanitizeWorkstreamThreadDefaults,
@@ -326,11 +327,7 @@ export async function handleDockyardMultiplayerRoutes(
       return json({ error: "Only the thread owner can assign it as coordinator." }, 403);
     }
     const wsDetail = await orgDo.getWorkstream(wsId, viewer);
-    if (
-      !wsDetail ||
-      wsDetail.workstream.status === "archived" ||
-      wsDetail.workstream.status === "completed"
-    ) {
+    if (!wsDetail || isClosedWorkstreamStatus(wsDetail.workstream.status)) {
       return json({ error: "Active workstream not found." }, 404);
     }
 

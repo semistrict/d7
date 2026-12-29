@@ -3699,13 +3699,84 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(afterEvents?.workstream.coordinator).toBeNull();
 
     await assign(alice, { threadId: "coord-3", environmentId: `env_${alice.userId}` });
+    const completed = await orgDo.updateWorkstream(ws.id, { status: "completed" });
+    expect(completed?.coordinator).toBeNull();
+    expect(
+      (await assign(alice, { threadId: "coord-blocked", environmentId: `env_${alice.userId}` }))
+        ?.status,
+    ).toBe(404);
+    expect(
+      await orgDo.setWorkstreamWatch(
+        ws.id,
+        {
+          machine: `machine_${alice.userId}`,
+          watcher: "watcher-blocked",
+          owner: alice.userId,
+          login: alice.githubLogin,
+        },
+        true,
+      ),
+    ).toBeNull();
+
+    // Reopening to active allows assigning a coordinator again, and archiving retires it too.
+    await orgDo.updateWorkstream(ws.id, { status: "active" });
+    expect(
+      (await assign(alice, { threadId: "coord-4", environmentId: `env_${alice.userId}` }))?.status,
+    ).toBe(200);
     const archived = await orgDo.updateWorkstream(ws.id, { status: "archived" });
     expect(archived?.coordinator).toBeNull();
     expect(retired.map(({ threadId, interrupt }) => ({ threadId, interrupt }))).toEqual([
       { threadId: "coord-1", interrupt: true },
       { threadId: "coord-2", interrupt: true },
       { threadId: "coord-3", interrupt: undefined },
+      { threadId: "coord-4", interrupt: undefined },
     ]);
+
+    // Pre-fix completed workstreams with lingering coordinators or standalone watches are swept on alarm().
+    const wsLegacy = await orgDo.createWorkstream({
+      title: "Legacy Completed",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.setWorkstreamCoordinator(wsLegacy.id, {
+      threadId: "coord-legacy",
+      environmentId: `env_${alice.userId}`,
+      ownerUserId: alice.userId,
+      ownerDisplayName: "Alice",
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: `machine_${alice.userId}`,
+    });
+    const wsLegacyWatchOnly = await orgDo.createWorkstream({
+      title: "Legacy Watch Only",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.setWorkstreamWatch(
+      wsLegacyWatchOnly.id,
+      {
+        machine: `machine_${alice.userId}`,
+        watcher: "standalone-watcher",
+        owner: alice.userId,
+        login: alice.githubLogin,
+      },
+      true,
+    );
+    await orgDo["workstreams"].write(async (db) => {
+      await db.patch("workstreams", wsLegacy.id, { status: "completed" });
+      await db.patch("workstreams", wsLegacyWatchOnly.id, { status: "completed" });
+    });
+    await orgDo.alarm();
+    const afterAlarm = await orgDo.getWorkstream(wsLegacy.id, {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(afterAlarm?.workstream.coordinator).toBeNull();
+    expect(retired.at(-1)).toEqual({
+      owner: alice.userId,
+      threadId: "coord-legacy",
+      workstreamId: wsLegacy.id,
+    });
+    expect(orgDo["watches"].watchersForWorkstream(wsLegacyWatchOnly.id)).toEqual([]);
   });
 
   it("leaves coordinator unassigned on workstream creation until explicitly assigned separately", async () => {

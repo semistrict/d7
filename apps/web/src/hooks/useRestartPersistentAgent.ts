@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   buildPersistentAgentRestartPrompt,
   buildWorkstreamCoordinatorPrompt,
+  isClosedWorkstreamStatus,
   sanitizeWorkstreamCoordinatorModelSelection,
   type WorkstreamCoordinatorHandoff,
 } from "@t3tools/client-runtime/workstreams";
@@ -45,12 +46,11 @@ export function useRestartPersistentAgent() {
     if (!identity) return false;
 
     const allWorkstreams = getWorkstreamsSnapshot();
-    const isOpenWorkstream = (status: string) => status !== "archived" && status !== "completed";
     const anyCoordinatedWorkstreams = allWorkstreams.filter(
       (ws) => ws.coordinator?.threadId === thread.id,
     );
-    const coordinatedWorkstreams = anyCoordinatedWorkstreams.filter((ws) =>
-      isOpenWorkstream(ws.status),
+    const coordinatedWorkstreams = anyCoordinatedWorkstreams.filter(
+      (ws) => !isClosedWorkstreamStatus(ws.status),
     );
     const linkedWorkstreamIds = new Set(
       (getThreadAccessSnapshot(thread.id)?.linkedWorkstreams ?? []).map((ref) => ref.id),
@@ -61,7 +61,7 @@ export function useRestartPersistentAgent() {
         ? coordinatedWorkstreams
         : allWorkstreams.filter(
             (ws) =>
-              isOpenWorkstream(ws.status) &&
+              !isClosedWorkstreamStatus(ws.status) &&
               linkedWorkstreamIds.has(ws.id) &&
               (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
           );

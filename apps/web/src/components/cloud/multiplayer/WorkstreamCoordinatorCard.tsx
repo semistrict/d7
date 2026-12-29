@@ -3,6 +3,7 @@ import {
   buildWorkstreamCoordinatorIdentity,
   buildWorkstreamCoordinatorPrompt,
   createWorkstreamCoordinatorModelSaver,
+  isClosedWorkstreamStatus,
   sanitizeWorkstreamCoordinatorModelSelection,
   slugifyWorkstreamTitle,
   workstreamCoordinatorAvatarSeed,
@@ -134,6 +135,83 @@ function CoordinatorStatusBadge({
   }
 }
 
+export function useStopWorkstreamCoordinator() {
+  const gt = useGT();
+  const localShells = useQuietThreadShells();
+  const setPersistentIdentity = useAtomCommand(threadEnvironment.setPersistentIdentity, {
+    reportFailure: false,
+  });
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
+  const settleThread = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
+
+  return async (
+    workstream: WorkstreamSummary,
+    options?: {
+      readonly currentUserId?: string | null;
+      readonly openEnvironmentId?: string | null;
+    },
+  ) => {
+    const coordinator = workstream.coordinator ?? null;
+    const activeThreadId =
+      coordinator?.leaseState === "released" ? null : (coordinator?.threadId ?? null);
+    if (!activeThreadId) return null;
+    const result = await clearWorkstreamCoordinator(workstream.id);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not stop coordinator`,
+        description: result.error,
+      });
+      return null;
+    }
+    applyWorkstreamThreadsUpdated(
+      workstream.id,
+      result.data.threads,
+      result.data.workstream,
+      result.data.coordinatorThread ?? null,
+    );
+    const isOwner =
+      options?.currentUserId != null && coordinator?.ownerUserId === options.currentUserId;
+    const openEnvironmentId = options?.openEnvironmentId ?? coordinator?.environmentId ?? null;
+    const coordinatorSeed = workstreamCoordinatorAvatarSeed(workstream.id);
+    if (isOwner && openEnvironmentId && result.data.previousThreadId === activeThreadId) {
+      const local = localShells.find(
+        (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
+      );
+      if (local?.persistentIdentity?.avatarSeed === coordinatorSeed) {
+        const localThreadId = ThreadId.make(activeThreadId);
+        const runtimeStatus = local.runtime?.status;
+        const isWorking =
+          runtimeStatus === "preparing" ||
+          runtimeStatus === "starting" ||
+          runtimeStatus === "running" ||
+          runtimeStatus === "waiting" ||
+          runtimeStatus === "queued";
+        if (isWorking) {
+          // Interrupt immediately; keep the coordinator identity intact so cloud retire-coordinator
+          // settles the thread cleanly as soon as the interrupted turn finishes.
+          void interruptTurn({
+            environmentId: local.environmentId,
+            input: { threadId: localThreadId },
+          });
+        } else {
+          void setPersistentIdentity({
+            environmentId: local.environmentId,
+            input: { threadId: localThreadId, persistentIdentity: null },
+          });
+          if (local.archivedAt === null && local.settledOverride !== "settled") {
+            void settleThread({
+              environmentId: local.environmentId,
+              input: { threadId: localThreadId },
+            });
+          }
+        }
+      }
+    }
+    return result.data;
+  };
+}
+
 export function WorkstreamCoordinatorCard({
   workstream,
   coordinatorThread,
@@ -162,6 +240,7 @@ export function WorkstreamCoordinatorCard({
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const settleThread = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
+  const stopWorkstreamCoordinator = useStopWorkstreamCoordinator();
   const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
@@ -262,7 +341,7 @@ export function WorkstreamCoordinatorCard({
           (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
         )
       : undefined;
-  const isClosed = workstream.status === "archived" || workstream.status === "completed";
+  const isClosed = isClosedWorkstreamStatus(workstream.status);
 
   const targetEnvironmentId =
     (primaryEnvironmentId !== null && connectedEnvironmentIds.includes(primaryEnvironmentId)
@@ -378,6 +457,33 @@ export function WorkstreamCoordinatorCard({
           )
         : undefined;
 
+    await coordinatorModelSaver.flush(workstream.id);
+    const persistedModelSelection = shouldPersistModelSelection
+      ? sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection)
+      : null;
+    const assigned = await setWorkstreamCoordinator(workstream.id, {
+      threadId: launched.threadId,
+      environmentId: launched.environmentId,
+      title: identity.name,
+      branch: launched.branch,
+      avatarSeed: identity.avatarSeed,
+      ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
+    });
+
+    if (!assigned.ok) {
+      setBusyAction(null);
+      void settleThread({
+        environmentId: launched.environmentId,
+        input: { threadId: launched.threadId },
+      });
+      toastManager.add({
+        type: "error",
+        title: gt`Could not assign coordinator`,
+        description: assigned.error,
+      });
+      return;
+    }
+
     if (isWorkstreamCoordinatorIdentity(previousLocalShell)) {
       const assumed = await assumePersistentIdentity({
         environmentId: launched.environmentId,
@@ -412,29 +518,7 @@ export function WorkstreamCoordinatorCard({
         },
       });
     }
-
-    await coordinatorModelSaver.flush(workstream.id);
-    const persistedModelSelection = shouldPersistModelSelection
-      ? sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection)
-      : null;
-    const assigned = await setWorkstreamCoordinator(workstream.id, {
-      threadId: launched.threadId,
-      environmentId: launched.environmentId,
-      title: identity.name,
-      branch: launched.branch,
-      avatarSeed: identity.avatarSeed,
-      ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
-    });
     setBusyAction(null);
-
-    if (!assigned.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not assign coordinator`,
-        description: assigned.error,
-      });
-      return;
-    }
 
     applyWorkstreamThreadsUpdated(
       workstream.id,
@@ -493,24 +577,14 @@ export function WorkstreamCoordinatorCard({
   const handleStopCoordinator = async () => {
     if (busyAction !== null || !canWrite || !activeThreadId) return;
     setBusyAction("stop");
-    const result = await clearWorkstreamCoordinator(workstream.id);
+    const stopped = await stopWorkstreamCoordinator(workstream, {
+      currentUserId,
+      openEnvironmentId,
+    });
     setBusyAction(null);
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not stop coordinator`,
-        description: result.error,
-      });
-      return;
-    }
-    applyWorkstreamThreadsUpdated(
-      workstream.id,
-      result.data.threads,
-      result.data.workstream,
-      result.data.coordinatorThread ?? null,
-    );
+    if (!stopped) return;
     if (
-      !result.data.workstream.coordinatorModelSelection &&
+      !stopped.workstream.coordinatorModelSelection &&
       coordinatorModelSelection &&
       !coordinatorModelSaver.hasPendingOrInFlight(workstream.id)
     ) {
@@ -522,40 +596,6 @@ export function WorkstreamCoordinatorCard({
             applyWorkstreamUpserted(saved.data.workstream);
           }
         });
-      }
-    }
-    if (isOwner && openEnvironmentId) {
-      const local = localShells.find(
-        (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
-      );
-      if (isWorkstreamCoordinatorIdentity(local)) {
-        const localThreadId = ThreadId.make(activeThreadId);
-        const runtimeStatus = local.runtime?.status;
-        const isWorking =
-          runtimeStatus === "preparing" ||
-          runtimeStatus === "starting" ||
-          runtimeStatus === "running" ||
-          runtimeStatus === "waiting" ||
-          runtimeStatus === "queued";
-        if (isWorking) {
-          // Interrupt immediately; keep the coordinator identity intact so cloud retire-coordinator
-          // settles the thread cleanly as soon as the interrupted turn finishes.
-          void interruptTurn({
-            environmentId: local.environmentId,
-            input: { threadId: localThreadId },
-          });
-        } else {
-          void setPersistentIdentity({
-            environmentId: local.environmentId,
-            input: { threadId: localThreadId, persistentIdentity: null },
-          });
-          if (local.archivedAt === null && local.settledOverride !== "settled") {
-            void settleThread({
-              environmentId: local.environmentId,
-              input: { threadId: localThreadId },
-            });
-          }
-        }
       }
     }
   };
@@ -813,6 +853,21 @@ export function WorkstreamCoordinatorCard({
               ) : null}
             </>
           )}
+        </div>
+      ) : activeThreadId && canWrite ? (
+        <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            data-workstream-coordinator-stop="true"
+            disabled={busyAction !== null}
+            aria-busy={busyAction === "stop"}
+            onClick={() => void handleStopCoordinator()}
+          >
+            {busyAction === "stop" ? <Spinner size="xs" /> : <SquareIcon />}
+            <T>Stop</T>
+          </Button>
         </div>
       ) : null}
 

@@ -1,4 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, Var } from "gt-react";
 import { EyeIcon, GlobeIcon, LayersIcon, LockIcon } from "lucide-react";
@@ -101,7 +102,7 @@ function DraftWorkstreamControl({
   const gt = useGT();
   const pendingWorkstream = usePendingDraftWorkstream(threadId);
   const workstreams = useWorkstreams();
-  const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const visibleWorkstreams = workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const composerMenuProps = useComposerMenuProps();
   const [open, setOpen] = useComposerMenuState(use(HiddenThreadContext));
 

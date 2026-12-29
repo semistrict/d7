@@ -22,6 +22,7 @@ import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { textDirection } from "~/textDirection";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import type { WorkstreamSummary } from "../cloud/multiplayer/multiplayerApi";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
 import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
 import { SidebarEnvironmentFilter } from "./SidebarEnvironmentFilter";
@@ -136,7 +137,7 @@ export function SidebarProjectScopeMenu({
   const visibleWorkstreams =
     dockyardContext === null
       ? EMPTY_WORKSTREAMS
-      : allWorkstreams.filter((item) => item.status !== "archived");
+      : allWorkstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const filterWorkstreams =
     activeWorkstreamScope !== null &&
     !visibleWorkstreams.some((item) => item.id === activeWorkstreamScope.id)

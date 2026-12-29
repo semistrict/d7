@@ -35,6 +35,7 @@ import { userProfileStub, type AppEnv } from "../env.ts";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
   formatWorkstreamCoordinatorName,
+  isClosedWorkstreamStatus,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
@@ -1082,7 +1083,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       },
       isThreadOpen: (workstream, threadId) => {
         const wsRow = this.getWorkstreamRowSync(workstream);
-        if (!wsRow || wsRow.status === "archived" || wsRow.status === "completed") return false;
+        if (!wsRow || isClosedWorkstreamStatus(wsRow.status)) return false;
         const row = this.threadLinksSync(threadId).find(
           (link) => link.workstream_id === workstream,
         );
@@ -1137,6 +1138,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       runSqlMigrations(this.ctx.storage.sql, orgMigrations);
       this.workstreams.migrate();
       await this.backfillCoordinatorThreadRoles();
+      if (this.hasClosedWorkstreamsNeedingCleanupSync()) {
+        this.recomputeNextAlarmSync();
+      }
     });
   }
 
@@ -2966,7 +2970,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       coordinator && coordinator.leaseState !== "released" ? coordinator : null;
     return {
       title: row.title,
-      archived: row.status === "archived" || row.status === "completed",
+      archived: isClosedWorkstreamStatus(row.status),
       coordinatorThreadId: activeCoordinator?.threadId ?? null,
       coordinatorPendingStart: activeCoordinator?.pendingStartAckSeq != null,
     };
@@ -4080,7 +4084,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     | { readonly ok: false; readonly status: number; readonly error: string }
   > {
     const existing = this.getWorkstreamRowSync(wsId);
-    if (!existing || existing.status === "archived" || existing.status === "completed") {
+    if (!existing || isClosedWorkstreamStatus(existing.status)) {
       return { ok: false, status: 404, error: "Active workstream not found." };
     }
     const coord = parseStoredCoordinator(existing.coordinator_json);
@@ -4590,7 +4594,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       };
     }
 
-    if (existing.status === "archived" || existing.status === "completed") return null;
+    if (isClosedWorkstreamStatus(existing.status)) return null;
 
     const threadId = input.threadId.trim();
     const existingThreadAccess = this.readThreadAccessRowSync(threadId);
@@ -4624,6 +4628,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const handoff = isSameThread
       ? null
       : await this.buildCoordinatorHandoff(wsId, previous, effectiveViewer);
+
+    // Re-validate after awaiting handoff history in case the workstream closed while yielding.
+    const currentAfterHandoff = this.getWorkstreamRowSync(wsId);
+    if (!currentAfterHandoff || isClosedWorkstreamStatus(currentAfterHandoff.status)) {
+      return null;
+    }
 
     const oldWatcher = previous ? toWatcher(previous) : null;
     const inheritedLaunches =
@@ -4836,7 +4846,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       return { workstreamId: workstream, watching };
     }
     const current = this.getWorkstreamRowSync(workstream);
-    if (!current || current.status === "archived" || current.status === "completed") return null;
+    if (!current || isClosedWorkstreamStatus(current.status)) return null;
     const sanitizedFilter = sanitizeWorkstreamWatchFilter(filter);
     await this.watches.watch(workstream, who, undefined, sanitizedFilter, { explicit: true });
     // The snapshot and subscription overlap so results that beat registration are visible now.
@@ -4922,7 +4932,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const activeLinks = links.filter((link) => {
       if (this.isCoordinatorOnlyThreadRow(link)) return false;
       const wsStatus = this.getWorkstreamRowSync(link.workstream_id)?.status;
-      return wsStatus !== undefined && wsStatus !== "archived" && wsStatus !== "completed";
+      return wsStatus !== undefined && !isClosedWorkstreamStatus(wsStatus);
     });
     const statusSeqByWorkstream = new Map<string, number>();
     const recapSeqByWorkstream = new Map<string, number>();
@@ -5074,7 +5084,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     for (const row of updated) {
       if (this.isCoordinatorOnlyThreadRow(row)) continue;
       const wsRow = this.getWorkstreamRowSync(row.workstream_id);
-      if (!wsRow || wsRow.status === "archived" || wsRow.status === "completed") continue;
+      if (!wsRow || isClosedWorkstreamStatus(wsRow.status)) continue;
       const entries = recordedPrByWorkstream.get(row.workstream_id) ?? [];
       const prForWatchers: WatchChange[] = [];
       let autoStartPrEvent: WorkstreamEventRecord | null = null;
@@ -5493,10 +5503,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
-    const isClosedStatus = status === "archived" || status === "completed";
-    const existingCoordinator = parseStoredCoordinator(existing.coordinator_json);
-    const releaseExistingCoordinator = isClosedStatus && existingCoordinator !== null;
-    const prevCoordinator = releaseExistingCoordinator ? existingCoordinator : null;
+    const closed = isClosedWorkstreamStatus(status);
+    const clearingCoordinator = closed && existing.coordinator_json !== null;
+    const prevCoordinator = clearingCoordinator
+      ? parseStoredCoordinator(existing.coordinator_json)
+      : null;
     const prevCoordThreadId =
       prevCoordinator?.threadId ?? prevCoordinator?.previousThreadId ?? null;
     const prevCoordLink = prevCoordThreadId
@@ -5525,12 +5536,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         coordinator_model_selection_json: coordinatorModelSelectionJson,
         thread_defaults_json: threadDefaultsJson,
         persistent_agent_json: persistentAgentJson,
-        ...(releaseExistingCoordinator ? { coordinator_json: null } : {}),
+        ...(clearingCoordinator ? { coordinator_json: null } : {}),
         updated_at: now,
       });
     });
 
-    if (releaseExistingCoordinator) {
+    if (clearingCoordinator) {
       await this.releaseCoordinator(id, prevCoordinator);
       if (removePrevCoordLink && prevCoordThreadId) {
         const accessRecord = this.readThreadAccessRowSync(prevCoordThreadId);
@@ -5576,17 +5587,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       await this.watches.pruneUndeliveredOnComplete(id);
     }
     const titleChanged = title !== existing.title;
-    const archivedChanged = (status === "archived") !== (existing.status === "archived");
-    if (titleChanged || archivedChanged) {
+    const closedChanged = closed !== isClosedWorkstreamStatus(existing.status);
+    if (titleChanged || closedChanged) {
       this.broadcastLinkedThreadsAccessUpdated(id);
     }
-    if (archivedChanged || releaseExistingCoordinator) {
+    if (closedChanged || clearingCoordinator) {
       if (prevCoordinator !== null) {
         this.broadcastWorkstreamThreadsUpdated(id, summary);
       }
       this.tellMachinesOfLinks(this.linkedThreadIdsSync(id), prevCoordOwners);
     }
-    if (status !== existing.status) {
+    if (status !== existing.status || clearingCoordinator) {
       this.recomputeNextAlarmSync();
     }
     return summary;
@@ -6350,6 +6361,25 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return activatedIds;
   }
 
+  private hasClosedWorkstreamsNeedingCleanupSync(): boolean {
+    const coordRow = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM org_workstreams WHERE status IN ('completed', 'archived') AND coordinator_json IS NOT NULL",
+      )
+      .toArray()[0];
+    if ((coordRow?.count ?? 0) > 0) return true;
+    const watchRow = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        `SELECT COUNT(*) AS count
+         FROM org_workstream_watches ww
+         INNER JOIN org_workstreams w ON w.id = ww.workstream
+         WHERE w.status = 'archived'
+            OR (w.status = 'completed' AND ww.delivery IS NULL)`,
+      )
+      .toArray()[0];
+    return (watchRow?.count ?? 0) > 0;
+  }
+
   private recomputeNextAlarmSync(): void {
     const autoFileRow = this.ctx.storage.sql
       .exec<{ next_at: number | null }>(
@@ -6418,6 +6448,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       scheduledRow?.next_at,
       claimRow?.next_at,
       nextLeaseExpiry,
+      this.hasClosedWorkstreamsNeedingCleanupSync() ? Date.now() : null,
     ].filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts > 0);
 
     if (candidates.length === 0) {
@@ -6668,6 +6699,92 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
+    // 5. Retire any lingering coordinators and watches on already-closed (completed/archived) workstreams
+    const closedCoordinatorIds = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM org_workstreams WHERE status IN ('completed', 'archived') AND coordinator_json IS NOT NULL",
+      )
+      .toArray()
+      .map((row) => row.id);
+    for (const wsId of closedCoordinatorIds) {
+      // Re-read immediately before mutating in case this workstream reopened while a prior row yielded.
+      const current = this.getWorkstreamRowSync(wsId);
+      if (
+        !current ||
+        !isClosedWorkstreamStatus(current.status) ||
+        current.coordinator_json === null
+      ) {
+        continue;
+      }
+      const prevCoordinator = parseStoredCoordinator(current.coordinator_json);
+      const prevCoordThreadId =
+        prevCoordinator?.threadId ?? prevCoordinator?.previousThreadId ?? null;
+      const prevCoordLink = prevCoordThreadId
+        ? this.threadLinksSync(prevCoordThreadId).find((link) => link.workstream_id === wsId)
+        : undefined;
+      const removePrevCoordLink =
+        prevCoordLink !== undefined && this.isCoordinatorOnlyThreadRow(prevCoordLink);
+      const prevCoordOwners =
+        removePrevCoordLink && prevCoordThreadId
+          ? this.threadLinksSync(prevCoordThreadId).map(({ owner_user_id }) => owner_user_id)
+          : [];
+      await this.workstreams.write(async (db) => {
+        if (removePrevCoordLink && prevCoordThreadId) {
+          await db.delete("workstreamThreads", linkId(wsId, prevCoordThreadId));
+          await this.threadReports.prune(db);
+        }
+        await db.patch("workstreams", wsId, {
+          coordinator_json: null,
+          updated_at: now,
+        });
+      });
+      if (current.status === "archived") {
+        await this.watches.stop(wsId);
+      } else {
+        await this.watches.clearLaunchesOnComplete(wsId);
+        await this.watches.pruneUndeliveredOnComplete(wsId);
+      }
+      await this.releaseCoordinator(wsId, prevCoordinator);
+      if (removePrevCoordLink && prevCoordThreadId) {
+        const accessRecord = this.readThreadAccessRowSync(prevCoordThreadId);
+        if (accessRecord) {
+          this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });
+        }
+      }
+      const updated = this.getWorkstreamRowSync(wsId);
+      if (updated) {
+        const summary = this.buildWorkstreamSummarySync(updated);
+        await this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, undefined, {
+          skipWatch: true,
+        });
+        if (prevCoordinator !== null) {
+          this.broadcastWorkstreamThreadsUpdated(wsId, summary);
+        }
+        this.tellMachinesOfLinks(this.linkedThreadIdsSync(wsId), prevCoordOwners);
+      }
+    }
+
+    const closedWatchIds = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT w.id AS id
+         FROM org_workstream_watches ww
+         INNER JOIN org_workstreams w ON w.id = ww.workstream
+         WHERE w.status = 'archived'
+            OR (w.status = 'completed' AND ww.delivery IS NULL)`,
+      )
+      .toArray()
+      .map((row) => row.id);
+    for (const wsId of closedWatchIds) {
+      const current = this.getWorkstreamRowSync(wsId);
+      if (!current || !isClosedWorkstreamStatus(current.status)) continue;
+      if (current.status === "archived") {
+        await this.watches.stop(wsId);
+      } else {
+        await this.watches.clearLaunchesOnComplete(wsId);
+        await this.watches.pruneUndeliveredOnComplete(wsId);
+      }
+    }
+
     await this.watches.flush(now);
     await this.flushPendingWatchSyncs(now);
     this.recomputeNextAlarmSync();
@@ -6711,7 +6828,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           )
           .toArray()
       : this.ctx.storage.sql
-          .exec<WorkstreamRow>("SELECT * FROM org_workstreams WHERE status != 'archived'")
+          .exec<WorkstreamRow>(
+            "SELECT * FROM org_workstreams WHERE status NOT IN ('completed', 'archived')",
+          )
           .toArray();
     const wsById = new Map<string, WorkstreamRow>();
     for (const ws of workstreamRows) {
@@ -6723,7 +6842,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const whereClauses: Array<string> = [
       "i.kind = 'task'",
       "i.filing_state = 'filed'",
-      "w.status != 'archived'",
+      filterWsId ? "w.status != 'archived'" : "w.status NOT IN ('completed', 'archived')",
     ];
     const queryParams: Array<string | number> = [];
     if (filterWsId) {
@@ -6827,7 +6946,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
              INNER JOIN org_workstreams w ON w.id = i.workstream_id
              WHERE i.kind = 'task'
                AND i.filing_state = 'pending'
-               AND w.status != 'archived'
+               AND w.status NOT IN ('completed', 'archived')
              ORDER BY i.created_at ASC, i.id ASC`,
           )
           .toArray();
@@ -7537,7 +7656,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const backlog = this.ctx.storage.sql
         .exec<{ id: string }>(
           `SELECT id FROM org_workstreams
-           WHERE lower(title) = 'team backlog' AND status != 'archived'
+           WHERE lower(title) = 'team backlog' AND status NOT IN ('completed', 'archived')
            ORDER BY updated_at DESC, created_at DESC
            LIMIT 1`,
         )
@@ -8387,13 +8506,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         source,
       });
     }
-    if (
-      input.followLaunch &&
-      source &&
-      newLink &&
-      existingWs.status !== "archived" &&
-      existingWs.status !== "completed"
-    ) {
+    if (input.followLaunch && source && newLink && !isClosedWorkstreamStatus(existingWs.status)) {
       await this.watches.watch(wsId, source, threadId);
       const report = this.threadReports.get(threadId);
       if (report) await this.watches.report(wsId, threadId, report, null, { registering: source });
@@ -8592,7 +8705,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
          FROM org_workstream_threads wt
          INNER JOIN org_workstreams w ON w.id = wt.workstream_id
          WHERE wt.thread_id = ?
-         ORDER BY CASE WHEN w.status = 'archived' THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC
+         ORDER BY CASE WHEN w.status IN ('completed', 'archived') THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC
          LIMIT ?`,
         threadId,
         MAX_LINKED_WORKSTREAMS_PER_THREAD,
@@ -8607,7 +8720,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         `SELECT wt.thread_id, w.id, w.title
          FROM org_workstream_threads wt
          INNER JOIN org_workstreams w ON w.id = wt.workstream_id
-         ORDER BY CASE WHEN w.status = 'archived' THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC`,
+         ORDER BY CASE WHEN w.status IN ('completed', 'archived') THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC`,
       )
       .toArray();
     const byThread = new Map<string, Array<ThreadLinkedWorkstreamRef>>();

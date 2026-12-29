@@ -14,6 +14,7 @@ import {
   WORKSTREAM_TASK_PRIORITIES,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
+  isClosedWorkstreamStatus,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
@@ -57,6 +58,7 @@ import type { EnvironmentThreadShell } from "./state/models.ts";
 export {
   DEFAULT_THREAD_ACCESS_MODE,
   WORKSTREAM_TASK_PRIORITIES,
+  isClosedWorkstreamStatus,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,

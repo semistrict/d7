@@ -8,6 +8,7 @@ import {
   cloudProjectsStorage,
 } from "@t3tools/client-runtime/cloud-projects-cache";
 import { isOwnSharedThread } from "@t3tools/client-runtime/shared-threads";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import type {
   CloudMemory,
   CloudMemoryCreateInput,
@@ -1548,9 +1549,23 @@ export function subscribeTaskDue(cb: (task: OrgPickupableTask) => void): () => v
   };
 }
 
+function isWorkstreamKnownClosed(workstreamId: string): boolean {
+  const ws = workstreamCache.list.find((entry) => entry.id === workstreamId);
+  return ws !== undefined && isClosedWorkstreamStatus(ws.status);
+}
+
 export function applyTaskSuggested(task: OrgPickupableTask): void {
-  pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
-  pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  if (isWorkstreamKnownClosed(task.workstreamId)) {
+    pendingTaskSuggestions = removeOrgTaskFromList(
+      pendingTaskSuggestions,
+      task.workstreamId,
+      task.item.id,
+    );
+    pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  } else {
+    pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
+    pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  }
   orgTasksHydrated = true;
   rebuildTaskIndexes();
   notifyListeners();
@@ -1565,7 +1580,14 @@ export function applyTaskSuggestionRemoved(workstreamId: string, itemId: string)
 }
 
 export function applyTaskUpdated(task: OrgPickupableTask): void {
-  if (task.item.filingState === "pending") {
+  if (isWorkstreamKnownClosed(task.workstreamId)) {
+    pendingTaskSuggestions = removeOrgTaskFromList(
+      pendingTaskSuggestions,
+      task.workstreamId,
+      task.item.id,
+    );
+    pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  } else if (task.item.filingState === "pending") {
     pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
     pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
   } else {
@@ -1886,6 +1908,9 @@ export function applyCloudMemoryUpserted(memory: CloudMemory): void {
 }
 
 export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
+  const previous = workstreamCache.list.find((entry) => entry.id === workstream.id);
+  const wasClosed = previous !== undefined && isClosedWorkstreamStatus(previous.status);
+  const isNowClosed = isClosedWorkstreamStatus(workstream.status);
   workstreamCache.upsert(workstream);
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
@@ -1903,42 +1928,60 @@ export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
     threadAccessById = nextAccess;
     rebuildSharedThreadsSnapshot();
   }
-  const syncMeta = (list: ReadonlyArray<OrgPickupableTask>) => {
-    let changed = false;
-    const next = list.map((entry) => {
-      if (entry.workstreamId !== workstream.id) return entry;
-      const nextTitle = workstream.title;
-      const nextTeamSlug = workstream.teamSlug;
-      const nextFailing = workstream.failingCheckCount ?? entry.failingCheckCount;
-      const nextTotal = workstream.checkCount ?? entry.totalCheckCount;
-      const nextPassing = workstream.passingCheckCount ?? entry.passingCheckCount;
-      if (
-        entry.workstreamTitle === nextTitle &&
-        entry.workstreamTeamSlug === nextTeamSlug &&
-        entry.failingCheckCount === nextFailing &&
-        entry.totalCheckCount === nextTotal &&
-        entry.passingCheckCount === nextPassing
-      ) {
-        return entry;
-      }
-      changed = true;
-      return {
-        ...entry,
-        workstreamTitle: nextTitle,
-        workstreamTeamSlug: nextTeamSlug,
-        failingCheckCount: nextFailing,
-        totalCheckCount: nextTotal,
-        passingCheckCount: nextPassing,
-      };
-    });
-    return changed ? next : list;
-  };
-  const nextPickup = syncMeta(pickupTasks);
-  const nextPending = syncMeta(pendingTaskSuggestions);
-  if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
-    pickupTasks = nextPickup;
-    pendingTaskSuggestions = nextPending;
-    rebuildTaskIndexes();
+  if (isNowClosed) {
+    const filteredPickup = pickupTasks.filter((entry) => entry.workstreamId !== workstream.id);
+    const filteredPending = pendingTaskSuggestions.filter(
+      (entry) => entry.workstreamId !== workstream.id,
+    );
+    if (
+      filteredPickup.length !== pickupTasks.length ||
+      filteredPending.length !== pendingTaskSuggestions.length
+    ) {
+      pickupTasks = filteredPickup.length === 0 ? EMPTY_ORG_TASKS : filteredPickup;
+      pendingTaskSuggestions = filteredPending.length === 0 ? EMPTY_ORG_TASKS : filteredPending;
+      rebuildTaskIndexes();
+    }
+  } else {
+    const syncMeta = (list: ReadonlyArray<OrgPickupableTask>) => {
+      let changed = false;
+      const next = list.map((entry) => {
+        if (entry.workstreamId !== workstream.id) return entry;
+        const nextTitle = workstream.title;
+        const nextTeamSlug = workstream.teamSlug;
+        const nextFailing = workstream.failingCheckCount ?? entry.failingCheckCount;
+        const nextTotal = workstream.checkCount ?? entry.totalCheckCount;
+        const nextPassing = workstream.passingCheckCount ?? entry.passingCheckCount;
+        if (
+          entry.workstreamTitle === nextTitle &&
+          entry.workstreamTeamSlug === nextTeamSlug &&
+          entry.failingCheckCount === nextFailing &&
+          entry.totalCheckCount === nextTotal &&
+          entry.passingCheckCount === nextPassing
+        ) {
+          return entry;
+        }
+        changed = true;
+        return {
+          ...entry,
+          workstreamTitle: nextTitle,
+          workstreamTeamSlug: nextTeamSlug,
+          failingCheckCount: nextFailing,
+          totalCheckCount: nextTotal,
+          passingCheckCount: nextPassing,
+        };
+      });
+      return changed ? next : list;
+    };
+    const nextPickup = syncMeta(pickupTasks);
+    const nextPending = syncMeta(pendingTaskSuggestions);
+    if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
+      pickupTasks = nextPickup;
+      pendingTaskSuggestions = nextPending;
+      rebuildTaskIndexes();
+    }
+    if (wasClosed && orgTasksHydrated) {
+      void loadOrgTasks({ force: true });
+    }
   }
   notifyListeners();
 }
