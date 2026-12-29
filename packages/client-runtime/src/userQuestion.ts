@@ -174,21 +174,70 @@ export function buildQuestionSubmissionAnswers(
   questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
   selectedByQuestionId: Record<string, ReadonlyArray<string>>,
   customTextByQuestionId: Record<string, string>,
+  baselineAnswers?: UserQuestionAnswersRecord | undefined,
 ): UserQuestionAnswersRecord | null {
   const answers: Record<string, string | Array<string>> = {};
   for (const question of questions) {
     const selected = selectedByQuestionId[question.id] ?? [];
-    const custom = (customTextByQuestionId[question.id] ?? "").trim();
+    const custom =
+      question.allowCustomAnswer === false
+        ? ""
+        : (customTextByQuestionId[question.id] ?? "").trim();
+    const preservedEmptyAttachment =
+      baselineAnswers !== undefined &&
+      Object.hasOwn(baselineAnswers, question.id) &&
+      baselineAnswers[question.id] === "";
     if (question.multiSelect) {
-      const combined = custom.length > 0 ? [...selected, custom] : [...selected];
-      if (combined.length > 0) answers[question.id] = combined;
+      const selectionsRequired = question.required === true && question.minSelections !== undefined;
+      if (selectionsRequired && selected.length < (question.minSelections ?? 1)) {
+        return null;
+      }
+      if (selected.length > 0) {
+        if (selected.length < (question.minSelections ?? 1)) {
+          return null;
+        }
+        answers[question.id] =
+          custom.length > 0 && !selected.includes(custom) ? [...selected, custom] : [...selected];
+      } else if (custom.length > 0) {
+        answers[question.id] = [custom];
+      } else if (preservedEmptyAttachment) {
+        answers[question.id] = "";
+      } else if (question.required === true) {
+        return null;
+      } else {
+        answers[question.id] = [];
+      }
     } else if (custom.length > 0) {
       answers[question.id] = custom;
     } else if (selected[0] !== undefined) {
       answers[question.id] = selected[0];
+    } else if (preservedEmptyAttachment) {
+      answers[question.id] = "";
+    } else if (question.required !== false) {
+      return null;
     }
   }
   return Object.keys(answers).length > 0 ? answers : null;
+}
+
+export function isQuestionSelectionComplete(
+  question: OrchestrationV2UserInputQuestion,
+  selected: ReadonlyArray<string> | undefined,
+  customText: string | undefined,
+  baselineAnswer?: UserQuestionAnswerValue | undefined,
+): boolean {
+  const baselineAnswers =
+    baselineAnswer === undefined ? undefined : { [question.id]: baselineAnswer };
+  const built = buildQuestionSubmissionAnswers(
+    [question],
+    selected === undefined ? {} : { [question.id]: selected },
+    customText === undefined ? {} : { [question.id]: customText },
+    baselineAnswers,
+  );
+  if (built === null) return false;
+  const hasSelected = (selected?.length ?? 0) > 0;
+  const hasCustom = question.allowCustomAnswer !== false && (customText?.trim().length ?? 0) > 0;
+  return hasSelected || hasCustom || baselineAnswer === "";
 }
 
 function canonicalAnswerList(

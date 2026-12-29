@@ -9,6 +9,7 @@ import {
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
+  isQuestionSelectionComplete,
   questionSelectionIncludes,
   type AnsweredQuestionEntry,
   type AnsweredQuestionPresentation,
@@ -49,7 +50,9 @@ import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useAssetUrl } from "../../state/assets";
+import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { orchestrationDispatchCommand } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -359,6 +362,7 @@ export function AnsweredQuestionSheet(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const markdownStyles = useMarkdownPreviewStyles();
   const { target } = props;
   const environmentId = target.environmentId;
   const liveRecord = useAtomValue(
@@ -402,16 +406,17 @@ export function AnsweredQuestionSheet(props: {
 
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
   const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
-  const submissionAnswers = buildQuestionSubmissionAnswers(
-    questions,
-    selectedByQuestionId,
-    customTextByQuestionId,
-  );
   const previousAnswersSource = record
     ? record.answer?.answers
     : target.kind === "native"
       ? target.currentAnswers
       : undefined;
+  const submissionAnswers = buildQuestionSubmissionAnswers(
+    questions,
+    selectedByQuestionId,
+    customTextByQuestionId,
+    previousAnswersSource,
+  );
   const answersChanged = haveQuestionAnswersChanged(
     questions,
     previousAnswersSource,
@@ -581,6 +586,12 @@ export function AnsweredQuestionSheet(props: {
           <View className="flex-row flex-wrap gap-1.5">
             {questions.map((question, index) => {
               const isActive = index === boundedIndex;
+              const hasSelection = isQuestionSelectionComplete(
+                question,
+                selectedByQuestionId[question.id],
+                customTextByQuestionId[question.id],
+                previousAnswersSource?.[question.id],
+              );
               return (
                 <Pressable
                   key={question.id}
@@ -588,10 +599,13 @@ export function AnsweredQuestionSheet(props: {
                   accessibilityState={{ selected: isActive }}
                   onPress={() => setActiveIndex(index)}
                   className={cn(
-                    "rounded-lg px-2.5 py-1",
+                    "flex-row items-center gap-1 rounded-lg px-2.5 py-1",
                     isActive ? "bg-primary/15 border border-primary/40" : "bg-subtle",
                   )}
                 >
+                  {hasSelection ? (
+                    <SymbolView name="checkmark" size={11} tintColorClassName="accent-primary" />
+                  ) : null}
                   <Text
                     className={cn(
                       "text-xs font-t3-medium",
@@ -603,6 +617,17 @@ export function AnsweredQuestionSheet(props: {
                 </Pressable>
               );
             })}
+          </View>
+        ) : null}
+
+        {record?.status === "awaiting_user" ? (
+          <View className="gap-1 rounded-xl border border-warning/35 bg-warning/10 p-3">
+            <Text className="text-xs font-t3-semibold text-foreground">
+              <T>Agent is waiting for your answer</T>
+            </Text>
+            {record.waitingReason ? (
+              <Text className="text-xs text-foreground-muted">{record.waitingReason}</Text>
+            ) : null}
           </View>
         ) : null}
 
@@ -628,7 +653,11 @@ export function AnsweredQuestionSheet(props: {
               {activeQuestion.question}
             </Text>
             {activeQuestion.body ? (
-              <Text className="text-sm leading-5 text-foreground-muted">{activeQuestion.body}</Text>
+              <SelectableMarkdownText
+                markdown={activeQuestion.body}
+                textStyle={markdownStyles.nativeTextStyle}
+                preserveSoftBreaks
+              />
             ) : null}
 
             <View className="gap-2">
@@ -636,7 +665,14 @@ export function AnsweredQuestionSheet(props: {
                 const optionValue = option.value ?? option.label;
                 const isSelected = activeQuestion.multiSelect
                   ? activeSelected.includes(optionValue)
-                  : activeCustomText.trim().length === 0 && activeSelected.includes(optionValue);
+                  : (activeQuestion.allowCustomAnswer === false ||
+                      activeCustomText.trim().length === 0) &&
+                    activeSelected.includes(optionValue);
+                const wasAssumed = questionSelectionIncludes(
+                  record?.assumption?.selections[activeQuestion.id],
+                  optionValue,
+                  option.label,
+                );
                 const wasAnswered = questionSelectionIncludes(
                   previousAnswersSource?.[activeQuestion.id],
                   optionValue,
@@ -660,13 +696,46 @@ export function AnsweredQuestionSheet(props: {
                     )}
                   >
                     <View className="pt-0.5">
-                      <RadioIndicator selected={isSelected} />
+                      {activeQuestion.multiSelect ? (
+                        <View
+                          className={cn(
+                            "size-5 items-center justify-center rounded-md border",
+                            isSelected
+                              ? "border-primary bg-primary"
+                              : "border-foreground/55 bg-transparent",
+                          )}
+                        >
+                          {isSelected ? (
+                            <SymbolView
+                              name="checkmark"
+                              size={12}
+                              tintColorClassName="accent-primary-foreground"
+                            />
+                          ) : null}
+                        </View>
+                      ) : (
+                        <RadioIndicator selected={isSelected} />
+                      )}
                     </View>
                     <View className="min-w-0 flex-1 gap-0.5">
                       <View className="flex-row flex-wrap items-center gap-1.5">
                         <Text className="text-sm font-t3-medium text-foreground">
                           {option.label}
                         </Text>
+                        {option.recommended ? (
+                          <View className="rounded bg-primary/15 px-1.5 py-0.5">
+                            <Text className="text-2xs font-t3-medium text-primary">
+                              <T>Recommended</T>
+                            </Text>
+                          </View>
+                        ) : null}
+                        {wasAssumed ? (
+                          <View className="rounded bg-primary/15 px-1.5 py-0.5">
+                            <Text className="text-2xs font-t3-medium text-primary">
+                              <T>Proceeded with</T>
+                            </Text>
+                          </View>
+                        ) : null}
                         {wasAnswered ? (
                           <View className="rounded bg-success/15 px-1.5 py-0.5">
                             <Text className="text-2xs font-t3-medium text-success">
@@ -680,13 +749,22 @@ export function AnsweredQuestionSheet(props: {
                           {option.description}
                         </Text>
                       ) : null}
+                      {option.preview ? (
+                        <View className="mt-1.5 rounded-lg border border-border-subtle bg-subtle px-2.5 py-2">
+                          <SelectableMarkdownText
+                            markdown={option.preview}
+                            textStyle={markdownStyles.nativeTextStyle}
+                            preserveSoftBreaks
+                          />
+                        </View>
+                      ) : null}
                     </View>
                   </Pressable>
                 );
               })}
             </View>
 
-            {isEditable && canOperate ? (
+            {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
               <View className="gap-1.5">
                 <Text className="text-xs font-t3-medium text-foreground-muted">
                   <T>Other (custom answer)</T>
@@ -701,13 +779,17 @@ export function AnsweredQuestionSheet(props: {
                       [activeQuestion.id]: nextValue,
                     }))
                   }
-                  placeholder={gt`Type a custom answer or extra guidance…`}
+                  placeholder={
+                    activeQuestion.multiSelect
+                      ? gt`Add a custom answer or extra guidance…`
+                      : gt`Type a custom answer or extra guidance…`
+                  }
                   placeholderTextColorClassName="accent-foreground-muted"
                   className="min-h-20 rounded-xl border border-border-subtle bg-card px-3 py-2.5 text-sm text-foreground"
                   textAlignVertical="top"
                 />
               </View>
-            ) : activeCustomText.trim().length > 0 ? (
+            ) : activeQuestion.allowCustomAnswer !== false && activeCustomText.trim().length > 0 ? (
               <View className="gap-1.5">
                 <Text className="text-xs font-t3-medium text-foreground-muted">
                   <T>Other (custom answer)</T>

@@ -85,6 +85,16 @@ describe("projectPendingUserInputAnswer", () => {
     expect(projectPendingUserInputAnswer(options, [record])).toBe(options);
     expect(projectPendingUserInputAnswer("  Edited answer\n", [record])).toBe("  Edited answer\n");
   });
+
+  it("projects context references inside multi-select custom answers", () => {
+    const ref = formatInlineContextReference({
+      kind: record.kind,
+      contextId: record.contextId,
+      label: record.label,
+    });
+    const projected = projectPendingUserInputAnswer(["Option A", `Also see ${ref}`], [record]);
+    expect(projected).toEqual(["Option A", expect.stringContaining("Reference work")]);
+  });
 });
 
 const singleSelectQuestion = {

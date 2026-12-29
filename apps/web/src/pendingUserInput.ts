@@ -57,12 +57,10 @@ export function answerContextRecords(
   ];
 }
 
-export function projectPendingUserInputAnswer(
-  answer: unknown,
-  records: ReadonlyArray<AnswerContextRecord>,
+function projectPendingUserInputAnswerString(
+  answer: string,
+  recordsById: ReadonlyMap<string, AnswerContextRecord>,
 ) {
-  if (typeof answer !== "string" || records.length === 0) return answer;
-  const recordsById = new Map(records.map((record) => [record.contextId, record]));
   return replaceComposerContextReferences(answer, (reference) => {
     const record = recordsById.get(reference.contextId);
     if (record?.kind !== reference.kind) return reference.source;
@@ -70,6 +68,28 @@ export function projectPendingUserInputAnswer(
       ? formatThreadLink(record, reference.label)
       : projectComposerContextForProvider({ text: reference.source, records: [record] });
   });
+}
+
+export function projectPendingUserInputAnswer(
+  answer: unknown,
+  records: ReadonlyArray<AnswerContextRecord>,
+) {
+  if (records.length === 0) return answer;
+  const recordsById = new Map(records.map((record) => [record.contextId, record]));
+  if (typeof answer === "string") {
+    return projectPendingUserInputAnswerString(answer, recordsById);
+  }
+  if (Array.isArray(answer)) {
+    let changed = false;
+    const projected = answer.map((entry) => {
+      if (typeof entry !== "string") return entry;
+      const next = projectPendingUserInputAnswerString(entry, recordsById);
+      if (next !== entry) changed = true;
+      return next;
+    });
+    return changed ? projected : answer;
+  }
+  return answer;
 }
 
 // Question drafts retain deleted chip records for undo; only transfer referenced records.

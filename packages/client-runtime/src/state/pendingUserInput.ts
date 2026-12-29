@@ -75,11 +75,8 @@ export function resolvePendingUserInputAnswer(
       : question.initialAnswer !== undefined
         ? (draft?.customAnswer ?? null)
         : normalizeDraftAnswer(draft?.customAnswer);
-  if (customAnswer !== null && customAnswer.length > 0 && !selectionsRequired) {
-    return customAnswer;
-  }
   if (question.required === false && question.options.length === 0) {
-    return "";
+    return customAnswer ?? "";
   }
 
   const selectedOptionValues = normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
@@ -87,15 +84,50 @@ export function resolvePendingUserInputAnswer(
     customAnswer ??
     (question.allowCustomAnswer !== false && (draft?.attachmentCount ?? 0) > 0 ? "" : null);
   if (question.multiSelect) {
-    // Checking nothing answers "none of these" unless the provider requires a choice.
-    if (selectedOptionValues.length === 0) {
-      return selectionsRequired ? null : (fallback ?? (question.required ? null : []));
+    const hasCustomText = customAnswer !== null && customAnswer.length > 0;
+    if (selectionsRequired) {
+      if (selectedOptionValues.length < (question.minSelections ?? 1)) {
+        return null;
+      }
+      return hasCustomText && !selectedOptionValues.includes(customAnswer)
+        ? [...selectedOptionValues, customAnswer]
+        : selectedOptionValues;
     }
-    return selectedOptionValues.length >= (question.minSelections ?? 1)
-      ? selectedOptionValues
-      : null;
+    if (selectedOptionValues.length > 0) {
+      if (selectedOptionValues.length < (question.minSelections ?? 1)) {
+        return null;
+      }
+      return hasCustomText && !selectedOptionValues.includes(customAnswer)
+        ? [...selectedOptionValues, customAnswer]
+        : selectedOptionValues;
+    }
+    if (hasCustomText) {
+      return [customAnswer];
+    }
+    // Checking nothing answers "none of these" unless the provider requires a choice.
+    return fallback ?? (question.required ? null : []);
+  }
+  if (customAnswer !== null && customAnswer.length > 0) {
+    return customAnswer;
   }
   return selectedOptionValues[0] ?? fallback;
+}
+
+/** Whether a question tab has a valid explicit answer (excluding untouched optional defaults). */
+export function isPendingUserInputQuestionAnswered(
+  question: PendingUserInputQuestion,
+  draft: PendingUserInputDraftAnswer | undefined,
+): boolean {
+  if (resolvePendingUserInputAnswer(question, draft) === null) return false;
+  if (normalizeSelectedOptionValues(question, draft?.selectedOptionValues).length > 0) {
+    return true;
+  }
+  if (question.allowCustomAnswer === false) return false;
+  const hasCustomText =
+    question.initialAnswer !== undefined
+      ? (draft?.customAnswer?.length ?? 0) > 0
+      : normalizeDraftAnswer(draft?.customAnswer) !== null;
+  return hasCustomText || (draft?.attachmentCount ?? 0) > 0;
 }
 
 export function setPendingUserInputCustomAnswer(
@@ -107,10 +139,12 @@ export function setPendingUserInputCustomAnswer(
     return draft ?? {};
   }
 
-  const selectedOptionValues =
-    question.initialAnswer !== undefined || customAnswer.trim().length > 0
-      ? undefined
-      : normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
+  const preserveSelectedOptions =
+    question.initialAnswer === undefined &&
+    (question.multiSelect === true || customAnswer.trim().length === 0);
+  const selectedOptionValues = preserveSelectedOptions
+    ? normalizeSelectedOptionValues(question, draft?.selectedOptionValues)
+    : undefined;
   return {
     customAnswer,
     ...(selectedOptionValues && selectedOptionValues.length > 0 ? { selectedOptionValues } : {}),
@@ -122,7 +156,11 @@ export function isPendingUserInputOptionSelected(
   draft: PendingUserInputDraftAnswer | undefined,
   optionValue: string,
 ): boolean {
-  if (question.allowCustomAnswer !== false && normalizeDraftAnswer(draft?.customAnswer)) {
+  if (
+    !question.multiSelect &&
+    question.allowCustomAnswer !== false &&
+    normalizeDraftAnswer(draft?.customAnswer)
+  ) {
     return false;
   }
 
@@ -154,9 +192,11 @@ export function togglePendingUserInputOptionSelection(
     const nextSelectedOptionValues = selectedOptionValues.includes(resolvedOptionValue)
       ? selectedOptionValues.filter((value) => value !== resolvedOptionValue)
       : [...selectedOptionValues, resolvedOptionValue];
+    const preservedCustomAnswer =
+      question.allowCustomAnswer === false ? undefined : draft?.customAnswer;
 
     return {
-      customAnswer: "",
+      ...(preservedCustomAnswer !== undefined ? { customAnswer: preservedCustomAnswer } : {}),
       ...(nextSelectedOptionValues.length > 0
         ? { selectedOptionValues: nextSelectedOptionValues }
         : {}),

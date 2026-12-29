@@ -213,6 +213,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     props.pendingUserInput.questions.flatMap((question) => [
       question.header,
       question.question,
+      question.body ?? "",
       ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
     ]),
   );
@@ -338,14 +339,26 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               footerHeight={footerHeight}
               hasNext={index < count - 1}
               text={
-                <QuestionText
-                  markdown={question.question}
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  workspaceRoot={props.workspaceRoot}
-                  setDirection={setDirection}
-                  preserveSoftBreaks
-                />
+                <View className="gap-1.5">
+                  <QuestionText
+                    markdown={question.question}
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                    workspaceRoot={props.workspaceRoot}
+                    setDirection={setDirection}
+                    preserveSoftBreaks
+                  />
+                  {question.body ? (
+                    <QuestionText
+                      markdown={question.body}
+                      environmentId={props.environmentId}
+                      threadId={props.threadId}
+                      workspaceRoot={props.workspaceRoot}
+                      setDirection={setDirection}
+                      preserveSoftBreaks
+                    />
+                  ) : null}
+                </View>
               }
             >
               {question.header.trim() && question.header.trim() !== question.question.trim() ? (
@@ -390,12 +403,21 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                         }
                       >
                         <View className="min-w-0 flex-1 gap-0.5">
-                          <Text
-                            textRole="body"
-                            style={proseDirectionStyle(option.label, setDirection)}
-                          >
-                            {option.label}
-                          </Text>
+                          <View className="flex-row flex-wrap items-center gap-1.5">
+                            <Text
+                              textRole="body"
+                              style={proseDirectionStyle(option.label, setDirection)}
+                            >
+                              {option.label}
+                            </Text>
+                            {option.recommended ? (
+                              <View className="rounded bg-primary/15 px-1.5 py-0.5">
+                                <Text className="text-2xs font-t3-medium text-primary">
+                                  <T>Recommended</T>
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
                           {description ? (
                             <Text
                               textRole="footnote"

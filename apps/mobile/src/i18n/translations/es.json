@@ -1323,6 +1323,8 @@
   "2afa39d723d2310b": "Descargando la actualización…",
   "2afe441fe47f1267": "rama predeterminada",
   "2b018e202ea689d6": "Agent proceeded with assumption",
+  "25f457f910ba96b7": "Recomendado",
+  "fc719f8225177421": "Continuó con",
   "2b02bb57c18a1262": [
     ["status", "select", { "completed": "Listó preguntas pendientes", "declined": "Se rechazó listar preguntas pendientes", "failed": "No se pudo listar preguntas pendientes", "inProgress": "Listando preguntas pendientes", "other": "Listando preguntas pendientes", "stopped": "Se dejó de listar preguntas pendientes" }]
   ],
@@ -4038,6 +4040,7 @@
   "7ed2027465e3ed51": "pestaña de issues",
   "7edc09b5a4d33940": "Añádelo solo si el equipo muestra este código.",
   "7ee3a433a4fd81bb": "Could not dismiss question",
+  "1e540e6a4b737902": "El agente está esperando tu respuesta",
   "7ee572efc5170f66": [["environment"], " no devolvió su lista de modelos."],
   "7ee6245234479da9": [["count", "plural", { "one": ["¿Fusionar ", ["count"], " capa de la pila?"], "other": ["¿Fusionar ", ["count"], " capas de la pila?"] }]],
   "7efb4e8a964f7eb9": [["count", "plural", { "one": ["Intentó leer ", ["count"], " pregunta pendiente"], "other": ["Intentó leer ", ["count"], " preguntas pendientes"] }]],
@@ -4971,6 +4974,7 @@
   "99787fcc8906b220": "Emoji",
   "997cbb6cff9f632c": "Type a custom answer or extra guidance…",
   "99841eda2d43e218": "Custom assumption",
+  "e336cd10e78d1165": "Continuó con",
   "99868f19860aac63": "permisos",
   "99910f405516c793": [
     [
@@ -7507,6 +7511,7 @@
   "e4b437458f47d6e7": "Actualiza el entorno para usar este proveedor",
   "e4bb872214805946": "Este modelo personalizado ya no existe.",
   "e4cc0c9d2dab4b7a": "Este proyecto aún no tiene scripts guardados",
+  "ad10da9ef91ba029": "El agente está esperando tu respuesta",
   "e4d992a3791defa9": "widget",
   "e4dd96709b8fccf9": "Puede conectarse",
   "e4e3a0e32860a38a": "Tu sesión allí no puede crear códigos de emparejamiento",
@@ -7728,6 +7733,7 @@
   "ea8701b3facb4a6f": "Ningún entorno conectado incluye este cliente.",
   "ea920c951eb5d3d8": "Resolver conflictos",
   "ea9c8b38994ddd5f": "Other (custom answer)",
+  "c8f29e3018c18911": "Añade una respuesta personalizada o indicaciones adicionales…",
   "eaa192350a5a77de": "Checkout rápido de worktrees",
   "ead55509946ea5e7": "Elige un proyecto para lo que compartiste",
   "eaddaf7b04ab7acf": "Este diff es demasiado grande para mostrarlo completo.",
@@ -7921,6 +7927,7 @@
   "f080d6e3b4b5fd44": ["Quita adjuntos hasta que haya como máximo ", ["max"], "."],
   "f08d0c340f114844": "Los archivos antiguo y nuevo no tienen salto de línea al final.",
   "f0974c4ebb196184": "Escribe tu respuesta",
+  "0240b16c1c41a3d0": "Añadir una respuesta personalizada",
   "f0bfc2f4382b2a6c": "¿Eliminar este borrador?",
   "f0d1a3ad1f6a872f": ["Esa dirección lleva a ", ["host"], ", otra máquina. Añádela como un entorno propio."],
   "f0d321812ac7d718": "Quitando…",

@@ -1332,6 +1332,8 @@
   "2afa39d723d2310b": "Téléchargement de la mise à jour…",
   "2afe441fe47f1267": "branche par défaut",
   "2b018e202ea689d6": "Agent proceeded with assumption",
+  "25f457f910ba96b7": "Recommandé",
+  "fc719f8225177421": "Poursuivi avec",
   "2b02bb57c18a1262": [
     [
       "status",
@@ -4064,6 +4066,7 @@
   "7ed2027465e3ed51": "onglet tickets",
   "7edc09b5a4d33940": "Ajoutez-la uniquement si la machine affiche ce code.",
   "7ee3a433a4fd81bb": "Could not dismiss question",
+  "1e540e6a4b737902": "L’agent attend votre réponse",
   "7ee572efc5170f66": [["environment"], " n’a pas renvoyé sa liste de modèles."],
   "7ee6245234479da9": [["count", "plural", { "one": ["Fusionner ", ["count"], " couche de la pile ?"], "other": ["Fusionner ", ["count"], " couches de la pile ?"] }]],
   "7efb4e8a964f7eb9": [["count", "plural", { "one": ["Tentative de lecture de ", ["count"], " demande de question en attente"], "other": ["Tentative de lecture de ", ["count"], " demandes de question en attente"] }]],
@@ -4992,6 +4995,7 @@
   "99787fcc8906b220": "Emoji",
   "997cbb6cff9f632c": "Type a custom answer or extra guidance…",
   "99841eda2d43e218": "Custom assumption",
+  "e336cd10e78d1165": "Poursuivi avec",
   "99868f19860aac63": "autorisations",
   "99910f405516c793": [
     [
@@ -7532,6 +7536,7 @@
   "e4b437458f47d6e7": "Mettez à jour l’environnement pour utiliser ce fournisseur",
   "e4bb872214805946": "Ce modèle personnalisé n’existe plus.",
   "e4cc0c9d2dab4b7a": "Ce projet n’a pas encore de script enregistré",
+  "ad10da9ef91ba029": "L’agent attend votre réponse",
   "e4d992a3791defa9": "widget",
   "e4dd96709b8fccf9": "Peut se connecter",
   "e4e3a0e32860a38a": "Votre session là-bas ne peut pas créer de codes d’appairage",
@@ -7752,6 +7757,7 @@
   "ea8701b3facb4a6f": "Aucun environnement connecté ne répertorie ce client.",
   "ea920c951eb5d3d8": "Résoudre les conflits",
   "ea9c8b38994ddd5f": "Other (custom answer)",
+  "c8f29e3018c18911": "Ajoutez une réponse personnalisée ou des précisions…",
   "eaa192350a5a77de": "Checkout rapide des worktrees",
   "ead55509946ea5e7": "Choisissez un projet pour ce que vous avez partagé",
   "eaddaf7b04ab7acf": "Ce diff est trop volumineux pour être affiché en entier.",
@@ -7945,6 +7951,7 @@
   "f080d6e3b4b5fd44": ["Retirez des pièces jointes pour n’en garder que ", ["max"], " au maximum."],
   "f08d0c340f114844": "L’ancien et le nouveau fichier n’ont pas de saut de ligne final.",
   "f0974c4ebb196184": "Saisissez votre réponse",
+  "0240b16c1c41a3d0": "Ajouter une réponse personnalisée",
   "f0bfc2f4382b2a6c": "Supprimer ce brouillon ?",
   "f0d1a3ad1f6a872f": ["Cette adresse mène à ", ["host"], ", une autre machine. Ajoutez-la plutôt comme environnement distinct."],
   "f0d321812ac7d718": "Suppression…",
