@@ -48,6 +48,7 @@ import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as HostTimeZone from "./scheduling/HostTimeZone.ts";
 import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
+import * as CloudReviews from "./cloud/CloudReviews.ts";
 import * as ServerConfig from "./config.ts";
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -1050,6 +1051,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(ThreadViewers.layer),
   Layer.provideMerge(layerResourceDiagnostics),
   Layer.provideMerge(HotbedCommands.layer.pipe(Layer.provide(ProcessRunner.layer))),
+  Layer.provideMerge(CloudReviews.layer),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
   // Layers memoize by reference, so this is the same policy the settings layer reads.

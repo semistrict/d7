@@ -25,6 +25,7 @@
     "./clientRpcPermissions": "./src/clientRpcPermissions.ts",
     "./cloudMemories": "./src/cloudMemories.ts",
     "./cloudProjects": "./src/cloudProjects.ts",
+    "./cloudReviews": "./src/cloudReviews.ts",
     "./composerContext": "./src/composerContext.ts",
     "./composerContextClipboard": "./src/composerContextClipboard.ts",
     "./desktopAppActivation": "./src/desktopAppActivation.ts",

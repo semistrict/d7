@@ -680,6 +680,30 @@ export class MachineDO extends DurableObject<AppEnv> {
     return targets.length;
   }
 
+  async deliverCloudReviewNotice(input: {
+    readonly owner: string;
+    readonly threadId: string;
+    readonly environmentId?: string | null;
+    readonly deliveryKey: string;
+    readonly text: string;
+    readonly summary: string;
+  }): Promise<boolean> {
+    if (this.machine?.owner !== input.owner) return false;
+    if (input.environmentId && this.machine.environmentId !== input.environmentId) return false;
+    if (!this.hasThread(input.threadId)) return false;
+    this.link.deliver({
+      id: `cloud-review:${input.deliveryKey}`,
+      threadId: ThreadId.make(input.threadId),
+      mode: "queue",
+      text: input.text,
+      notice: {
+        summary: input.summary,
+        outcome: "updated",
+      },
+    });
+    return true;
+  }
+
   /** Call when threads of the owner entered or left a workstream. */
   async workstreamsChanged(owner: string, machineId?: string) {
     this.rememberMachineId(machineId);
@@ -767,7 +791,7 @@ export class MachineDO extends DurableObject<AppEnv> {
               ci_failure: "Hotbed CI failure",
               launch: "Hotbed failure watch",
             }[policy.event]
-          : "Hotbed review",
+          : "Hotbed notice",
         outcome: policy?.event === "ci_failure" ? "failed" : "updated",
       },
     });

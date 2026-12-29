@@ -26,6 +26,11 @@ export const THREAD_DETAILS_ITEMS = [
     label: msg({ context: "thread details item: running Hotbed commands" })`Hotbed`,
     defaultVisible: true,
   },
+  {
+    id: "reviews",
+    label: msg({ context: "thread details item: D7 cloud code reviews" })`Reviews`,
+    defaultVisible: true,
+  },
   { id: "automations", label: msg("Automations"), defaultVisible: true },
   {
     id: "lineage",
@@ -112,6 +117,11 @@ export const THREAD_DETAILS_BLOCKS = [
     id: "hotbed",
     group: null,
     label: msg({ context: "thread details item: running Hotbed commands" })`Hotbed`,
+  },
+  {
+    id: "reviews",
+    group: null,
+    label: msg({ context: "thread details item: D7 cloud code reviews" })`Reviews`,
   },
   { id: "automations", group: null, label: msg("Automations") },
   { id: "relationships", group: null, label: msg("Lineage and side chats") },

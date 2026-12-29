@@ -13,15 +13,9 @@ import {
   sortHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
-  buildHotbedReviewPullRequestCandidates,
-  formatHotbedReviewLocation,
-  groupHotbedReviewsByPullRequest,
-  hotbedFindingDecisionLabel,
-  hotbedReviewCountsSummary,
-  hotbedReviewExternalUrl,
-  hotbedReviewTriageSummary,
-  sortHotbedFindings,
-} from "@t3tools/client-runtime/hotbed-reviews";
+  buildCloudReviewPullRequestCandidates,
+  groupCloudReviewsByPullRequest,
+} from "@t3tools/client-runtime/cloud-reviews";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -42,12 +36,9 @@ import {
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  HotbedReview,
-  HotbedReviewsResult,
-  HotbedThreadCommand,
-  HotbedThreadCommandsResult,
-} from "@t3tools/contracts/hotbed";
+import type { CloudReviewsResult } from "@t3tools/contracts/cloudReviews";
+import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import { MobileCloudReviewExpandableCard } from "./MobileCloudReviews";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
   isPullRequestWatchTask,
@@ -114,123 +105,9 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile:background-work:hotbed:idle"));
 
-const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
-  Atom.withLabel("mobile:background-work:hotbed-reviews:idle"),
+const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
+  Atom.withLabel("mobile:background-work:cloud-reviews:idle"),
 );
-
-function HotbedReviewRowMobile({
-  review,
-  showBranchTag,
-  onOpenUrl,
-}: {
-  readonly review: HotbedReview;
-  readonly showBranchTag: boolean;
-  readonly onOpenUrl: (url: string) => void;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const [expanded, setExpanded] = useState(false);
-  const url = hotbedReviewExternalUrl(review);
-  const countsSummary = hotbedReviewCountsSummary(review, m);
-  const triageSummary = hotbedReviewTriageSummary(review, m);
-  const findings = sortHotbedFindings(review.findings);
-
-  return (
-    <View className="py-1.5">
-      <View className="min-h-12 flex-row items-center gap-2">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setExpanded((prev) => !prev);
-          }}
-          className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-60"
-        >
-          <SymbolView
-            name="checkmark.shield"
-            size={16}
-            tintColorClassName={
-              review.state === "closed"
-                ? "accent-success"
-                : review.state === "failed"
-                  ? "accent-danger"
-                  : review.state === "in_progress"
-                    ? "accent-info"
-                    : "accent-warning"
-            }
-          />
-          <View className="min-w-0 flex-1 gap-0.5">
-            <Text className="font-t3-medium text-sm" numberOfLines={2}>
-              #{review.id} {review.title}
-            </Text>
-            <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
-              {[countsSummary, triageSummary, showBranchTag ? review.branch : null]
-                .filter(Boolean)
-                .join(" · ")}
-            </Text>
-          </View>
-          <SymbolView
-            name={expanded ? "chevron.down" : "chevron.right"}
-            size={12}
-            tintColorClassName="accent-foreground-muted"
-          />
-        </Pressable>
-        {url ? (
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel={gt`Open review #${{ id: review.id }} in Hotbed`}
-            onPress={() => onOpenUrl(url)}
-            className="min-h-11 min-w-11 items-center justify-center active:opacity-60"
-          >
-            <SymbolView
-              name="arrow.up.right"
-              size={13}
-              tintColorClassName="accent-foreground-muted"
-            />
-          </Pressable>
-        ) : null}
-      </View>
-      {expanded ? (
-        <View className="mt-1 gap-1.5 rounded-lg bg-subtle/50 px-3 py-2">
-          {review.summary ? (
-            <Text className="text-xs text-foreground-muted">{review.summary}</Text>
-          ) : null}
-          {findings.map((finding) => {
-            const loc = finding.locations[0];
-            return (
-              <View key={finding.id} className="gap-0.5 border-t border-border/60 pt-1.5">
-                <View className="flex-row items-baseline justify-between gap-2">
-                  <Text className="min-w-0 flex-1 font-t3-medium text-xs" numberOfLines={2}>
-                    {finding.title}
-                  </Text>
-                  <Text className="shrink-0 text-3xs text-foreground-muted">
-                    {hotbedFindingDecisionLabel(finding.decision, m)}
-                  </Text>
-                </View>
-                {loc ? (
-                  <Text className="font-mono text-3xs text-foreground-muted" numberOfLines={1}>
-                    {formatHotbedReviewLocation(loc)}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
-          {url ? (
-            <Pressable
-              accessibilityRole="link"
-              onPress={() => onOpenUrl(url)}
-              className="mt-1 flex-row items-center gap-1 self-end py-1 active:opacity-60"
-            >
-              <Text className="text-xs font-t3-medium text-foreground">{gt`Open in Hotbed`}</Text>
-              <SymbolView name="arrow.up.right" size={11} tintColorClassName="accent-foreground" />
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-    </View>
-  );
-}
 
 function HotbedCommandSubtitle({
   environmentId,
@@ -265,6 +142,10 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     serverEnvironment.configValueAtom(target.environmentId),
     (config) => config?.environment.capabilities.hotbedCommands === true,
   );
+  const supportsCloudReviews = useAtomValue(
+    serverEnvironment.configValueAtom(target.environmentId),
+    (config) => config?.environment.capabilities.cloudReviews === true,
+  );
   const serverBrowserEnabled = useAtomValue(
     serverEnvironment.configValueAtom(target.environmentId),
     (config) => config?.environment.capabilities.serverBrowser === true,
@@ -284,24 +165,21 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
-  const hotbedReviewsAtom = serverEnvironment.hotbedThreadReviews({
+  const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
     environmentId: target.environmentId,
     input: { threadId: target.threadId },
   });
-  const hotbedReviewsResult = useAtomValue(
-    supportsHotbed ? hotbedReviewsAtom : IDLE_HOTBED_REVIEWS_ATOM,
-  );
-  const hotbedReviewsData = supportsHotbed
-    ? Option.getOrNull(AsyncResult.value(hotbedReviewsResult))
+  const activeCloudReviewsAtom = supportsCloudReviews ? cloudReviewsAtom : IDLE_CLOUD_REVIEWS_ATOM;
+  const cloudReviewsResult = useAtomValue(activeCloudReviewsAtom);
+  const refreshCloudReviews = useAtomRefresh(activeCloudReviewsAtom);
+  const cloudReviewsData = supportsCloudReviews
+    ? Option.getOrNull(AsyncResult.value(cloudReviewsResult))
     : null;
-  const hotbedReviews = hotbedReviewsData?.reviews ?? [];
+  const cloudReviews = cloudReviewsData?.reviews ?? [];
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
     environmentId: target.environmentId,
     threadId: target.threadId,
-    enabled:
-      serverBrowserEnabled &&
-      canOpenPreview &&
-      (hotbedCommands.length > 0 || hotbedReviews.length > 0),
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
   });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
@@ -322,8 +200,8 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const { themeAppearance } = useAppearancePreferences();
   const openPr = useOpenPullRequest({ replace: true, context: thread ?? undefined });
   const links = useReconciledThreadPullRequests(target.environmentId, thread?.pullRequests ?? []);
-  const reviewPrCandidates = buildHotbedReviewPullRequestCandidates(links, threadPullRequestKeyOf);
-  const reviewGroups = groupHotbedReviewsByPullRequest(hotbedReviews, reviewPrCandidates);
+  const reviewPrCandidates = buildCloudReviewPullRequestCandidates(links, threadPullRequestKeyOf);
+  const reviewGroups = groupCloudReviewsByPullRequest(cloudReviews, reviewPrCandidates);
   const hasReviewPrGroup = reviewGroups.some((group) => group.pullRequest !== null);
   const [expanded, setExpanded] = useState(true);
   const byTask = new Map(pendingTasks.map((task) => [task.taskId, task]));
@@ -470,14 +348,14 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
         >
           {presentation === null &&
           hotbedCommands.length === 0 &&
-          hotbedReviews.length === 0 &&
+          cloudReviews.length === 0 &&
           !hotbedLoading &&
           !hotbedFailed ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Nothing running in the background.</T>
             </Text>
           ) : null}
-          {presentation === null && hotbedLoading && hotbedReviews.length === 0 ? (
+          {presentation === null && hotbedLoading && cloudReviews.length === 0 ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Checking Hotbed…</T>
             </Text>
@@ -485,7 +363,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           {presentation === null &&
           hotbedFailed &&
           hotbedCommands.length === 0 &&
-          hotbedReviews.length === 0 ? (
+          cloudReviews.length === 0 ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Could not load Hotbed commands.</T>
             </Text>
@@ -800,7 +678,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
             >
               <View className="min-h-11 flex-row items-center justify-between gap-2">
                 <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
-                  {gt`Hotbed reviews`}
+                  {gt`Reviews`}
                 </Text>
               </View>
               {reviewGroups.map((group) => (
@@ -817,11 +695,12 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                     </Text>
                   ) : null}
                   {group.reviews.map((review) => (
-                    <HotbedReviewRowMobile
+                    <MobileCloudReviewExpandableCard
                       key={review.id}
+                      environmentId={target.environmentId}
                       review={review}
                       showBranchTag={group.pullRequest === null}
-                      onOpenUrl={(url) => void openHotbedUrl(url)}
+                      onMutated={refreshCloudReviews}
                     />
                   ))}
                 </View>

@@ -340,6 +340,12 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "cloud-reviews",
+    title: msg("Cloud reviews"),
+    to: "/settings/threads",
+    searchTerms: [msg("reviews code review default reviewer model provider findings triage")],
+  },
+  {
     id: "project-overview",
     title: msg("Project overview"),
     to: "/settings/projects",

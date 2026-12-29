@@ -374,7 +374,11 @@ async function extractMachineThreadScopeHints(
   );
   const pathThreadId = threadRouteMatch?.[1] ? safeDecodePathSegment(threadRouteMatch[1]) : null;
   const isWorkstreamContextRoute = threadRouteMatch?.[2] === "workstream-context";
-  if (!headerThreadId && !isWorkstreamContextRoute) {
+  const isReviewsRoute =
+    url.pathname === "/api/dockyard/reviews" ||
+    url.pathname.startsWith("/api/dockyard/reviews/") ||
+    /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
+  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute) {
     return null;
   }
 
@@ -393,6 +397,7 @@ async function extractMachineThreadScopeHints(
     method === "POST" &&
     (isCreateWorkstream ||
       url.pathname === "/api/dockyard/tasks/suggest" ||
+      url.pathname === "/api/dockyard/reviews" ||
       url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
   ) {
     const body = (await request
@@ -411,11 +416,26 @@ async function extractMachineThreadScopeHints(
             if (typeof repo === "string" && repo.trim()) fallbackRepoHint = repo.trim();
           }
         }
+      } else if (url.pathname === "/api/dockyard/reviews") {
+        if (
+          !requestedWorkstreamId &&
+          typeof body.workstreamId === "string" &&
+          body.workstreamId.trim()
+        ) {
+          requestedWorkstreamId = body.workstreamId.trim();
+        }
+        if (!fallbackRepoHint && typeof body.repo === "string" && body.repo.trim()) {
+          fallbackRepoHint = body.repo.trim();
+        }
       } else if (!requestedWorkstreamId && url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
         const args = body.arguments;
         if (args && typeof args === "object") {
           const wsId = (args as { workstreamId?: unknown }).workstreamId;
           if (typeof wsId === "string" && wsId.trim()) requestedWorkstreamId = wsId.trim();
+          const repoArg = (args as { repo?: unknown }).repo;
+          if (!fallbackRepoHint && typeof repoArg === "string" && repoArg.trim()) {
+            fallbackRepoHint = repoArg.trim();
+          }
         }
       } else if (!fallbackRepoHint && isCreateWorkstream && Array.isArray(body.projectRepos)) {
         const firstRepo = body.projectRepos.find(
@@ -436,7 +456,19 @@ async function extractMachineThreadScopeHints(
       !requestedWorkstreamId &&
       (url.pathname === "/api/dockyard/memories" ||
         url.pathname === "/api/dockyard/memories/import" ||
-        url.pathname === "/api/dockyard/projects"));
+        url.pathname === "/api/dockyard/projects" ||
+        url.pathname === "/api/dockyard/reviews"));
+
+  if (
+    isReviewsRoute &&
+    !headerThreadId &&
+    !targetThreadId &&
+    !requestedWorkstreamId &&
+    !localProjectId &&
+    !fallbackRepoHint
+  ) {
+    return null;
+  }
 
   return {
     headerThreadId,
@@ -495,7 +527,24 @@ export async function authenticateMachineSession(
   let chosen: ForgeOrg | null = null;
   let chosenAccess: ActiveMemberAccess | null = null;
 
-  if (threadScope) {
+  const isReviewsRoute =
+    url.pathname === "/api/dockyard/reviews" ||
+    url.pathname.startsWith("/api/dockyard/reviews/") ||
+    /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
+  const explicitOrgId = isReviewsRoute
+    ? request.headers.get("X-D7-Org-Id")?.trim() || url.searchParams.get("orgId")?.trim() || null
+    : null;
+
+  if (explicitOrgId) {
+    const matchedOrg = cachedOrgs.find((org) => org.orgId === explicitOrgId) ?? null;
+    if (!matchedOrg) return null;
+    const access = await orgStub(env, matchedOrg.orgId)
+      .getActiveMemberAccess(owner)
+      .catch(() => null);
+    if (!access) return null;
+    chosen = matchedOrg;
+    chosenAccess = access;
+  } else if (threadScope) {
     type MachineBindingLookupResult =
       | { readonly status: "ok"; readonly binding: ThreadProjectRepoBinding | null }
       | { readonly status: "failed" };

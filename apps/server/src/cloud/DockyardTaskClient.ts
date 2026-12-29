@@ -1021,12 +1021,103 @@ const make = Effect.gen(function* () {
       Cache.get(catalogs, threadId).pipe(Effect.orElseSucceed(() => [])),
     ),
     callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")(function* (name, args) {
+      let effectiveArgs: Record<string, unknown> = { ...args };
+      if (name.startsWith("d7_review_")) {
+        const callerThreadId = yield* CallingThread;
+        if (callerThreadId && Option.isSome(orchestrator)) {
+          const thread = yield* orchestrator.value
+            .getThreadShell(ThreadId.make(callerThreadId))
+            .pipe(Effect.orElseSucceed(() => null));
+          const model = thread?.modelSelection.model?.trim() || undefined;
+          if (name === "d7_review_request") {
+            if (!effectiveArgs.implementerModel && model) {
+              effectiveArgs.implementerModel = model;
+            }
+            if (!effectiveArgs.localProjectId && thread?.projectId) {
+              effectiveArgs.localProjectId = thread.projectId;
+            }
+            if (
+              thread &&
+              (!effectiveArgs.repo ||
+                !effectiveArgs.branch ||
+                !effectiveArgs.head ||
+                !effectiveArgs.base)
+            ) {
+              const checkoutPaths = yield* collectCheckoutPaths(thread).pipe(
+                Effect.orElseSucceed(() => [] as Array<string>),
+              );
+              const primaryPath = checkoutPaths[0];
+              if (primaryPath) {
+                const snapshot = yield* inspectCheckout(primaryPath).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                if (snapshot) {
+                  if (!effectiveArgs.repo && snapshot.remoteUrl) {
+                    effectiveArgs.repo = snapshot.remoteUrl;
+                  } else if (!effectiveArgs.repo && snapshot.repoFullName) {
+                    effectiveArgs.repo = snapshot.repoFullName;
+                  }
+                  if (!effectiveArgs.branch && snapshot.branch) {
+                    effectiveArgs.branch = snapshot.branch;
+                  }
+                  if (!effectiveArgs.head && snapshot.headSha) {
+                    effectiveArgs.head = snapshot.headSha;
+                  }
+                }
+                if (!effectiveArgs.base && Option.isSome(gitDriver)) {
+                  const defaultHead = yield* gitDriver.value
+                    .execute({
+                      operation: "DockyardTaskClient.reviewDefaultHead",
+                      cwd: primaryPath,
+                      args: ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                      allowNonZeroExit: true,
+                      timeoutMs: GIT_INSPECT_TIMEOUT_MS,
+                    })
+                    .pipe(Effect.orElseSucceed(() => null));
+                  const candidates = [
+                    ...(defaultHead && defaultHead.exitCode === 0 && defaultHead.stdout.trim()
+                      ? [defaultHead.stdout.trim()]
+                      : []),
+                    "origin/main",
+                    "origin/master",
+                  ];
+                  for (const ref of new Set(candidates)) {
+                    const baseRef = yield* gitDriver.value
+                      .execute({
+                        operation: "DockyardTaskClient.reviewMergeBase",
+                        cwd: primaryPath,
+                        args: ["merge-base", "HEAD", ref],
+                        allowNonZeroExit: true,
+                        timeoutMs: GIT_INSPECT_TIMEOUT_MS,
+                      })
+                      .pipe(Effect.orElseSucceed(() => null));
+                    if (baseRef && baseRef.exitCode === 0 && baseRef.stdout.trim()) {
+                      effectiveArgs.base = baseRef.stdout.trim();
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          } else if (
+            (name === "d7_review_start" ||
+              name === "d7_review_findings" ||
+              name === "d7_review_finish" ||
+              name === "d7_review_triage" ||
+              name === "d7_review_respond") &&
+            !effectiveArgs.model &&
+            model
+          ) {
+            effectiveArgs.model = model;
+          }
+        }
+      }
       const { data: result, headers } = yield* requestJsonWithHeaders(
         "POST",
         DOCKYARD_THREAD_TOOLS_PATH,
         {
           name,
-          arguments: args,
+          arguments: effectiveArgs,
         },
       );
       if (name === "d7_set_workstream_coordinator" && args.active === true) {

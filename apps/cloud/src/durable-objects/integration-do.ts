@@ -238,7 +238,21 @@ export class IntegrationDO extends DurableObject<AppEnv> {
     if (policy?.event === "ci_failure" && policy.expiresAt > Date.now() + 300_000) return 400;
     const target = resolved.target;
     const id = "del_" + crypto.randomUUID();
-    if (policy?.event === "memory") {
+    if (policy === undefined) {
+      // Legacy Hotbed review notices are disabled in favor of native Dockyard 7 Cloud reviews.
+      this.sql.exec(
+        "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,status,reason,retry_at,policy) VALUES(?,?,?,?,?,?,NULL,'cancelled',?,NULL,NULL)",
+        id,
+        key,
+        digest,
+        target.threadId,
+        target.machineId,
+        target.environmentId,
+        "Replaced by native Dockyard 7 Cloud reviews",
+      );
+      return receipt(this.row(id)!);
+    }
+    if (policy.event === "memory") {
       // Legacy Hotbed memory notices are disabled in favor of native Dockyard 7 Cloud memories.
       this.sql.exec(
         "INSERT INTO receipts(id,request_key,digest,thread,machine,environment,body,status,reason,retry_at,policy) VALUES(?,?,?,?,?,?,NULL,'cancelled',?,NULL,?)",
@@ -317,6 +331,10 @@ export class IntegrationDO extends DurableObject<AppEnv> {
       return false;
     }
     const policy = policyOf(r);
+    if (!policy) {
+      this.finish(id, "cancelled", "Replaced by native Dockyard 7 Cloud reviews");
+      return false;
+    }
     const now = Date.now();
     let deadline = now + 30000;
     if (policy) {

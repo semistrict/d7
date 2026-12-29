@@ -1,5 +1,6 @@
 import type { CloudMemory } from "@t3tools/contracts/cloudMemories";
 import type { CloudProject } from "@t3tools/contracts/cloudProjects";
+import type { CloudReview } from "@t3tools/contracts/cloudReviews";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
   ThreadAccessMode,
@@ -361,6 +362,7 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly reviews?: ReadonlyArray<CloudReview>;
       readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
@@ -383,6 +385,7 @@ export type MultiplayerLiveServerEvent =
   | { readonly type: "project.deleted"; readonly projectId: string }
   | { readonly type: "memory.upserted"; readonly memory: CloudMemory }
   | { readonly type: "memory.deleted"; readonly memoryId: string }
+  | { readonly type: "review.upserted"; readonly review: CloudReview }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
   | {
       readonly type: "workstream.deleted";

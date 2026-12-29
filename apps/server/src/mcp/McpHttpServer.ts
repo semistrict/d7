@@ -1738,22 +1738,28 @@ const layerTerminalToolkit = servedToolkitRegistration(
   TerminalHandlers.layer,
 ).pipe(Layer.provide(ThreadTerminals.layer));
 
+const SUBAGENT_CLOUD_TOOL_PREFIX = "d7_review_";
+
 const cloudThread = Effect.gen(function* () {
   const scope = Option.getOrUndefined(
     yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
   );
-  return scope?.dockyardLinked && scope.capabilities.has("orchestration") && !scope.thread?.subagent
-    ? scope.thread
+  return scope?.dockyardLinked && scope.capabilities.has("orchestration") && scope.thread
+    ? { thread: scope.thread, isSubagent: scope.thread.subagent === true }
     : undefined;
 });
 
 const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
 ) {
-  const thread = yield* cloudThread;
-  if (!thread) return [];
-  const tools = yield* client.listThreadTools(thread.threadId);
-  return tools.filter(({ name }) => !Object.hasOwn(DockyardTaskToolkit.tools, name));
+  const caller = yield* cloudThread;
+  if (!caller) return [];
+  const tools = yield* client.listThreadTools(caller.thread.threadId);
+  return tools.filter(
+    ({ name }) =>
+      !Object.hasOwn(DockyardTaskToolkit.tools, name) &&
+      (!caller.isSubagent || name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX)),
+  );
 });
 
 const registerCloudTools = Effect.gen(function* () {
@@ -1773,14 +1779,19 @@ const registerCloudTools = Effect.gen(function* () {
       ),
     ),
     call: Effect.fn("McpHttpServer.callCloudTool")(function* (name, payload) {
-      const thread = yield* cloudThread;
-      if (!thread) return yield* new Cause.NoSuchElementError();
+      const caller = yield* cloudThread;
+      if (!caller) return yield* new Cause.NoSuchElementError();
       const tool = (yield* list).find((candidate) => candidate.name === name);
       if (!tool) return yield* new Cause.NoSuchElementError();
-      const args = withoutUndeclaredToolSummary(payload, tool.inputSchema);
+      const rawArgs = withoutUndeclaredToolSummary(payload, tool.inputSchema);
+      // Delegated reviewer subagents must never impersonate the user via asUser.
+      const args =
+        caller.isSubagent && name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX) && "asUser" in rawArgs
+          ? Object.fromEntries(Object.entries(rawArgs).filter(([key]) => key !== "asUser"))
+          : rawArgs;
       return yield* McpToolAccess.checkCloudThreadTool.pipe(
         Effect.andThen(client.callThreadTool(name, args)),
-        Effect.provideService(CallingThread, thread.threadId),
+        Effect.provideService(CallingThread, caller.thread.threadId),
         Effect.match({
           onSuccess: (result) =>
             new McpSchema.CallToolResult({

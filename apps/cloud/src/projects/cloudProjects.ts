@@ -366,6 +366,17 @@ export class CloudProjects {
     return this.toProject(orgId, row, checkouts.get(row.id) ?? []);
   }
 
+  findProjectIdForCheckoutSync(environmentId: string, localProjectId: string): string | null {
+    const rows = this.checkoutsForLocalProjectSync(environmentId, localProjectId);
+    for (const row of rows) {
+      const project = this.getRowSync(row.cloud_project_id);
+      if (project && project.archived_at === null) {
+        return project.id;
+      }
+    }
+    return null;
+  }
+
   getBatchSync(
     orgId: string,
     ids: ReadonlyArray<string>,

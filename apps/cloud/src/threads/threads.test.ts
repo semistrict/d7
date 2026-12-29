@@ -828,27 +828,53 @@ describe("Hotbed deliveries", () => {
       });
     return { cloud, machine, send, thread, linkHeaders, api, headers, id, enable };
   }
-  it("binds review submissions to the consenting administrator and Hotbed organization", async () => {
-    const { cloud, machine, send, thread, linkHeaders, api, headers, id } = await approvedLink();
+  it("binds integration submissions to the consenting administrator and Hotbed organization", async () => {
+    const { cloud, machine, send, thread, linkHeaders, api, headers, id, enable } =
+      await approvedLink();
+    expect((await enable("notifications")).status).toBe(303);
     const post = () =>
       send(thread + "/messages", {
         method: "POST",
         headers: linkHeaders,
-        body: JSON.stringify({ kind: "notice", mode: "queue", wake: "always", text: "review" }),
+        body: JSON.stringify({
+          kind: "notice",
+          mode: "queue",
+          event: "agent_message",
+          wake: "always",
+          text: "hello",
+        }),
       });
     const first = await post();
     expect(first.status).toBe(202);
     const queued = (await first.json()) as { id: string };
     expect(await (await post()).json()).toEqual(queued);
     await cloud.integration.alarm();
-    await machine.connect();
-    expect(machine.take("reviewed")).toMatchObject([{ text: "review" }]);
+    await machine.connect(2);
+    await machine.availability(true);
+    expect(machine.take("reviewed")).toMatchObject([{ text: "hello" }]);
     await machine.state.background();
     expect(
       await (await send(api + "/deliveries/" + queued.id, { headers: linkHeaders })).json(),
     ).toEqual({ id: queued.id, status: "accepted" });
     expect((await send(api + "/links/" + id, { headers, method: "DELETE" })).status).toBe(200);
     expect((await post()).status).toBe(403);
+  });
+
+  it("cancels legacy Hotbed review notices instead of dispatching them", async () => {
+    const { cloud, machine, send, thread, linkHeaders } = await approvedLink();
+    await machine.connect(2);
+    const response = await send(thread + "/messages", {
+      method: "POST",
+      headers: { ...linkHeaders, "Idempotency-Key": "review:legacy:1" },
+      body: JSON.stringify({ kind: "notice", mode: "queue", wake: "always", text: "review" }),
+    });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      status: "cancelled",
+      reason: "Replaced by native Dockyard 7 Cloud reviews",
+    });
+    await cloud.integration.alarm();
+    expect(machine.deliveries()).toEqual([]);
   });
   it("keeps answers queued on older or busy desktops and validates before dispatch", async () => {
     const { cloud, machine, send, thread, linkHeaders, api, enable } = await approvedLink();
@@ -1005,6 +1031,7 @@ describe("Hotbed deliveries", () => {
   });
 
   const address = { threadId: "reviewed" };
+  const agentPolicy = { event: "agent_message" } as const;
   async function linked() {
     const cloud = createCloud();
     const machine = await cloud.link("a");
@@ -1022,8 +1049,9 @@ describe("Hotbed deliveries", () => {
     expect(
       link.approve("proof", { orgId: "other", owner: "other" }, { confirmText: "hotbed-org" }),
     ).toBe("conflict");
-    const result = await link.submit("batch", address, "review");
-    if (typeof result === "number") throw new Error("Review rejected " + result);
+    link.enable({ owner: OWNER, orgId: "org" }, "notifications");
+    const result = await link.submit("batch", address, "notice", agentPolicy);
+    if (typeof result === "number") throw new Error("Notice rejected " + result);
     await link.alarm();
     return { cloud, link, machine, id: result.id };
   }
@@ -1031,7 +1059,6 @@ describe("Hotbed deliveries", () => {
   it("requires fresh confirmation after sleep and drops a superseded answer before dispatch", async () => {
     const { link, machine, cloud, id } = await linked();
     link.delivery(id, true);
-    link.enable({ owner: OWNER, orgId: "org" }, "notifications");
     const answer = await link.submit("question", address, "answer", { event: "question" });
     if (typeof answer === "number") throw new Error("Question rejected");
     await link.alarm();
@@ -1048,34 +1075,44 @@ describe("Hotbed deliveries", () => {
   });
   it("keeps the receipt across HTTP retries, lost acknowledgements and later batches", async () => {
     const { machine, link, id } = await linked();
-    expect(await link.submit("batch", address, "different")).toBe(409);
-    expect(await link.submit("batch", address, "review")).toEqual({ id, status: "queued" });
-    await link.submit("next", address, "next review");
-    await machine.connect();
+    expect(await link.submit("batch", address, "different", agentPolicy)).toBe(409);
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toEqual({
+      id,
+      status: "queued",
+    });
+    await link.submit("next", address, "next notice", agentPolicy);
+    await machine.connect(2);
+    await machine.availability(true);
     const first = machine.deliveries();
     expect(first).toMatchObject([
-      { text: "review", notice: { summary: "Hotbed review" }, mode: "queue" },
+      { text: "notice", policy: { event: "agent_message" }, mode: "queue" },
     ]);
     expect(link.delivery(id, true)).toBe(409);
     machine.disconnect();
-    await machine.connect();
+    await machine.connect(2);
+    await machine.availability(true);
     expect(machine.take("reviewed")).toEqual(first);
     await machine.state.background();
-    expect(await link.submit("batch", address, "review")).toEqual({ id, status: "accepted" });
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toEqual({
+      id,
+      status: "accepted",
+    });
     await link.alarm();
+    await machine.availability(true);
     await machine.state.background();
-    expect(machine.take("reviewed")).toMatchObject([{ text: "next review" }]);
+    expect(machine.take("reviewed")).toMatchObject([{ text: "next notice" }]);
     await machine.state.background();
   });
 
   it.each(["cancel", "revoke", "lose access"])(
-    "never dispatches waiting reviews after %s",
+    "never dispatches waiting notices after %s",
     async (action) => {
       const { machine, link, id, cloud } = await linked();
       if (action === "cancel") expect(link.delivery(id, true)).toEqual({ id, status: "cancelled" });
       if (action === "revoke") link.revoke();
       if (action === "lose access") cloud.removeAdmin();
-      await machine.connect();
+      await machine.connect(2);
+      await machine.availability(true);
       expect(machine.deliveries()).toEqual([]);
       expect(link.delivery(id, false)).toMatchObject({
         status: action === "lose access" ? "failed" : "cancelled",
@@ -1094,16 +1131,20 @@ describe("Hotbed deliveries", () => {
     expect(
       link.approve("proof", { orgId: "team", owner: OWNER }, { confirmText: "hotbed-org" }),
     ).toBe("approved");
-    expect(await link.submit("batch", address, "review")).toBe(403);
+    link.enable({ owner: OWNER, orgId: "team" }, "notifications");
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toBe(403);
     team.linked.push("reviewed");
-    expect(await link.submit("batch", address, "review")).toMatchObject({ status: "queued" });
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toMatchObject({
+      status: "queued",
+    });
     await link.alarm();
     team.linked.length = 0;
-    await machine.connect();
+    await machine.connect(2);
+    await machine.availability(true);
     expect(machine.deliveries()).toEqual([]);
   });
 
-  it("releases a waiting review if the desktop was unlinked while offline", async () => {
+  it("releases a waiting notice if the desktop was unlinked while offline", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const { link, machine, id } = await linked();
@@ -1119,15 +1160,19 @@ describe("Hotbed deliveries", () => {
   it("refuses ambiguous addresses and follows a confirmed move under the same delivery id", async () => {
     const { machine, link, id, cloud } = await linked();
     const other = await cloud.link("b");
+    other.disconnect();
+    await other.connect(2);
     other.record.save(other.environmentId, "thread:reviewed", "1", new ArrayBuffer(1));
-    expect(await link.submit("collision", address, "new")).toBe(409);
-    await machine.connect();
+    expect(await link.submit("collision", address, "new", agentPolicy)).toBe(409);
+    await machine.connect(2);
+    await machine.availability(true);
     const [original] = machine.take("reviewed", {
       environmentId: other.environmentId,
       threadId: ThreadId.make("reviewed"),
     });
     await machine.state.background();
     await link.alarm();
+    await other.availability(true);
     await other.state.background();
     expect(other.take("reviewed")).toEqual([original]);
     await other.state.background();

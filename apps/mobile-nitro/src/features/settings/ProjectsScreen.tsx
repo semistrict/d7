@@ -46,6 +46,7 @@ import {
   ToggleRow,
 } from "./controls.tsx";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection.tsx";
+import { NitroProjectCloudReviewsSection } from "../thread/NitroCloudReviews.tsx";
 
 type Navigation = StackNavigationProp<SettingsRoutes & AddProjectRoutes>;
 
@@ -425,6 +426,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
           }
         />
       ))}
+      {members[0] ? <NitroProjectCloudReviewsSection member={members[0]} /> : null}
       <GroupedSection>
         <ConfirmRow
           icon="trash"

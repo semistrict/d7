@@ -20,6 +20,7 @@ import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
+import { ThreadCloudReviewsPanel } from "./ThreadCloudReviewsPanel";
 import { ThreadHotbedCommandsPanel } from "./ThreadHotbedCommandsPanel";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 import {
@@ -327,6 +328,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           hotbed:
             density === "full" && !props.draftId && visible.hotbed ? (
               <ThreadHotbedCommandsPanel
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+              />
+            ) : null,
+          reviews:
+            density === "full" && !props.draftId && visible.reviews ? (
+              <ThreadCloudReviewsPanel
                 environmentId={props.environmentId}
                 threadId={props.threadId}
               />
