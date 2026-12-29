@@ -73,16 +73,13 @@ export default defineConfig((ctx) => {
         APP_DISPLAY_NAME: bindings.text("dockyard 7"),
         BASE_DOMAIN: bindings.text(isGiteaMode ? "localhost" : "d7.semistrict.com"),
 
-        // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`)
+        // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`).
+        // Optional runtime secrets (ANTHROPIC_API_KEY, GEMINI_API_KEY, CLADEFS_MASTER_KEY,
+        // HOTBED_URL, HOTBED_TOKEN) are read from env when configured on the Worker.
         SESSION_SECRET: bindings.secret(),
         CREDENTIAL_ENCRYPTION_KEY: bindings.secret(),
         GITHUB_CLIENT_SECRET: bindings.secret(),
         OPENAI_API_KEY: bindings.secret(),
-        ANTHROPIC_API_KEY: bindings.secret(),
-        GEMINI_API_KEY: bindings.secret(),
-        CLADEFS_MASTER_KEY: bindings.secret(),
-        HOTBED_URL: bindings.secret(),
-        HOTBED_TOKEN: bindings.secret(),
         ...(isGiteaMode
           ? {
               GITEA_CLIENT_ID: bindings.secret(),
