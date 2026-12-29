@@ -17,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { fakeClerkToken } from "../../testkit/FakePlatform.ts";
 import * as ManagedRelay from "./managedRelay.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import { orchestrationProtocolCompatibilityError } from "../connection/compatibility.ts";
@@ -70,8 +71,11 @@ const makeHarness = Effect.fn("RelayDiscoveryTest.makeHarness")(function* () {
     yield* Ref.make<ReadonlyArray<RelayClientEnvironmentRecord>>(environments);
   const listFailure = yield* Ref.make<ManagedRelay.ManagedRelayClientError | null>(null);
   const secondListCall = yield* Deferred.make<void>();
-  const clerkToken = yield* Ref.make<string | null>("clerk-token");
-  const sessionIdentity = { accountId: "account-1" };
+  const clerkToken = yield* Ref.make<string | null>(fakeClerkToken("account-1"));
+  const sessionIdentity = yield* Ref.make<ClientCapabilities.CloudSessionIdentity>({
+    accountId: "account-1",
+  });
+  const onReadClerkToken = yield* Ref.make<Effect.Effect<void> | null>(null);
   const wakeups = yield* SubscriptionRef.make<{
     readonly sequence: number;
     readonly reason: ConnectionWakeups.ConnectionWakeup;
@@ -147,12 +151,14 @@ const makeHarness = Effect.fn("RelayDiscoveryTest.makeHarness")(function* () {
         Layer.succeed(
           ClientCapabilities.CloudSession,
           ClientCapabilities.CloudSession.of({
-            identity: Ref.get(clerkToken).pipe(
-              Effect.map((token) =>
-                token === null ? Option.none() : Option.some(sessionIdentity),
+            identity: Effect.all([Ref.get(clerkToken), Ref.get(sessionIdentity)]).pipe(
+              Effect.map(([token, currentIdentity]) =>
+                token === null ? Option.none() : Option.some(currentIdentity),
               ),
             ),
-            clerkToken: Ref.get(clerkToken).pipe(
+            clerkToken: Ref.get(onReadClerkToken).pipe(
+              Effect.flatMap((hook) => (hook === null ? Effect.void : hook)),
+              Effect.andThen(Ref.get(clerkToken)),
               Effect.filterOrFail(
                 (token) => token !== null,
                 () =>
@@ -206,6 +212,8 @@ const makeHarness = Effect.fn("RelayDiscoveryTest.makeHarness")(function* () {
     listedEnvironments,
     listFailure,
     clerkToken,
+    sessionIdentity,
+    onReadClerkToken,
     networkStatus,
     secondListCall,
     statusCalls,
@@ -780,4 +788,41 @@ describe("RelayEnvironmentDiscovery", () => {
       }),
     );
   });
+
+  it.effect(
+    "lists environments for opaque Dockyard relay sessions and rejects account switches mid-refresh",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* Ref.set(harness.clerkToken, "opaque-encrypted-d7-relay-session");
+        yield* Ref.set(harness.sessionIdentity, { accountId: "d7-user-1", opaqueToken: true });
+        yield* Effect.gen(function* () {
+          const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
+          const requests = yield* Ref.get(harness.statusRequests);
+          for (const environment of environments) {
+            yield* Deferred.succeed(
+              requests.get(environment.environmentId)!,
+              status(environment, "online"),
+            );
+          }
+          yield* discovery.refresh;
+
+          const listed = yield* SubscriptionRef.get(discovery.state);
+          expect(listed.listed).toBe(true);
+          expect(listed.environments.size).toBe(environments.length);
+          expect(Option.isNone(listed.error)).toBe(true);
+
+          // An account switch while reading an opaque token must fail auth instead of listing.
+          yield* Ref.set(
+            harness.onReadClerkToken,
+            Ref.set(harness.sessionIdentity, { accountId: "d7-user-2", opaqueToken: true }),
+          );
+          yield* discovery.refresh;
+          const switched = yield* SubscriptionRef.get(discovery.state);
+          expect(switched.listed).toBe(false);
+          expect(Option.isSome(switched.error)).toBe(true);
+          expect(yield* Ref.get(harness.listCalls)).toBe(1);
+        }).pipe(Effect.provide(harness.layer), Effect.scoped);
+      }),
+  );
 });
