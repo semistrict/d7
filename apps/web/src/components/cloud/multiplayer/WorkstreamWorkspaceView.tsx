@@ -3112,7 +3112,7 @@ export function WorkstreamWorkspaceView({
                     <span
                       key={repo}
                       className={cn(
-                        "group/repo inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
+                        "group/repo inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
                         isPrimary
                           ? "border-primary/30 bg-primary/5 text-foreground"
                           : "border-border/70 bg-muted/30 text-muted-foreground",
@@ -3128,23 +3128,23 @@ export function WorkstreamWorkspaceView({
                         }
                         onClick={() => void handleSetPrimaryProjectRepo(repo)}
                         className={cn(
-                          "inline-flex items-center gap-1 font-mono text-2xs",
+                          "inline-flex min-w-0 flex-1 items-center gap-1 font-mono text-2xs",
                           !isPrimary && "cursor-pointer hover:text-foreground",
                         )}
                       >
                         {isPrimary ? (
-                          <StarIcon className="size-3 fill-primary text-primary" />
+                          <StarIcon className="size-3 shrink-0 fill-primary text-primary" />
                         ) : (
-                          <FolderGit2Icon className="size-3 text-muted-foreground" />
+                          <FolderGit2Icon className="size-3 shrink-0 text-muted-foreground" />
                         )}
-                        <span>{repo}</span>
+                        <span className="truncate">{repo}</span>
                       </button>
                       <button
                         type="button"
                         disabled={savingProjects}
                         aria-label={gt`Remove project ${{ repo }}`}
                         onClick={() => void handleRemoveProjectRepo(repo)}
-                        className="ml-0.5 cursor-pointer rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/repo:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
+                        className="ml-0.5 shrink-0 cursor-pointer rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/repo:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
                       >
                         <XIcon className="size-3" />
                       </button>

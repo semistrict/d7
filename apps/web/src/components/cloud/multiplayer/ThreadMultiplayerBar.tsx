@@ -1129,8 +1129,8 @@ function ThreadMultiplayerBarConnected({
         threadId={threadId}
         threadTitle={threadTitle}
         access={access}
-        open={compact ? shareOpen : undefined}
-        onOpenChange={compact ? setShareOpen : undefined}
+        open={shareOpen}
+        onOpenChange={setShareOpen}
         anchor={popoverAnchor}
         hideTrigger={compact}
       />

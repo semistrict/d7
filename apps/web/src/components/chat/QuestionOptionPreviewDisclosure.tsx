@@ -20,8 +20,7 @@ export function QuestionOptionPreviewDisclosure({
   readonly className?: string;
 }) {
   const gt = useGT();
-  const trimmed = preview.trim();
-  if (trimmed.length === 0) return null;
+  if (preview.trim().length === 0) return null;
 
   return (
     <div className={cn("min-w-0", className)} data-question-option-preview="true">
@@ -41,7 +40,7 @@ export function QuestionOptionPreviewDisclosure({
         <CollapsiblePanel>
           <div className="mt-1.5 min-w-0 rounded-md border border-border/70 bg-muted/25 p-2.5">
             <ChatMarkdown
-              text={trimmed}
+              text={preview}
               cwd={cwd}
               threadRef={threadRef}
               lineBreaks

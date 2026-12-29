@@ -568,7 +568,7 @@ export function UserQuestionDetailDialog({
                       option.label,
                     );
                     return (
-                      <div key={optionValue} className="space-y-1">
+                      <div key={`${activeQuestion.id}:${optionValue}`} className="space-y-1">
                         <button
                           type="button"
                           disabled={!isEditable || !canOperate || submitting}

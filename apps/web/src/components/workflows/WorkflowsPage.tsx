@@ -4,7 +4,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowRunSubject } from "@t3tools/contracts/workflow";
 import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { EllipsisIcon, FileCode2Icon, ServerIcon } from "lucide-react";
+import { ChevronLeftIcon, EllipsisIcon, FileCode2Icon, ServerIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent } from "react";
 
 import { isElectron } from "~/env";
@@ -256,13 +256,15 @@ export function WorkflowsPage() {
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       <div className="flex min-h-0 min-w-0 flex-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <WorkspacePageHeader
-            electron={isElectron}
-            className="@container/workflows-header border-b"
-          >
+        <div className="@container/workflows-header flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+          <WorkspacePageHeader electron={isElectron} className="border-b">
             <WorkspaceBreadcrumb ariaLabel={gt`Workflows breadcrumb`} className="flex-1">
-              <WorkspaceBreadcrumbItem current={!editing}>
+              <WorkspaceBreadcrumbItem
+                current={!editing}
+                {...(search.file !== undefined
+                  ? { className: "hidden @[38rem]/workflows-header:flex" }
+                  : {})}
+              >
                 {editing ? (
                   <button
                     type="button"
@@ -281,7 +283,11 @@ export function WorkflowsPage() {
               </WorkspaceBreadcrumbItem>
               {editing ? (
                 <>
-                  <WorkspaceBreadcrumbSeparator>
+                  <WorkspaceBreadcrumbSeparator
+                    {...(search.file !== undefined
+                      ? { className: "hidden @[38rem]/workflows-header:flex" }
+                      : {})}
+                  >
                     <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
                   </WorkspaceBreadcrumbSeparator>
                   <WorkspaceBreadcrumbItem current={search.file === undefined}>
@@ -292,10 +298,15 @@ export function WorkflowsPage() {
                     ) : (
                       <button
                         type="button"
+                        aria-label={gt({ context: "workflow definition files" })`Definitions`}
                         onClick={() => openDefinitions(null)}
                         className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       >
-                        <WorkspaceBreadcrumbText>
+                        <ChevronLeftIcon
+                          aria-hidden
+                          className="size-4 shrink-0 @[38rem]/workflows-header:hidden"
+                        />
+                        <WorkspaceBreadcrumbText className="hidden @[38rem]/workflows-header:block">
                           <T context="workflow definition files">Definitions</T>
                         </WorkspaceBreadcrumbText>
                       </button>
@@ -305,10 +316,10 @@ export function WorkflowsPage() {
               ) : null}
               {search.file === undefined ? null : (
                 <>
-                  <WorkspaceBreadcrumbSeparator>
+                  <WorkspaceBreadcrumbSeparator className="hidden @[38rem]/workflows-header:flex">
                     <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
                   </WorkspaceBreadcrumbSeparator>
-                  <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
+                  <WorkspaceBreadcrumbItem current className="min-w-0 flex-1">
                     <h1 className="min-w-0" data-touch-menu onContextMenu={showFileMenu}>
                       <WorkspaceBreadcrumbText className="font-mono">
                         {search.file}
@@ -450,7 +461,9 @@ export function WorkflowsPage() {
                             <MenuItemLabel>
                               <T context="a D7 server to pick">Environment</T>
                             </MenuItemLabel>
-                            <MenuItemDetail>{serverLabel}</MenuItemDetail>
+                            <MenuItemDetail>
+                              <span className="block max-w-28 truncate">{serverLabel}</span>
+                            </MenuItemDetail>
                           </MenuSubTrigger>
                           <MenuSubPopup>
                             <MenuRadioGroup
@@ -476,7 +489,9 @@ export function WorkflowsPage() {
                                   value={environment.environmentId}
                                   closeOnClick
                                 >
-                                  {environment.label}
+                                  <span className="block max-w-52 truncate">
+                                    {environment.label}
+                                  </span>
                                 </MenuRadioItem>
                               ))}
                             </MenuRadioGroup>

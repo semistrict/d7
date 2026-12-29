@@ -261,7 +261,7 @@ it("reveals option previews via an inline disclosure without selecting the optio
           {
             label: "String DSL",
             description: "Inline script syntax.",
-            preview: "```ts\nconst b = dsl('x');\n```",
+            preview: "    # example indented code",
           },
         ],
         multiSelect: false,
@@ -298,7 +298,10 @@ it("reveals option previews via an inline disclosure without selecting the optio
   await expect.element(screen.getByText("const a = builder();")).toBeVisible();
 
   await userEvent.click(secondDisclosure);
-  await expect.element(screen.getByText("const b = dsl('x');")).toBeVisible();
+  const indentedCode = screen.getByText("# example indented code");
+  await expect.element(indentedCode).toBeVisible();
+  expect(indentedCode.element().closest("code")).not.toBeNull();
+  expect(indentedCode.element().closest("h1")).toBeNull();
 
   expect(onToggleOption).not.toHaveBeenCalled();
   expect(onAdvance).not.toHaveBeenCalled();

@@ -262,24 +262,31 @@ function Surface({
           ? gt`Saved and running`
           : null;
 
+  const statusLabel = canSave || offline ? status : gt`Read-only`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
       {actions === null
         ? null
         : createPortal(
             <>
-              <span className="shrink-0 text-xs text-muted-foreground" role="status">
-                {canSave || offline ? status : gt`Read-only`}
+              <span
+                className="hidden shrink-0 text-xs text-muted-foreground @[38rem]/workflows-header:inline"
+                role="status"
+              >
+                {statusLabel}
               </span>
               {canSave && onDelete !== undefined ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={saving || deleting || offline}
-                  onClick={() => void deleteNow()}
-                >
-                  <T context="verb, delete the workflow file">Delete</T>
-                </Button>
+                <span className="hidden shrink-0 @[38rem]/workflows-header:inline-flex">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={saving || deleting || offline}
+                    onClick={() => void deleteNow()}
+                  >
+                    <T context="verb, delete the workflow file">Delete</T>
+                  </Button>
+                </span>
               ) : null}
               {canSave ? (
                 <Button
@@ -293,8 +300,28 @@ function Surface({
             </>,
             actions,
           )}
+      {statusLabel !== null || (canSave && onDelete !== undefined) ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs @[38rem]/workflows-header:hidden">
+          <span className="min-w-0 text-muted-foreground" role="status">
+            {statusLabel}
+          </span>
+          {canSave && onDelete !== undefined ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={saving || deleting || offline}
+              onClick={() => void deleteNow()}
+            >
+              <T context="verb, delete the workflow file">Delete</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {stale ? (
-        <div role="status" className="flex shrink-0 items-center gap-3 border-b px-4 py-2 text-xs">
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2 text-xs"
+        >
           <span className="min-w-0 flex-1 text-muted-foreground">
             <T>The file changed on disk while you were editing. Saving replaces that change.</T>
           </span>
