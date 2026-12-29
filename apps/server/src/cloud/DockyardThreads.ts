@@ -510,16 +510,47 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
 
   const readState = Effect.fn("DockyardThreads.readState")(function* (threadId: ThreadId) {
     // Read first, so the state is never older than the sequence it is reported under.
-    const sequence = yield* events.latestApplicationSequence;
-    const thread = yield* projections.getThreadShell(threadId);
-    const records =
+    let sequence = yield* events.latestApplicationSequence;
+    let thread = yield* projections.getThreadShell(threadId);
+    let records =
       thread === null
         ? null
         : yield* projections.getThreadRecords(threadId, ["runs"], {
             latestRunLimit: REPORT_RUN_LIMIT,
           });
+    const sameLifecycleRevision = (
+      shell: OrchestrationV2ThreadShell | null,
+      app: {
+        readonly archivedAt: OrchestrationV2ThreadShell["archivedAt"];
+        readonly deletedAt: OrchestrationV2ThreadShell["deletedAt"];
+        readonly settledOverride: OrchestrationV2ThreadShell["settledOverride"];
+        readonly settledAt: OrchestrationV2ThreadShell["settledAt"];
+        readonly updatedAt: OrchestrationV2ThreadShell["updatedAt"];
+      } | null,
+    ) =>
+      shell !== null &&
+      app !== null &&
+      Equal.equals(shell.archivedAt, app.archivedAt) &&
+      Equal.equals(shell.deletedAt, app.deletedAt) &&
+      shell.settledOverride === app.settledOverride &&
+      Equal.equals(shell.settledAt, app.settledAt) &&
+      Equal.equals(shell.updatedAt, app.updatedAt);
+
+    if (thread !== null && records !== null && !sameLifecycleRevision(thread, records.thread)) {
+      sequence = yield* events.latestApplicationSequence;
+      thread = yield* projections.getThreadShell(threadId);
+      records =
+        thread === null
+          ? null
+          : yield* projections.getThreadRecords(threadId, ["runs"], {
+              latestRunLimit: REPORT_RUN_LIMIT,
+            });
+    }
     const runs = records?.runs ?? [];
-    const lifecycleActorThreadId = records?.thread.lifecycleActorThreadId;
+    const lifecycleActorThreadId =
+      records !== null && sameLifecycleRevision(thread, records.thread)
+        ? records.thread.lifecycleActorThreadId
+        : undefined;
     const state = threadState(thread, runs);
     if (state.type !== "idle" || state.lastTurn === null) {
       return { sequence, state, thread, lifecycleActorThreadId };

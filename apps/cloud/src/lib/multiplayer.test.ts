@@ -9472,11 +9472,37 @@ it("suppresses self-triggered organize/interrupt wakes, coordinator noise, obser
       status: "idle",
       finishedAt: clock,
       stoppedByThreadId: "coord-new",
+      stoppedTurnId: "run:w1:stopped",
       about: { title: "Worker 1", branch: "feat/w1", pullRequests: [] },
     },
     aliceMachineId,
   );
-  clock += 1_000;
+  // A delayed recap for the stopped turn must also stay suppressed for the interrupting watcher.
+  clock += 500;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "worker-1",
+    {
+      status: "idle",
+      finishedAt: clock - 500,
+      stoppedByThreadId: "coord-new",
+      stoppedTurnId: "run:w1:stopped",
+      about: {
+        title: "Worker 1",
+        branch: "feat/w1",
+        pullRequests: [],
+        recap: {
+          turnId: "run:w1:stopped",
+          done: "Stopped mid-run",
+          next: null,
+          blocked: null,
+          needsUser: null,
+        },
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 500;
   await orgDo.recordWorkstreamThread(
     alice.userId,
     "worker-1",
@@ -9586,18 +9612,71 @@ it("suppresses self-triggered organize/interrupt wakes, coordinator noise, obser
   await orgDo.alarm();
   expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeHydration);
 
-  // 4. Queued changes already read via d7_get_workstream or d7_list_workstream_events do NOT wake later.
+  // 4. Non-acknowledging getWorkstream (e.g. internal SpawnWorkstreams lookup) preserves pending wakes;
+  //    explicit d7_get_workstream (acknowledgeObserved: true) prunes snapshot-reflected wakes,
+  //    and d7_list_workstream_events acknowledges only the exact event seqs returned.
   const wakesBeforeObserved = deliveriesFor(a.socket, "coord-new").length;
   await orgDo.addWorkstreamItem(ws.id, {
     kind: "note",
-    title: "Mid-turn note",
+    title: "Internal lookup note",
     author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
   });
   await orgDo.getWorkstream(ws.id, aliceViewer, coordWatcher);
   clock += 20_000;
   await orgDo.alarm();
-  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeObserved);
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeObserved + 1);
+  ackDeliveries(a.machine, a.socket);
+  ackDeliveries(b.machine, b.socket);
 
+  const wakesAfterInternal = deliveriesFor(a.socket, "coord-new").length;
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Mid-turn note",
+    author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+  });
+  await orgDo.getWorkstream(ws.id, aliceViewer, coordWatcher, { acknowledgeObserved: true });
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesAfterInternal);
+
+  // Queue an unlink and a newer note, then read events with limit: 1 (returns only the note):
+  // the unreturned unlink must remain queued until actually read.
+  await orgDo.unlinkWorkstreamThread(ws.id, "worker-draft", aliceViewer);
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Newer note after unlink",
+    author: { userId: bob.userId, displayName: bob.displayName, avatarUrl: null },
+  });
+  const limitedEventsRes = await callTool(
+    { name: "d7_list_workstream_events", arguments: { workstreamId: ws.id, limit: 1 } },
+    alice,
+    "coord-new",
+    aliceKey,
+  );
+  expect(limitedEventsRes?.status).toBe(200);
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesAfterInternal + 1);
+  expect(deliveriesFor(a.socket, "coord-new").at(-1)!.delivery.text).toContain("thread.unlinked");
+  expect(deliveriesFor(a.socket, "coord-new").at(-1)!.delivery.text).not.toContain(
+    "Newer note after unlink",
+  );
+  ackDeliveries(a.machine, a.socket);
+  ackDeliveries(b.machine, b.socket);
+
+  // Reading full events acknowledges all returned seqs including unlinks.
+  const wakesBeforeFullEvents = deliveriesFor(a.socket, "coord-new").length;
+  await orgDo.linkWorkstreamThread(
+    ws.id,
+    {
+      threadId: "worker-draft",
+      environmentId: "env_alice",
+      title: "Draft PR worker",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    },
+    aliceViewer,
+  );
   await orgDo.unlinkWorkstreamThread(ws.id, "worker-draft", aliceViewer);
   const eventsRes = await callTool(
     { name: "d7_list_workstream_events", arguments: { workstreamId: ws.id } },
@@ -9609,12 +9688,14 @@ it("suppresses self-triggered organize/interrupt wakes, coordinator noise, obser
   clock += 20_000;
   await orgDo.alarm();
   ackDeliveries(b.machine, b.socket);
-  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeObserved);
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeFullEvents);
 
-  // 5. Completing a workstream retires its coordinator, blocks assigning a new coordinator/watch,
-  //    notifies non-coordinator watchers once, and suppresses subsequent thread wakes.
+  // 5. Completing a workstream retires its coordinator, clears launch holds, blocks assigning a
+  //    new coordinator/watch, notifies non-coordinator watchers once, and suppresses subsequent
+  //    thread status and unlink wakes.
   const bobWakesBeforeComplete = deliveriesFor(b.socket, "bob-watch").length;
   await orgDo.updateWorkstream(ws.id, { status: "completed" }, coordWatcher);
+  expect(await orgDo.workstreamWatchHoldsOf(bob.userId, bobMachineId)).toEqual([]);
   const afterComplete = await orgDo.getWorkstream(ws.id, aliceViewer);
   expect(afterComplete?.workstream.coordinator).toBeNull();
   expect(
@@ -9642,11 +9723,11 @@ it("suppresses self-triggered organize/interrupt wakes, coordinator noise, obser
   clock += 20_000;
   await orgDo.alarm();
   // Bob receives the completion transition wake; retired coordinator does not.
-  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeObserved);
+  expect(deliveriesFor(a.socket, "coord-new")).toHaveLength(wakesBeforeFullEvents);
   expect(deliveriesFor(b.socket, "bob-watch")).toHaveLength(bobWakesBeforeComplete + 1);
   ackDeliveries(b.machine, b.socket);
 
-  // Subsequent thread status updates on the already-completed workstream must not wake Bob.
+  // Subsequent thread status updates and unlinks on the already-completed workstream must not wake Bob.
   const bobWakesAfterComplete = deliveriesFor(b.socket, "bob-watch").length;
   await orgDo.recordWorkstreamThread(
     alice.userId,
@@ -9658,6 +9739,7 @@ it("suppresses self-triggered organize/interrupt wakes, coordinator noise, obser
     },
     aliceMachineId,
   );
+  await orgDo.unlinkWorkstreamThread(ws.id, "worker-1", aliceViewer);
   clock += 20_000;
   await orgDo.alarm();
   expect(deliveriesFor(b.socket, "bob-watch")).toHaveLength(bobWakesAfterComplete);

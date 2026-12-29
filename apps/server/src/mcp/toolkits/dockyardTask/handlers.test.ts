@@ -969,7 +969,7 @@ it.effect(
       ).toEqual([
         "POST /api/dockyard/workstreams",
         "GET /api/dockyard/workstreams?teamSlug=core-eng",
-        "GET /api/dockyard/workstreams/ws_1",
+        "GET /api/dockyard/workstreams/ws_1?acknowledgeObserved=1",
         "PATCH /api/dockyard/workstreams/ws_1",
         "POST /api/dockyard/workstreams/ws_1/items",
         "POST /api/dockyard/workstreams/ws_1/threads",

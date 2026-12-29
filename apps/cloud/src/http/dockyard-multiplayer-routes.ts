@@ -1312,6 +1312,7 @@ export async function handleDockyardMultiplayerRoutes(
   if (wsMatch?.[1]) {
     const wsId = decodeURIComponent(wsMatch[1]);
     if (method === "GET") {
+      const acknowledgeObserved = url.searchParams.get("acknowledgeObserved") === "1";
       const detail = await orgDo.getWorkstream(
         wsId,
         {
@@ -1320,6 +1321,7 @@ export async function handleDockyardMultiplayerRoutes(
           canWrite,
         },
         source,
+        acknowledgeObserved ? { acknowledgeObserved: true } : undefined,
       );
       if (!detail) return json({ error: "Workstream not found." }, 404);
       return json(detail, 200);

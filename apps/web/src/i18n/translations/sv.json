@@ -14020,5 +14020,8 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " av ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Rensa",
   "ec68edf44536228d": "Inga uppgifter matchar de aktuella filtren.",
-  "3fe9728594a7340c": "Rensa filter"
+  "3fe9728594a7340c": "Rensa filter",
+  "b288a0e62c48101b": "Arbetsströmmen är stängd",
+  "388050ca93beb097": "Öppna denna arbetsström igen innan du startar om dess koordinator.",
+  "30cc0941962c1a2a": "Arbetsströmmen är inte längre öppen för tilldelning av koordinator."
 }

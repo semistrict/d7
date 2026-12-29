@@ -7169,17 +7169,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
-          const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
+          const promotesSettled = thread.settledOverride === "settled";
+          const promotes = promotesSettled || thread.snoozedUntil != null;
+          const { lifecycleActorThreadId: _prevActor, ...rest } = thread;
           return {
-            ...thread,
+            ...(promotesSettled ? rest : thread),
             pinnedAt: alreadyPinned ? thread.pinnedAt : now,
             ...(alreadyPinned || command.orderKey === undefined
               ? {}
               : { pinOrderKey: command.orderKey }),
-            settledOverride:
-              thread.settledOverride === "settled" ? "active" : thread.settledOverride,
-            settledAt: thread.settledOverride === "settled" ? null : thread.settledAt,
-            ...(thread.settledOverride === "settled" ? { unsettledAt: now } : {}),
+            settledOverride: promotesSettled ? "active" : thread.settledOverride,
+            settledAt: promotesSettled ? null : thread.settledAt,
+            ...(promotesSettled
+              ? {
+                  unsettledAt: now,
+                  ...(command.actorThreadId !== undefined
+                    ? { lifecycleActorThreadId: command.actorThreadId }
+                    : {}),
+                }
+              : {}),
             snoozedUntil: null,
             snoozedAt: null,
             lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,

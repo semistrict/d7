@@ -1260,13 +1260,12 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         assert.equal((yield* monitorWakesFor(otherWatcher)).length, 2);
         assert.include((yield* monitorWakesFor(otherWatcher))[1]!.text, "Thread was settled.");
 
-        // 3. User (no actorThreadId) unsettles target -> clears actor and wakes BOTH watchers.
+        // 3. User (no actorThreadId) pins the settled target -> promotes to active, clears stale actor, wakes BOTH.
         yield* TestClock.adjust("1 second");
         yield* engine.dispatch({
-          type: "thread.unsettle",
-          commandId: CommandId.make(nextId("user-unsettle")),
+          type: "thread.pin",
+          commandId: CommandId.make(nextId("user-pin-reopen")),
           threadId: target,
-          reason: "user",
         });
         yield* reactor.evaluateWatcher(actorWatcher);
         yield* reactor.evaluateWatcher(otherWatcher);
@@ -1274,7 +1273,33 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         assert.include((yield* monitorWakesFor(actorWatcher))[1]!.text, "Thread was unsettled");
         assert.equal((yield* monitorWakesFor(otherWatcher)).length, 3);
 
-        // 4. actorWatcher archives target -> silently drops actorWatcher's watch, wakes otherWatcher.
+        // 4. actorWatcher settles again, then pins it itself -> suppresses self-wake on pin reopen, wakes otherWatcher.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("self-settle-again")),
+          threadId: target,
+          actorThreadId: actorWatcher,
+        });
+        yield* reactor.evaluateWatcher(actorWatcher);
+        yield* reactor.evaluateWatcher(otherWatcher);
+        assert.equal((yield* monitorWakesFor(actorWatcher)).length, 2);
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 4);
+
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make(nextId("self-pin-reopen")),
+          threadId: target,
+          actorThreadId: actorWatcher,
+        });
+        yield* reactor.evaluateWatcher(actorWatcher);
+        yield* reactor.evaluateWatcher(otherWatcher);
+        assert.equal((yield* monitorWakesFor(actorWatcher)).length, 2);
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 5);
+        assert.include((yield* monitorWakesFor(otherWatcher))[4]!.text, "Thread was unsettled");
+
+        // 5. actorWatcher archives target -> silently drops actorWatcher's watch, wakes otherWatcher.
         yield* TestClock.adjust("1 second");
         yield* engine.dispatch({
           type: "thread.archive",
@@ -1289,8 +1314,8 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
           (yield* engine.getThreadRecords(actorWatcher, [])).thread.threadWatches ?? [],
           [],
         );
-        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 4);
-        assert.include((yield* monitorWakesFor(otherWatcher))[3]!.text, "Thread was archived");
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 6);
+        assert.include((yield* monitorWakesFor(otherWatcher))[5]!.text, "Thread was archived");
       }),
   );
 });

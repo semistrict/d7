@@ -675,7 +675,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           // thread that is already pinned, and a projection read before this
           // command can be stale if an unpin commits in between.
           const orderKey = yield* topOfPinnedRunKey(threads);
-          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
+          command = {
+            ...common,
+            ...actorFields,
+            type: "thread.pin",
+            ...(orderKey ? { orderKey } : {}),
+          };
           break;
         }
         default:

@@ -191,11 +191,19 @@ const eventsTool: ThreadTool = {
         ...(limit !== undefined ? { limit } : {}),
       },
     );
-    if (result && result.latestSeq > 0) {
+    if (result && result.events.length > 0) {
+      if (result.latestSeq > 0) {
+        await org
+          .acknowledgeCoordinatorEvents(id, caller.watcher, result.latestSeq)
+          .catch(() => undefined);
+      }
       await org
-        .acknowledgeCoordinatorEvents(id, caller.watcher, result.latestSeq)
+        .acknowledgeWatchedEvents(
+          id,
+          caller,
+          result.events.map((event) => event.seq),
+        )
         .catch(() => undefined);
-      await org.acknowledgeWatchedEvents(id, caller, result.latestSeq).catch(() => undefined);
     }
     return result
       ? Response.json(result)

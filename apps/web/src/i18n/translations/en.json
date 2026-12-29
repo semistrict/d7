@@ -13746,5 +13746,8 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " of ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Clear",
   "ec68edf44536228d": "No tasks match the current filters.",
-  "3fe9728594a7340c": "Clear filters"
+  "3fe9728594a7340c": "Clear filters",
+  "b288a0e62c48101b": "Workstream is closed",
+  "388050ca93beb097": "Reopen this workstream before restarting its coordinator.",
+  "30cc0941962c1a2a": "The workstream is no longer open for coordinator assignment."
 }

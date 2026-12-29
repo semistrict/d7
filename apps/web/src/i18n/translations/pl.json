@@ -15161,5 +15161,8 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " z ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Wyczyść",
   "ec68edf44536228d": "Brak zadań pasujących do bieżących filtrów.",
-  "3fe9728594a7340c": "Wyczyść filtry"
+  "3fe9728594a7340c": "Wyczyść filtry",
+  "b288a0e62c48101b": "Workstream jest zamknięty",
+  "388050ca93beb097": "Otwórz ponownie ten workstream przed zrestartowaniem jego koordynatora.",
+  "30cc0941962c1a2a": "Ten workstream nie jest już otwarty do przypisania koordynatora."
 }

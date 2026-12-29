@@ -195,11 +195,44 @@ export class WorkstreamWatches {
   private readonly sql: SqlStorage;
   private readonly host: WatchHost;
   private readonly shard: WorkstreamShard;
+  private readonly observedStateSeq = new Map<string, number>();
+  private readonly observedEventSeqs = new Map<string, Set<number>>();
 
   constructor(sql: SqlStorage, shard: WorkstreamShard, host: WatchHost) {
     this.shard = shard;
     this.sql = sql;
     this.host = host;
+  }
+
+  private obsKey(workstream: string, who: Pick<Watcher, "machine" | "watcher">): string {
+    return `${workstream}\0${who.machine}\0${who.watcher}`;
+  }
+
+  private clearObserved(workstream: string, who?: Pick<Watcher, "machine" | "watcher">): void {
+    if (who) {
+      const key = this.obsKey(workstream, who);
+      this.observedStateSeq.delete(key);
+      this.observedEventSeqs.delete(key);
+      return;
+    }
+    const prefix = `${workstream}\0`;
+    for (const key of this.observedStateSeq.keys()) {
+      if (key.startsWith(prefix)) this.observedStateSeq.delete(key);
+    }
+    for (const key of this.observedEventSeqs.keys()) {
+      if (key.startsWith(prefix)) this.observedEventSeqs.delete(key);
+    }
+  }
+
+  private isAlreadyObserved(row: Row, change: WatchChange): boolean {
+    if (isPrRow(row) || change.seq === undefined) return false;
+    const key = this.obsKey(row.workstream, row);
+    if (this.observedEventSeqs.get(key)?.has(change.seq)) return true;
+    if (change.forLaunch !== true && change.eventType !== "thread.unlinked") {
+      const observedSeq = this.observedStateSeq.get(key) ?? 0;
+      if (change.seq <= observedSeq) return true;
+    }
+    return false;
   }
 
   private rows(workstream: string) {
@@ -445,6 +478,7 @@ export class WorkstreamWatches {
     const rows = this.rows(workstream).filter(
       (row) => !who || (row.machine === who.machine && row.watcher === who.watcher),
     );
+    this.clearObserved(workstream, who);
     if (!rows.length) return;
     const affected = new Map<string, { readonly owner: string; readonly machine: string }>();
     for (const row of rows) {
@@ -457,6 +491,95 @@ export class WorkstreamWatches {
     });
     this.host.wakeChanged();
     if (affected.size > 0) this.host.watchesChanged?.([...affected.values()]);
+  }
+
+  /**
+   * Ends launch-only waits and direct PR notices when a workstream completes, and triggers a watch
+   * hold sync so machines drop holds immediately while ongoing watchers can still receive the
+   * completion event.
+   */
+  async clearLaunchesOnComplete(workstream: string): Promise<void> {
+    const rows = this.rows(workstream);
+    if (!rows.length) {
+      this.clearObserved(workstream);
+      return;
+    }
+    const affected = new Map<string, { readonly owner: string; readonly machine: string }>();
+    let changedDue = false;
+    await this.shard.write(async (db) => {
+      for (const stale of rows) {
+        const current = this.lookup(workstream, stale, isPrRow(stale) ? "pr" : "watch");
+        if (!current) continue;
+        if (isPrRow(current)) {
+          await db.delete("workstreamWatches", current.id);
+          if (current.due !== null) changedDue = true;
+          continue;
+        }
+        affected.set(`${current.owner}:${current.machine}`, {
+          owner: current.owner,
+          machine: current.machine,
+        });
+        const launches = launchesOf(current);
+        if (!current.ongoing && !current.delivery) {
+          await db.delete("workstreamWatches", current.id);
+          this.clearObserved(workstream, current);
+          if (current.due !== null) changedDue = true;
+        } else if (launches.length > 0) {
+          await db.patch("workstreamWatches", current.id, { launches: "[]" });
+        }
+      }
+    });
+    if (changedDue) this.host.wakeChanged();
+    if (affected.size > 0) this.host.watchesChanged?.([...affected.values()]);
+  }
+
+  /** Deletes watch rows on a completed workstream that have no queued completion delivery left. */
+  async pruneUndeliveredOnComplete(workstream: string): Promise<void> {
+    const rows = this.watchRows(workstream);
+    if (!rows.length) return;
+    const affected = new Map<string, { readonly owner: string; readonly machine: string }>();
+    let deletedAny = false;
+    await this.shard.write(async (db) => {
+      for (const stale of rows) {
+        const current = this.lookup(workstream, stale, "watch");
+        if (!current || current.delivery !== null) continue;
+        await db.delete("workstreamWatches", current.id);
+        this.clearObserved(workstream, current);
+        deletedAny = true;
+        affected.set(`${current.owner}:${current.machine}`, {
+          owner: current.owner,
+          machine: current.machine,
+        });
+      }
+    });
+    if (deletedAny) this.host.wakeChanged();
+    if (affected.size > 0) this.host.watchesChanged?.([...affected.values()]);
+  }
+
+  private async removeLaunchSilently(
+    workstream: string,
+    who: Watcher,
+    threadId: string,
+  ): Promise<void> {
+    let changed = false;
+    let deleted = false;
+    await this.shard.write(async (db) => {
+      const current = this.lookup(workstream, who, "watch");
+      if (!current) return;
+      const launches = launchesOf(current);
+      const remaining = launches.filter((id) => id !== threadId);
+      if (remaining.length === launches.length) return;
+      changed = true;
+      if (!current.ongoing && remaining.length === 0 && !current.delivery) {
+        await db.delete("workstreamWatches", current.id);
+        this.clearObserved(workstream, current);
+        deleted = true;
+      } else {
+        await db.patch("workstreamWatches", current.id, { launches: JSON.stringify(remaining) });
+      }
+    });
+    if (deleted) this.host.wakeChanged();
+    if (changed) this.host.watchesChanged?.([{ owner: who.owner, machine: who.machine }]);
   }
 
   async unlinked(workstream: string, threadId: string, actor?: Watcher, seq?: number) {
@@ -482,19 +605,13 @@ export class WorkstreamWatches {
         const ongoingMatches = row.ongoing === 1 && matchesFilter(row, unlinkChange);
         if (launched || ongoingMatches) {
           // Omit threadId: the link is already deleted, so keeping threadId would fail visibility checks at flush.
-          await this.queue(row, unlinkChange, remaining);
+          await this.queue(row, unlinkChange, launched ? { removeLaunch: threadId } : undefined);
         }
         if (launched) {
           this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
         }
       } else if (launched) {
-        if (!row.ongoing && !remaining.length && !row.delivery) await this.stop(workstream, row);
-        else {
-          await this.shard.write((db) =>
-            db.patch("workstreamWatches", row.id, { launches: JSON.stringify(remaining) }),
-          );
-          this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
-        }
+        await this.removeLaunchSilently(workstream, row, threadId);
       }
     }
   }
@@ -502,12 +619,17 @@ export class WorkstreamWatches {
   async changed(
     workstream: string,
     topic: string,
-    actor?: Watcher,
+    actor?: Watcher | ReadonlyArray<Watcher>,
     details?: Omit<WatchChange, "topic">,
   ) {
     const change: WatchChange = { topic, ...details };
+    const excludedWatchers = new Set(
+      (Array.isArray(actor) ? actor : actor !== undefined ? [actor] : []).map(
+        (entry) => entry.watcher,
+      ),
+    );
     for (const row of this.watchRows(workstream)) {
-      if (!row.ongoing || (actor !== undefined && row.watcher === actor.watcher)) continue;
+      if (!row.ongoing || excludedWatchers.has(row.watcher)) continue;
       if (!matchesFilter(row, change)) continue;
       if (details?.threadId && !this.host.visible(row, workstream, details.threadId)) continue;
       await this.queue(row, change);
@@ -515,8 +637,9 @@ export class WorkstreamWatches {
   }
 
   /**
-   * Prunes queued debounced watch changes that the watcher has already observed (e.g., via
-   * `d7_list_workstream_events` or `d7_get_workstream`), avoiding a redundant wake after its turn.
+   * Prunes queued debounced watch changes reflected in a workstream snapshot (`d7_get_workstream`)
+   * and remembers the observed sequence so changes still awaiting async coordinator start cannot
+   * wake this watcher redundantly.
    */
   async acknowledgeChangesUpTo(
     workstream: string,
@@ -526,12 +649,17 @@ export class WorkstreamWatches {
   ): Promise<void> {
     if (!Number.isFinite(upToSeq) || upToSeq <= 0) return;
     const includeAll = options?.includeUnlinksAndLaunches === true;
+    const initial = this.lookup(workstream, who, "watch");
+    if (!initial) return;
+    if (!includeAll) {
+      const key = this.obsKey(workstream, who);
+      const prev = this.observedStateSeq.get(key) ?? 0;
+      if (upToSeq > prev) this.observedStateSeq.set(key, upToSeq);
+    }
     const isObserved = (change: WatchChange) =>
       change.seq !== undefined &&
       change.seq <= upToSeq &&
       (includeAll || (change.forLaunch !== true && change.eventType !== "thread.unlinked"));
-    const initial = this.lookup(workstream, who, "watch");
-    if (!initial) return;
     const initialChanges = changesOf(initial);
     if (!initialChanges.some(isObserved)) return;
 
@@ -552,6 +680,66 @@ export class WorkstreamWatches {
         clearedDue = current.due !== null;
       } else {
         // Rotate delivery id so an in-flight flush loop never dispatches the pre-pruned batch.
+        await db.patch("workstreamWatches", current.id, {
+          changes: JSON.stringify(remaining),
+          delivery: watchPrefix(workstream) + crypto.randomUUID(),
+        });
+      }
+    });
+    if (clearedDue) this.host.wakeChanged();
+  }
+
+  /**
+   * Prunes only the exact event sequences actually returned by `d7_list_workstream_events`,
+   * preserving earlier unreturned events (e.g. under `limit`) and invisible-thread notices.
+   */
+  async acknowledgeChangeSeqs(
+    workstream: string,
+    who: Watcher,
+    seqs: ReadonlyArray<number>,
+  ): Promise<void> {
+    const seqSet = new Set<number>();
+    for (const seq of seqs) {
+      if (Number.isFinite(seq) && seq > 0) seqSet.add(Math.floor(seq));
+    }
+    if (seqSet.size === 0) return;
+    const initial = this.lookup(workstream, who, "watch");
+    if (!initial) return;
+    const key = this.obsKey(workstream, who);
+    let seen = this.observedEventSeqs.get(key);
+    if (!seen) {
+      seen = new Set<number>();
+      this.observedEventSeqs.set(key, seen);
+    }
+    for (const seq of seqSet) seen.add(seq);
+    if (seen.size > 256) {
+      const trimmed = [...seen].sort((a, b) => a - b).slice(-256);
+      this.observedEventSeqs.set(key, new Set(trimmed));
+    }
+
+    const initialChanges = changesOf(initial);
+    if (!initialChanges.some((change) => change.seq !== undefined && seqSet.has(change.seq))) {
+      return;
+    }
+
+    let clearedDue = false;
+    await this.shard.write(async (db) => {
+      const current = this.lookup(workstream, who, "watch");
+      if (!current) return;
+      const existing = changesOf(current);
+      const remaining = existing.filter(
+        (change) => change.seq === undefined || !seqSet.has(change.seq),
+      );
+      if (remaining.length === existing.length) return;
+      if (remaining.length === 0) {
+        await db.patch("workstreamWatches", current.id, {
+          changes: "[]",
+          delivery: null,
+          due: null,
+          first_change_at: null,
+        });
+        clearedDue = current.due !== null;
+      } else {
         await db.patch("workstreamWatches", current.id, {
           changes: JSON.stringify(remaining),
           delivery: watchPrefix(workstream) + crypto.randomUUID(),
@@ -610,6 +798,7 @@ export class WorkstreamWatches {
       readonly registering?: Watcher;
       readonly excludeWatcher?: Watcher;
       readonly statusSourceThreadId?: string | null | undefined;
+      readonly recapSourceThreadId?: string | null | undefined;
       readonly fromWatch?: boolean | undefined;
       readonly statusEventSeq?: number | undefined;
       readonly recapChanged?: boolean | undefined;
@@ -620,6 +809,7 @@ export class WorkstreamWatches {
     const registering = options?.registering;
     const excludeWatcher = options?.excludeWatcher;
     const statusSourceThreadId = options?.statusSourceThreadId ?? null;
+    const recapSourceThreadId = options?.recapSourceThreadId ?? null;
     const transition = threadStatusTransition(report, previous, options?.fromWatch === true);
     const recapChanged = options?.recapChanged === true;
     const prEventToWatchers = options?.prEventToWatchers ?? [];
@@ -643,7 +833,7 @@ export class WorkstreamWatches {
       if (!row.ongoing && !(launched && transition !== null)) continue;
       if (!this.host.visible(row, workstream, threadId)) continue;
 
-      let nextLaunches = launches;
+      let removedLaunch: string | undefined;
       if (transition !== null) {
         const statusChange: WatchChange = {
           topic: transition.topic,
@@ -657,31 +847,32 @@ export class WorkstreamWatches {
           transition.topic !== "needs-user" &&
           transition.topic !== "unsettled" &&
           transition.topic !== "unarchived";
-        nextLaunches = finished ? launches.filter((id) => id !== threadId) : launches;
+        if (finished && launched) removedLaunch = threadId;
         const suppressedForActor =
           statusSourceThreadId !== null && row.watcher === statusSourceThreadId;
         if (suppressedForActor) {
-          if (nextLaunches.length !== launches.length) {
-            if (!row.ongoing && !nextLaunches.length && !row.delivery) {
-              await this.stop(workstream, row);
-            } else {
-              await this.shard.write((db) =>
-                db.patch("workstreamWatches", row.id, { launches: JSON.stringify(nextLaunches) }),
-              );
-              this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
-            }
+          if (removedLaunch !== undefined) {
+            await this.removeLaunchSilently(workstream, row, removedLaunch);
           }
         } else {
           if (launched || (row.ongoing === 1 && matchesFilter(row, statusChange))) {
-            await this.queue(row, statusChange, nextLaunches);
+            await this.queue(
+              row,
+              statusChange,
+              removedLaunch !== undefined ? { removeLaunch: removedLaunch } : undefined,
+            );
           }
-          if (nextLaunches.length !== launches.length) {
+          if (removedLaunch !== undefined) {
             this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
           }
         }
       }
 
-      if (recapChanged && row.ongoing) {
+      if (
+        recapChanged &&
+        row.ongoing &&
+        (recapSourceThreadId === null || row.watcher !== recapSourceThreadId)
+      ) {
         const recapChange: WatchChange = {
           topic: "recap updated",
           eventType: "thread.recap_updated",
@@ -690,7 +881,7 @@ export class WorkstreamWatches {
         };
         if (matchesFilter(row, recapChange)) {
           const refreshed = this.lookup(workstream, row, "watch") ?? row;
-          await this.queue(refreshed, recapChange, nextLaunches);
+          await this.queue(refreshed, recapChange);
         }
       }
 
@@ -699,75 +890,107 @@ export class WorkstreamWatches {
           const scopedPrChange: WatchChange = { ...prChange, threadId };
           if (!matchesFilter(row, scopedPrChange)) continue;
           const refreshed = this.lookup(workstream, row, "watch") ?? row;
-          await this.queue(refreshed, scopedPrChange, nextLaunches);
+          await this.queue(refreshed, scopedPrChange);
         }
       }
     }
   }
 
-  private async queue(row: Row, change: WatchChange, launches = launchesOf(row)) {
-    let replacedLaunch = false;
-    const changes = changesOf(row).filter((entry) => {
-      if (change.prUrl && entry.prUrl === change.prUrl && entry.eventType === change.eventType) {
-        if (entry.forLaunch === true) replacedLaunch = true;
-        return false;
+  private async queue(row: Row, change: WatchChange, options?: { readonly removeLaunch?: string }) {
+    const kind = isPrRow(row) ? "pr" : "watch";
+    let dueChanged = false;
+    let droppedHold = false;
+    await this.shard.write(async (db) => {
+      const current = this.lookup(row.workstream, row, kind);
+      if (!current) return;
+      const currentLaunches = launchesOf(current);
+      const launches =
+        options?.removeLaunch !== undefined
+          ? currentLaunches.filter((id) => id !== options.removeLaunch)
+          : currentLaunches;
+
+      if (this.isAlreadyObserved(current, change)) {
+        if (launches.length !== currentLaunches.length) {
+          if (!current.ongoing && launches.length === 0 && !current.delivery) {
+            await db.delete("workstreamWatches", current.id);
+            this.clearObserved(current.workstream, current);
+            dueChanged = current.due !== null;
+          } else {
+            await db.patch("workstreamWatches", current.id, { launches: JSON.stringify(launches) });
+          }
+          droppedHold = true;
+        }
+        return;
       }
+
+      let replacedLaunch = false;
+      const changes = changesOf(current).filter((entry) => {
+        if (change.prUrl && entry.prUrl === change.prUrl && entry.eventType === change.eventType) {
+          if (entry.forLaunch === true) replacedLaunch = true;
+          return false;
+        }
+        if (
+          !change.prUrl &&
+          change.threadId &&
+          entry.threadId === change.threadId &&
+          !entry.prUrl &&
+          entry.eventType === change.eventType
+        ) {
+          if (entry.forLaunch === true) replacedLaunch = true;
+          return false;
+        }
+        return true;
+      });
+      const nextChange: WatchChange =
+        replacedLaunch && change.forLaunch !== true ? { ...change, forLaunch: true } : change;
       if (
-        !change.prUrl &&
-        change.threadId &&
-        entry.threadId === change.threadId &&
-        !entry.prUrl &&
-        entry.eventType === change.eventType
+        !changes.some(
+          (entry) =>
+            entry.topic === nextChange.topic &&
+            entry.eventType === nextChange.eventType &&
+            entry.threadId === nextChange.threadId &&
+            entry.filterThreadId === nextChange.filterThreadId &&
+            entry.prUrl === nextChange.prUrl &&
+            entry.summary === nextChange.summary,
+        )
       ) {
-        if (entry.forLaunch === true) replacedLaunch = true;
-        return false;
+        changes.push(nextChange);
       }
-      return true;
-    });
-    const nextChange: WatchChange =
-      replacedLaunch && change.forLaunch !== true ? { ...change, forLaunch: true } : change;
-    if (
-      !changes.some(
-        (entry) =>
-          entry.topic === nextChange.topic &&
-          entry.eventType === nextChange.eventType &&
-          entry.threadId === nextChange.threadId &&
-          entry.filterThreadId === nextChange.filterThreadId &&
-          entry.prUrl === nextChange.prUrl &&
-          entry.summary === nextChange.summary,
-      )
-    ) {
-      changes.push(nextChange);
-    }
 
-    const now = Date.now();
-    const firstChangeAt = row.first_change_at ?? now;
-    const maxDue = firstChangeAt + WORKSTREAM_EVENT_MAX_WAIT_MS;
-    const nextDue = Math.min(now + WORKSTREAM_EVENT_DEBOUNCE_MS, maxDue);
-    const prefix = isPrRow(row) ? prNoticePrefix(row.workstream) : watchPrefix(row.workstream);
+      const now = Date.now();
+      const firstChangeAt = current.first_change_at ?? now;
+      const maxDue = firstChangeAt + WORKSTREAM_EVENT_MAX_WAIT_MS;
+      const nextDue = Math.min(now + WORKSTREAM_EVENT_DEBOUNCE_MS, maxDue);
+      const prefix = isPrRow(current)
+        ? prNoticePrefix(current.workstream)
+        : watchPrefix(current.workstream);
 
-    const isCoord =
-      !isPrRow(row) && (this.host.isCoordinator?.(row.workstream, row.watcher) ?? false);
-    const wasHolding =
-      !isPrRow(row) &&
-      (launchesOf(row).length > 0 || (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
-    const willHold =
-      !isPrRow(row) &&
-      (launches.length > 0 || (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
+      const isCoord =
+        !isPrRow(current) &&
+        (this.host.isCoordinator?.(current.workstream, current.watcher) ?? false);
+      const wasHolding =
+        !isPrRow(current) &&
+        (currentLaunches.length > 0 ||
+          (current.ongoing === 1 && (current.explicit_watch === 1 || !isCoord)));
+      const willHold =
+        !isPrRow(current) &&
+        (launches.length > 0 ||
+          (current.ongoing === 1 && (current.explicit_watch === 1 || !isCoord)));
 
-    // Keep row.hold_gen intact through the debounce window so flush() stamps wake().holdId;
-    // holdForRow() already excludes non-holding rows, and watchesChanged drops the local hold now.
-    await this.shard.write((db) =>
-      db.patch("workstreamWatches", row.id, {
+      // Keep row.hold_gen intact through the debounce window so flush() stamps wake().holdId;
+      // holdForRow() already excludes non-holding rows, and watchesChanged drops the local hold now.
+      await db.patch("workstreamWatches", current.id, {
         changes: JSON.stringify(changes.slice(-50)),
         launches: JSON.stringify(launches),
         delivery: prefix + crypto.randomUUID(),
         first_change_at: firstChangeAt,
         due: nextDue,
-      }),
-    );
-    if (row.due !== nextDue) this.host.wakeChanged();
-    if (wasHolding && !willHold) {
+      });
+      dueChanged = current.due !== nextDue;
+      droppedHold = wasHolding && !willHold;
+    });
+    if (dueChanged) this.host.wakeChanged();
+    if (droppedHold) {
       this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
     }
   }
@@ -920,9 +1143,17 @@ export class WorkstreamWatches {
         const current = this.lookup(row.workstream, row, prMode ? "pr" : "watch");
         if (current?.delivery !== row.delivery) return;
         if (result === "retry") await db.patch("workstreamWatches", row.id, { due: now + 60000 });
-        else if (prMode || result === "gone" || (!current.ongoing && !launchesOf(current).length)) {
+        else if (
+          prMode ||
+          result === "gone" ||
+          (!current.ongoing && !launchesOf(current).length) ||
+          this.host.isWorkstreamClosed?.(row.workstream) === true
+        ) {
           await db.delete("workstreamWatches", row.id);
-          if (!prMode) deletedWatchRow = true;
+          if (!prMode) {
+            this.clearObserved(row.workstream, row);
+            deletedWatchRow = true;
+          }
         } else {
           const isCoord =
             !prMode && (this.host.isCoordinator?.(row.workstream, row.watcher) ?? false);
