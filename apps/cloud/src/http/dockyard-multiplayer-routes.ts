@@ -9,7 +9,6 @@ import {
 import {
   DOCKYARD_THREAD_TOOLS_PATH,
   DOCKYARD_WATCH_HOLD_HEADER,
-  type WorkstreamWatchHoldSync,
 } from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
@@ -207,20 +206,13 @@ export async function handleDockyardMultiplayerRoutes(
       filter = parsed.filter;
     }
     const wsId = decodeURIComponent(watchMatch[1]);
-    const previousHold =
-      method === "DELETE" ? await orgDo.getWorkstreamWatchHold(wsId, source) : null;
     const result = await orgDo.setWorkstreamWatch(wsId, source, method === "PUT", filter);
     if (!result) return json({ error: "Active workstream not found." }, 404);
-    const seq = await orgDo.syncMachineWatchHolds(source.owner, source.machine);
-    const nextHold = method === "PUT" ? await orgDo.getWorkstreamWatchHold(wsId, source) : null;
-    const syncHeader: WorkstreamWatchHoldSync | null =
-      method === "PUT"
-        ? nextHold !== null
-          ? { action: "open", hold: nextHold, ...(seq !== undefined ? { seq } : {}) }
-          : null
-        : previousHold !== null
-          ? { action: "release", holdId: previousHold.id, ...(seq !== undefined ? { seq } : {}) }
-          : null;
+    const syncHeader = await orgDo.syncMachineWatchHolds(
+      source.owner,
+      source.machine,
+      source.watcher,
+    );
     const response = json(result);
     if (syncHeader !== null) {
       response.headers.set(
@@ -1186,17 +1178,15 @@ export async function handleDockyardMultiplayerRoutes(
     }
     const response = json({ ...linked, ...(sharedAccess ? { access: sharedAccess } : {}) }, 200);
     if (body.followLaunch === true && source) {
-      const hold = await orgDo.getWorkstreamWatchHold(wsId, source);
-      if (hold !== null) {
-        const seq = await orgDo.syncMachineWatchHolds(source.owner, source.machine);
-        const header: WorkstreamWatchHoldSync = {
-          action: "open",
-          hold,
-          ...(seq !== undefined ? { seq } : {}),
-        };
+      const syncHeader = await orgDo.syncMachineWatchHolds(
+        source.owner,
+        source.machine,
+        source.watcher,
+      );
+      if (syncHeader !== null) {
         response.headers.set(
           DOCKYARD_WATCH_HOLD_HEADER,
-          encodeURIComponent(JSON.stringify(header)),
+          encodeURIComponent(JSON.stringify(syncHeader)),
         );
       }
     }

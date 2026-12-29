@@ -13,6 +13,7 @@ import {
   buildWorkstreamWatchHold,
   isWorkstreamWatchEventCategory,
   sanitizeWorkstreamWatchFilter,
+  workstreamWatchHoldId,
   type WorkstreamThreadReport,
   type WorkstreamWatchEventCategory,
   type WorkstreamWatchFilter,
@@ -271,24 +272,6 @@ export class WorkstreamWatches {
     });
   }
 
-  watchHoldFor(
-    workstream: string,
-    who: Pick<Watcher, "machine" | "watcher">,
-    meta: {
-      readonly title: string;
-      readonly archived: boolean;
-      readonly coordinatorThreadId: string | null;
-      readonly coordinatorPendingStart?: boolean;
-    } | null,
-  ): ThreadHold | null {
-    const row = this.lookup(
-      workstream,
-      { machine: who.machine, watcher: who.watcher, owner: "", login: "" },
-      "watch",
-    );
-    return row ? this.holdForRow(row, meta) : null;
-  }
-
   watchHoldsForMachine(
     owner: string,
     machine: string,
@@ -348,8 +331,14 @@ export class WorkstreamWatches {
       const isCoord =
         options?.coordinator === true ||
         (this.host.isCoordinator?.(workstream, who.watcher) ?? false);
+      const wasHolding =
+        row !== undefined &&
+        (launchesOf(row).length > 0 ||
+          (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
       const willHold = launches.size > 0 || (nextOngoing === 1 && (nextExplicit === 1 || !isCoord));
-      const nextHoldGen = willHold ? row?.hold_gen || crypto.randomUUID().slice(0, 12) : null;
+      // Always mint a fresh generation on every holding registration so an in-flight Stop retry
+      // for an earlier generation can never suppress or cancel a renewed watch.
+      const nextHoldGen = willHold ? crypto.randomUUID().slice(0, 12) : null;
       if (row) {
         const updatedRow: Row = { ...row, ...filterFields };
         let pendingFields: Record<string, unknown> = {};
@@ -377,7 +366,7 @@ export class WorkstreamWatches {
           }
         }
         const nextOpenedAt =
-          row.hold_gen && typeof row.opened_at === "number" && row.opened_at > 0
+          wasHolding && typeof row.opened_at === "number" && row.opened_at > 0
             ? row.opened_at
             : now;
         await db.patch("workstreamWatches", row.id, {
@@ -426,11 +415,12 @@ export class WorkstreamWatches {
     holdGen: string,
     isCoordinator: boolean,
   ): Promise<boolean> {
-    const row = this.lookup(workstream, { ...who, login: "" }, "watch");
-    if (!row || row.owner !== who.owner) return false;
-    const rowGen = row.hold_gen?.trim() || WORKSTREAM_WATCH_LEGACY_GEN;
-    if (rowGen !== holdGen) return false;
+    let releasedTarget: { readonly owner: string; readonly machine: string } | null = null;
     await this.shard.write(async (db) => {
+      const row = this.lookup(workstream, { ...who, login: "" }, "watch");
+      if (!row || row.owner !== who.owner) return;
+      const rowGen = row.hold_gen?.trim() || WORKSTREAM_WATCH_LEGACY_GEN;
+      if (rowGen !== holdGen) return;
       if (isCoordinator) {
         await db.patch("workstreamWatches", row.id, {
           explicit_watch: null,
@@ -442,9 +432,11 @@ export class WorkstreamWatches {
       } else {
         await db.delete("workstreamWatches", row.id);
       }
+      releasedTarget = { owner: row.owner, machine: row.machine };
     });
+    if (releasedTarget === null) return false;
     this.host.wakeChanged();
-    this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+    this.host.watchesChanged?.([releasedTarget]);
     return true;
   }
 
@@ -689,15 +681,17 @@ export class WorkstreamWatches {
     const nextDue = Math.min(now + WORKSTREAM_EVENT_DEBOUNCE_MS, maxDue);
     const prefix = isPrRow(row) ? prNoticePrefix(row.workstream) : watchPrefix(row.workstream);
 
-    const nextHoldGen =
+    const isCoord =
+      !isPrRow(row) && (this.host.isCoordinator?.(row.workstream, row.watcher) ?? false);
+    const wasHolding =
       !isPrRow(row) &&
-      launches.length === 0 &&
-      row.explicit_watch !== 1 &&
-      (this.host.isCoordinator?.(row.workstream, row.watcher) ?? false)
-        ? null
-        : row.hold_gen;
+      (launchesOf(row).length > 0 || (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
+    const willHold =
+      !isPrRow(row) &&
+      (launches.length > 0 || (row.ongoing === 1 && (row.explicit_watch === 1 || !isCoord)));
 
-    // A change arriving during delivery must survive the acknowledgement of the older batch.
+    // Keep row.hold_gen intact through the debounce window so flush() stamps wake().holdId;
+    // holdForRow() already excludes non-holding rows, and watchesChanged drops the local hold now.
     await this.shard.write((db) =>
       db.patch("workstreamWatches", row.id, {
         changes: JSON.stringify(changes.slice(-50)),
@@ -705,10 +699,12 @@ export class WorkstreamWatches {
         delivery: prefix + crypto.randomUUID(),
         first_change_at: firstChangeAt,
         due: nextDue,
-        ...(!isPrRow(row) && nextHoldGen !== row.hold_gen ? { hold_gen: nextHoldGen } : {}),
       }),
     );
     if (row.due !== nextDue) this.host.wakeChanged();
+    if (wasHolding && !willHold) {
+      this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
+    }
   }
 
   launchesOfWatcher(workstream: string, who: Watcher): ReadonlyArray<string> {
@@ -746,9 +742,18 @@ export class WorkstreamWatches {
         return;
       }
       const merged = [...new Set([...launchesOf(row), ...clean])];
+      const wasHolding =
+        launchesOf(row).length > 0 ||
+        (row.ongoing === 1 &&
+          (row.explicit_watch === 1 ||
+            !(this.host.isCoordinator?.(workstream, who.watcher) ?? false)));
       await db.patch("workstreamWatches", row.id, {
         launches: JSON.stringify(merged),
-        hold_gen: row.hold_gen || crypto.randomUUID().slice(0, 12),
+        opened_at:
+          wasHolding && typeof row.opened_at === "number" && row.opened_at > 0
+            ? row.opened_at
+            : Date.now(),
+        hold_gen: crypto.randomUUID().slice(0, 12),
       });
     });
     this.host.watchesChanged?.([{ owner: who.owner, machine: who.machine }]);
@@ -843,13 +848,21 @@ export class WorkstreamWatches {
         else if (prMode || result === "gone" || (!current.ongoing && !launchesOf(current).length)) {
           await db.delete("workstreamWatches", row.id);
           if (!prMode) deletedWatchRow = true;
-        } else
+        } else {
+          const isCoord =
+            !prMode && (this.host.isCoordinator?.(row.workstream, row.watcher) ?? false);
+          const stillHolding =
+            !prMode &&
+            (launchesOf(current).length > 0 ||
+              (current.ongoing === 1 && (current.explicit_watch === 1 || !isCoord)));
           await db.patch("workstreamWatches", row.id, {
             changes: "[]",
             delivery: null,
             due: null,
             first_change_at: null,
+            ...(!prMode && !stillHolding && current.hold_gen !== null ? { hold_gen: null } : {}),
           });
+        }
       });
       if (deletedWatchRow) {
         this.host.watchesChanged?.([{ owner: row.owner, machine: row.machine }]);
@@ -896,10 +909,12 @@ function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delive
     changes: safeChanges,
     outstandingLaunches: waiting,
   });
+  const holdGen = row.hold_gen?.trim() || null;
   return {
     id,
     threadId: ThreadId.make(row.watcher),
     mode: "auto",
+    ...(holdGen !== null ? { holdId: workstreamWatchHoldId(row.workstream, holdGen) } : {}),
     notice: {
       summary: "Workstream update",
       outcome: failed ? "failed" : "updated",

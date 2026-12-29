@@ -9016,10 +9016,8 @@ it("computes workstream watch holds for explicit watches and launches while excl
       login: alice.githubLogin,
     },
   );
-  const coordHold = await orgDo.getWorkstreamWatchHold(ws.id, {
-    machine: machineId,
-    watcher: "coord-thread",
-  });
+  const holdsAfterCoordLaunch = await orgDo.workstreamWatchHoldsOf(alice.userId, machineId);
+  const coordHold = holdsAfterCoordLaunch.find((entry) => entry.threadId === "coord-thread")?.hold;
   expect(coordHold?.summary).toBe(
     "Watching 1 launched thread in Falsim coverage & exploration improvements",
   );
@@ -9032,8 +9030,10 @@ it("computes workstream watch holds for explicit watches and launches while excl
     coordHoldGen,
   );
   expect(
-    await orgDo.getWorkstreamWatchHold(ws.id, { machine: machineId, watcher: "coord-thread" }),
-  ).toBeNull();
+    (await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).find(
+      (entry) => entry.threadId === "coord-thread",
+    ),
+  ).toBeUndefined();
   // Passive coordinator subscription remains active in org_workstream_watches (ongoing = 1).
   const coordDetail = await orgDo.getWorkstream(
     ws.id,
@@ -9041,6 +9041,51 @@ it("computes workstream watch holds for explicit watches and launches while excl
     { machine: machineId, watcher: "coord-thread", owner: alice.userId, login: alice.githubLogin },
   );
   expect(coordDetail).toMatchObject({ watching: true, outstandingLaunches: 0 });
+
+  // Renewing an explicit watch mints a fresh hold generation so an older Stop retry never deletes it.
+  await orgDo.setWorkstreamWatch(
+    ws.id,
+    {
+      machine: machineId,
+      watcher: "watcher-thread",
+      owner: alice.userId,
+      login: alice.githubLogin,
+    },
+    true,
+  );
+  const watcherHoldsBefore = await orgDo.workstreamWatchHoldsOf(alice.userId, machineId);
+  const oldWatcherHold = watcherHoldsBefore.find(
+    (entry) => entry.threadId === "watcher-thread",
+  )?.hold;
+  expect(oldWatcherHold).toBeDefined();
+  const oldWatcherGen = oldWatcherHold!.id.split(":").at(-1)!;
+  await orgDo.setWorkstreamWatch(
+    ws.id,
+    {
+      machine: machineId,
+      watcher: "watcher-thread",
+      owner: alice.userId,
+      login: alice.githubLogin,
+    },
+    true,
+  );
+  const renewedWatcherHold = (await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).find(
+    (entry) => entry.threadId === "watcher-thread",
+  )?.hold;
+  expect(renewedWatcherHold).toBeDefined();
+  expect(renewedWatcherHold!.id).not.toBe(oldWatcherHold!.id);
+  await orgDo.releaseWorkstreamWatchHold(
+    ws.id,
+    alice.userId,
+    machineId,
+    "watcher-thread",
+    oldWatcherGen,
+  );
+  expect(
+    (await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).find(
+      (entry) => entry.threadId === "watcher-thread",
+    )?.hold.id,
+  ).toBe(renewedWatcherHold!.id);
 
   // Archiving the workstream clears all remaining watch holds.
   await orgDo.updateWorkstream(ws.id, { status: "archived" });

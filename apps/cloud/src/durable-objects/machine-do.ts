@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 
 import { randomToken } from "../lib/crypto.ts";
@@ -672,10 +673,30 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
 
   /** Call when workstream watch holds for the owner on this machine changed. */
-  async workstreamWatchesChanged(owner: string, machineId?: string): Promise<number> {
+  async workstreamWatchesChanged(
+    owner: string,
+    machineId?: string,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly seq: number;
+        readonly holds: ReadonlyArray<{
+          readonly threadId: string;
+          readonly holds: ReadonlyArray<ThreadHold>;
+        }>;
+      }
+    | { readonly ok: false; readonly retry: boolean }
+  > {
     this.rememberMachineId(machineId);
-    if (this.machine?.owner === owner) await this.workstreams.refresh();
-    return this.workstreams.holdsSeq();
+    if (this.machine?.owner !== owner) return { ok: false, retry: false };
+    const ok = await this.workstreams.refresh();
+    // refreshOnce() already scheduled MachineDO's own durable retry alarm if OrgDO was unreachable.
+    if (!ok) return { ok: false, retry: false };
+    return {
+      ok: true,
+      seq: this.workstreams.holdsSeq(),
+      holds: this.workstreams.syncHolds(),
+    };
   }
   private hasThread(threadId: string) {
     return (

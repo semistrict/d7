@@ -25,11 +25,14 @@ import {
 } from "@t3tools/contracts/dockyardProtocol";
 import { DEFAULT_MODEL } from "@t3tools/contracts/model";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
-import type { ThreadHold, ThreadHoldId } from "@t3tools/contracts/threadHold";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import {
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
@@ -133,13 +136,11 @@ export class DockyardThreads extends Context.Service<
       threadId: ThreadId,
       call: CloudCall,
     ) => Effect.Effect<Exclude<CloudCallResult, { type: "refused" }>, OrchestratorMcpFailure>;
-    /** Opens or updates a cloud-synced hold on a thread immediately (serialized with cloud frames). */
-    readonly openHold: (threadId: ThreadId, hold: ThreadHold, seq?: number) => Effect.Effect<void>;
-    /** Silently releases a cloud-synced hold on a thread immediately (serialized with cloud frames). */
-    readonly releaseHold: (
+    /** Reconciles one thread's cloud-synced workstream holds from a cloud-confirmed snapshot. */
+    readonly syncThreadHolds: (
       threadId: ThreadId,
-      holdId: ThreadHoldId,
-      seq?: number,
+      holds: ReadonlyArray<ThreadHold>,
+      seq: number,
     ) => Effect.Effect<void>;
   }
 >()("t3/cloud/DockyardThreads") {}
@@ -226,22 +227,47 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
    * reply that opens the hold it ends, and the thread would wait for good.
    */
   const exchanges = yield* KeyedLock.make<ThreadId>();
-  /** Single owner for `knownHolds` and hold-removal detection across socket reconnects. */
-  const holdReports = yield* KeyedLock.makeRunner<ThreadId>();
+  const holdEventsLock = yield* KeyedLock.make<ThreadId>();
+  const HOLD_SYNC_RELEASE_PREFIX = "server:hold-sync-release:";
   const knownHolds = new Map<ThreadId, ReadonlySet<string>>();
-  /** Local cancellations waiting for the cloud to confirm removal (survives disconnects). */
+  /** Exact EventIds emitted by server-driven silent hold releases so observeHoldEvent skips echoing them. */
+  const suppressedWatchEventIds = new Set<string>();
+  /** Local workstream cancellations waiting for a v4 cloud sync-holds confirming removal. */
   const pendingReleases = new Map<ThreadId, Set<string>>();
-  /** Generation-unique hold keys ended by cloud sync / unwatch so reviewHolds skips echoing them. */
-  const suppressedReleaseIds = new Set<string>();
-  /** Threads targeted by sync-holds or openHold so empty snapshots still queue cleanup behind them. */
+  /** Generation-unique workstream holds cancelled locally so queued wakes for them are refused. */
+  const cancelledHoldIds = new Map<ThreadId, Set<string>>();
+  /** Threads targeted by sync-holds or syncThreadHolds so empty snapshots queue cleanup behind them. */
   const syncedWorkstreamThreads = new Set<ThreadId>();
-  /** Exact hold keys opened from HTTP without a cloud seq; protected until cloud confirms or reconnects. */
-  const pendingHttpOpens = new Set<string>();
+  /** Latest authoritative desired workstream holds per thread, used to retry transient dispatch errors. */
+  const lastDesiredWorkstreamHolds = new Map<ThreadId, ReadonlyArray<ThreadHold>>();
+  /** Threads whose last workstream hold reconciliation hit a transient error (e.g. departing move). */
+  const retryReconcileThreads = new Set<ThreadId>();
+  /** Highest HTTP snapshot seq applied per thread, so delayed responses cannot undo newer snapshots. */
+  const perThreadHintSeq = new Map<ThreadId, number>();
   let appliedSyncSeq: number | null = null;
   let activeSend: DockyardConnection["send"] | null = null;
+  let activeSupportsSyncHolds = false;
 
   const holdKey = (threadId: ThreadId, holdId: string) => `${threadId}:${holdId}`;
   const isWorkstreamHoldId = (holdId: string) => holdId.startsWith(WORKSTREAM_WATCH_PREFIX);
+
+  const isDefinitiveHoldRefusal = (error: unknown): boolean => {
+    if (
+      typeof error !== "object" ||
+      error === null ||
+      !("_tag" in error) ||
+      error._tag !== "OrchestratorDispatchError" ||
+      !("cause" in error)
+    ) {
+      return false;
+    }
+    const cause = String(error.cause);
+    return (
+      cause.endsWith(" was stopped.") ||
+      cause.includes("cannot wait for an answer") ||
+      cause.endsWith(" is deleted.")
+    );
+  };
 
   const liveHoldIds = (threadId: ThreadId) =>
     projections
@@ -257,66 +283,94 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         ),
       );
 
-  const recordPendingRelease = (threadId: ThreadId, holdId: string) => {
-    let set = pendingReleases.get(threadId);
-    if (set === undefined) {
-      set = new Set();
-      pendingReleases.set(threadId, set);
+  const rememberCancelledWorkstreamHold = (threadId: ThreadId, holdId: string) => {
+    let pending = pendingReleases.get(threadId);
+    if (pending === undefined) {
+      pending = new Set();
+      pendingReleases.set(threadId, pending);
     }
-    set.add(holdId);
-    const send = activeSend;
-    return send === null ? Effect.void : send({ type: "released", threadId, holdIds: [holdId] });
+    pending.add(holdId);
+    let cancelled = cancelledHoldIds.get(threadId);
+    if (cancelled === undefined) {
+      cancelled = new Set();
+      cancelledHoldIds.set(threadId, cancelled);
+    }
+    cancelled.add(holdId);
   };
 
-  /** Tells Dockyard 7 of holds that ended here, most often because the user stopped the thread. */
-  const reviewHolds = (threadId: ThreadId) =>
-    holdReports.run(
+  const recordCancelledWorkstreamHold = (threadId: ThreadId, holdId: string) => {
+    rememberCancelledWorkstreamHold(threadId, holdId);
+    const send = activeSend;
+    return send === null || !activeSupportsSyncHolds
+      ? Effect.void
+      : send({ type: "released", threadId, holdIds: [holdId] });
+  };
+
+  /**
+   * Observes hold transitions inline from ordered domain event payloads so a fast open + Stop
+   * can never disappear before reporting, and suppresses echo strictly by exact release EventId.
+   */
+  const observeHoldEvent = Effect.fn("DockyardThreads.observeHoldEvent")(function* (
+    event: OrchestrationV2DomainEvent,
+  ) {
+    let nextIds: ReadonlySet<string>;
+    switch (event.type) {
+      case "thread.watch-updated":
+      case "thread.archived":
+      case "thread.settled":
+        nextIds = new Set(
+          event.payload.deletedAt !== null ? [] : (event.payload.holds ?? []).map(({ id }) => id),
+        );
+        break;
+      case "thread.deleted":
+        nextIds = new Set();
+        break;
+      default:
+        return;
+    }
+    const threadId = event.threadId;
+    yield* holdEventsLock.withLock(
       threadId,
       Effect.gen(function* () {
-        const holdIds = yield* liveHoldIds(threadId);
-        const rawEnded = [...(knownHolds.get(threadId) ?? [])].filter((id) => !holdIds.has(id));
-        if (holdIds.size === 0) knownHolds.delete(threadId);
-        else knownHolds.set(threadId, holdIds);
+        const previous = knownHolds.get(threadId);
+        if (nextIds.size === 0) knownHolds.delete(threadId);
+        else knownHolds.set(threadId, nextIds);
+        if (suppressedWatchEventIds.delete(event.id)) return;
+        if (previous === undefined || previous.size === 0) return;
         const ended: Array<string> = [];
-        for (const id of rawEnded) {
-          const key = holdKey(threadId, id);
-          if (suppressedReleaseIds.delete(key)) continue;
+        for (const id of previous) {
+          if (nextIds.has(id)) continue;
           if (isWorkstreamHoldId(id)) {
-            let set = pendingReleases.get(threadId);
-            if (set === undefined) {
-              set = new Set();
-              pendingReleases.set(threadId, set);
-            }
-            set.add(id);
+            rememberCancelledWorkstreamHold(threadId, id);
+            if (activeSupportsSyncHolds) ended.push(id);
+          } else {
+            ended.push(id);
           }
-          ended.push(id);
         }
+        if (ended.length === 0) return;
         const send = activeSend;
-        if (ended.length > 0 && send !== null) {
+        if (send !== null) {
           yield* send({ type: "released", threadId, holdIds: ended });
         }
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("reviewing the holds of a thread for Dockyard 7 failed", {
-            threadId,
-            cause,
-          }),
-        ),
-      ),
+      }),
     );
+  });
 
-  // Seed knownHolds and watch hold changes outside openSession so Stops while offline are never missed.
+  // Seed knownHolds and observe hold events outside openSession so offline Stops are never missed.
   const initialHeld = yield* projections.getThreadsWithHolds().pipe(Effect.orElseSucceed(() => []));
   for (const { id, holds } of initialHeld) {
     knownHolds.set(id, new Set(holds.map((hold) => hold.id)));
   }
   yield* forkParked(
     Stream.runForEach(engine.streamReactorEvents("withTurnItems"), (event) =>
-      Effect.gen(function* () {
-        if (event.type === "thread.watch-updated" || knownHolds.has(event.threadId)) {
-          yield* reviewHolds(event.threadId);
-        }
-      }),
+      observeHoldEvent(event).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("reporting ended holds for Dockyard 7 failed", {
+            threadId: event.threadId,
+            cause,
+          }),
+        ),
+      ),
     ),
   );
 
@@ -378,27 +432,39 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     };
   };
 
+  const releaseSilently = (threadId: ThreadId, hold: Pick<ThreadHold, "id">, commandId: string) =>
+    holdEventsLock.withLock(
+      threadId,
+      Effect.gen(function* () {
+        const result = yield* release(threadId, hold, { commandId });
+        for (const stored of result.storedEvents) {
+          if (stored.event.type === "thread.watch-updated") {
+            suppressedWatchEventIds.add(stored.event.id);
+          }
+        }
+      }),
+    );
+
   const expire = Effect.fn("DockyardThreads.expire")(
     function* (threadId: ThreadId, hold: ThreadHold) {
       const silent = hold.expiredMessage === undefined;
       yield* exchanges.withLock(
         threadId,
         Effect.gen(function* () {
-          if (silent) suppressedReleaseIds.add(holdKey(threadId, hold.id));
           const commandId = silent
             ? `server:hold-released:${hold.id}:${yield* nextUuid()}`
             : `server:hold-expired:${hold.id}`;
+          if (silent) {
+            yield* releaseSilently(threadId, hold, commandId);
+            return;
+          }
           yield* release(threadId, hold, {
             commandId,
-            ...(silent
-              ? {}
-              : {
-                  message: {
-                    messageId: MessageId.make(`message:hold-expired:${hold.id}`),
-                    text: hold.expiredMessage,
-                    notice: { outcome: "failed", summary: "No answer arrived in time" },
-                  },
-                }),
+            message: {
+              messageId: MessageId.make(`message:hold-expired:${hold.id}`),
+              text: hold.expiredMessage,
+              notice: { outcome: "failed", summary: "No answer arrived in time" },
+            },
           });
         }),
       );
@@ -657,6 +723,27 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       hasEndedThreadWaits(thread)
     )
       return refused("it is no longer waiting.");
+    if (delivery.holdId !== undefined) {
+      if (
+        cancelledHoldIds.get(threadId)?.has(delivery.holdId) ||
+        pendingReleases.get(threadId)?.has(delivery.holdId)
+      ) {
+        return refused("it is no longer waiting.");
+      }
+      if (!(thread.holds ?? []).some(({ id }) => id === delivery.holdId)) {
+        const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+          runStatuses: [],
+          includeLatestExecutedRun: true,
+        });
+        const latestRun = runs.at(-1) ?? null;
+        if (
+          latestRun !== null &&
+          (yield* projections.hasRunInterruptRequest(threadId, latestRun.id))
+        ) {
+          return refused("it is no longer waiting.");
+        }
+      }
+    }
     let deliveryText = delivery.text;
     let deliveryNotice = notice;
     if (delivery.id.startsWith(WORKSTREAM_PR_PREFIX)) {
@@ -786,6 +873,83 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     return accepted(dispatch.sequence);
   });
 
+  const reconcileThreadHolds = Effect.fn("DockyardThreads.reconcileThreadHolds")(function* (
+    threadId: ThreadId,
+    desired: ReadonlyArray<ThreadHold>,
+  ) {
+    if (desired.length === 0) lastDesiredWorkstreamHolds.delete(threadId);
+    else lastDesiredWorkstreamHolds.set(threadId, [...desired]);
+    const thread = yield* projections.findThread(threadId);
+    // A missing local thread may still be starting (e.g. coordinator auto-start); never cancel its watches.
+    if (thread === null) return;
+    if (thread.handoff?.state === "departing") {
+      retryReconcileThreads.add(threadId);
+      return;
+    }
+    if (thread.deletedAt !== null || hasEndedThreadWaits(thread)) {
+      retryReconcileThreads.delete(threadId);
+      for (const hold of desired) {
+        yield* recordCancelledWorkstreamHold(threadId, hold.id);
+      }
+      return;
+    }
+    const localWs = (thread.holds ?? []).filter((hold) => isWorkstreamHoldId(hold.id));
+    const activeDesired = desired.filter(
+      (hold) =>
+        !pendingReleases.get(threadId)?.has(hold.id) &&
+        !cancelledHoldIds.get(threadId)?.has(hold.id),
+    );
+    const desiredIds = new Set(activeDesired.map((hold) => hold.id));
+    let hadTransientError = false;
+    // Remove obsolete workstream holds before opening replacements so swaps at the hold limit succeed.
+    for (const local of localWs) {
+      if (desiredIds.has(local.id)) continue;
+      const released = yield* releaseSilently(
+        threadId,
+        local,
+        `${HOLD_SYNC_RELEASE_PREFIX}${local.id}:${yield* nextUuid()}`,
+      ).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!released) hadTransientError = true;
+    }
+    for (const hold of activeDesired) {
+      const existing = localWs.find((candidate) => candidate.id === hold.id);
+      if (
+        existing !== undefined &&
+        existing.summary === hold.summary &&
+        existing.openedAt === hold.openedAt &&
+        existing.expiresAt === hold.expiresAt &&
+        existing.expiredMessage === hold.expiredMessage
+      ) {
+        continue;
+      }
+      const outcome = yield* threads
+        .dispatch({
+          type: "thread.hold.open",
+          commandId: CommandId.make(`server:hold-sync-open:${hold.id}:${yield* nextUuid()}`),
+          threadId,
+          hold,
+        })
+        .pipe(
+          Effect.as("ok" as const),
+          Effect.catch((error) =>
+            Effect.succeed(
+              isDefinitiveHoldRefusal(error) ? ("refused" as const) : ("retry" as const),
+            ),
+          ),
+        );
+      if (outcome === "refused") {
+        yield* recordCancelledWorkstreamHold(threadId, hold.id);
+      } else if (outcome === "retry") {
+        hadTransientError = true;
+      }
+    }
+    if (hadTransientError) retryReconcileThreads.add(threadId);
+    else retryReconcileThreads.delete(threadId);
+  });
+
   /** What Dockyard 7 has asked for over one connection. It says all of it again on the next one. */
   const openSession = Effect.fn("DockyardThreads.openSession")(function* (
     target: DockyardCloud,
@@ -810,9 +974,13 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     >();
     let followed: ReadonlySet<ThreadId> = new Set();
     activeSend = send;
+    activeSupportsSyncHolds = false;
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        if (activeSend === send) activeSend = null;
+        if (activeSend === send) {
+          activeSend = null;
+          activeSupportsSyncHolds = false;
+        }
       }),
     );
 
@@ -955,59 +1123,12 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
                 ) {
                   return;
                 }
-                const thread = yield* projections.findThread(threadId);
-                // A missing local thread may still be starting (e.g. coordinator auto-start); never cancel its watches.
-                if (thread === null) return;
-                if (thread.deletedAt !== null || hasEndedThreadWaits(thread)) {
-                  for (const hold of desired) {
-                    yield* recordPendingRelease(threadId, hold.id);
-                  }
-                  return;
+                const hintSeq = perThreadHintSeq.get(threadId);
+                if (frameSeq !== undefined && hintSeq !== undefined) {
+                  if (frameSeq < hintSeq) return;
+                  perThreadHintSeq.delete(threadId);
                 }
-                const localWs = (thread.holds ?? []).filter((hold) => isWorkstreamHoldId(hold.id));
-                const desiredIds = new Set(desired.map((hold) => hold.id));
-                for (const hold of desired) {
-                  if (pendingReleases.get(threadId)?.has(hold.id)) continue;
-                  pendingHttpOpens.delete(holdKey(threadId, hold.id));
-                  const existing = localWs.find((candidate) => candidate.id === hold.id);
-                  if (
-                    existing !== undefined &&
-                    existing.summary === hold.summary &&
-                    existing.openedAt === hold.openedAt &&
-                    existing.expiresAt === hold.expiresAt &&
-                    existing.expiredMessage === hold.expiredMessage
-                  ) {
-                    continue;
-                  }
-                  const opened = yield* threads
-                    .dispatch({
-                      type: "thread.hold.open",
-                      commandId: CommandId.make(
-                        `server:hold-sync-open:${hold.id}:${yield* nextUuid()}`,
-                      ),
-                      threadId,
-                      hold,
-                    })
-                    .pipe(
-                      Effect.as(true),
-                      Effect.orElseSucceed(() => false),
-                    );
-                  if (!opened) {
-                    yield* recordPendingRelease(threadId, hold.id);
-                  }
-                }
-                for (const local of localWs) {
-                  if (
-                    desiredIds.has(local.id) ||
-                    pendingHttpOpens.has(holdKey(threadId, local.id))
-                  ) {
-                    continue;
-                  }
-                  suppressedReleaseIds.add(holdKey(threadId, local.id));
-                  yield* release(threadId, local, {
-                    commandId: `server:hold-sync-release:${local.id}:${yield* nextUuid()}`,
-                  }).pipe(Effect.catch(() => Effect.void));
-                }
+                yield* reconcileThreadHolds(threadId, desired);
               }),
             ),
           ),
@@ -1028,12 +1149,27 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         }),
       ),
     );
-    // Catches what no thread event tells, such as retries after transient recap failures.
+    // Catches what no thread event tells, such as retries after transient recap or hold-sync failures.
     yield* Effect.forkScoped(
-      Effect.suspend(() => Effect.forEach(followed, report, { discard: true })).pipe(
-        Effect.delay(SWEEP_INTERVAL),
-        Effect.forever,
-      ),
+      Effect.suspend(() =>
+        Effect.gen(function* () {
+          yield* Effect.forEach(followed, report, { discard: true });
+          if (retryReconcileThreads.size === 0) return;
+          for (const threadId of retryReconcileThreads) {
+            yield* deliveries.run(
+              threadId,
+              inBackground(
+                threadId,
+                "retrying workstream hold sync",
+                exchanges.withLock(
+                  threadId,
+                  reconcileThreadHolds(threadId, lastDesiredWorkstreamHolds.get(threadId) ?? []),
+                ),
+              ),
+            );
+          }
+        }),
+      ).pipe(Effect.delay(SWEEP_INTERVAL), Effect.forever),
     );
 
     const follow = Effect.fn("DockyardThreads.follow")(function* (
@@ -1066,31 +1202,26 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       switch (frame.type) {
         case "welcome": {
           lastReports.clear();
-          pendingHttpOpens.clear();
           yield* follow(frame.follow, frame.describe);
-          appliedSyncSeq = frame.syncHoldsSeq ?? null;
-          const cloudWsHoldIds = new Map<ThreadId, Set<string>>();
-          for (const { threadId, holds } of frame.syncHolds ?? []) {
-            const set = cloudWsHoldIds.get(threadId) ?? new Set<string>();
-            for (const hold of holds) {
-              if (isWorkstreamHoldId(hold.id)) set.add(hold.id);
+          const supportsSyncHolds = frame.syncHolds !== undefined;
+          activeSupportsSyncHolds = supportsSyncHolds;
+          if (supportsSyncHolds) {
+            appliedSyncSeq = frame.syncHoldsSeq ?? appliedSyncSeq;
+            if (frame.syncHoldsSeq !== undefined) {
+              for (const [threadId, hintSeq] of perThreadHintSeq) {
+                if (hintSeq <= frame.syncHoldsSeq) perThreadHintSeq.delete(threadId);
+              }
             }
-            if (set.size > 0) cloudWsHoldIds.set(threadId, set);
-          }
-          // Flush offline cancellations still listed by the cloud; drop those the cloud already cleared.
-          for (const [threadId, pending] of pendingReleases) {
-            const listed = cloudWsHoldIds.get(threadId);
-            const stillListed: Array<string> = [];
-            for (const holdId of pending) {
-              if (listed?.has(holdId)) stillListed.push(holdId);
-              else pending.delete(holdId);
-            }
-            if (pending.size === 0) pendingReleases.delete(threadId);
-            if (stillListed.length > 0) {
-              yield* send({ type: "released", threadId, holdIds: stillListed });
+            // Send all pending releases to a v4 cloud before it refreshes from OrgDO, without
+            // discarding them on welcome (welcome is served from cache before reconnect refresh).
+            for (const [threadId, pending] of pendingReleases) {
+              if (pending.size > 0) {
+                yield* send({ type: "released", threadId, holdIds: [...pending] });
+              }
             }
           }
-          // Against a v3 cloud (syncHolds omitted), clear any leftover workstream holds so they never strand.
+          // Against a v3 cloud (syncHolds omitted), clear local workstream holds so they never
+          // strand while preserving pendingReleases for the next v4 connection.
           yield* reconcileSyncHolds(frame.syncHolds ?? [], frame.syncHoldsSeq);
           const expected = new Map<ThreadId, Set<string>>();
           for (const { threadId, holdIds } of frame.holds) {
@@ -1126,6 +1257,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
           return;
         }
         case "sync-holds": {
+          activeSupportsSyncHolds = true;
           if (frame.seq !== undefined && appliedSyncSeq !== null && frame.seq < appliedSyncSeq) {
             return;
           }
@@ -1135,10 +1267,15 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
             for (const hold of holds) present.add(holdKey(threadId, hold.id));
           }
           for (const [threadId, pending] of pendingReleases) {
+            const stillPresent: Array<string> = [];
             for (const holdId of pending) {
-              if (!present.has(holdKey(threadId, holdId))) pending.delete(holdId);
+              if (present.has(holdKey(threadId, holdId))) stillPresent.push(holdId);
+              else pending.delete(holdId);
             }
             if (pending.size === 0) pendingReleases.delete(threadId);
+            if (stillPresent.length > 0) {
+              yield* send({ type: "released", threadId, holdIds: stillPresent });
+            }
           }
           yield* reconcileSyncHolds(frame.holds, frame.seq);
           return;
@@ -1309,63 +1446,36 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     },
   );
 
-  const openHold: DockyardThreads["Service"]["openHold"] = Effect.fn("DockyardThreads.openHold")(
-    function* (threadId, hold, seq) {
+  const syncThreadHolds: DockyardThreads["Service"]["syncThreadHolds"] = Effect.fn(
+    "DockyardThreads.syncThreadHolds",
+  )(
+    function* (threadId, holds, seq) {
       syncedWorkstreamThreads.add(threadId);
       yield* exchanges.withLock(
         threadId,
         Effect.gen(function* () {
-          const key = holdKey(threadId, hold.id);
-          if (seq !== undefined) {
-            appliedSyncSeq = appliedSyncSeq === null ? seq : Math.max(appliedSyncSeq, seq);
-          } else {
-            pendingHttpOpens.add(key);
-          }
-          pendingReleases.get(threadId)?.delete(hold.id);
-          if (pendingReleases.get(threadId)?.size === 0) pendingReleases.delete(threadId);
-          suppressedReleaseIds.delete(key);
-          const opened = yield* threads
-            .dispatch({
-              type: "thread.hold.open",
-              commandId: CommandId.make(`server:hold-open:${hold.id}:${yield* nextUuid()}`),
-              threadId,
-              hold,
-            })
-            .pipe(
-              Effect.as(true),
-              Effect.orElseSucceed(() => false),
-            );
-          if (!opened) {
-            pendingHttpOpens.delete(key);
-            yield* recordPendingRelease(threadId, hold.id);
-          }
+          const floor = Math.max(appliedSyncSeq ?? -1, perThreadHintSeq.get(threadId) ?? -1);
+          if (seq <= floor) return;
+          perThreadHintSeq.set(threadId, seq);
+          yield* reconcileThreadHolds(
+            threadId,
+            holds.filter((hold) => isWorkstreamHoldId(hold.id)),
+          );
         }),
       );
     },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("syncing workstream holds from HTTP response failed", {
+            threadId,
+            cause,
+          }),
+        ),
+      ),
   );
 
-  const releaseHold: DockyardThreads["Service"]["releaseHold"] = Effect.fn(
-    "DockyardThreads.releaseHold",
-  )(function* (threadId, holdId, seq) {
-    yield* exchanges.withLock(
-      threadId,
-      Effect.gen(function* () {
-        const key = holdKey(threadId, holdId);
-        if (seq !== undefined) {
-          appliedSyncSeq = appliedSyncSeq === null ? seq : Math.max(appliedSyncSeq, seq);
-        }
-        pendingHttpOpens.delete(key);
-        suppressedReleaseIds.add(key);
-        yield* release(
-          threadId,
-          { id: holdId },
-          { commandId: `server:hold-release:${holdId}:${yield* nextUuid()}` },
-        ).pipe(Effect.catch(() => Effect.void));
-      }),
-    );
-  });
-
-  return DockyardThreads.of({ serve, call, openHold, releaseHold });
+  return DockyardThreads.of({ serve, call, syncThreadHolds });
 });
 
 export const layer = Layer.effect(

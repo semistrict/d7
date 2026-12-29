@@ -84,6 +84,7 @@ function createCloud() {
         }));
       },
       async workstreamWatchHoldsOf() {
+        if (!org.reachable) throw new Error("Unreachable");
         return org.watchHolds;
       },
       async releaseWorkstreamWatchHold(
@@ -1134,18 +1135,48 @@ describe("Hotbed deliveries", () => {
       openedAt: "2026-01-01T00:00:00.000Z",
     });
     org.watchHolds = [{ threadId: "watcher", hold: updatedHold }];
-    const seqAfterUpdate = await machine.record.workstreamWatchesChanged(OWNER, "a");
+    const syncResult = await machine.record.workstreamWatchesChanged(OWNER, "a");
+    expect(syncResult).toEqual({
+      ok: true,
+      seq: expect.any(Number),
+      holds: [{ threadId: "watcher", holds: [updatedHold] }],
+    });
     const syncFrame = machine.frames().findLast((frame) => frame.type === "sync-holds");
     expect(syncFrame).toMatchObject({
       type: "sync-holds",
-      seq: seqAfterUpdate,
+      seq: syncResult.ok ? syncResult.seq : -1,
       holds: [{ threadId: ThreadId.make("watcher"), holds: [updatedHold] }],
     });
 
-    // If a Stop release fails transiently while a newer generation starts, retrying the old release never cancels gen2.
+    // A failed refresh reports { ok: false, retry: false } (MachineDO owns its own refresh retry) instead of a stale sequence.
     org.reachable = false;
+    expect(await machine.record.workstreamWatchesChanged(OWNER, "a")).toEqual({
+      ok: false,
+      retry: false,
+    });
+
+    // Releasing a watch hold also recalls queued wakes tagged with that hold generation.
+    machine.record.queueWorkstreamNotice(OWNER, "ws_other", {
+      id: "workstream-watch:ws_other:in-flight",
+      threadId: ThreadId.make("watcher"),
+      mode: "auto",
+      text: "Unrelated in-flight notice",
+    });
+    machine.record.queueWorkstreamNotice(OWNER, "ws_sync", {
+      id: "workstream-watch:ws_sync:queued-1",
+      threadId: ThreadId.make("watcher"),
+      mode: "auto",
+      holdId: updatedHold.id,
+      text: "Update from stopped watch",
+    });
     machine.release("watcher", hold.id);
     await machine.state.background();
+    expect(machine.take("watcher").map((delivery) => delivery.id)).toEqual([
+      "workstream-watch:ws_other:in-flight",
+    ]);
+    expect(machine.deliveries().map((delivery) => delivery.id)).not.toContain(
+      "workstream-watch:ws_sync:queued-1",
+    );
     const holdGen2 = buildWorkstreamWatchHold({
       workstreamId: "ws_sync",
       holdGen: "gen2",

@@ -347,6 +347,24 @@ export class MachineLink {
     if (removed.length > 0) this.sendNext(threadId);
   }
 
+  recallByHoldId(threadId: string, holdId: string): void {
+    const rows = this.sql
+      .exec<{ id: string; body: string }>(
+        "SELECT id, body FROM deliveries WHERE thread_id = ?",
+        threadId,
+      )
+      .toArray();
+    let removed = false;
+    for (const row of rows) {
+      const delivery = decodeDelivery(row.body);
+      if (!("type" in delivery) && delivery.holdId === holdId) {
+        this.sql.exec("DELETE FROM deliveries WHERE id = ?", row.id);
+        removed = true;
+      }
+    }
+    if (removed) this.sendNext(threadId);
+  }
+
   /** Takes back a message the machine has not confirmed. It may still arrive. */
   recall(deliveryId: string): void {
     this.remove(deliveryId);

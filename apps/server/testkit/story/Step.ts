@@ -241,7 +241,7 @@ export const cloudDelivers = (
   id: string,
   text: string,
   options: Partial<
-    Pick<Delivery, "mode" | "notice" | "sender" | "author" | "policy" | "dispatchUntil">
+    Pick<Delivery, "mode" | "notice" | "sender" | "author" | "policy" | "dispatchUntil" | "holdId">
   > & {
     readonly releases?: string;
   } = {},

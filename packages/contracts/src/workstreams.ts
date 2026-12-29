@@ -103,7 +103,7 @@ const WORKSTREAM_HOLD_SUMMARY_MAX_CHARS = 300;
 const WORKSTREAM_HOLD_ID_MAX_CHARS = 128;
 export const WORKSTREAM_WATCH_LEGACY_GEN = "legacy";
 
-function workstreamWatchHoldId(workstreamId: string, holdGen: string): ThreadHoldId {
+export function workstreamWatchHoldId(workstreamId: string, holdGen: string): ThreadHoldId {
   return `${WORKSTREAM_WATCH_PREFIX}${workstreamId.trim()}:${holdGen.trim()}`.slice(
     0,
     WORKSTREAM_HOLD_ID_MAX_CHARS,

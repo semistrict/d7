@@ -33,18 +33,10 @@ export const DOCKYARD_PROTOCOL_VERSION = 4;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
 export const DOCKYARD_WATCH_HOLD_HEADER = "X-D7-Watch-Hold";
-export const WorkstreamWatchHoldSync = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("open"),
-    hold: ThreadHold,
-    seq: Schema.optional(NonNegativeInt),
-  }),
-  Schema.Struct({
-    action: Schema.Literal("release"),
-    holdId: ThreadHoldId,
-    seq: Schema.optional(NonNegativeInt),
-  }),
-]);
+export const WorkstreamWatchHoldSync = Schema.Struct({
+  holds: Schema.Array(ThreadHold),
+  seq: NonNegativeInt,
+});
 export type WorkstreamWatchHoldSync = typeof WorkstreamWatchHoldSync.Type;
 export const WorkstreamWatchHoldSyncJson = Schema.fromJsonString(WorkstreamWatchHoldSync);
 export const DockyardThreadTool = Schema.Struct({
@@ -132,6 +124,8 @@ export const Delivery = Schema.Struct({
   ),
   /** The hold this message ends, in the same step. Without that hold nobody waits for it. */
   releases: Schema.optional(ThreadHoldId),
+  /** Workstream watch hold generation that produced this wake, if any. */
+  holdId: Schema.optional(ThreadHoldId),
 });
 export type Delivery = typeof Delivery.Type;
 

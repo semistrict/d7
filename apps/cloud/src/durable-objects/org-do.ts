@@ -17,6 +17,7 @@ import {
   type CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import type { WorkstreamWatchHoldSync } from "@t3tools/contracts/dockyardProtocol";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
@@ -647,6 +648,19 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
       `CREATE TABLE IF NOT EXISTS cross_org_cleanup_v1 (
         scope_key TEXT PRIMARY KEY NOT NULL,
         cleaned_at INTEGER NOT NULL
+      )`,
+    ],
+  },
+  {
+    id: "025_pending_watch_sync",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_pending_watch_sync (
+        owner_user_id TEXT NOT NULL,
+        machine_id TEXT NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 1,
+        retry_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (owner_user_id, machine_id)
       )`,
     ],
   },
@@ -2741,6 +2755,92 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.ctx.waitUntil(Promise.allSettled([...ownerIds].map(tell)));
   }
 
+  private readonly watchSyncGenerations = new Map<string, number>();
+
+  private nextWatchSyncGeneration(owner: string, machine: string): number {
+    const key = `${owner}:${machine}`;
+    const next = (this.watchSyncGenerations.get(key) ?? 0) + 1;
+    this.watchSyncGenerations.set(key, next);
+    return next;
+  }
+
+  private async notifyMachineWatches(
+    owner: string,
+    machine: string,
+    generation: number,
+    attempts = 0,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly seq: number;
+        readonly holds: ReadonlyArray<{
+          readonly threadId: string;
+          readonly holds: WorkstreamWatchHoldSync["holds"];
+        }>;
+      }
+    | { readonly ok: false; readonly retry: boolean }
+  > {
+    if (!this.env.MACHINE_DO || !owner || !machine) return { ok: false, retry: false };
+    const stub = this.env.MACHINE_DO.getByName(machine);
+    if (typeof stub.workstreamWatchesChanged !== "function") return { ok: false, retry: false };
+    let result:
+      | {
+          readonly ok: true;
+          readonly seq: number;
+          readonly holds: ReadonlyArray<{
+            readonly threadId: string;
+            readonly holds: WorkstreamWatchHoldSync["holds"];
+          }>;
+        }
+      | { readonly ok: false; readonly retry: boolean };
+    try {
+      const raw = await stub.workstreamWatchesChanged(owner, machine);
+      result = raw && typeof raw === "object" && "ok" in raw ? raw : { ok: false, retry: false };
+    } catch {
+      result = { ok: false, retry: true };
+    }
+    const key = `${owner}:${machine}`;
+    const latestGen = this.watchSyncGenerations.get(key) ?? generation;
+    if (result.ok || !result.retry) {
+      if (generation >= latestGen) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_pending_watch_sync WHERE owner_user_id = ? AND machine_id = ? AND generation <= ?",
+          owner,
+          machine,
+          generation,
+        );
+        this.recomputeNextAlarmSync();
+      }
+    } else {
+      const nextAttempts = attempts + 1;
+      if (nextAttempts >= 12) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_pending_watch_sync WHERE owner_user_id = ? AND machine_id = ? AND generation <= ?",
+          owner,
+          machine,
+          generation,
+        );
+      } else {
+        const delayMs = Math.min(300_000, 15_000 * 2 ** Math.min(nextAttempts - 1, 5));
+        this.ctx.storage.sql.exec(
+          `INSERT INTO org_pending_watch_sync (owner_user_id, machine_id, generation, retry_at, attempts)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (owner_user_id, machine_id) DO UPDATE SET
+             generation = MAX(generation, excluded.generation),
+             retry_at = excluded.retry_at,
+             attempts = excluded.attempts`,
+          owner,
+          machine,
+          generation,
+          Date.now() + delayMs,
+          nextAttempts,
+        );
+      }
+      this.recomputeNextAlarmSync();
+    }
+    return result;
+  }
+
   private tellMachinesOfWatches(
     targets: ReadonlyArray<{ readonly owner: string; readonly machine: string }>,
   ): void {
@@ -2751,15 +2851,45 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       unique.set(`${target.owner}:${target.machine}`, target);
     }
     if (unique.size === 0) return;
+    const queued = [...unique.values()].map(({ owner, machine }) => ({
+      owner,
+      machine,
+      generation: this.nextWatchSyncGeneration(owner, machine),
+    }));
     this.ctx.waitUntil(
       Promise.allSettled(
-        [...unique.values()].map(({ owner, machine }) =>
-          Promise.resolve().then(() =>
-            this.env.MACHINE_DO.getByName(machine).workstreamWatchesChanged(owner, machine),
-          ),
+        queued.map(({ owner, machine, generation }) =>
+          this.notifyMachineWatches(owner, machine, generation),
         ),
       ),
     );
+  }
+
+  private async flushPendingWatchSyncs(now: number): Promise<void> {
+    if (!this.env.MACHINE_DO) return;
+    const due = this.ctx.storage.sql
+      .exec<{
+        owner_user_id: string;
+        machine_id: string;
+        generation: number;
+        attempts: number;
+      }>(
+        `SELECT owner_user_id, machine_id, generation, attempts
+         FROM org_pending_watch_sync
+         WHERE retry_at <= ?
+         ORDER BY retry_at ASC
+         LIMIT 25`,
+        now,
+      )
+      .toArray();
+    for (const row of due) {
+      await this.notifyMachineWatches(
+        row.owner_user_id,
+        row.machine_id,
+        row.generation,
+        row.attempts,
+      );
+    }
   }
 
   private workstreamWatchMetaSync(workstreamId: string) {
@@ -2776,17 +2906,20 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     };
   }
 
-  async syncMachineWatchHolds(owner: string, machineId: string): Promise<number | undefined> {
-    if (!this.env.MACHINE_DO || !owner || !machineId) return undefined;
-    return Promise.resolve()
-      .then(() =>
-        this.env.MACHINE_DO.getByName(machineId).workstreamWatchesChanged(owner, machineId),
-      )
-      .catch(() => undefined);
-  }
-
-  async getWorkstreamWatchHold(workstreamId: string, who: Pick<Watcher, "machine" | "watcher">) {
-    return this.watches.watchHoldFor(workstreamId, who, this.workstreamWatchMetaSync(workstreamId));
+  async syncMachineWatchHolds(
+    owner: string,
+    machineId: string,
+    threadId: string,
+  ): Promise<WorkstreamWatchHoldSync | null> {
+    if (!this.env.MACHINE_DO || !owner || !machineId) return null;
+    const generation = this.nextWatchSyncGeneration(owner, machineId);
+    const result = await this.notifyMachineWatches(owner, machineId, generation);
+    if (!result.ok) return null;
+    const entry = result.holds.find((candidate) => candidate.threadId === threadId);
+    return {
+      holds: entry ? [...entry.holds] : [],
+      seq: result.seq,
+    };
   }
 
   async workstreamWatchHoldsOf(owner: string, machineId: string) {
@@ -5952,8 +6085,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
+    const pendingWatchSyncRow = this.ctx.storage.sql
+      .exec<{ next_at: number | null }>(
+        "SELECT MIN(retry_at) AS next_at FROM org_pending_watch_sync WHERE retry_at > 0",
+      )
+      .toArray()[0];
+
     const candidates = [
       this.watches.nextWake(),
+      pendingWatchSyncRow?.next_at,
       autoFileRow?.next_at,
       scheduledRow?.next_at,
       claimRow?.next_at,
@@ -6209,6 +6349,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     await this.watches.flush(now);
+    await this.flushPendingWatchSyncs(now);
     this.recomputeNextAlarmSync();
   }
 

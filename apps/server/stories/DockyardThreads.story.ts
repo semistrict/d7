@@ -465,11 +465,30 @@ describe("Spec: Dockyard 7 And Threads", () => {
           threadId: asker,
           holdIds: ["workstream-watch:ws_falsim:gen2"],
         }),
-        // Reconnecting to an older v3 cloud (no syncHolds) clears leftover workstream holds instead of stranding them.
+        // A queued workstream wake tagged with the stopped holdId is refused instead of waking the thread.
+        Story.cloudDelivers(asker, "workstream-watch:ws_falsim:stale-wake", "Stale update", {
+          holdId: nextGenHold.id,
+        }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "workstream-watch:ws_falsim:stale-wake",
+          outcome: { type: "refused", reason: "it is no longer waiting." },
+        }),
+        // Reconnecting to an older v3 cloud clears local holds without discarding unacknowledged Stop releases.
+        Story.cloudReconnects({}),
+        holds(0),
+        Story.cloudReconnects({ syncHolds: {}, syncHoldsSeq: 6 }),
+        Story.cloudHears({
+          type: "released",
+          threadId: asker,
+          holdIds: ["workstream-watch:ws_falsim:gen2"],
+        }),
+        // A post-welcome sync-holds omitting gen2 confirms it; starting a new run opens a fresh watch cleanly.
+        Story.cloudSyncsHolds({}, 7),
         Story.when(Thread.send(asker, "Start watching again")),
         Story.turnStarts(asker, "Start watching again"),
         Story.emit(Provider.turnCompleted(asker)),
-        Story.cloudSyncsHolds({ [asker]: [watchHold] }, 6),
+        Story.cloudSyncsHolds({ [asker]: [watchHold] }, 8),
         holds(1),
         Story.cloudReconnects({}),
         holds(0),

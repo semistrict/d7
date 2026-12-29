@@ -564,11 +564,7 @@ const make = Effect.gen(function* () {
     );
     if (Option.isNone(parsed)) return;
     const callerId = ThreadId.make(callerThreadId);
-    if (parsed.value.action === "open") {
-      yield* dockyardThreads.value.openHold(callerId, parsed.value.hold, parsed.value.seq);
-    } else {
-      yield* dockyardThreads.value.releaseHold(callerId, parsed.value.holdId, parsed.value.seq);
-    }
+    yield* dockyardThreads.value.syncThreadHolds(callerId, parsed.value.holds, parsed.value.seq);
   });
   // A new thread gets a fresh list. Repeated deferred searches share its lookup.
   const catalogs = yield* Cache.makeWith(

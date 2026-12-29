@@ -82,37 +82,17 @@ const watch = (watching: boolean): ThreadTool => ({
     if (!watching) {
       if (Object.keys(args).length !== 1)
         return Response.json({ error: "Pass only workstreamId." }, { status: 400 });
-      const previousHold = await org.getWorkstreamWatchHold(id, caller);
       const result = await org.setWorkstreamWatch(id, caller, false);
       if (!result) return Response.json({ error: "Active workstream not found." }, { status: 404 });
-      const seq = await org.syncMachineWatchHolds(caller.owner, caller.machine);
-      return jsonWithWatchHold(
-        result,
-        previousHold !== null
-          ? {
-              action: "release",
-              holdId: previousHold.id,
-              ...(seq !== undefined ? { seq } : {}),
-            }
-          : null,
-      );
+      const sync = await org.syncMachineWatchHolds(caller.owner, caller.machine, caller.watcher);
+      return jsonWithWatchHold(result, sync);
     }
     const parsed = parseWorkstreamWatchFilter(args, WATCH_ALLOWED_KEYS);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
     const result = await org.setWorkstreamWatch(id, caller, true, parsed.filter);
     if (!result) return Response.json({ error: "Active workstream not found." }, { status: 404 });
-    const hold = await org.getWorkstreamWatchHold(id, caller);
-    const seq = await org.syncMachineWatchHolds(caller.owner, caller.machine);
-    return jsonWithWatchHold(
-      result,
-      hold !== null
-        ? {
-            action: "open",
-            hold,
-            ...(seq !== undefined ? { seq } : {}),
-          }
-        : null,
-    );
+    const sync = await org.syncMachineWatchHolds(caller.owner, caller.machine, caller.watcher);
+    return jsonWithWatchHold(result, sync);
   },
 });
 

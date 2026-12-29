@@ -273,6 +273,7 @@ export class WorkstreamThreads {
             holdId,
           );
         }
+        this.link.recallByHoldId(threadId, holdId);
       }
       if (changed) this.bumpHoldsSeq();
     });
@@ -280,20 +281,24 @@ export class WorkstreamThreads {
     this.releaseSoon();
   }
 
-  private refreshes: Promise<void> = Promise.resolve();
+  private refreshes: Promise<boolean> = Promise.resolve(true);
   /**
    * Reads anew which threads are in workstreams. Tried again later if an organization fails. One
-   * at a time, so an older answer never replaces a newer one.
+   * at a time, so an older answer never replaces a newer one. Returns true iff the refresh succeeded.
    */
-  refresh(): Promise<void> {
-    this.refreshes = this.refreshes.then(() => this.refreshOnce()).catch(() => undefined);
-    return this.refreshes;
+  refresh(): Promise<boolean> {
+    const next = this.refreshes.then(
+      () => this.refreshOnce().catch(() => false),
+      () => this.refreshOnce().catch(() => false),
+    );
+    this.refreshes = next;
+    return next;
   }
 
-  private async refreshOnce(): Promise<void> {
+  private async refreshOnce(): Promise<boolean> {
     const owner = this.host.owner();
     const environmentId = this.host.environmentId();
-    if (owner === null || environmentId === null) return;
+    if (owner === null || environmentId === null) return false;
     const machineId = this.host.machineId?.() ?? null;
     // Set first, so a refresh this object does not live to finish is made up for.
     this.retry("refresh", Date.now() + RETRY_MS);
@@ -383,6 +388,7 @@ export class WorkstreamThreads {
     }
     this.sendSoon();
     this.releaseSoon();
+    return true;
   }
 
   reported(report: ThreadReport): void {
