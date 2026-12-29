@@ -153,6 +153,22 @@ export function ThreadWorkstreamChip({
   );
 }
 
+const THREAD_LINK_COPY_TARGET = {
+  target: "thread link",
+  unavailableMessage: msg("Clipboard API is unavailable while copying thread link."),
+  failureMessage: msg("Failed to copy thread link to the clipboard."),
+} as const;
+
+function buildThreadShareUrl(
+  context: DockyardContext,
+  linkOrigin: string | null | undefined,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): string {
+  const shareOrigin = resolveDockyardShareOrigin(context, linkOrigin);
+  return `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+}
+
 export function ThreadAccessSharePopover({
   context,
   environmentId,
@@ -184,11 +200,7 @@ export function ThreadAccessSharePopover({
   const [savingAccess, setSavingAccess] = useState(false);
 
   const { copyToClipboard, isCopied } = useCopyToClipboard({
-    target: {
-      target: "thread link",
-      unavailableMessage: msg("Clipboard API is unavailable while copying thread link."),
-      failureMessage: msg("Failed to copy thread link to the clipboard."),
-    },
+    target: THREAD_LINK_COPY_TARGET,
   });
 
   const effectiveAccessMode: ThreadAccessMode = access?.accessMode ?? "private";
@@ -201,8 +213,7 @@ export function ThreadAccessSharePopover({
   const ownerUserId = access?.ownerUserId ?? context.user.userId;
   const normalizedTitle = threadTitle?.trim() || null;
 
-  const shareOrigin = resolveDockyardShareOrigin(context, linkState?.origin);
-  const shareUrl = `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+  const shareUrl = buildThreadShareUrl(context, linkState?.origin, environmentId, threadId);
 
   const saveAccess = async (patch: {
     readonly accessMode?: ThreadAccessMode;
@@ -523,11 +534,7 @@ function ThreadMultiplayerBarConnected({
   const [linkingWorkstreamId, setLinkingWorkstreamId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const { copyToClipboard } = useCopyToClipboard({
-    target: {
-      target: "thread link",
-      unavailableMessage: msg("Clipboard API is unavailable while copying thread link."),
-      failureMessage: msg("Failed to copy thread link to the clipboard."),
-    },
+    target: THREAD_LINK_COPY_TARGET,
   });
 
   const visibleWorkstreams = workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
@@ -779,8 +786,7 @@ function ThreadMultiplayerBarConnected({
       : effectiveAccessMode === "org_view"
         ? gt`Org: View`
         : gt`Private`;
-  const shareOrigin = resolveDockyardShareOrigin(context, linkState?.origin);
-  const shareUrl = `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
+  const shareUrl = buildThreadShareUrl(context, linkState?.origin, environmentId, threadId);
   const popoverAnchor = compact ? overflowTriggerRef : undefined;
 
   return (

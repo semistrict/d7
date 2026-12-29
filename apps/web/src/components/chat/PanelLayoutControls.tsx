@@ -101,7 +101,11 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
         className="flex h-full shrink-0 items-center [-webkit-app-region:no-drag]"
         data-panel-layout-controls
       >
-        <Menu>
+        <Menu
+          onOpenChange={(open) => {
+            if (!open) closeFromPanelByPointer.current = false;
+          }}
+        >
           <SharedTooltipTrigger
             render={
               <MenuTrigger
@@ -111,6 +115,12 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
                     variant="ghost"
                     aria-label={gt`Workspace panels`}
                     data-panel-layout-menu-trigger="true"
+                    onPointerDown={() => {
+                      closeFromPanelByPointer.current =
+                        rightPanelOpen &&
+                        ownerDocument.activeElement?.closest('[data-workspace-area="panel"]') !=
+                          null;
+                    }}
                   />
                 }
               />
@@ -151,6 +161,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
                 disabled={!terminalAvailable}
                 indicatorPlacement="end"
                 onPointerEnter={terminalAvailable ? preloadThreadTerminalDrawer : undefined}
+                onFocus={terminalAvailable ? preloadThreadTerminalDrawer : undefined}
                 onCheckedChange={onToggleTerminal}
                 closeOnClick
               >
@@ -170,7 +181,12 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
                 checked={rightPanelOpen}
                 disabled={!rightPanelAvailable}
                 indicatorPlacement="end"
-                onCheckedChange={onToggleRightPanel}
+                onCheckedChange={(checked) => {
+                  const shouldFocusChat = !checked && closeFromPanelByPointer.current;
+                  closeFromPanelByPointer.current = false;
+                  onToggleRightPanel();
+                  if (shouldFocusChat) requestWorkspaceContentFocus(ownerDocument);
+                }}
                 closeOnClick
               >
                 <span className="flex items-center gap-2">

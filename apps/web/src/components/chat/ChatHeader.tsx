@@ -20,6 +20,7 @@ import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -49,7 +50,6 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { observeResize } from "~/lib/observeResize";
-import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { resolvePersistentAgentAvatarSeed } from "@t3tools/shared/persistentAgentAvatar";
 import { textDirection } from "~/textDirection";
@@ -121,12 +121,10 @@ export const ChatHeader = memo(function ChatHeader({
     : undefined;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
-  const ownerWindow = useOwnerWindow();
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
-  const [headerWidth, setHeaderWidth] = useState(() => ownerWindow.innerWidth);
-  const compactActions = headerWidth < 540;
-  const compactProject = headerWidth < 360;
+  const [compactActions, setCompactActions] = useState(false);
+  const [compactProject, setCompactProject] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
@@ -165,15 +163,18 @@ export const ChatHeader = memo(function ChatHeader({
       ? renaming.title
       : null;
   const isRenamingTitle = renamingTitle !== null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures header width via ResizeObserver to collapse secondary actions and project text on narrow panes
-  useEffect(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures header width before paint via ResizeObserver to collapse secondary actions and project text on narrow panes
+  useLayoutEffect(() => {
     const container = breadcrumbContainerRef.current;
     if (!container) return;
     const updateWidth = () => {
       const style = getComputedStyle(container);
       const paddingRight = Number.parseFloat(style.paddingRight) || 0;
       const next = Math.max(0, container.clientWidth - paddingRight);
-      if (container.clientWidth > 0) setHeaderWidth(next);
+      if (container.clientWidth > 0) {
+        setCompactActions(next < 540);
+        setCompactProject(next < 360);
+      }
     };
     updateWidth();
     return observeResize(container, updateWidth);

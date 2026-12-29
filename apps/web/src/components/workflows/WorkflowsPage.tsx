@@ -226,6 +226,15 @@ export function WorkflowsPage() {
       environments.find((environment) => environment.environmentId === (environmentId ?? asked))
         ?.label ??
       environmentId);
+  const showEnvironmentPicker =
+    (allServers && connected.length > 0) ||
+    (connected.length > 1 && environmentId !== null) ||
+    ((away !== null || turnedOff) && connected.length > 0);
+  const handleEnvironmentChange = (value: string | null) => {
+    if (value === null) return;
+    if (value === "") select({ definitions: "all" });
+    else select(editing ? { env: value, definitions: true } : { env: value, ...scopeView });
+  };
   // The linked item open in place of the detail, which belongs to the run: picking another closes it.
   const pane: WorkflowPaneState =
     environmentId === null || editing || search.pane === undefined
@@ -329,21 +338,12 @@ export function WorkflowsPage() {
                 </>
               )}
             </WorkspaceBreadcrumb>
-            {(allServers && connected.length > 0) ||
-            (connected.length > 1 && environmentId !== null) ||
-            ((away !== null || turnedOff) && connected.length > 0) ? (
+            {showEnvironmentPicker ? (
               <div className="hidden shrink-0 @[38rem]/workflows-header:block">
                 <Select
                   value={allServers ? "" : (environmentId ?? asked)}
                   itemToStringValue={(value) => value || "all"}
-                  onValueChange={(value) => {
-                    if (value === null) return;
-                    if (value === "") select({ definitions: "all" });
-                    else
-                      select(
-                        editing ? { env: value, definitions: true } : { env: value, ...scopeView },
-                      );
-                  }}
+                  onValueChange={handleEnvironmentChange}
                 >
                   <SelectTrigger
                     size="sm"
@@ -400,10 +400,7 @@ export function WorkflowsPage() {
                 </Button>
               </div>
             )}
-            {(allServers && connected.length > 0) ||
-            (connected.length > 1 && environmentId !== null) ||
-            ((away !== null || turnedOff) && connected.length > 0) ||
-            (environmentId !== null && !editing) ? (
+            {showEnvironmentPicker || (environmentId !== null && !editing) ? (
               <div className="flex shrink-0 items-center @[38rem]/workflows-header:hidden">
                 <Menu>
                   <MenuTrigger
@@ -450,9 +447,7 @@ export function WorkflowsPage() {
                         </MenuItem>
                       </>
                     ) : null}
-                    {(allServers && connected.length > 0) ||
-                    (connected.length > 1 && environmentId !== null) ||
-                    ((away !== null || turnedOff) && connected.length > 0) ? (
+                    {showEnvironmentPicker ? (
                       <>
                         {environmentId !== null && !editing ? <MenuSeparator /> : null}
                         <MenuSub>
@@ -468,15 +463,7 @@ export function WorkflowsPage() {
                           <MenuSubPopup>
                             <MenuRadioGroup
                               value={allServers ? "" : (environmentId ?? asked ?? "")}
-                              onValueChange={(value) => {
-                                if (value === "") select({ definitions: "all" });
-                                else
-                                  select(
-                                    editing
-                                      ? { env: value, definitions: true }
-                                      : { env: value, ...scopeView },
-                                  );
-                              }}
+                              onValueChange={handleEnvironmentChange}
                             >
                               {editing && (allServers || connected.length > 1) ? (
                                 <MenuRadioItem value="" closeOnClick>
