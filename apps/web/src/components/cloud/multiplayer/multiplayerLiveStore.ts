@@ -85,6 +85,7 @@ export interface PresenceEntry {
 }
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
+const EMPTY_KNOWN_WORKSTREAM_IDS: ReadonlySet<string> = new Set();
 const EMPTY_CLOUD_PROJECTS: ReadonlyArray<CloudProject> = [];
 const EMPTY_CLOUD_MEMORIES: ReadonlyArray<CloudMemory> = [];
 const EMPTY_CLOUD_REVIEWS: ReadonlyArray<CloudReview> = [];
@@ -151,6 +152,9 @@ let cloudReviewsCache = new CloudReviewsCache({
 let cloudReviewsFetchInFlight = false;
 /** Which workstream took over from one that was merged away while this client watched. */
 const mergedInto = new Map<string, string>();
+let cachedKnownWorkstreamIdsList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedKnownWorkstreamIdsMergedSize = -1;
+let cachedKnownWorkstreamIds: ReadonlySet<string> = EMPTY_KNOWN_WORKSTREAM_IDS;
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let onlineOrgPeersSnapshot: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
@@ -1287,6 +1291,37 @@ export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
 }
 
+function getKnownWorkstreamIdsSnapshot(): ReadonlySet<string> {
+  const list = workstreamCache.list;
+  if (
+    cachedKnownWorkstreamIdsList === list &&
+    cachedKnownWorkstreamIdsMergedSize === mergedInto.size
+  ) {
+    return cachedKnownWorkstreamIds;
+  }
+  cachedKnownWorkstreamIdsList = list;
+  cachedKnownWorkstreamIdsMergedSize = mergedInto.size;
+  if (list.length === 0) {
+    cachedKnownWorkstreamIds = EMPTY_KNOWN_WORKSTREAM_IDS;
+    return cachedKnownWorkstreamIds;
+  }
+  const next = new Set<string>();
+  for (const workstream of list) {
+    next.add(workstream.id);
+  }
+  for (const [sourceId, targetId] of mergedInto) {
+    if (next.has(targetId)) next.add(sourceId);
+  }
+  if (
+    next.size === cachedKnownWorkstreamIds.size &&
+    [...next].every((id) => cachedKnownWorkstreamIds.has(id))
+  ) {
+    return cachedKnownWorkstreamIds;
+  }
+  cachedKnownWorkstreamIds = next;
+  return cachedKnownWorkstreamIds;
+}
+
 function getWorkstreamsHydratedSnapshot(): boolean {
   return workstreamCache.hydrated;
 }
@@ -2306,6 +2341,14 @@ export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
     subscribeMultiplayerLiveStore,
     getWorkstreamsSnapshot,
     () => EMPTY_WORKSTREAMS,
+  );
+}
+
+export function useKnownWorkstreamIds(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getKnownWorkstreamIdsSnapshot,
+    () => EMPTY_KNOWN_WORKSTREAM_IDS,
   );
 }
 

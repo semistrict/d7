@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildWorkstreamShareUrl,
   collectInlineDockyardReferences,
+  collectInlineDockyardReferencesOutsideCodeBlocks,
+  dockyardReferencesToPlainText,
   formatWorkstreamMarkdownLink,
   hasInlineDockyardReferenceCandidate,
   parseDockyardEntityId,
@@ -53,6 +55,19 @@ describe("collectInlineDockyardReferences", () => {
   it("returns empty when no candidate prefixes exist", () => {
     expect(hasInlineDockyardReferenceCandidate("plain text without ids")).toBe(false);
     expect(collectInlineDockyardReferences("plain text without ids")).toEqual([]);
+  });
+
+  it("skips fenced code blocks and converts known ids to plain text titles", () => {
+    const text =
+      "Route tasks to ws_TJ9t4WBwAv8m5De4\n```\nws_InCodeBlock1234\n```\nand ws_Unknown9999.";
+    expect(collectInlineDockyardReferencesOutsideCodeBlocks(text).map((match) => match.id)).toEqual(
+      ["ws_TJ9t4WBwAv8m5De4", "ws_Unknown9999"],
+    );
+    expect(
+      dockyardReferencesToPlainText(text, (reference) =>
+        reference.id === "ws_TJ9t4WBwAv8m5De4" ? "Hotbed Fixer" : undefined,
+      ),
+    ).toBe("Route tasks to Hotbed Fixer\n```\nws_InCodeBlock1234\n```\nand ws_Unknown9999.");
   });
 });
 

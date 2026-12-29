@@ -43,6 +43,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
+import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
+import type { WorkstreamSummary } from "../cloud/multiplayer/multiplayerApi";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
@@ -95,6 +97,13 @@ export type ComposerCommandItem =
       label: string;
       description: string;
       persistentIdentity?: PersistentThreadIdentity | null;
+    }
+  | {
+      id: string;
+      type: "workstream";
+      workstream: WorkstreamSummary;
+      label: string;
+      description: string;
     }
   | {
       id: string;
@@ -454,6 +463,9 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         ) : (
           <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
         )
+      ) : null}
+      {props.item.type === "workstream" ? (
+        <WorkstreamAvatar workstream={props.item.workstream} size={16} className="shrink-0" />
       ) : null}
       {props.item.type === "environment" ? (
         <EnvironmentMachineIcon

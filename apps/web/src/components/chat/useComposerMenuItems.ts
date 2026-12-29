@@ -8,6 +8,7 @@ import {
   matchComposerEnvironmentItems,
   matchComposerProjectItems,
   matchComposerThreadItems,
+  matchComposerWorkstreamItems,
 } from "@t3tools/client-runtime/composerThreadItems";
 import {
   composerSearchQuery,
@@ -54,6 +55,7 @@ import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { matchMentionCandidates } from "../cloud/multiplayer/mentions";
+import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -127,6 +129,7 @@ export function useComposerMenuItems({
   const gt = useGT();
   const messages = useMessages();
   const dockyardContext = useDockyardContext();
+  const workstreams = useWorkstreams();
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
   const composerTriggerKind = composerTrigger?.kind ?? null;
@@ -263,6 +266,13 @@ export function useComposerMenuItems({
         : [];
       return [
         ...(hasQuery ? orgMentionItems : []),
+        ...matchComposerWorkstreamItems(
+          {
+            workstreams,
+            query: pathTriggerQuery,
+          },
+          messages,
+        ),
         ...matchComposerThreadItems(
           {
             shells: environmentThreadShells,

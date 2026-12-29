@@ -12,6 +12,7 @@ import {
   collectAssistantCitations,
 } from "@t3tools/shared/assistantCitations";
 import { collectModelMentionsOutsideCodeBlocks } from "@t3tools/client-runtime/composer-model-mentions";
+import { collectInlineDockyardReferencesOutsideCodeBlocks } from "@t3tools/client-runtime/dockyard-references";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -59,6 +60,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
 import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
+import { DockyardInlineEntityChip } from "../cloud/multiplayer/WorkstreamContextChip";
 import { ModelMentionChip } from "./ModelMentionChip";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
@@ -581,6 +583,20 @@ function QueuedMessageText(props: {
           instanceId={mention.instanceId}
           model={mention.model}
           source={mention.source}
+        />
+      ),
+    });
+  }
+  for (const reference of collectInlineDockyardReferencesOutsideCodeBlocks(text)) {
+    chips.push({
+      start: reference.start,
+      end: reference.end,
+      node: (
+        <DockyardInlineEntityChip
+          key={`${reference.start}:${reference.id}`}
+          reference={reference}
+          environmentId={props.environmentId}
+          fallback={reference.rawText}
         />
       ),
     });

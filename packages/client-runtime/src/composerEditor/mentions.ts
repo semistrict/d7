@@ -1,4 +1,5 @@
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
+import { collectInlineDockyardReferencesOutsideCodeBlocks } from "@t3tools/client-runtime/dockyard-references";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
@@ -38,6 +39,11 @@ export type ComposerPromptSegment =
       type: "model";
       instanceId: string;
       model: string;
+      source: string;
+    }
+  | {
+      type: "workstream";
+      workstreamId: string;
       source: string;
     }
   | {
@@ -116,6 +122,28 @@ function collectModelTokens(
   }));
 }
 
+function collectWorkstreamTokens(
+  text: string,
+  inlineTokens: ReadonlyArray<{ start: number; end: number }>,
+  references: ContextReferences,
+) {
+  const workstreams = collectInlineDockyardReferencesOutsideCodeBlocks(text).filter(
+    (reference) => reference.kind === "workstream" && /\s/.test(text[reference.end] ?? ""),
+  );
+  if (workstreams.length === 0) return [];
+  const taken = [
+    ...inlineTokens,
+    ...composerMathRanges(text, markdownMathRanges, undefined, references),
+  ];
+  return excludeOverlappingRanges(workstreams, taken).map((reference) => ({
+    type: "workstream" as const,
+    workstreamId: reference.id,
+    source: reference.rawText,
+    start: reference.start,
+    end: reference.end,
+  }));
+}
+
 function withPastedSecretFiles(text: string, tokens: ReadonlyArray<ComposerInlineToken>) {
   const files = pastedSecretReferenceFiles(text);
   if (files.length === 0) return tokens;
@@ -144,10 +172,13 @@ export function collectComposerPromptInlineTokens(
     }),
   );
   const models = collectModelTokens(text, inlineTokens, references);
+  const workstreams = collectWorkstreamTokens(text, [...inlineTokens, ...models], references);
   const tokens =
-    models.length === 0
+    models.length === 0 && workstreams.length === 0
       ? inlineTokens
-      : [...inlineTokens, ...models].sort((left, right) => left.start - right.start);
+      : [...inlineTokens, ...models, ...workstreams].sort(
+          (left, right) => left.start - right.start,
+        );
   const citations = collectAssistantCitations(text);
   if (citations.length === 0 && references.length === 0) return tokens;
 
@@ -202,6 +233,12 @@ function splitPromptTextIntoComposerSegments(
         type: "model",
         instanceId: match.instanceId,
         model: match.model,
+        source: match.source,
+      });
+    } else if (match.type === "workstream") {
+      segments.push({
+        type: "workstream",
+        workstreamId: match.workstreamId,
         source: match.source,
       });
     } else {

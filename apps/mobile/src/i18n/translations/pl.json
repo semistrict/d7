@@ -5129,6 +5129,8 @@
   "9211ab7bfcd695a8": "Logowanie i historia wątków zostaną zachowane.",
   "92163b55f329fb76": "checkouty",
   "921d084f1108785b": "Maszyna",
+  "41e6a7dc7615e251": "Strumień pracy",
+  "bf0029ffc1338029": "Strumień pracy · Wstrzymany",
   "9228f689f40eab4f": [["term", "select", { "cr": "Użyj adresu URL zgłoszenia zmiany, 123 lub #123.", "mr": "Użyj adresu URL merge requesta, 123 lub #123.", "other": "Użyj adresu URL pull requesta, 123 lub #123." }]],
   "9230d94c079eb365": ["Zatwierdzenie od ", { "i": 1, "v": "v" }],
   "9240bd2df689ab30": "Odczyt projektów i wątków. Nie może uruchamiać, wysyłać wiadomości ani zmieniać czegokolwiek.",

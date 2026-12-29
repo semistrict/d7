@@ -4761,6 +4761,8 @@
   "9211ab7bfcd695a8": "Se conservan tu inicio de sesión y el historial de hilos.",
   "92163b55f329fb76": "checkouts",
   "921d084f1108785b": "Máquina",
+  "41e6a7dc7615e251": "Flujo de trabajo",
+  "bf0029ffc1338029": "Flujo de trabajo · En pausa",
   "9228f689f40eab4f": [["term", "select", { "cr": "Usa la URL de una solicitud de cambios, 123 o #123.", "mr": "Usa la URL de una merge request, 123 o #123.", "other": "Usa la URL de una pull request, 123 o #123." }]],
   "9230d94c079eb365": ["Aprobación de ", { "i": 1, "v": "v" }],
   "9240bd2df689ab30": "Leer proyectos e hilos. No puede iniciar, enviar mensajes ni cambiar nada.",

@@ -13,10 +13,13 @@ import {
   type ThreadOpenLedger,
   type ThreadSearchShell,
 } from "./state/threadSearch.ts";
+import { isClosedWorkstreamStatus } from "@t3tools/contracts/workstreams";
+import type { WorkstreamSummary } from "./workstreams.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 const COMPOSER_THREAD_RESULT_LIMIT = 5;
+const COMPOSER_WORKSTREAM_RESULT_LIMIT = 5;
 
 export type ComposerProjectCandidate = Pick<
   EnvironmentProject,
@@ -204,4 +207,107 @@ export function matchComposerEnvironmentItems(
       label: environment.label,
       description: resolve(msg({ context: "noun, search result type" })`Machine`),
     }));
+}
+
+export type ComposerWorkstreamCandidate = Pick<
+  WorkstreamSummary,
+  "id" | "title" | "goal" | "status" | "teamSlug" | "coordinator" | "persistentAgent" | "updatedAt"
+>;
+
+export interface ComposerWorkstreamItem<
+  T extends ComposerWorkstreamCandidate = ComposerWorkstreamCandidate,
+> {
+  readonly id: string;
+  readonly type: "workstream";
+  readonly workstream: T;
+  readonly label: string;
+  readonly description: string;
+}
+
+const WORKSTREAM_STATUS_RANK: Record<WorkstreamSummary["status"], number> = {
+  active: 0,
+  paused: 1,
+  completed: 2,
+  archived: 3,
+};
+
+function workstreamMatchTier(workstream: ComposerWorkstreamCandidate, query: string): number {
+  const title = foldSearchQuery(workstream.title);
+  const slug = foldSearchQuery(workstream.persistentAgent?.slug ?? "");
+  const id = foldSearchQuery(workstream.id);
+  if (title === query || (slug.length > 0 && slug === query) || id === query) return 0;
+  if (title.startsWith(query) || (slug.length > 0 && slug.startsWith(query))) return 1;
+  const words = title.split(/[\s._/-]+/).filter((word) => word.length > 0);
+  if (words.some((word) => word.startsWith(query)) || id.startsWith(query)) return 2;
+  if (title.includes(query) || (slug.length > 0 && slug.includes(query)) || id.includes(query)) {
+    return 3;
+  }
+  const teamSlug = foldSearchQuery(workstream.teamSlug ?? "");
+  const normalizedTeamQuery = query.replace(/^@+/, "");
+  if (
+    teamSlug.length > 0 &&
+    normalizedTeamQuery.length > 0 &&
+    teamSlug.includes(normalizedTeamQuery)
+  ) {
+    return 4;
+  }
+  const description = foldSearchQuery(workstream.persistentAgent?.description ?? "");
+  if (description.length > 0 && description.includes(query)) {
+    return 5;
+  }
+  return -1;
+}
+
+function workstreamSearchDescription(status: WorkstreamSummary["status"], resolve: M): string {
+  return status === "paused"
+    ? resolve(msg({ context: "search result type with status" })`Workstream · Paused`)
+    : resolve(msg({ context: "noun, search result type" })`Workstream`);
+}
+
+/**
+ * Open workstreams to reference from the `@` composer menu. Unlike threads, a workstream stays
+ * mentionable even from inside its own coordinator or member threads. Completed and archived
+ * workstreams are left out so closed work does not crowd out active threads and files. Like
+ * threads and machines, bare `@` stays a file picker.
+ */
+export function matchComposerWorkstreamItems<T extends ComposerWorkstreamCandidate>(
+  input: {
+    workstreams: ReadonlyArray<T>;
+    query: string;
+  },
+  resolve: M = mSource,
+): ComposerWorkstreamItem<T>[] {
+  const query = foldSearchQuery(input.query);
+  if (query.length === 0) return [];
+  const ranked: Array<{ readonly tier: number; readonly workstream: T }> = [];
+  for (const workstream of input.workstreams) {
+    if (isClosedWorkstreamStatus(workstream.status)) continue;
+    const tier = workstreamMatchTier(workstream, query);
+    if (tier === -1) continue;
+    ranked.push({ tier, workstream });
+  }
+  ranked.sort((left, right) => {
+    const statusDiff =
+      WORKSTREAM_STATUS_RANK[left.workstream.status] -
+      WORKSTREAM_STATUS_RANK[right.workstream.status];
+    if (statusDiff !== 0) return statusDiff;
+    if (left.tier !== right.tier) return left.tier - right.tier;
+    const leftUpdated = left.workstream.updatedAt ? Date.parse(left.workstream.updatedAt) : 0;
+    const rightUpdated = right.workstream.updatedAt ? Date.parse(right.workstream.updatedAt) : 0;
+    if (
+      Number.isFinite(leftUpdated) &&
+      Number.isFinite(rightUpdated) &&
+      leftUpdated !== rightUpdated
+    ) {
+      return rightUpdated - leftUpdated;
+    }
+    return left.workstream.title.localeCompare(right.workstream.title);
+  });
+  return ranked.slice(0, COMPOSER_WORKSTREAM_RESULT_LIMIT).map(({ workstream }) => ({
+    id: `workstream:${workstream.id}`,
+    type: "workstream",
+    workstream,
+    label: workstream.title.trim() || workstream.id,
+    description: workstreamSearchDescription(workstream.status, resolve),
+  }));
 }

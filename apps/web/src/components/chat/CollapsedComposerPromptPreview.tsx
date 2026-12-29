@@ -26,6 +26,8 @@ import type {
 } from "../composerContextPresentation";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { ContextChipShell } from "../contextChipParts";
+import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
+import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { SavedSecretChip } from "./SavedSecretChip";
 import { SkillChipIcon } from "./SkillInlineText";
@@ -68,12 +70,15 @@ export function CollapsedComposerPromptPreview(props: {
   contextRecords: ComposerDraftContextRecords;
   theme: Theme;
 }) {
-  return renderSegments(props, useMessages());
+  const workstreams = useWorkstreams();
+  const workstreamsById = new Map(workstreams.map((workstream) => [workstream.id, workstream]));
+  return renderSegments(props, useMessages(), workstreamsById);
 }
 
 function renderSegments(
   props: Parameters<typeof CollapsedComposerPromptPreview>[0],
   m: ReturnType<typeof useMessages>,
+  workstreamsById: ReadonlyMap<string, ReturnType<typeof useWorkstreams>[number]>,
 ): ReactNode[] {
   let offset = 0;
   return splitPromptIntoComposerSegments(props.prompt).map((segment) => {
@@ -85,6 +90,21 @@ function renderSegments(
       // The editor's model chip is a popover trigger, which cannot nest in the row's button.
       case "model":
         return segment.source;
+      case "workstream": {
+        const workstream = workstreamsById.get(segment.workstreamId);
+        return workstream ? (
+          <ContextChip key={key} kind="workstream">
+            <WorkstreamAvatar
+              workstream={workstream}
+              size={14}
+              className="size-[1em] self-center rounded-xs"
+            />
+            <ContextChipLabel>{workstream.title.trim() || workstream.id}</ContextChipLabel>
+          </ContextChip>
+        ) : (
+          segment.source
+        );
+      }
       case "secret":
         return <SavedSecretChip key={key} name={segment.name} />;
       case "citation":

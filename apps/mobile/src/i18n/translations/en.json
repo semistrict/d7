@@ -4546,6 +4546,8 @@
   "9211ab7bfcd695a8": "Your sign-in and thread history are kept.",
   "92163b55f329fb76": "checkouts",
   "921d084f1108785b": "Machine",
+  "41e6a7dc7615e251": "Workstream",
+  "bf0029ffc1338029": "Workstream · Paused",
   "9228f689f40eab4f": [["term", "select", { "cr": "Use a change request URL, 123, or #123.", "mr": "Use a merge request URL, 123, or #123.", "other": "Use a pull request URL, 123, or #123." }]],
   "9230d94c079eb365": ["Approval from ", { "i": 1, "v": "v" }],
   "9240bd2df689ab30": "Read projects and threads. Cannot start, message or change anything.",

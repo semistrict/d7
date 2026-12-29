@@ -4759,6 +4759,8 @@
   "9211ab7bfcd695a8": "Seu login e o histórico de conversas são mantidos.",
   "92163b55f329fb76": "checkouts",
   "921d084f1108785b": "Máquina",
+  "41e6a7dc7615e251": "Fluxo de trabalho",
+  "bf0029ffc1338029": "Fluxo de trabalho · Pausado",
   "9228f689f40eab4f": [["term", "select", { "cr": "Use a URL de uma solicitação de alteração, 123 ou #123.", "mr": "Use a URL de um merge request, 123 ou #123.", "other": "Use a URL de um pull request, 123 ou #123." }]],
   "9230d94c079eb365": ["Aprovação de ", { "i": 1, "v": "v" }],
   "9240bd2df689ab30": "Lê projetos e threads. Não pode iniciar, enviar mensagens nem alterar nada.",

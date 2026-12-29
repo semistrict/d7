@@ -5,8 +5,10 @@ import {
   matchComposerEnvironmentItems,
   matchComposerProjectItems,
   matchComposerThreadItems,
+  matchComposerWorkstreamItems,
   type ComposerProjectCandidate,
   type ComposerThreadCandidate,
+  type ComposerWorkstreamCandidate,
 } from "./composerThreadItems.ts";
 import { settleComposerSearch } from "./composerEditor/triggerContinuation.ts";
 import { makeThreadOpenLedger } from "./state/threadSearch.ts";
@@ -279,4 +281,85 @@ it("matches persistent identity threads by name and description and exposes thei
       matchedByTypo: false,
     },
   ]);
+});
+
+describe("matchComposerWorkstreamItems", () => {
+  function workstream(
+    id: string,
+    title: string,
+    overrides: Partial<ComposerWorkstreamCandidate> = {},
+  ): ComposerWorkstreamCandidate {
+    return {
+      id,
+      title,
+      goal: "",
+      status: "active",
+      teamSlug: null,
+      coordinator: null,
+      persistentAgent: null,
+      updatedAt: "2026-10-20T00:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  it("matches open workstreams by title, persistent agent slug, id, team, and description while leaving out closed ones", () => {
+    const workstreams = [
+      workstream("ws_archived", "Hotbed Legacy", { status: "archived" }),
+      workstream("ws_completed", "Hotbed Migration", { status: "completed" }),
+      workstream("ws_paused", "Hotbed Staging", { status: "paused" }),
+      workstream("ws_fixer", "Hotbed Fixer", {
+        goal: "Triage and fix cluster bugs",
+        persistentAgent: { slug: "hotbed-fixer", description: "Owns fleet incidents" },
+      }),
+      workstream("ws_other", "Billing Cleanup", {
+        teamSlug: "infra",
+        goal: "Fix hotbed billing reports",
+      }),
+    ];
+
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "Hotbed" }).map((item) => ({
+        id: item.id,
+        label: item.label,
+        description: item.description,
+      })),
+    ).toEqual([
+      { id: "workstream:ws_fixer", label: "Hotbed Fixer", description: "Workstream" },
+      { id: "workstream:ws_paused", label: "Hotbed Staging", description: "Workstream · Paused" },
+    ]);
+
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "hotbed-fixer" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_fixer"]);
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "ws_fixer" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_fixer"]);
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "incidents" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_fixer"]);
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "infra" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_other"]);
+    expect(matchComposerWorkstreamItems({ workstreams, query: "" })).toEqual([]);
+  });
+
+  it("keeps multi-word workstream queries open across spaces with settleComposerSearch", () => {
+    const workstreams = [workstream("ws_fixer", "Hotbed Fixer")];
+    const results = matchComposerWorkstreamItems({ workstreams, query: "Hotbed F" });
+    const settled = settleComposerSearch({
+      trigger: { kind: "path", query: "Hotbed F", rangeStart: 0, rangeEnd: 9 },
+      results,
+      isPending: false,
+    });
+    expect(settled.trigger).not.toBeNull();
+    expect(settled.items.map((item) => item.label)).toEqual(["Hotbed Fixer"]);
+  });
 });
