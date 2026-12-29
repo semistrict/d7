@@ -1,30 +1,39 @@
 export interface ExtractedTarFile {
   readonly path: string;
   readonly bytes: Uint8Array;
+  readonly executable: boolean;
 }
 
-export interface ExtractTarLimits {
+export interface StreamTarLimits {
   readonly maxFiles: number;
   readonly maxTotalBytes: number;
   readonly maxSingleFileBytes: number;
+  readonly maxArchiveBytes: number;
   readonly stripLeadingComponents?: number;
 }
 
-export interface ExtractTarResult {
-  readonly files: ReadonlyArray<ExtractedTarFile>;
-  readonly directories: ReadonlyArray<string>;
+export interface StreamTarResult {
+  readonly fileCount: number;
   readonly totalBytes: number;
   readonly skippedFiles: number;
   readonly truncated: boolean;
+  readonly exceededArchiveLimit: boolean;
+}
+
+export interface StreamTarCallbacks {
+  readonly onDirectory: (relativePath: string) => Promise<void> | void;
+  readonly onFile: (file: ExtractedTarFile) => Promise<void> | void;
 }
 
 const TAR_BLOCK_SIZE = 512;
 const SKIPPED_TOP_DIRS = new Set([".git", ".repos", "node_modules"]);
+const PAX_SIZE_RE = /^\d+$/;
+const MAX_METADATA_ENTRY_BYTES = 64 * 1024;
 const textDecoder = new TextDecoder();
 
-function isAllZeroBlock(buf: Uint8Array, offset: number): boolean {
+function isAllZeroBlock(buf: Uint8Array): boolean {
   for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
-    if (buf[offset + i] !== 0) return false;
+    if (buf[i] !== 0) return false;
   }
   return true;
 }
@@ -38,9 +47,9 @@ function readTarString(buf: Uint8Array, offset: number, length: number): string 
 
 function readTarOctal(buf: Uint8Array, offset: number, length: number): number {
   const raw = readTarString(buf, offset, length).trim();
-  if (!raw) return 0;
+  if (!raw || !/^[0-7]+$/.test(raw)) return 0;
   const parsed = Number.parseInt(raw, 8);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 function parsePaxRecords(data: Uint8Array): Record<string, string> {
@@ -51,7 +60,7 @@ function parsePaxRecords(data: Uint8Array): Record<string, string> {
     const space = text.indexOf(" ", pos);
     if (space <= pos) break;
     const len = Number.parseInt(text.slice(pos, space), 10);
-    if (!Number.isFinite(len) || len <= 0) break;
+    if (!Number.isSafeInteger(len) || len <= 0 || pos + len > text.length) break;
     const record = text.slice(space + 1, pos + len - 1);
     const eq = record.indexOf("=");
     if (eq > 0) {
@@ -60,6 +69,13 @@ function parsePaxRecords(data: Uint8Array): Record<string, string> {
     pos += len;
   }
   return out;
+}
+
+function parseSafePaxSize(raw: string | undefined): number | null {
+  if (raw === undefined || !PAX_SIZE_RE.test(raw)) return null;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
+  return parsed;
 }
 
 function normalizeTarEntryPath(rawPath: string, stripLeadingComponents: number): string | null {
@@ -85,120 +101,242 @@ function normalizeTarEntryPath(rawPath: string, stripLeadingComponents: number):
   return parts.join("/");
 }
 
+class StreamByteReader {
+  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  readonly #maxBytes: number;
+  #current: Uint8Array = new Uint8Array(0);
+  #offset = 0;
+  #totalRead = 0;
+  #eof = false;
+  #exceeded = false;
+
+  constructor(stream: ReadableStream<Uint8Array>, maxBytes: number) {
+    this.#reader = stream.getReader();
+    this.#maxBytes = maxBytes;
+  }
+
+  get exceeded(): boolean {
+    return this.#exceeded;
+  }
+
+  async close(): Promise<void> {
+    try {
+      await this.#reader.cancel();
+    } catch {
+      // Ignore already-closed stream.
+    } finally {
+      this.#reader.releaseLock();
+    }
+  }
+
+  async #refill(): Promise<boolean> {
+    if (this.#offset < this.#current.byteLength) return true;
+    while (true) {
+      if (this.#eof || this.#exceeded) return false;
+      const { done, value } = await this.#reader.read();
+      if (done) {
+        this.#eof = true;
+        return false;
+      }
+      if (!value || value.byteLength === 0) continue;
+      this.#totalRead += value.byteLength;
+      if (this.#totalRead > this.#maxBytes) {
+        this.#exceeded = true;
+        await this.#reader.cancel().catch(() => {});
+        return false;
+      }
+      this.#current = value;
+      this.#offset = 0;
+      return true;
+    }
+  }
+
+  async readExact(count: number): Promise<Uint8Array | null> {
+    if (count === 0) return new Uint8Array(0);
+    const out = new Uint8Array(count);
+    let filled = 0;
+    while (filled < count) {
+      if (!(await this.#refill())) return null;
+      const avail = this.#current.byteLength - this.#offset;
+      const take = Math.min(avail, count - filled);
+      out.set(this.#current.subarray(this.#offset, this.#offset + take), filled);
+      this.#offset += take;
+      filled += take;
+    }
+    return out;
+  }
+
+  async skipExact(count: number): Promise<boolean> {
+    let remaining = count;
+    while (remaining > 0) {
+      if (!(await this.#refill())) return false;
+      const avail = this.#current.byteLength - this.#offset;
+      const take = Math.min(avail, remaining);
+      this.#offset += take;
+      remaining -= take;
+    }
+    return true;
+  }
+}
+
 /**
- * Parses an uncompressed POSIX USTAR / PAX tar archive with strict traversal and size guards.
- * Skips `.git/`, `.repos/`, `node_modules/`, symlinks, and device nodes.
+ * Incrementally parses an uncompressed POSIX USTAR / PAX tar stream with bounded memory
+ * (only buffers one file at a time up to `maxSingleFileBytes`), strict path traversal guards,
+ * executable mode preservation, and non-negative PAX size validation.
  */
-export function extractTarArchive(
-  tarBytes: Uint8Array,
-  limits: ExtractTarLimits,
-): ExtractTarResult {
+export async function streamExtractTarArchive(
+  stream: ReadableStream<Uint8Array>,
+  limits: StreamTarLimits,
+  callbacks: StreamTarCallbacks,
+): Promise<StreamTarResult> {
   const strip = limits.stripLeadingComponents ?? 1;
-  const files: Array<ExtractedTarFile> = [];
-  const dirSet = new Set<string>();
+  const reader = new StreamByteReader(stream, limits.maxArchiveBytes);
+  const emittedDirs = new Set<string>();
+  let fileCount = 0;
   let totalBytes = 0;
   let skippedFiles = 0;
   let truncated = false;
   let pendingPax: Record<string, string> | null = null;
   let pendingGnuLongName: string | null = null;
 
-  let offset = 0;
-  while (offset + TAR_BLOCK_SIZE <= tarBytes.length) {
-    if (isAllZeroBlock(tarBytes, offset)) {
-      break;
-    }
+  try {
+    while (true) {
+      const header = await reader.readExact(TAR_BLOCK_SIZE);
+      if (!header) {
+        if (reader.exceeded) {
+          return {
+            fileCount,
+            totalBytes,
+            skippedFiles,
+            truncated: true,
+            exceededArchiveLimit: true,
+          };
+        }
+        break;
+      }
+      if (isAllZeroBlock(header)) {
+        break;
+      }
 
-    const nameField = readTarString(tarBytes, offset, 100);
-    const prefixField = readTarString(tarBytes, offset + 345, 155);
-    const typeFlag = String.fromCharCode(tarBytes[offset + 156]!);
-    const headerSize = readTarOctal(tarBytes, offset + 124, 12);
+      const nameField = readTarString(header, 0, 100);
+      const modeField = readTarOctal(header, 100, 8);
+      const prefixField = readTarString(header, 345, 155);
+      const typeFlag = String.fromCharCode(header[156]!);
+      const headerSize = readTarOctal(header, 124, 12);
 
-    const paxSizeRaw = pendingPax?.size;
-    const size =
-      paxSizeRaw !== undefined && Number.isFinite(Number(paxSizeRaw))
-        ? Number(paxSizeRaw)
-        : headerSize;
+      const paxSize = parseSafePaxSize(pendingPax?.size);
+      const size = paxSize ?? headerSize;
+      const paddingBytes = (TAR_BLOCK_SIZE - (size % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE;
 
-    const dataStart = offset + TAR_BLOCK_SIZE;
-    const dataEnd = dataStart + size;
-    const paddedSize = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
-    const nextOffset = dataStart + paddedSize;
-    if (dataEnd > tarBytes.length) {
-      truncated = true;
-      break;
-    }
+      if (typeFlag === "x" || typeFlag === "g" || typeFlag === "L") {
+        if (size > MAX_METADATA_ENTRY_BYTES) {
+          if (!(await reader.skipExact(size + paddingBytes))) {
+            truncated = true;
+            break;
+          }
+          continue;
+        }
+        const metaBytes = await reader.readExact(size);
+        if (!metaBytes || !(await reader.skipExact(paddingBytes))) {
+          truncated = true;
+          break;
+        }
+        if (typeFlag === "x") {
+          pendingPax = parsePaxRecords(metaBytes);
+        } else if (typeFlag === "L") {
+          pendingGnuLongName = readTarString(metaBytes, 0, metaBytes.byteLength);
+        }
+        continue;
+      }
 
-    if (typeFlag === "x") {
-      pendingPax = parsePaxRecords(tarBytes.subarray(dataStart, dataEnd));
-      offset = nextOffset;
-      continue;
-    }
-    if (typeFlag === "g") {
-      // Global PAX header (e.g. GitHub's `pax_global_header` commit sha) — ignore.
-      offset = nextOffset;
-      continue;
-    }
-    if (typeFlag === "L") {
-      pendingGnuLongName = readTarString(tarBytes, dataStart, size);
-      offset = nextOffset;
-      continue;
-    }
+      const rawName =
+        pendingPax?.path ??
+        pendingGnuLongName ??
+        (prefixField ? `${prefixField}/${nameField}` : nameField);
+      pendingPax = null;
+      pendingGnuLongName = null;
 
-    const rawName =
-      pendingPax?.path ??
-      pendingGnuLongName ??
-      (prefixField ? `${prefixField}/${nameField}` : nameField);
-    pendingPax = null;
-    pendingGnuLongName = null;
+      const relPath = normalizeTarEntryPath(rawName, strip);
+      if (!relPath) {
+        if (!(await reader.skipExact(size + paddingBytes))) {
+          truncated = true;
+          break;
+        }
+        continue;
+      }
 
-    const relPath = normalizeTarEntryPath(rawName, strip);
-    if (!relPath) {
-      offset = nextOffset;
-      continue;
-    }
+      if (typeFlag === "5") {
+        if (!emittedDirs.has(relPath)) {
+          emittedDirs.add(relPath);
+          await callbacks.onDirectory(relPath);
+        }
+        if (!(await reader.skipExact(size + paddingBytes))) {
+          truncated = true;
+          break;
+        }
+        continue;
+      }
 
-    if (typeFlag === "5") {
-      dirSet.add(relPath);
-      offset = nextOffset;
-      continue;
-    }
+      // Only extract regular files (`0` or NUL).
+      if (typeFlag !== "0" && typeFlag !== "\0") {
+        skippedFiles += 1;
+        if (!(await reader.skipExact(size + paddingBytes))) {
+          truncated = true;
+          break;
+        }
+        continue;
+      }
 
-    // Only extract regular files (`0` or NUL).
-    if (typeFlag !== "0" && typeFlag !== "\0") {
-      skippedFiles += 1;
-      offset = nextOffset;
-      continue;
-    }
+      if (size > limits.maxSingleFileBytes) {
+        skippedFiles += 1;
+        if (!(await reader.skipExact(size + paddingBytes))) {
+          truncated = true;
+          break;
+        }
+        continue;
+      }
 
-    if (size > limits.maxSingleFileBytes) {
-      skippedFiles += 1;
-      offset = nextOffset;
-      continue;
-    }
-    if (files.length >= limits.maxFiles || totalBytes + size > limits.maxTotalBytes) {
-      truncated = true;
-      skippedFiles += 1;
-      offset = nextOffset;
-      continue;
-    }
+      if (fileCount >= limits.maxFiles || totalBytes + size > limits.maxTotalBytes) {
+        truncated = true;
+        skippedFiles += 1;
+        if (!(await reader.skipExact(size + paddingBytes))) {
+          break;
+        }
+        continue;
+      }
 
-    const slash = relPath.lastIndexOf("/");
-    if (slash > 0) {
-      dirSet.add(relPath.slice(0, slash));
+      const slash = relPath.lastIndexOf("/");
+      if (slash > 0) {
+        const parentDir = relPath.slice(0, slash);
+        if (!emittedDirs.has(parentDir)) {
+          emittedDirs.add(parentDir);
+          await callbacks.onDirectory(parentDir);
+        }
+      }
+
+      const fileBytes = await reader.readExact(size);
+      if (!fileBytes || !(await reader.skipExact(paddingBytes))) {
+        truncated = true;
+        break;
+      }
+
+      fileCount += 1;
+      totalBytes += size;
+      await callbacks.onFile({
+        path: relPath,
+        bytes: fileBytes,
+        executable: (modeField & 0o111) !== 0,
+      });
     }
-    files.push({
-      path: relPath,
-      bytes: tarBytes.slice(dataStart, dataEnd),
-    });
-    totalBytes += size;
-    offset = nextOffset;
+  } finally {
+    await reader.close();
   }
 
   return {
-    files,
-    directories: [...dirSet].sort(),
+    fileCount,
     totalBytes,
     skippedFiles,
     truncated,
+    exceededArchiveLimit: reader.exceeded,
   };
 }

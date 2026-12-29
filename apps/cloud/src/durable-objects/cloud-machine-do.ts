@@ -111,6 +111,7 @@ import { createCloudPiForgeExtension } from "../lib/cloud-pi-forge-tools.ts";
 import {
   buildGithubWorkspaceContext,
   createCloudPiGithubWorkspaceExtension,
+  decodeStrictUtf8OrThrowBinary,
   listGitHubDirectoryEntries,
   readGitHubFileContents,
   searchGitHubProjectEntries,
@@ -3529,13 +3530,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             const bin = atob(b64);
             const bytes = new Uint8Array(bin.length);
             for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-            const contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+            const truncated = vmFile.truncated ?? false;
+            const contents = decodeStrictUtf8OrThrowBinary(bytes, truncated);
             return {
               relativePath: cleanRel,
               exists: true,
               contents,
               byteLength: vmFile.sizeBytes ?? bytes.byteLength,
-              truncated: vmFile.truncated ?? false,
+              truncated,
               readOnly: false,
             };
           }

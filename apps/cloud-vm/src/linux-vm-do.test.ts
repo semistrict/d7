@@ -1,19 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  deriveCladefsCellId,
+  cladefsCellPrefix,
   deriveCladefsHolderId,
   encodeCrockfordBase32Padded,
+  encodeGitHubRefPath,
+  generateRandomCladefsCellId,
 } from "./cell-id.ts";
-import { extractTarArchive } from "./tar.ts";
+import { streamExtractTarArchive, type ExtractedTarFile } from "./tar.ts";
 
 const CROCKFORD_RE = /^[0-9a-hjkmnp-tv-z]{13}$/;
 
-function makeTarHeader(name: string, size: number, typeFlag = "0"): Uint8Array {
+function makeTarHeader(name: string, size: number, typeFlag = "0", mode = 0o644): Uint8Array {
   const header = new Uint8Array(512);
   const enc = new TextEncoder();
   header.set(enc.encode(name).subarray(0, 100), 0);
-  header.set(enc.encode("0000644\0"), 100);
+  header.set(enc.encode(`${mode.toString(8).padStart(7, "0")}\0`), 100);
   header.set(enc.encode("0000000\0"), 108);
   header.set(enc.encode("0000000\0"), 116);
   header.set(enc.encode(`${size.toString(8).padStart(11, "0")}\0`), 124);
@@ -28,12 +30,14 @@ function makeTarHeader(name: string, size: number, typeFlag = "0"): Uint8Array {
   return header;
 }
 
-function buildTar(entries: ReadonlyArray<{ name: string; content?: string; typeFlag?: string }>) {
+function buildTar(
+  entries: ReadonlyArray<{ name: string; content?: string; typeFlag?: string; mode?: number }>,
+) {
   const enc = new TextEncoder();
   const blocks: Array<Uint8Array> = [];
   for (const entry of entries) {
     const body = entry.content ? enc.encode(entry.content) : new Uint8Array(0);
-    blocks.push(makeTarHeader(entry.name, body.byteLength, entry.typeFlag ?? "0"));
+    blocks.push(makeTarHeader(entry.name, body.byteLength, entry.typeFlag ?? "0", entry.mode));
     if (body.byteLength > 0) {
       const padded = new Uint8Array(Math.ceil(body.byteLength / 512) * 512);
       padded.set(body);
@@ -51,73 +55,143 @@ function buildTar(entries: ReadonlyArray<{ name: string; content?: string; typeF
   return out;
 }
 
-describe("CladeFS cell identity derivation", () => {
+function bytesToChunkedStream(bytes: Uint8Array, chunkSize = 137): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+        controller.enqueue(bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)));
+      }
+      controller.close();
+    },
+  });
+}
+
+describe("CladeFS cell identity and GitHub ref helpers", () => {
   it("formats u64 values in padded Crockford base32 matching cladefs base32_id", () => {
     expect(encodeCrockfordBase32Padded(0n)).toBe("0000000000000");
     expect(encodeCrockfordBase32Padded(1n)).toBe("0000000000001");
     expect(encodeCrockfordBase32Padded(0xffff_ffff_ffff_ffffn)).toBe("fzzzzzzzzzzzz");
   });
 
-  it("derives deterministic, unique, valid TENANT/CELL identifiers and decimal u64 holders", async () => {
-    const a = await deriveCladefsCellId("do-id-alpha");
-    const aAgain = await deriveCladefsCellId("do-id-alpha");
-    const b = await deriveCladefsCellId("do-id-beta");
-
-    expect(a).toBe(aAgain);
+  it("generates fresh unique TENANT/CELL ids, R2 prefixes, and decimal u64 holders", async () => {
+    const a = generateRandomCladefsCellId();
+    const b = generateRandomCladefsCellId();
     expect(a).not.toBe(b);
     const [tenant, cell] = a.split("/");
     expect(tenant).toBe("0000000000001");
     expect(cell).toMatch(CROCKFORD_RE);
     expect(cell).not.toBe("0000000000000");
+    expect(cladefsCellPrefix(a)).toBe(`tenants/${tenant}/cells/${cell}/`);
 
     const holder = await deriveCladefsHolderId("do-id-alpha");
     expect(holder).toMatch(/^[1-9][0-9]*$/);
     expect(BigInt(holder)).toBeLessThanOrEqual(0xffff_ffff_ffff_ffffn);
   });
+
+  it("encodes GitHub ref segments without mangling branch slashes", () => {
+    expect(encodeGitHubRefPath("main")).toBe("main");
+    expect(encodeGitHubRefPath("release/1.2")).toBe("release/1.2");
+    expect(encodeGitHubRefPath("feat/a b")).toBe("feat/a%20b");
+    expect(() => encodeGitHubRefPath("release/../main")).toThrow();
+  });
 });
 
-describe("extractTarArchive", () => {
-  it("strips the GitHub root prefix, skips .repos/.git/symlinks, and blocks traversal", () => {
+describe("streamExtractTarArchive", () => {
+  it("streams entries, preserves executable mode bits, skips .repos/.git/symlinks, and blocks traversal", async () => {
     const tar = buildTar([
-      { name: "owner-repo-abc123/", typeFlag: "5" },
-      { name: "owner-repo-abc123/README.md", content: "# Hello\n" },
-      { name: "owner-repo-abc123/src/index.ts", content: "export const x = 1;\n" },
+      { name: "owner-repo-abc123/", typeFlag: "5", mode: 0o755 },
+      { name: "owner-repo-abc123/README.md", content: "# Hello\n", mode: 0o644 },
+      { name: "owner-repo-abc123/scripts/run.sh", content: "#!/bin/sh\necho ok\n", mode: 0o755 },
       { name: "owner-repo-abc123/.repos/vendored/big.ts", content: "skip me" },
       { name: "owner-repo-abc123/.git/HEAD", content: "ref: refs/heads/main" },
       { name: "owner-repo-abc123/../escape.txt", content: "bad" },
       { name: "owner-repo-abc123/link", typeFlag: "2" },
     ]);
 
-    const res = extractTarArchive(tar, {
-      maxFiles: 100,
-      maxTotalBytes: 1024 * 1024,
-      maxSingleFileBytes: 1024 * 1024,
-      stripLeadingComponents: 1,
-    });
+    const dirs: Array<string> = [];
+    const files: Array<ExtractedTarFile> = [];
+    const res = await streamExtractTarArchive(
+      bytesToChunkedStream(tar, 97),
+      {
+        maxFiles: 100,
+        maxTotalBytes: 1024 * 1024,
+        maxSingleFileBytes: 1024 * 1024,
+        maxArchiveBytes: 1024 * 1024,
+        stripLeadingComponents: 1,
+      },
+      {
+        onDirectory: (d) => {
+          dirs.push(d);
+        },
+        onFile: (f) => {
+          files.push(f);
+        },
+      },
+    );
 
     expect(res.truncated).toBe(false);
-    expect(res.skippedFiles).toBe(1); // symlink skipped
-    expect(res.directories).toEqual(["src"]);
-    expect(res.files.map((f) => f.path)).toEqual(["README.md", "src/index.ts"]);
-    expect(new TextDecoder().decode(res.files[0]!.bytes)).toBe("# Hello\n");
+    expect(res.exceededArchiveLimit).toBe(false);
+    expect(res.skippedFiles).toBe(1);
+    expect(dirs).toEqual(["scripts"]);
+    expect(files.map((f) => ({ path: f.path, executable: f.executable }))).toEqual([
+      { path: "README.md", executable: false },
+      { path: "scripts/run.sh", executable: true },
+    ]);
+    expect(new TextDecoder().decode(files[0]!.bytes)).toBe("# Hello\n");
   });
 
-  it("enforces file count and total byte limits without throwing", () => {
+  it("ignores negative or fractional PAX size records without looping and enforces limits", async () => {
+    const paxBadNeg = "13 size=-512\n";
+    const paxBadFrac = "12 size=1.5\n";
     const tar = buildTar([
+      { name: "PaxHeader/a", content: paxBadNeg, typeFlag: "x" },
       { name: "r/a.txt", content: "12345" },
+      { name: "PaxHeader/b", content: paxBadFrac, typeFlag: "x" },
       { name: "r/b.txt", content: "67890" },
       { name: "r/c.txt", content: "abcde" },
     ]);
 
-    const res = extractTarArchive(tar, {
-      maxFiles: 2,
-      maxTotalBytes: 1024,
-      maxSingleFileBytes: 1024,
-      stripLeadingComponents: 1,
-    });
+    const files: Array<ExtractedTarFile> = [];
+    const res = await streamExtractTarArchive(
+      bytesToChunkedStream(tar, 128),
+      {
+        maxFiles: 2,
+        maxTotalBytes: 1024,
+        maxSingleFileBytes: 1024,
+        maxArchiveBytes: 1024 * 1024,
+        stripLeadingComponents: 1,
+      },
+      {
+        onDirectory: () => {},
+        onFile: (f) => {
+          files.push(f);
+        },
+      },
+    );
 
     expect(res.truncated).toBe(true);
-    expect(res.files.map((f) => f.path)).toEqual(["a.txt", "b.txt"]);
+    expect(files.map((f) => f.path)).toEqual(["a.txt", "b.txt"]);
     expect(res.skippedFiles).toBe(1);
+  });
+
+  it("aborts streaming immediately when uncompressed archive bytes exceed maxArchiveBytes", async () => {
+    const tar = buildTar([{ name: "r/big.txt", content: "x".repeat(4096) }]);
+    const res = await streamExtractTarArchive(
+      bytesToChunkedStream(tar, 256),
+      {
+        maxFiles: 10,
+        maxTotalBytes: 1024 * 1024,
+        maxSingleFileBytes: 1024 * 1024,
+        maxArchiveBytes: 1024,
+        stripLeadingComponents: 1,
+      },
+      {
+        onDirectory: () => {},
+        onFile: () => {},
+      },
+    );
+
+    expect(res.exceededArchiveLimit).toBe(true);
+    expect(res.fileCount).toBe(0);
   });
 });

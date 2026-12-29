@@ -23,8 +23,13 @@ import {
   type WorkerLinuxVmInstance,
 } from "virtual:d7-cloud-vm-guest";
 
-import { deriveCladefsCellId, deriveCladefsHolderId } from "./cell-id.ts";
-import { extractTarArchive } from "./tar.ts";
+import {
+  cladefsCellPrefix,
+  deriveCladefsHolderId,
+  encodeGitHubRefPath,
+  generateRandomCladefsCellId,
+} from "./cell-id.ts";
+import { streamExtractTarArchive } from "./tar.ts";
 
 export interface LinuxVmEnv {
   readonly WORKSPACE_DISK?: R2Bucket;
@@ -93,7 +98,7 @@ const DEFAULT_MAX_TAR_COMPRESSED_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_TAR_UNCOMPRESSED_BYTES = 24 * 1024 * 1024;
 const DEFAULT_MAX_TAR_FILES = 1_500;
 const DEFAULT_MAX_TAR_TOTAL_BYTES = 20 * 1024 * 1024;
-const DEFAULT_MAX_TAR_SINGLE_FILE_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_TAR_SINGLE_FILE_BYTES = 2 * 1024 * 1024;
 const GITHUB_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
 
 function base64ToBytes(encoded: string): Uint8Array {
@@ -163,38 +168,24 @@ function normalizeWorkspacePath(rawPath: string, allowRoot = false): string {
   return normalized;
 }
 
-async function readStreamWithLimit(
-  stream: ReadableStream<Uint8Array>,
-  maxBytes: number,
-): Promise<{ readonly bytes: Uint8Array; readonly exceeded: false } | { readonly exceeded: true }> {
-  const reader = stream.getReader();
-  const chunks: Array<Uint8Array> = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { exceeded: true };
-      }
-      chunks.push(value);
+async function deleteR2Prefix(bucket: R2Bucket, prefix: string): Promise<void> {
+  let cursor: string | undefined;
+  while (true) {
+    const page = await bucket.list({
+      prefix,
+      limit: 1000,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (page.objects.length > 0) {
+      await bucket.delete(page.objects.map((obj) => obj.key));
     }
-  } finally {
-    reader.releaseLock();
+    if (!page.truncated || !page.cursor) break;
+    cursor = page.cursor;
   }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { bytes: merged, exceeded: false };
 }
 
 interface BootedVmHandle {
+  readonly epoch: number;
   readonly vm: WorkerLinuxVmInstance;
   readonly dataDisk: DoSqliteBlockDeviceInstance;
   readonly backing: CladefsCellStoreInstance | null;
@@ -202,6 +193,7 @@ interface BootedVmHandle {
 }
 
 export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
+  #lifecycleEpoch = 0;
   #bootPromise: Promise<BootedVmHandle> | null = null;
   #booted: BootedVmHandle | null = null;
   #flushInFlight: Promise<void> | null = null;
@@ -233,42 +225,62 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     );
   }
 
-  async #resolveCladefsIdentity(): Promise<{ readonly cellId: string; readonly holderId: string }> {
+  async #resolveCladefsIdentity(
+    expectedEpoch: number,
+  ): Promise<{ readonly cellId: string; readonly holderId: string }> {
     const existingCellId = this.#readMeta("cladefs_cell_id");
     const existingHolderId = this.#readMeta("cladefs_holder_id");
     if (existingCellId && existingHolderId) {
       return { cellId: existingCellId, holderId: existingHolderId };
     }
     const doId = this.ctx.id.toString();
-    const cellId = existingCellId ?? (await deriveCladefsCellId(doId));
+    const cellId = existingCellId ?? generateRandomCladefsCellId();
     const holderId = existingHolderId ?? (await deriveCladefsHolderId(doId));
+    if (this.#lifecycleEpoch !== expectedEpoch) {
+      throw new Error("Linux VM was destroyed during initialization.");
+    }
     this.#writeMeta("cladefs_cell_id", cellId);
     this.#writeMeta("cladefs_holder_id", holderId);
     return { cellId, holderId };
   }
 
   async #ensureVm(): Promise<BootedVmHandle> {
-    if (this.#booted) return this.#booted;
-    if (this.#bootPromise) return this.#bootPromise;
+    const epoch = this.#lifecycleEpoch;
+    if (this.#booted && this.#booted.epoch === epoch) return this.#booted;
+    if (this.#bootPromise) {
+      const handle = await this.#bootPromise;
+      if (this.#lifecycleEpoch !== handle.epoch) {
+        throw new Error("Linux VM was destroyed while booting.");
+      }
+      return handle;
+    }
 
-    const promise = this.#bootVm().catch((err) => {
-      if (this.#bootPromise === promise) this.#bootPromise = null;
-      throw err;
-    });
+    const promise = this.#bootVm(epoch)
+      .then(async (handle) => {
+        if (this.#lifecycleEpoch !== epoch) {
+          await handle.vm.stop("destroyed").catch(() => {});
+          await handle.backing?.close().catch(() => {});
+          throw new Error("Linux VM was destroyed while booting.");
+        }
+        this.#booted = handle;
+        return handle;
+      })
+      .catch((err) => {
+        if (this.#bootPromise === promise) this.#bootPromise = null;
+        throw err;
+      });
     this.#bootPromise = promise;
-    const handle = await promise;
-    this.#booted = handle;
-    return handle;
+    return promise;
   }
 
-  async #bootVm(): Promise<BootedVmHandle> {
+  async #bootVm(epoch: number): Promise<BootedVmHandle> {
     const rawSql = this.ctx.storage.sql as unknown as SqlStorageLike;
     const masterKey = this.env.CLADEFS_MASTER_KEY?.trim() || "";
     let backing: CladefsCellStoreInstance | null = null;
     let cellId: string | null = null;
 
     if (this.env.WORKSPACE_DISK && masterKey) {
-      const identity = await this.#resolveCladefsIdentity();
+      const identity = await this.#resolveCladefsIdentity(epoch);
       cellId = identity.cellId;
       backing = CladefsCellStore.openLazy({
         wasm: cladefsWasm,
@@ -288,6 +300,11 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       );
     }
 
+    if (this.#lifecycleEpoch !== epoch) {
+      await backing?.close().catch(() => {});
+      throw new Error("Linux VM was destroyed during boot.");
+    }
+
     const dataDisk = new DoSqliteBlockDevice({
       sql: rawSql,
       diskId: "cloud-do-root",
@@ -297,6 +314,11 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       deferBackingFlush: true,
     });
     const toolsDisk = await createToolsDisk();
+    if (this.#lifecycleEpoch !== epoch) {
+      await backing?.close().catch(() => {});
+      throw new Error("Linux VM was destroyed during boot.");
+    }
+
     const vm = new WorkerLinuxVm({
       kernel: KERNEL_MODULE,
       staticPrograms: STATIC_PROGRAMS,
@@ -313,9 +335,15 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     });
 
     await vm.boot();
+    if (this.#lifecycleEpoch !== epoch) {
+      await vm.stop("destroyed").catch(() => {});
+      await backing?.close().catch(() => {});
+      throw new Error("Linux VM was destroyed during boot.");
+    }
     await vm.exec("mkdir", ["-p", WORKSPACE_BASE_DIR], { timeout: 10_000 }).catch(() => {});
 
     return {
+      epoch,
       vm,
       dataDisk,
       backing,
@@ -323,33 +351,53 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     };
   }
 
-  async #flushNow(): Promise<void> {
+  async #flushNow(expectedEpoch: number, skipGuestSync = false): Promise<void> {
     const handle = this.#booted;
-    if (!handle?.backing) return;
-    await handle.vm.sync(3_000).catch(() => {});
+    if (
+      !handle?.backing ||
+      this.#lifecycleEpoch !== expectedEpoch ||
+      handle.epoch !== expectedEpoch
+    ) {
+      return;
+    }
+    if (!skipGuestSync) {
+      await handle.vm.sync(3_000).catch(() => {});
+    }
+    if (this.#lifecycleEpoch !== expectedEpoch || this.#booted !== handle) {
+      return;
+    }
     await handle.dataDisk.flushBacking();
   }
 
-  #scheduleBackgroundFlush(): void {
+  #scheduleBackgroundFlush(skipInitialGuestSync = false): void {
     const handle = this.#booted;
     if (!handle?.backing) return;
+    const epoch = handle.epoch;
+    if (this.#lifecycleEpoch !== epoch) return;
     if (this.#flushInFlight) {
       this.#flushAgain = true;
       return;
     }
-    const runLoop = (async () => {
+    let firstPass = true;
+    let runLoop: Promise<void> | null = null;
+    runLoop = (async () => {
       try {
         do {
           this.#flushAgain = false;
-          await this.#flushNow().catch((err) => {
+          if (this.#lifecycleEpoch !== epoch) break;
+          const skipSync = firstPass && skipInitialGuestSync;
+          firstPass = false;
+          await this.#flushNow(epoch, skipSync).catch((err) => {
             console.warn(
               "[dockyard7-vm] Background CladeFS flush failed:",
               err instanceof Error ? err.message : String(err),
             );
           });
-        } while (this.#flushAgain && this.#booted?.backing);
+        } while (this.#flushAgain && this.#lifecycleEpoch === epoch && this.#booted?.backing);
       } finally {
-        this.#flushInFlight = null;
+        if (this.#flushInFlight === runLoop) {
+          this.#flushInFlight = null;
+        }
       }
     })();
     this.#flushInFlight = runLoop;
@@ -398,7 +446,9 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
         res.stderr.trim() || `Failed to write ${absPath} (exit ${res.exitCode ?? 1})`,
       );
     }
-    this.#scheduleBackgroundFlush();
+    // Commit ext4 dirty pages into DO SQLite synchronously before acknowledging writeFile.
+    await handle.vm.sync(3_000).catch(() => {});
+    this.#scheduleBackgroundFlush(true);
   }
 
   async readFile(
@@ -453,6 +503,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     }
     const destinationPath = normalizeWorkspacePath(input.destinationPath);
     const handle = await this.#ensureVm();
+    const epoch = handle.epoch;
 
     const mkDest = await handle.vm.exec("mkdir", ["-p", destinationPath], { timeout: 10_000 });
     if ((mkDest.exitCode ?? 1) !== 0) {
@@ -460,7 +511,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     }
 
     const apiBase = (input.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
-    const refPart = input.ref?.trim() ? `/${encodeURIComponent(input.ref.trim())}` : "";
+    const encodedRef = input.ref?.trim() ? encodeGitHubRefPath(input.ref) : "";
+    const refPart = encodedRef ? `/${encodedRef}` : "";
     const url = `${apiBase}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}/tarball${refPart}`;
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
@@ -483,7 +535,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       const contentLength = Number.parseInt(contentLengthHeader, 10);
       if (Number.isFinite(contentLength) && contentLength > maxCompressed) {
         await response.body?.cancel().catch(() => {});
-        this.#scheduleBackgroundFlush();
+        await handle.vm.sync(3_000).catch(() => {});
+        this.#scheduleBackgroundFlush(true);
         return {
           status: "skipped_too_large",
           fileCount: 0,
@@ -500,46 +553,31 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
 
     const maxUncompressed = input.maxUncompressedTarBytes ?? DEFAULT_MAX_TAR_UNCOMPRESSED_BYTES;
     const decompressedStream = response.body.pipeThrough(new DecompressionStream("gzip"));
-    const decompressed = await readStreamWithLimit(decompressedStream, maxUncompressed);
-    if (decompressed.exceeded) {
-      this.#scheduleBackgroundFlush();
-      return {
-        status: "skipped_too_large",
-        fileCount: 0,
-        byteCount: 0,
-        skippedFiles: 0,
-        detail: `Repository archive exceeds the ${Math.round(maxUncompressed / (1024 * 1024))} MiB in-DO workspace materialization limit.`,
-      };
-    }
 
-    const extracted = extractTarArchive(decompressed.bytes, {
-      maxFiles: input.maxFiles ?? DEFAULT_MAX_TAR_FILES,
-      maxTotalBytes: input.maxTotalBytes ?? DEFAULT_MAX_TAR_TOTAL_BYTES,
-      maxSingleFileBytes: DEFAULT_MAX_TAR_SINGLE_FILE_BYTES,
-      stripLeadingComponents: 1,
-    });
+    // Stream entries directly into bounded batches to keep DO isolate peak RAM well under 128 MiB.
+    const SMALL_FILE_THRESHOLD = 48 * 1024;
+    const BATCH_MAX_CHARS = 128 * 1024;
+    const DIR_BATCH_LIMIT = 80;
+    let pendingDirs: Array<string> = [];
+    let batchLines: Array<string> = [];
+    let batchChars = 0;
 
-    // Create subdirectories in batches.
-    const dirBatchSize = 100;
-    for (let i = 0; i < extracted.directories.length; i += dirBatchSize) {
-      const batch = extracted.directories.slice(i, i + dirBatchSize);
-      const res = await handle.vm.exec("mkdir", ["-p", "--", ...batch], {
+    const flushDirs = async () => {
+      if (pendingDirs.length === 0) return;
+      const dirs = pendingDirs;
+      pendingDirs = [];
+      const res = await handle.vm.exec("mkdir", ["-p", "--", ...dirs], {
         cwd: destinationPath,
         timeout: 15_000,
       });
       if ((res.exitCode ?? 1) !== 0) {
         throw new Error(res.stderr.trim() || "Failed to create repository directories in VM.");
       }
-    }
+    };
 
-    // Write small files in batched base64 stdin streams, and larger files directly via cat stdin.
-    const SMALL_FILE_THRESHOLD = 48 * 1024;
-    const BATCH_MAX_CHARS = 256 * 1024;
-    let batchLines: Array<string> = [];
-    let batchChars = 0;
-
-    const flushBatch = async () => {
+    const flushFiles = async () => {
       if (batchLines.length === 0) return;
+      await flushDirs();
       const payload = `${batchLines.join("\n")}\n`;
       batchLines = [];
       batchChars = 0;
@@ -547,7 +585,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
         "/bin/bash",
         [
           "-c",
-          'set -e; cd "$1"; while IFS= read -r rel && IFS= read -r b64; do printf "%s" "$b64" | base64 -d > "$rel"; done',
+          'set -e; cd "$1"; while IFS= read -r rel && IFS= read -r mode && IFS= read -r b64; do printf "%s" "$b64" | base64 -d > "$rel"; if [ "$mode" = "x" ]; then chmod +x "$rel"; fi; done',
           "--",
           destinationPath,
         ],
@@ -561,49 +599,98 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       }
     };
 
-    for (const file of extracted.files) {
-      if (file.bytes.byteLength > SMALL_FILE_THRESHOLD) {
-        await flushBatch();
-        const res = await handle.vm.exec(
-          "/bin/bash",
-          ["-c", 'cd "$1" && cat > "$2"', "--", destinationPath, file.path],
-          {
-            input: file.bytes,
-            timeout: 30_000,
-          },
-        );
-        if ((res.exitCode ?? 1) !== 0) {
-          throw new Error(res.stderr.trim() || `Failed to write ${file.path} in Linux VM.`);
-        }
-        continue;
-      }
-      const b64 = bytesToBase64(file.bytes);
-      const entryLen = file.path.length + b64.length + 2;
-      if (batchChars + entryLen > BATCH_MAX_CHARS && batchLines.length > 0) {
-        await flushBatch();
-      }
-      batchLines.push(file.path, b64);
-      batchChars += entryLen;
-    }
-    await flushBatch();
+    const streamed = await streamExtractTarArchive(
+      decompressedStream,
+      {
+        maxFiles: input.maxFiles ?? DEFAULT_MAX_TAR_FILES,
+        maxTotalBytes: input.maxTotalBytes ?? DEFAULT_MAX_TAR_TOTAL_BYTES,
+        maxSingleFileBytes: DEFAULT_MAX_TAR_SINGLE_FILE_BYTES,
+        maxArchiveBytes: maxUncompressed,
+        stripLeadingComponents: 1,
+      },
+      {
+        onDirectory: async (dir) => {
+          pendingDirs.push(dir);
+          if (pendingDirs.length >= DIR_BATCH_LIMIT) {
+            await flushDirs();
+          }
+        },
+        onFile: async (file) => {
+          if (this.#lifecycleEpoch !== epoch) {
+            throw new Error("Linux VM was destroyed during repository materialization.");
+          }
+          if (file.bytes.byteLength > SMALL_FILE_THRESHOLD) {
+            await flushFiles();
+            await flushDirs();
+            const res = await handle.vm.exec(
+              "/bin/bash",
+              [
+                "-c",
+                'set -e; cd "$1"; cat > "$2"; if [ "$3" = "x" ]; then chmod +x "$2"; fi',
+                "--",
+                destinationPath,
+                file.path,
+                file.executable ? "x" : "f",
+              ],
+              {
+                input: file.bytes,
+                timeout: 30_000,
+              },
+            );
+            if ((res.exitCode ?? 1) !== 0) {
+              throw new Error(res.stderr.trim() || `Failed to write ${file.path} in Linux VM.`);
+            }
+            return;
+          }
+          const b64 = bytesToBase64(file.bytes);
+          const modeTag = file.executable ? "x" : "f";
+          const entryLen = file.path.length + b64.length + 4;
+          if (batchChars + entryLen > BATCH_MAX_CHARS && batchLines.length > 0) {
+            await flushFiles();
+          }
+          batchLines.push(file.path, modeTag, b64);
+          batchChars += entryLen;
+        },
+      },
+    );
 
-    await this.#flushNow().catch(() => {});
+    if (streamed.exceededArchiveLimit && streamed.fileCount === 0) {
+      await handle.vm.sync(3_000).catch(() => {});
+      this.#scheduleBackgroundFlush(true);
+      return {
+        status: "skipped_too_large",
+        fileCount: 0,
+        byteCount: 0,
+        skippedFiles: streamed.skippedFiles,
+        detail: `Repository archive exceeds the ${Math.round(maxUncompressed / (1024 * 1024))} MiB in-DO workspace materialization limit.`,
+      };
+    }
+
+    await flushDirs();
+    await flushFiles();
+    await this.#flushNow(epoch).catch(() => {});
+
+    if (streamed.exceededArchiveLimit || streamed.truncated || streamed.skippedFiles > 0) {
+      return {
+        status: streamed.exceededArchiveLimit ? "skipped_too_large" : "partial",
+        fileCount: streamed.fileCount,
+        byteCount: streamed.totalBytes,
+        skippedFiles: streamed.skippedFiles,
+        detail: `Materialized ${streamed.fileCount} files from GitHub archive (working tree only, no .git; ${streamed.skippedFiles} skipped due to workspace size limits).`,
+      };
+    }
 
     return {
-      status: extracted.truncated || extracted.skippedFiles > 0 ? "partial" : "complete",
-      fileCount: extracted.files.length,
-      byteCount: extracted.totalBytes,
-      skippedFiles: extracted.skippedFiles,
-      ...(extracted.truncated
-        ? {
-            detail: `Materialized ${extracted.files.length} files (${extracted.skippedFiles} skipped due to workspace size limits).`,
-          }
-        : {}),
+      status: "complete",
+      fileCount: streamed.fileCount,
+      byteCount: streamed.totalBytes,
+      skippedFiles: 0,
+      detail: `Materialized ${streamed.fileCount} files from GitHub archive (working tree only, no .git).`,
     };
   }
 
   async flush(): Promise<void> {
-    await this.#flushNow();
+    await this.#flushNow(this.#lifecycleEpoch);
   }
 
   async status(): Promise<LinuxVmStatus> {
@@ -618,16 +705,47 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   }
 
   async destroy(): Promise<void> {
+    // Fence any concurrent boot or background flush before tearing down storage or R2 state.
+    this.#lifecycleEpoch += 1;
+    this.#flushAgain = false;
+
+    const existingCellId = this.#booted?.cellId ?? this.#readMeta("cladefs_cell_id");
+    const inFlightFlush = this.#flushInFlight;
+    const inFlightBoot = this.#bootPromise;
     const handle = this.#booted;
+
     this.#booted = null;
     this.#bootPromise = null;
-    this.#flushAgain = false;
+    this.#flushInFlight = null;
+
+    if (inFlightFlush) {
+      await inFlightFlush.catch(() => {});
+    }
+    if (inFlightBoot) {
+      const bootedDuringDestroy = await inFlightBoot.catch(() => null);
+      if (bootedDuringDestroy && bootedDuringDestroy !== handle) {
+        await bootedDuringDestroy.vm.stop("destroy").catch(() => {});
+        await bootedDuringDestroy.backing?.close().catch(() => {});
+      }
+    }
     if (handle) {
       await handle.vm.stop("destroy").catch(() => {});
       if (handle.backing) {
         await handle.backing.close().catch(() => {});
       }
     }
+
+    if (existingCellId && this.env.WORKSPACE_DISK) {
+      await deleteR2Prefix(this.env.WORKSPACE_DISK, cladefsCellPrefix(existingCellId)).catch(
+        (err) => {
+          console.warn(
+            "[dockyard7-vm] Failed to delete CladeFS cell objects on destroy:",
+            err instanceof Error ? err.message : String(err),
+          );
+        },
+      );
+    }
+
     const tables = ["block_cache", "block_meta", "cladefs_part_cache", "d7_linux_vm_meta"];
     for (const table of tables) {
       try {

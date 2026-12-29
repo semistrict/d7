@@ -2,6 +2,7 @@
 const CROCKFORD_DIGITS = "0123456789abcdefghjkmnpqrstvwxyz";
 const BASE32_WIDTH = 13;
 const D7_CLOUD_TENANT_ID = 1n;
+const CELL_ID_RE = /^([0-9a-hjkmnp-tv-z]{1,13})\/([0-9a-hjkmnp-tv-z]{1,13})$/;
 
 export function encodeCrockfordBase32Padded(value: bigint): string {
   if (value < 0n || value > 0xffff_ffff_ffff_ffffn) {
@@ -25,16 +26,29 @@ function readBigUint64BE(bytes: Uint8Array, offset: number): bigint {
 }
 
 /**
- * Derives a deterministic, unique CladeFS cell ID (`<tenant>/<cell>` in 13-char Crockford base32)
- * from a Durable Object ID string so each cloud machine has an isolated encrypted cell in R2.
+ * Generates a fresh random CladeFS cell ID (`<tenant>/<cell>` in 13-char Crockford base32)
+ * so every new machine enrollment or post-revoke re-enrollment gets a clean isolated cell.
  */
-export async function deriveCladefsCellId(doId: string): Promise<string> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`d7-cloud-vm-cell:${doId}`)),
-  );
-  const rawCell = readBigUint64BE(digest, 0);
+export function generateRandomCladefsCellId(): string {
+  const randomBytes = new Uint8Array(8);
+  crypto.getRandomValues(randomBytes);
+  const rawCell = readBigUint64BE(randomBytes, 0);
   const cell = rawCell === 0n ? 1n : rawCell;
   return `${encodeCrockfordBase32Padded(D7_CLOUD_TENANT_ID)}/${encodeCrockfordBase32Padded(cell)}`;
+}
+
+/**
+ * Returns the R2 object prefix for a CladeFS cell (`tenants/<padded>/cells/<padded>/`),
+ * matching `CellId::prefix` in `crates/extent_frame/src/segment.rs`.
+ */
+export function cladefsCellPrefix(cellId: string): string {
+  const match = CELL_ID_RE.exec(cellId.trim());
+  if (!match?.[1] || !match[2]) {
+    throw new Error(`Invalid CladeFS cell ID: ${cellId}`);
+  }
+  const tenant = match[1].padStart(BASE32_WIDTH, "0");
+  const cell = match[2].padStart(BASE32_WIDTH, "0");
+  return `tenants/${tenant}/cells/${cell}/`;
 }
 
 /**
@@ -47,4 +61,20 @@ export async function deriveCladefsHolderId(doId: string): Promise<string> {
   const rawHolder = readBigUint64BE(digest, 8);
   const holder = rawHolder === 0n ? 1n : rawHolder;
   return holder.toString(10);
+}
+
+/**
+ * Encodes a Git branch/tag/commit ref for GitHub's `/tarball/{ref}` path without collapsing
+ * hierarchical branch slashes (`release/1.2` stays `release/1.2`).
+ */
+export function encodeGitHubRefPath(ref: string): string {
+  const trimmed = ref.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed) return "";
+  const segments = trimmed.split("/");
+  for (const segment of segments) {
+    if (!segment || segment === "." || segment === "..") {
+      throw new Error(`Invalid Git ref: ${ref}`);
+    }
+  }
+  return segments.map((segment) => encodeURIComponent(segment)).join("/");
 }

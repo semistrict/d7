@@ -201,7 +201,7 @@ async function readBoundedResponseBytes(
   return { bytes: combined, byteLength, truncated };
 }
 
-function decodeStrictUtf8OrThrowBinary(bytes: Uint8Array, truncated: boolean): string {
+export function decodeStrictUtf8OrThrowBinary(bytes: Uint8Array, truncated: boolean): string {
   if (bytes.includes(0)) {
     throw new Error("Cannot read binary file as UTF-8 (binary_file).");
   }

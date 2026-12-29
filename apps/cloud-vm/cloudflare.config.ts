@@ -6,6 +6,9 @@ export default defineConfig(() => ({
     entrypoint: "./src/server.ts",
     compatibilityDate: "2026-11-25",
     compatibilityFlags: ["nodejs_compat"],
+    limits: {
+      cpuMs: 300_000,
+    },
     exports: {
       LinuxVmDO: cfExports.durableObject({ storage: "sqlite" }),
     },
