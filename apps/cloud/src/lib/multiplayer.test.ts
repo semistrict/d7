@@ -3732,7 +3732,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       { threadId: "coord-4", interrupt: undefined },
     ]);
 
-    // Pre-fix completed workstreams with a lingering coordinator_json are retired on alarm().
+    // Pre-fix completed workstreams with lingering coordinators or standalone watches are swept on alarm().
     const wsLegacy = await orgDo.createWorkstream({
       title: "Legacy Completed",
       createdByUserId: alice.userId,
@@ -3746,9 +3746,24 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       ownerLogin: alice.githubLogin,
       machineId: `machine_${alice.userId}`,
     });
-    await orgDo["workstreams"].write((db) =>
-      db.patch("workstreams", wsLegacy.id, { status: "completed" }),
+    const wsLegacyWatchOnly = await orgDo.createWorkstream({
+      title: "Legacy Watch Only",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.setWorkstreamWatch(
+      wsLegacyWatchOnly.id,
+      {
+        machine: `machine_${alice.userId}`,
+        watcher: "standalone-watcher",
+        owner: alice.userId,
+        login: alice.githubLogin,
+      },
+      true,
     );
+    await orgDo["workstreams"].write(async (db) => {
+      await db.patch("workstreams", wsLegacy.id, { status: "completed" });
+      await db.patch("workstreams", wsLegacyWatchOnly.id, { status: "completed" });
+    });
     await orgDo.alarm();
     const afterAlarm = await orgDo.getWorkstream(wsLegacy.id, {
       userId: alice.userId,
@@ -3761,6 +3776,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       threadId: "coord-legacy",
       workstreamId: wsLegacy.id,
     });
+    expect(orgDo["watches"].watchersForWorkstream(wsLegacyWatchOnly.id)).toEqual([]);
   });
 
   it("leaves coordinator unassigned on workstream creation until explicitly assigned separately", async () => {

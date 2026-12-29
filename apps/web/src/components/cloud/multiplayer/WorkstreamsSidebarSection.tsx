@@ -1,4 +1,4 @@
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { buildWorkstreamShareUrl } from "@t3tools/client-runtime/dockyard-references";
 import {
   createSharedThreadProjectLookup,
@@ -103,6 +103,7 @@ import {
   applyWorkstreamDeleted,
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
+  getWorkstreamsSnapshot,
   useCloudProjects,
   useOnlineOrgPeers,
   usePendingDraftWorkstreams,
@@ -208,6 +209,7 @@ function WorkstreamSidebarRow({
           variant={filtered && !active ? "outline" : "default"}
           size="sm"
           data-workstream-filtered={filtered ? "true" : undefined}
+          render={<div />}
         >
           <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
           <WorkstreamRenameInput
@@ -1004,6 +1006,7 @@ function WorkstreamsSidebarSectionConnected({
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
+  const router = useRouter();
   const workstreams = useWorkstreams();
   const workstreamDetails = useWorkstreamDetails();
   const cloudProjects = useCloudProjects();
@@ -1102,8 +1105,14 @@ function WorkstreamsSidebarSectionConnected({
     applyWorkstreamUpserted(result.data.workstream);
   };
 
-  const restoreWorkstreamStatus = async (workstreamId: string, status: WorkstreamStatus) => {
-    const result = await updateWorkstream(workstreamId, { status });
+  const restoreWorkstreamStatus = async (
+    workstreamId: string,
+    expectedStatus: WorkstreamStatus,
+    restoreToStatus: WorkstreamStatus,
+  ) => {
+    const latest = getWorkstreamsSnapshot().find((item) => item.id === workstreamId);
+    if (!latest || latest.status !== expectedStatus) return;
+    const result = await updateWorkstream(workstreamId, { status: restoreToStatus });
     if (!result.ok) {
       toastManager.add({
         type: "error",
@@ -1116,8 +1125,9 @@ function WorkstreamsSidebarSectionConnected({
   };
 
   const changeWorkstreamStatus = async (ws: WorkstreamSummary, nextStatus: WorkstreamStatus) => {
-    if (ws.status === nextStatus) return;
-    const previousStatus = ws.status;
+    const current = getWorkstreamsSnapshot().find((item) => item.id === ws.id) ?? ws;
+    if (current.status === nextStatus) return;
+    const previousStatus = current.status;
     const result = await updateWorkstream(ws.id, { status: nextStatus });
     if (!result.ok) {
       toastManager.add({
@@ -1139,11 +1149,11 @@ function WorkstreamsSidebarSectionConnected({
         type: "success",
         title:
           nextStatus === "completed" ? gt`Marked workstream completed` : gt`Archived workstream`,
-        description: ws.title,
+        description: current.title,
         actionProps: {
           children: gt`Undo`,
           onClick: () => {
-            void restoreWorkstreamStatus(ws.id, previousStatus);
+            void restoreWorkstreamStatus(ws.id, nextStatus, previousStatus);
           },
         },
       });
@@ -1170,9 +1180,10 @@ function WorkstreamsSidebarSectionConnected({
       setSidebarWorkstreamScopeId(null);
     }
     toastManager.add({ type: "success", title: gt`Deleted workstream` });
+    const currentPathname = router.state.location.pathname;
     const isViewingDeleted =
-      pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
-      pathname === `/workstreams/${ws.id}`;
+      currentPathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
+      currentPathname === `/workstreams/${ws.id}`;
     if (isViewingDeleted) {
       void navigate({ to: "/" });
     }
@@ -1257,12 +1268,20 @@ function WorkstreamsSidebarSectionConnected({
             });
           }
           return;
-        case "stop-coordinator":
-          await stopWorkstreamCoordinator(ws, {
+        case "stop-coordinator": {
+          const latest = getWorkstreamsSnapshot().find((item) => item.id === ws.id);
+          const latestCoordinator = latest?.coordinator ?? null;
+          const latestThreadId =
+            latestCoordinator && latestCoordinator.leaseState !== "released"
+              ? latestCoordinator.threadId
+              : null;
+          if (!latest || latestThreadId !== activeCoordinatorThreadId) return;
+          await stopWorkstreamCoordinator(latest, {
             currentUserId: context.user.userId,
-            openEnvironmentId: coordinatorEnvId,
+            openEnvironmentId: latestCoordinator?.environmentId ?? coordinatorEnvId,
           });
           return;
+        }
         case "copy-link":
           copyWorkstreamLink(
             buildWorkstreamShareUrl({

@@ -174,7 +174,7 @@ export function useStopWorkstreamCoordinator() {
       options?.currentUserId != null && coordinator?.ownerUserId === options.currentUserId;
     const openEnvironmentId = options?.openEnvironmentId ?? coordinator?.environmentId ?? null;
     const coordinatorSeed = workstreamCoordinatorAvatarSeed(workstream.id);
-    if (isOwner && openEnvironmentId) {
+    if (isOwner && openEnvironmentId && result.data.previousThreadId === activeThreadId) {
       const local = localShells.find(
         (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
       );
@@ -457,6 +457,33 @@ export function WorkstreamCoordinatorCard({
           )
         : undefined;
 
+    await coordinatorModelSaver.flush(workstream.id);
+    const persistedModelSelection = shouldPersistModelSelection
+      ? sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection)
+      : null;
+    const assigned = await setWorkstreamCoordinator(workstream.id, {
+      threadId: launched.threadId,
+      environmentId: launched.environmentId,
+      title: identity.name,
+      branch: launched.branch,
+      avatarSeed: identity.avatarSeed,
+      ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
+    });
+
+    if (!assigned.ok) {
+      setBusyAction(null);
+      void settleThread({
+        environmentId: launched.environmentId,
+        input: { threadId: launched.threadId },
+      });
+      toastManager.add({
+        type: "error",
+        title: gt`Could not assign coordinator`,
+        description: assigned.error,
+      });
+      return;
+    }
+
     if (isWorkstreamCoordinatorIdentity(previousLocalShell)) {
       const assumed = await assumePersistentIdentity({
         environmentId: launched.environmentId,
@@ -491,29 +518,7 @@ export function WorkstreamCoordinatorCard({
         },
       });
     }
-
-    await coordinatorModelSaver.flush(workstream.id);
-    const persistedModelSelection = shouldPersistModelSelection
-      ? sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection)
-      : null;
-    const assigned = await setWorkstreamCoordinator(workstream.id, {
-      threadId: launched.threadId,
-      environmentId: launched.environmentId,
-      title: identity.name,
-      branch: launched.branch,
-      avatarSeed: identity.avatarSeed,
-      ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
-    });
     setBusyAction(null);
-
-    if (!assigned.ok) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not assign coordinator`,
-        description: assigned.error,
-      });
-      return;
-    }
 
     applyWorkstreamThreadsUpdated(
       workstream.id,
