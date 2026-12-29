@@ -1223,10 +1223,6 @@ export function subscribeOrgMachineStatuses(listener: () => void): () => void {
   };
 }
 
-export function getOrgMachineStatusesSnapshot(): ReadonlyMap<string, OrgMachineStatus> {
-  return machineStatusesByKey;
-}
-
 export function getOwnOrgMachineOnlineSnapshot(): ReadonlyMap<string, boolean> {
   return ownMachineOnlineByEnvironmentId;
 }
@@ -1242,11 +1238,11 @@ export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
 }
 
-export function getWorkstreamsHydratedSnapshot(): boolean {
+function getWorkstreamsHydratedSnapshot(): boolean {
   return workstreamCache.hydrated;
 }
 
-export function getWorkstreamByIdSnapshot(workstreamId: string | null): WorkstreamSummary | null {
+function getWorkstreamByIdSnapshot(workstreamId: string | null): WorkstreamSummary | null {
   if (!workstreamId) return null;
   return workstreamCache.list.find((workstream) => workstream.id === workstreamId) ?? null;
 }

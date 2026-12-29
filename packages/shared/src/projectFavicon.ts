@@ -4,7 +4,7 @@ export const PROJECT_FAVICON_FALLBACK_MARKER = "project-favicon-missing";
 
 export const PROJECT_FAVICON_EXTENSIONS = [...WORKSPACE_IMAGE_PREVIEW_EXTENSIONS, ".icns"] as const;
 
-export const PROJECT_FAVICON_MAX_REMOTE_DATA_URL_LENGTH = 64 * 1024;
+const PROJECT_FAVICON_MAX_REMOTE_DATA_URL_LENGTH = 64 * 1024;
 
 const REMOTE_PROJECT_FAVICON_DATA_URL_RE =
   /^data:image\/(?:png|jpeg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/;
