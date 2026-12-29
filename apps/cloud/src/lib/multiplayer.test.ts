@@ -117,6 +117,29 @@ function createMachineAuthEnv(options: {
   readonly registryOrgs?: Readonly<
     Record<string, { readonly orgId: string; readonly slug: string; readonly name: string } | null>
   >;
+  readonly threadBindings?: Readonly<
+    Record<
+      string,
+      {
+        readonly localProjectId: string | null;
+        readonly repoCanonicalKey: string | null;
+        readonly repoFullName: string | null;
+      } | null
+    >
+  >;
+  readonly routingByOrg?: Readonly<
+    Record<
+      string,
+      {
+        readonly workstreamIds?: ReadonlyArray<string>;
+        readonly activeThreadIds?: ReadonlyArray<string>;
+        readonly isPersonal?: boolean | null;
+        readonly forgeLogin?: string | null;
+        readonly projectRepoKeys?: ReadonlyArray<string>;
+        readonly manualLocalProjectIds?: ReadonlyArray<string>;
+      }
+    >
+  >;
 }): AppEnv {
   return {
     SESSION_SECRET: "test-secret",
@@ -124,6 +147,26 @@ function createMachineAuthEnv(options: {
     MACHINE_DO: {
       getByName: () => ({
         linkedOwner: async () => options.linkedOwner ?? null,
+        resolveThreadProjectBinding: async (
+          _owner: string,
+          input: { readonly threadId?: string | null; readonly localProjectId?: string | null },
+        ) => {
+          if (
+            input.threadId &&
+            options.threadBindings &&
+            input.threadId in options.threadBindings
+          ) {
+            return options.threadBindings[input.threadId] ?? null;
+          }
+          if (
+            input.localProjectId &&
+            options.threadBindings &&
+            `project:${input.localProjectId}` in options.threadBindings
+          ) {
+            return options.threadBindings[`project:${input.localProjectId}`] ?? null;
+          }
+          return null;
+        },
       }),
     },
     USER_PROFILE_DO: {
@@ -135,6 +178,31 @@ function createMachineAuthEnv(options: {
     ORG_DO: {
       getByName: (orgId: string) => ({
         getActiveMemberAccess: async () => options.activeAccessByOrg?.[orgId] ?? null,
+        ...(options.routingByOrg
+          ? {
+              getMachineRoutingContext: async (input: {
+                readonly threadId?: string | null;
+                readonly workstreamId?: string | null;
+              }) => {
+                const access = options.activeAccessByOrg?.[orgId] ?? null;
+                if (!access) return null;
+                const routing = options.routingByOrg?.[orgId];
+                return {
+                  access,
+                  hasWorkstream: Boolean(
+                    input.workstreamId && routing?.workstreamIds?.includes(input.workstreamId),
+                  ),
+                  hasActiveThreadWorkstream: Boolean(
+                    input.threadId && routing?.activeThreadIds?.includes(input.threadId),
+                  ),
+                  isPersonal: routing?.isPersonal ?? null,
+                  forgeLogin: routing?.forgeLogin ?? null,
+                  projectRepoKeys: routing?.projectRepoKeys ?? [],
+                  manualLocalProjectIds: routing?.manualLocalProjectIds ?? [],
+                };
+              },
+            }
+          : {}),
       }),
     },
     ORG_REGISTRY_DO: {
@@ -318,6 +386,167 @@ describe("authenticateMachineSession", () => {
 
     expect(session?.orgId).toBe("gt_org_acme");
     expect(session?.displayName).toBe("bob");
+  });
+
+  it("routes thread-scoped requests by workstream and project org instead of browser activeOrgId", async () => {
+    const memberAccess = {
+      role: "member",
+      roles: ["member"],
+      permissions: ["threads:read", "threads:write"],
+      isAdmin: false,
+    };
+    const env = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        // Browser switched to shared org while personal threads are still running.
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: [
+        makeForgeOrg({
+          orgId: "gh_user_349160",
+          slug: "semistrict",
+          login: "semistrict",
+          name: "Ramon",
+          isPersonal: true,
+        }),
+        makeForgeOrg({
+          orgId: "gh_org_langchain",
+          slug: "langchain-ai",
+          login: "langchain-ai",
+          name: "LangChain",
+          isPersonal: false,
+        }),
+      ],
+      activeAccessByOrg: {
+        gh_user_349160: { ...memberAccess, role: "admin", roles: ["admin"], isAdmin: true },
+        gh_org_langchain: memberAccess,
+      },
+      threadBindings: {
+        thr_personal_falsim: {
+          localProjectId: "proj_falsim",
+          repoCanonicalKey: "github.com/semistrict/falsim",
+          repoFullName: "semistrict/falsim",
+        },
+        thr_leaked_both: {
+          localProjectId: "proj_cladefs",
+          repoCanonicalKey: "github.com/semistrict/cladefs",
+          repoFullName: "semistrict/cladefs",
+        },
+        thr_langchain_repo: {
+          localProjectId: "proj_openswe",
+          repoCanonicalKey: "github.com/langchain-ai/open-swe",
+          repoFullName: "langchain-ai/open-swe",
+        },
+        "project:proj_falsim": {
+          localProjectId: "proj_falsim",
+          repoCanonicalKey: "github.com/semistrict/falsim",
+          repoFullName: "semistrict/falsim",
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: {
+          workstreamIds: ["ws_personal_l1"],
+          activeThreadIds: ["thr_personal_falsim", "thr_leaked_both"],
+          isPersonal: true,
+          forgeLogin: "semistrict",
+          projectRepoKeys: ["github.com/semistrict/falsim", "github.com/semistrict/cladefs"],
+        },
+        gh_org_langchain: {
+          workstreamIds: ["ws_langchain_only", "ws_leaked_wave2"],
+          activeThreadIds: ["thr_leaked_both"],
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          // Even if a stale project row exists in the shared org, personal forge login wins.
+          projectRepoKeys: ["github.com/langchain-ai/open-swe", "github.com/semistrict/falsim"],
+        },
+      },
+    });
+
+    const baseHeaders = {
+      Authorization: `D7-Machine ${VALID_MACHINE_KEY}`,
+      "X-D7-Environment-Id": "env_mac",
+    };
+
+    // 1. Explicit workstreamId in path resolves the org owning that workstream.
+    const wsGet = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams/ws_personal_l1/events", {
+        headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_personal_falsim" },
+      }),
+      env,
+    );
+    expect(wsGet?.orgId).toBe("gh_user_349160");
+
+    // 2. Explicit workstreamId in thread-tools body routes to the owning org.
+    const threadTool = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_personal_falsim",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "d7_get_workstream",
+          arguments: { workstreamId: "ws_personal_l1" },
+        }),
+      }),
+      env,
+    );
+    expect(threadTool?.orgId).toBe("gh_user_349160");
+
+    // 3. Creating a workstream from a personal-repo thread (even if previously leaked into LangChain)
+    // routes to the personal org instead of creating a duplicate inside LangChain.
+    const createWs = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_leaked_both",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Falsim Wave 2",
+          projectRepos: ["semistrict/cladefs"],
+        }),
+      }),
+      env,
+    );
+    expect(createWs?.orgId).toBe("gh_user_349160");
+
+    // 4. workstream-context without X-D7-Thread-Id (legacy running local servers) still routes
+    // by path threadId and projectId fallback for brand-new unsynced threads.
+    const wsContext = await authenticateMachineSession(
+      new Request(
+        "https://d7.example/api/dockyard/threads/thr_brand_new/workstream-context?projectId=proj_falsim",
+        { headers: baseHeaders },
+      ),
+      env,
+    );
+    expect(wsContext?.orgId).toBe("gh_user_349160");
+
+    // 5. A thread in a LangChain repo routes to LangChain even when activeOrgId is personal.
+    const langchainList = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams?include=threads", {
+        headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_langchain_repo" },
+      }),
+      env,
+    );
+    expect(langchainList?.orgId).toBe("gh_org_langchain");
+
+    // 6. Desktop/local UI proxy requests without X-D7-Thread-Id stay strictly scoped to activeOrgId.
+    const uiProxy = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/workstreams/ws_personal_l1", {
+        headers: baseHeaders,
+      }),
+      env,
+    );
+    expect(uiProxy?.orgId).toBe("gh_org_langchain");
   });
 });
 

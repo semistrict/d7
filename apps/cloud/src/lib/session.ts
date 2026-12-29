@@ -43,6 +43,8 @@ export interface CloudSession {
   readonly expiresAt: number;
   readonly sessionMethod?: ServerAuthSessionMethod | "machine-proxy";
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+  /** Runtime-only: orgId sealed inside the incoming browser cookie before host-org binding. */
+  readonly cookieOrgId?: string;
 }
 
 export function parseCookies(cookieHeader: string | null): Record<string, string> {
@@ -121,7 +123,8 @@ export async function sealSessionCookie(
   secure: boolean,
   cookieDomain?: string | null,
 ): Promise<{ readonly cookie: string; readonly session: CloudSession }> {
-  const full = normalizeLegacySessionFields(session);
+  const { cookieOrgId: _cookieOrgId, ...sealable } = session;
+  const full = normalizeLegacySessionFields(sealable);
   const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-session", full);
   return {
     cookie: serializeCookie(SESSION_COOKIE_NAME, sealed, {
@@ -256,5 +259,6 @@ export async function readSessionFromRequest(
     permissions: check.permissions,
     isAdmin: check.isAdmin,
     sessionMethod: "browser-session-cookie",
+    cookieOrgId: decoded.orgId,
   };
 }

@@ -201,6 +201,39 @@ export default {
       // 5. Verify browser session cookie, bound to hostOrg on org subdomains
       let session = await readSessionFromRequest(request, env, hostOrg);
       if (
+        session &&
+        isNav &&
+        hostOrg &&
+        session.sessionMethod === "browser-session-cookie" &&
+        session.cookieOrgId &&
+        session.cookieOrgId !== hostOrg.orgId
+      ) {
+        const profileStub = userProfileStub(env, session.userId);
+        const [entered] = await Promise.all([
+          sealSessionCookie(
+            env,
+            {
+              ...session,
+              orgId: hostOrg.orgId,
+              orgSlug: hostOrg.slug,
+              orgName: hostOrg.name,
+            },
+            isSecureRequest(request),
+            hostInfo.cookieDomain,
+          ),
+          profileStub.setActiveOrgId(hostOrg.orgId).catch(() => {}),
+          typeof profileStub.recordSessionOrg === "function"
+            ? profileStub.recordSessionOrg(session.sessionId, hostOrg.orgId).catch(() => {})
+            : Promise.resolve(),
+        ]);
+        pendingSetCookies.push(entered.cookie);
+        session = {
+          ...entered.session,
+          sessionMethod: "browser-session-cookie",
+          cookieOrgId: hostOrg.orgId,
+        };
+      }
+      if (
         !session &&
         url.pathname.startsWith("/api/dockyard/") &&
         request.headers.get("Authorization")?.startsWith("D7-Machine ")

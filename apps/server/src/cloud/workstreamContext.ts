@@ -374,6 +374,7 @@ export const loadThreadWorkstreamContext = Effect.fn(
         headers: {
           Authorization: `D7-Machine ${key}`,
           "X-D7-Environment-Id": environmentId,
+          "X-D7-Thread-Id": input.threadId,
           Origin: dockyardOrigin,
           Accept: "application/json",
         },

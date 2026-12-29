@@ -5,6 +5,7 @@ import {
   CloudCall,
   DOCKYARD_CALL_PATH,
   DOCKYARD_THREADS_PATH,
+  DOCKYARD_THREAD_TOOLS_PATH,
 } from "@t3tools/contracts/dockyardProtocol";
 import {
   RelayAccessTokenType,
@@ -22,7 +23,12 @@ import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
 import { MACHINE_HISTORY_MAX_THREAD_BYTES } from "../lib/machine-history.ts";
-import { syncedThreadRepository } from "../lib/synced-shell.ts";
+import {
+  resolveThreadTargetOrgId,
+  syncedThreadRepository,
+  type OrgThreadProjectScope,
+  type ThreadProjectRepoBinding,
+} from "../lib/synced-shell.ts";
 
 const MACHINE_PROXY_BLOCKED_PATHS = new Set([
   "/api/dockyard/machines",
@@ -333,6 +339,96 @@ export async function requestingMachineId(request: Request) {
   return key ? machineId(key) : null;
 }
 
+function safeDecodePathSegment(value: string): string | null {
+  try {
+    const decoded = decodeURIComponent(value).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+interface MachineThreadScopeHints {
+  readonly headerThreadId: string | null;
+  readonly targetThreadId: string | null;
+  readonly requestedWorkstreamId: string | null;
+  readonly localProjectId: string | null;
+  readonly fallbackRepoFullName: string | null;
+  readonly isCreateWorkstream: boolean;
+}
+
+async function extractMachineThreadScopeHints(
+  request: Request,
+  url: URL,
+): Promise<MachineThreadScopeHints | null> {
+  const headerThreadId = request.headers.get("X-D7-Thread-Id")?.trim() || null;
+  const threadRouteMatch = /^\/api\/dockyard\/threads\/([^/]+)\/(workstream-context|access)$/.exec(
+    url.pathname,
+  );
+  const pathThreadId = threadRouteMatch?.[1] ? safeDecodePathSegment(threadRouteMatch[1]) : null;
+  const isWorkstreamContextRoute = threadRouteMatch?.[2] === "workstream-context";
+  if (!headerThreadId && !isWorkstreamContextRoute) {
+    return null;
+  }
+
+  const queryThreadId = url.searchParams.get("threadId")?.trim() || null;
+  const targetThreadId = pathThreadId ?? queryThreadId ?? headerThreadId;
+  const wsPathMatch = /^\/api\/dockyard\/workstreams\/([^/]+)(?:\/|$)/.exec(url.pathname);
+  let requestedWorkstreamId =
+    (wsPathMatch?.[1] ? safeDecodePathSegment(wsPathMatch[1]) : null) ??
+    (url.searchParams.get("workstreamId")?.trim() || null);
+  const localProjectId = url.searchParams.get("projectId")?.trim() || null;
+  let fallbackRepoFullName = url.searchParams.get("repo")?.trim() || null;
+  const method = request.method.toUpperCase();
+  const isCreateWorkstream = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+
+  if (
+    method === "POST" &&
+    (isCreateWorkstream ||
+      url.pathname === "/api/dockyard/tasks/suggest" ||
+      url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
+  ) {
+    const body = (await request
+      .clone()
+      .json()
+      .catch(() => null)) as Record<string, unknown> | null;
+    if (body && typeof body === "object") {
+      if (!requestedWorkstreamId && url.pathname === "/api/dockyard/tasks/suggest") {
+        if (typeof body.workstreamId === "string" && body.workstreamId.trim()) {
+          requestedWorkstreamId = body.workstreamId.trim();
+        }
+        if (!fallbackRepoFullName && body.provenance && typeof body.provenance === "object") {
+          const checkouts = (body.provenance as { checkouts?: unknown }).checkouts;
+          if (Array.isArray(checkouts) && checkouts[0] && typeof checkouts[0] === "object") {
+            const repo = (checkouts[0] as { repoFullName?: unknown }).repoFullName;
+            if (typeof repo === "string" && repo.trim()) fallbackRepoFullName = repo.trim();
+          }
+        }
+      } else if (!requestedWorkstreamId && url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
+        const args = body.arguments;
+        if (args && typeof args === "object") {
+          const wsId = (args as { workstreamId?: unknown }).workstreamId;
+          if (typeof wsId === "string" && wsId.trim()) requestedWorkstreamId = wsId.trim();
+        }
+      } else if (!fallbackRepoFullName && isCreateWorkstream && Array.isArray(body.projectRepos)) {
+        const firstRepo = body.projectRepos.find(
+          (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+        );
+        if (firstRepo) fallbackRepoFullName = firstRepo.trim();
+      }
+    }
+  }
+
+  return {
+    headerThreadId,
+    targetThreadId,
+    requestedWorkstreamId,
+    localProjectId,
+    fallbackRepoFullName,
+    isCreateWorkstream,
+  };
+}
+
 export async function authenticateMachineSession(
   request: Request,
   env: AppEnv,
@@ -346,13 +442,15 @@ export async function authenticateMachineSession(
   const environmentId = request.headers.get("X-D7-Environment-Id")?.trim();
   if (!id || !environmentId) return null;
 
-  const owner = await env.MACHINE_DO.getByName(id).linkedOwner(environmentId);
+  const machineStub = env.MACHINE_DO.getByName(id);
+  const owner = await machineStub.linkedOwner(environmentId);
   if (!owner) return null;
 
   const profileStub = userProfileStub(env, owner);
-  const [profile, cachedOrgs] = await Promise.all([
+  const [profile, cachedOrgs, threadScope] = await Promise.all([
     profileStub.getProfile().catch(() => null),
     profileStub.listCachedOrgs().catch(() => [] as Array<ForgeOrg>),
+    extractMachineThreadScopeHints(request, url),
   ]);
 
   const orderedCandidates: ForgeOrg[] = [];
@@ -375,14 +473,139 @@ export async function authenticateMachineSession(
 
   let chosen: ForgeOrg | null = null;
   let chosenAccess: ActiveMemberAccess | null = null;
-  for (const candidate of orderedCandidates) {
-    const access = await orgStub(env, candidate.orgId)
-      .getActiveMemberAccess(owner)
-      .catch(() => null);
-    if (access) {
-      chosen = candidate;
-      chosenAccess = access;
-      break;
+
+  if (threadScope) {
+    const resolveBinding = async (): Promise<ThreadProjectRepoBinding | null> => {
+      let binding: ThreadProjectRepoBinding | null = null;
+      if (typeof machineStub.resolveThreadProjectBinding === "function") {
+        binding = await machineStub
+          .resolveThreadProjectBinding(owner, {
+            threadId: threadScope.targetThreadId,
+            localProjectId: threadScope.localProjectId,
+          })
+          .catch(() => null);
+        if (
+          !binding &&
+          threadScope.headerThreadId &&
+          threadScope.headerThreadId !== threadScope.targetThreadId
+        ) {
+          binding = await machineStub
+            .resolveThreadProjectBinding(owner, {
+              threadId: threadScope.headerThreadId,
+              localProjectId: threadScope.localProjectId,
+            })
+            .catch(() => null);
+        }
+      }
+      if (!binding && !threadScope.fallbackRepoFullName && !threadScope.localProjectId) {
+        return null;
+      }
+      return {
+        localProjectId: binding?.localProjectId ?? threadScope.localProjectId,
+        repoCanonicalKey: binding?.repoCanonicalKey ?? null,
+        repoFullName: binding?.repoFullName ?? threadScope.fallbackRepoFullName,
+      };
+    };
+
+    const [effectiveBinding, routingResults] = await Promise.all([
+      resolveBinding(),
+      Promise.all(
+        orderedCandidates.map(async (candidate) => {
+          const stub = orgStub(env, candidate.orgId);
+          if (typeof stub.getMachineRoutingContext === "function") {
+            const routing = await stub
+              .getMachineRoutingContext({
+                environmentId,
+                ownerUserId: owner,
+                threadId: threadScope.targetThreadId,
+                workstreamId: threadScope.requestedWorkstreamId,
+              })
+              .catch(() => null);
+            if (!routing) return null;
+            return {
+              org: candidate,
+              access: routing.access,
+              hasWorkstream: routing.hasWorkstream,
+              hasActiveThreadWorkstream: routing.hasActiveThreadWorkstream,
+              isPersonal: routing.isPersonal ?? candidate.isPersonal,
+              forgeLogin: (routing.forgeLogin ?? candidate.login)?.trim().toLowerCase() || null,
+              projectRepoKeys: routing.projectRepoKeys,
+              manualLocalProjectIds: routing.manualLocalProjectIds,
+            };
+          }
+          const access = await stub.getActiveMemberAccess(owner).catch(() => null);
+          if (!access) return null;
+          return {
+            org: candidate,
+            access,
+            hasWorkstream: false,
+            hasActiveThreadWorkstream: false,
+            isPersonal: candidate.isPersonal,
+            forgeLogin: candidate.login?.trim().toLowerCase() || null,
+            projectRepoKeys: [] as ReadonlyArray<string>,
+            manualLocalProjectIds: [] as ReadonlyArray<string>,
+          };
+        }),
+      ),
+    ]);
+
+    const activeEntries = routingResults.filter(
+      (entry): entry is NonNullable<typeof entry> => entry !== null,
+    );
+    const activeScopes: OrgThreadProjectScope[] = activeEntries.map((entry) => ({
+      orgId: entry.org.orgId,
+      isPersonal: entry.isPersonal,
+      forgeLogin: entry.forgeLogin,
+      projectRepoKeys: new Set(entry.projectRepoKeys),
+      manualLocalProjectIds: new Set(entry.manualLocalProjectIds),
+    }));
+    const projectRoutedOrgId = effectiveBinding
+      ? resolveThreadTargetOrgId(effectiveBinding, activeScopes)
+      : null;
+
+    const pickPreferred = <T extends { readonly org: ForgeOrg }>(
+      entries: ReadonlyArray<T>,
+    ): T | null => {
+      if (entries.length === 0) return null;
+      if (projectRoutedOrgId) {
+        const byProject = entries.find((entry) => entry.org.orgId === projectRoutedOrgId);
+        if (byProject) return byProject;
+      }
+      return entries[0] ?? null;
+    };
+
+    const workstreamMatches = threadScope.requestedWorkstreamId
+      ? activeEntries.filter((entry) => entry.hasWorkstream)
+      : [];
+    const threadWorkstreamMatches = activeEntries.filter(
+      (entry) => entry.hasActiveThreadWorkstream,
+    );
+    const projectMatch = projectRoutedOrgId
+      ? (activeEntries.find((entry) => entry.org.orgId === projectRoutedOrgId) ?? null)
+      : null;
+
+    const chosenEntry = threadScope.isCreateWorkstream
+      ? (projectMatch ?? pickPreferred(threadWorkstreamMatches) ?? activeEntries[0] ?? null)
+      : (pickPreferred(workstreamMatches) ??
+        pickPreferred(threadWorkstreamMatches) ??
+        projectMatch ??
+        activeEntries[0] ??
+        null);
+
+    if (chosenEntry) {
+      chosen = chosenEntry.org;
+      chosenAccess = chosenEntry.access;
+    }
+  } else {
+    for (const candidate of orderedCandidates) {
+      const access = await orgStub(env, candidate.orgId)
+        .getActiveMemberAccess(owner)
+        .catch(() => null);
+      if (access) {
+        chosen = candidate;
+        chosenAccess = access;
+        break;
+      }
     }
   }
 

@@ -31,14 +31,18 @@ import {
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
   repoOwnerNamespace,
+  resolveThreadTargetOrgId,
   syncedRunningThreadsForMemory,
   syncedShellListedThreads,
   syncedShellProjects,
+  syncedShellThreadOrProjectBinding,
   syncedShellThreadProjectBindings,
   syncedThreadLocation,
   syncedThreadTitle,
+  type OrgThreadProjectScope,
   type SyncedListedThread,
   type SyncedThreadProjectBinding,
+  type ThreadProjectRepoBinding,
 } from "../lib/synced-shell.ts";
 import { watchPrefix } from "../workstreams/workstreamWatches.ts";
 import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
@@ -977,6 +981,29 @@ export class MachineDO extends DurableObject<AppEnv> {
     }
   }
 
+  async resolveThreadProjectBinding(
+    owner: string,
+    input: {
+      readonly threadId?: string | null;
+      readonly localProjectId?: string | null;
+    },
+  ): Promise<ThreadProjectRepoBinding | null> {
+    const machine = this.machine;
+    if (!machine || machine.owner !== owner) return null;
+    const shell = await this.history(owner, "shell");
+    if (!shell) {
+      const cleanProjectId = input.localProjectId?.trim() || null;
+      return cleanProjectId
+        ? { localProjectId: cleanProjectId, repoCanonicalKey: null, repoFullName: null }
+        : null;
+    }
+    try {
+      return syncedShellThreadOrProjectBinding(shell, input);
+    } catch {
+      return null;
+    }
+  }
+
   private async resolveActiveOrgProjectScopes(
     environmentId: string,
     ownerUserId: string,
@@ -1031,64 +1058,15 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   private routeThreadsByOrg(
     threads: ReadonlyArray<SyncedListedThread>,
-    activeScopes: ReadonlyArray<{
-      readonly orgId: string;
-      readonly isPersonal: boolean;
-      readonly forgeLogin: string | null;
-      readonly projectRepoKeys: ReadonlySet<string>;
-      readonly manualLocalProjectIds: ReadonlySet<string>;
-    }>,
+    activeScopes: ReadonlyArray<OrgThreadProjectScope>,
   ): Map<string, SyncedListedThread[]> {
-    const sharedScopes = activeScopes.filter((scope) => !scope.isPersonal);
-    const personalScopes = activeScopes.filter((scope) => scope.isPersonal);
-    const sharedForgeLogins = new Set(
-      sharedScopes
-        .map((scope) => scope.forgeLogin)
-        .filter((login): login is string => Boolean(login)),
-    );
-    const personalForgeLogins = new Set(
-      personalScopes
-        .map((scope) => scope.forgeLogin)
-        .filter((login): login is string => Boolean(login)),
-    );
-
     const threadsByOrgId = new Map<string, SyncedListedThread[]>();
     for (const entry of threads) {
-      const repoOwner = repoOwnerNamespace(entry.repoFullName, entry.repoCanonicalKey);
-      const manualMatches = sharedScopes.filter(
-        (scope) =>
-          entry.localProjectId !== null && scope.manualLocalProjectIds.has(entry.localProjectId),
-      );
-      let matchedShared = manualMatches;
-      const ownedByPersonalLogin =
-        repoOwner !== null &&
-        personalForgeLogins.has(repoOwner) &&
-        !sharedForgeLogins.has(repoOwner);
-      if (matchedShared.length === 0 && repoOwner && sharedForgeLogins.has(repoOwner)) {
-        matchedShared = sharedScopes.filter((scope) => scope.forgeLogin === repoOwner);
-      }
-      if (matchedShared.length === 0 && !ownedByPersonalLogin && entry.repoCanonicalKey) {
-        matchedShared = sharedScopes.filter((scope) =>
-          scope.projectRepoKeys.has(entry.repoCanonicalKey!),
-        );
-      }
-
-      // Only auto-publish/sync when a thread maps unambiguously to a single organization.
-      if (matchedShared.length === 1) {
-        const targetOrgId = matchedShared[0]!.orgId;
-        const bucket = threadsByOrgId.get(targetOrgId) ?? [];
-        bucket.push(entry);
-        threadsByOrgId.set(targetOrgId, bucket);
-      } else if (
-        matchedShared.length === 0 &&
-        personalScopes.length === 1 &&
-        (!repoOwner || !sharedForgeLogins.has(repoOwner))
-      ) {
-        const targetOrgId = personalScopes[0]!.orgId;
-        const bucket = threadsByOrgId.get(targetOrgId) ?? [];
-        bucket.push(entry);
-        threadsByOrgId.set(targetOrgId, bucket);
-      }
+      const targetOrgId = resolveThreadTargetOrgId(entry, activeScopes);
+      if (!targetOrgId) continue;
+      const bucket = threadsByOrgId.get(targetOrgId) ?? [];
+      bucket.push(entry);
+      threadsByOrgId.set(targetOrgId, bucket);
     }
     return threadsByOrgId;
   }

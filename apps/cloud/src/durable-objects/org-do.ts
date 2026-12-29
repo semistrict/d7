@@ -9635,6 +9635,54 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     };
   }
 
+  async getMachineRoutingContext(input: {
+    readonly environmentId: string;
+    readonly ownerUserId: string;
+    readonly threadId?: string | null;
+    readonly workstreamId?: string | null;
+  }): Promise<{
+    readonly access: ActiveMemberAccess;
+    readonly hasWorkstream: boolean;
+    readonly hasActiveThreadWorkstream: boolean;
+    readonly isPersonal: boolean | null;
+    readonly forgeLogin: string | null;
+    readonly projectRepoKeys: ReadonlyArray<string>;
+    readonly manualLocalProjectIds: ReadonlyArray<string>;
+  } | null> {
+    const cleanOwner = input.ownerUserId.trim();
+    if (!cleanOwner) return null;
+    const access = this.readActiveMemberAccessSync(cleanOwner);
+    if (!access) return null;
+    const cleanWorkstreamId = input.workstreamId?.trim() || null;
+    const cleanThreadId = input.threadId?.trim() || null;
+    const hasWorkstream = cleanWorkstreamId
+      ? this.getWorkstreamRowSync(cleanWorkstreamId) !== null
+      : false;
+    const hasActiveThreadWorkstream = cleanThreadId
+      ? this.ctx.storage.sql
+          .exec<{ found: number }>(
+            `SELECT 1 AS found
+             FROM org_workstream_threads wt
+             INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+             WHERE wt.thread_id = ? AND w.status != 'archived'
+             LIMIT 1`,
+            cleanThreadId,
+          )
+          .toArray().length > 0
+      : false;
+    const profile = this.getOrgProfileSync();
+    const scope = this.projects.listMachineScopeSync(input.environmentId, cleanOwner);
+    return {
+      access,
+      hasWorkstream,
+      hasActiveThreadWorkstream,
+      isPersonal: profile ? profile.isPersonal : null,
+      forgeLogin: this.getOrgForgeLoginSync(),
+      projectRepoKeys: scope.projectRepoKeys,
+      manualLocalProjectIds: scope.manualLocalProjectIds,
+    };
+  }
+
   async syncMachineCloudProjects(input: {
     readonly environmentId: string;
     readonly machineLabel: string | null;

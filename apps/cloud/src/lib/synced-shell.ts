@@ -172,6 +172,126 @@ export interface SyncedThreadProjectBinding {
   readonly repoFullName: string | null;
 }
 
+export interface ThreadProjectRepoBinding {
+  readonly localProjectId: string | null;
+  readonly repoCanonicalKey: string | null;
+  readonly repoFullName: string | null;
+}
+
+export interface OrgThreadProjectScope {
+  readonly orgId: string;
+  readonly isPersonal: boolean;
+  readonly forgeLogin: string | null;
+  readonly projectRepoKeys: ReadonlySet<string>;
+  readonly manualLocalProjectIds: ReadonlySet<string>;
+}
+
+/**
+ * Resolves the single unambiguous organization that owns a thread based on its local project and
+ * git repository binding, enforcing personal-org forge-login precedence over stale shared-org rows.
+ */
+export function resolveThreadTargetOrgId(
+  binding: ThreadProjectRepoBinding,
+  activeScopes: ReadonlyArray<OrgThreadProjectScope>,
+): string | null {
+  const sharedScopes = activeScopes.filter((scope) => !scope.isPersonal);
+  const personalScopes = activeScopes.filter((scope) => scope.isPersonal);
+  const sharedForgeLogins = new Set(
+    sharedScopes
+      .map((scope) => scope.forgeLogin)
+      .filter((login): login is string => Boolean(login)),
+  );
+  const personalForgeLogins = new Set(
+    personalScopes
+      .map((scope) => scope.forgeLogin)
+      .filter((login): login is string => Boolean(login)),
+  );
+
+  const repoOwner = repoOwnerNamespace(binding.repoFullName, binding.repoCanonicalKey);
+  const manualMatches = sharedScopes.filter(
+    (scope) =>
+      binding.localProjectId !== null && scope.manualLocalProjectIds.has(binding.localProjectId),
+  );
+  let matchedShared = manualMatches;
+  const ownedByPersonalLogin =
+    repoOwner !== null && personalForgeLogins.has(repoOwner) && !sharedForgeLogins.has(repoOwner);
+  if (matchedShared.length === 0 && repoOwner && sharedForgeLogins.has(repoOwner)) {
+    matchedShared = sharedScopes.filter((scope) => scope.forgeLogin === repoOwner);
+  }
+  if (matchedShared.length === 0 && !ownedByPersonalLogin && binding.repoCanonicalKey) {
+    matchedShared = sharedScopes.filter((scope) =>
+      scope.projectRepoKeys.has(binding.repoCanonicalKey!),
+    );
+  }
+
+  if (matchedShared.length === 1) {
+    return matchedShared[0]!.orgId;
+  }
+  if (
+    matchedShared.length === 0 &&
+    personalScopes.length === 1 &&
+    (!repoOwner || !sharedForgeLogins.has(repoOwner))
+  ) {
+    return personalScopes[0]!.orgId;
+  }
+  return null;
+}
+
+/**
+ * Resolves a thread's project/repo binding from a machine's synced shell, falling back to
+ * `localProjectId` when a newly created thread has not reached the shell snapshot yet.
+ */
+export function syncedShellThreadOrProjectBinding(
+  shell: ArrayBuffer,
+  input: {
+    readonly threadId?: string | null;
+    readonly localProjectId?: string | null;
+  },
+): ThreadProjectRepoBinding | null {
+  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const projectsById = new Map<string, SyncedProject>();
+  for (const project of parsed.projects ?? []) {
+    if (project.id) projectsById.set(project.id, project);
+  }
+  const cleanThreadId = input.threadId?.trim() || null;
+  const cleanProjectId = input.localProjectId?.trim() || null;
+
+  if (cleanThreadId) {
+    const thread = [...(parsed.threads ?? []), ...(parsed.archivedThreads ?? [])].find(
+      (item) => item.id === cleanThreadId,
+    );
+    if (thread) {
+      const resolvedProjectId = thread.projectId?.trim() || cleanProjectId;
+      const localProject = resolvedProjectId ? projectsById.get(resolvedProjectId) : undefined;
+      const repo = cloudProjectRepoInfoFromIdentity(localProject?.repositoryIdentity);
+      return {
+        localProjectId: resolvedProjectId,
+        repoCanonicalKey: repo.repoCanonicalKey,
+        repoFullName: repo.repoFullName,
+      };
+    }
+  }
+
+  if (cleanProjectId) {
+    const localProject = projectsById.get(cleanProjectId);
+    if (localProject) {
+      const repo = cloudProjectRepoInfoFromIdentity(localProject.repositoryIdentity);
+      return {
+        localProjectId: cleanProjectId,
+        repoCanonicalKey: repo.repoCanonicalKey,
+        repoFullName: repo.repoFullName,
+      };
+    }
+    return {
+      localProjectId: cleanProjectId,
+      repoCanonicalKey: null,
+      repoFullName: null,
+    };
+  }
+
+  return null;
+}
+
 /** Maps every thread (active or archived) in a machine's shell to its local project & git repo. */
 export function syncedShellThreadProjectBindings(
   shell: ArrayBuffer,
