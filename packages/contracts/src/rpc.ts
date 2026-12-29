@@ -88,6 +88,9 @@ import {
   CloudReviewLifecycleInput,
   CloudReviewListInput,
   CloudReviewRespondInput,
+  CloudReviewSettingsInput,
+  CloudReviewSettingsResult,
+  CloudReviewSettingsUpdateInput,
   CloudReviewsResult,
   CloudReviewSubmitInput,
   CloudReviewTriageInput,
@@ -699,6 +702,8 @@ export const WS_METHODS = {
   reviewsRespond: "reviews.respond",
   reviewsSubmit: "reviews.submit",
   reviewsLifecycle: "reviews.lifecycle",
+  reviewsGetSettings: "reviews.getSettings",
+  reviewsUpdateSettings: "reviews.updateSettings",
 
   deviceConfigure: "device.configure",
   deviceList: "device.list",
@@ -2462,6 +2467,18 @@ const WsReviewsLifecycleRpc = Rpc.make(WS_METHODS.reviewsLifecycle, {
   error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
 });
 
+const WsReviewsGetSettingsRpc = Rpc.make(WS_METHODS.reviewsGetSettings, {
+  payload: CloudReviewSettingsInput,
+  success: CloudReviewSettingsResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewsUpdateSettingsRpc = Rpc.make(WS_METHODS.reviewsUpdateSettings, {
+  payload: CloudReviewSettingsUpdateInput,
+  success: CloudReviewSettingsResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeDiscoveredLocalServersRpc = Rpc.make(WS_METHODS.subscribeDiscoveredLocalServers, {
   payload: Schema.Struct({
     configuredUrls: Schema.optional(ConfiguredLocalServerUrls),
@@ -3306,6 +3323,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsReviewsRespondRpc,
   WsReviewsSubmitRpc,
   WsReviewsLifecycleRpc,
+  WsReviewsGetSettingsRpc,
+  WsReviewsUpdateSettingsRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,

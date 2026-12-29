@@ -157,28 +157,63 @@ export async function handleDockyardReviewRoutes(
 
   // GET / PUT /api/dockyard/reviews/settings OR /api/dockyard/projects/:projectId/reviews/settings
   if (pathname === "/api/dockyard/reviews/settings" || isProjectReviewsSettings) {
-    const settingsProjectId =
+    const envId = request.headers.get("X-D7-Environment-Id")?.trim() || undefined;
+    const queryProjectId =
       scopedProjectId ?? (url.searchParams.get("projectId")?.trim() || undefined);
+    const queryLocalProjectId =
+      url.searchParams.get("localProjectId")?.trim() ||
+      request.headers.get("X-D7-Local-Project-Id")?.trim() ||
+      undefined;
+    const queryRepo = url.searchParams.get("repo")?.trim() || undefined;
     if (method === "GET") {
-      const settings = await orgDo.getCloudReviewDefaultReviewerSettings(settingsProjectId);
+      const isProjectScoped = Boolean(queryProjectId || queryLocalProjectId || queryRepo);
+      const resolvedProjectId = isProjectScoped
+        ? await orgDo.resolveCloudProjectIdForReviewSettings({
+            projectId: queryProjectId,
+            localProjectId: queryLocalProjectId,
+            environmentId: envId,
+            repo: queryRepo,
+          })
+        : null;
+      const settings = await orgDo.getCloudReviewDefaultReviewerSettings(resolvedProjectId);
+      if (isProjectScoped && !resolvedProjectId) {
+        return json({
+          defaultReviewer: settings.defaultReviewer,
+          inherited: true,
+          projectId: null,
+        });
+      }
       return json(settings);
     }
     if (method === "PUT" || method === "PATCH") {
-      const allowed = settingsProjectId
+      const body = await readJsonObject(request);
+      if (!body) return json({ error: "Expected JSON object body." }, 400);
+      const bodyProjectId =
+        queryProjectId ??
+        (typeof body.projectId === "string" && body.projectId.trim()
+          ? body.projectId.trim()
+          : undefined);
+      const bodyLocalProjectId =
+        (typeof body.localProjectId === "string" && body.localProjectId.trim()
+          ? body.localProjectId.trim()
+          : undefined) ?? queryLocalProjectId;
+      const bodyRepo =
+        (typeof body.repo === "string" && body.repo.trim() ? body.repo.trim() : undefined) ??
+        queryRepo;
+      const isProjectScoped = Boolean(bodyProjectId || bodyLocalProjectId || bodyRepo);
+      const allowed = isProjectScoped
         ? hasDockyardPermission(session, "projects:manage") || canManageOrg
         : canManageOrg;
       if (!allowed) {
         return json(
           {
-            error: settingsProjectId
+            error: isProjectScoped
               ? "Forbidden: project management permission required."
               : "Forbidden: organization admin permission required.",
           },
           403,
         );
       }
-      const body = await readJsonObject(request);
-      if (!body) return json({ error: "Expected JSON object body." }, 400);
       let next: CloudReviewDefaultReviewer | null = null;
       if (body.defaultReviewer !== null && body.defaultReviewer !== undefined) {
         if (typeof body.defaultReviewer !== "object" || Array.isArray(body.defaultReviewer)) {
@@ -215,7 +250,28 @@ export async function handleDockyardReviewRoutes(
         };
       }
       try {
-        const settings = await orgDo.setCloudReviewDefaultReviewer(next, settingsProjectId);
+        const resolvedProjectId = isProjectScoped
+          ? await orgDo.resolveCloudProjectIdForReviewSettings({
+              projectId: bodyProjectId,
+              localProjectId: bodyLocalProjectId,
+              environmentId: envId,
+              repo: bodyRepo,
+              createIfMissing: next !== null,
+              userId: session.userId,
+            })
+          : null;
+        if (isProjectScoped && !resolvedProjectId) {
+          if (next === null) {
+            const orgSettings = await orgDo.getCloudReviewDefaultReviewerSettings(null);
+            return json({
+              defaultReviewer: orgSettings.defaultReviewer,
+              inherited: true,
+              projectId: null,
+            });
+          }
+          return json({ error: "Cloud project not found." }, 404);
+        }
+        const settings = await orgDo.setCloudReviewDefaultReviewer(next, resolvedProjectId);
         return json(settings);
       } catch (error) {
         return json(

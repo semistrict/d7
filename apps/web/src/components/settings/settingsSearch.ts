@@ -340,10 +340,15 @@ const SETTINGS_ROWS = [
     ],
   },
   {
-    id: "cloud-reviews",
-    title: msg("Cloud reviews"),
+    id: "default-reviewer",
+    title: msg("Default review model"),
     to: "/settings/threads",
-    searchTerms: [msg("reviews code review default reviewer model provider findings triage")],
+    scope: "project-defaults",
+    searchTerms: [
+      msg(
+        "cloud reviews code review default reviewer review agent model provider reasoning effort override d7_review_request",
+      ),
+    ],
   },
   {
     id: "project-overview",
@@ -1936,6 +1941,7 @@ const SETTINGS_SUBSECTIONS = {
     title: msg("Text generation"),
     rows: [
       "text-generation-model",
+      "default-reviewer",
       "prompt-suggestions",
       "thread-title-instructions",
       "response-streaming",

@@ -392,6 +392,7 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(await putSettings!.json()).toEqual({
       defaultReviewer: { providerInstanceId: "codex", model: "gpt-6.3-astra" },
       inherited: false,
+      projectId: null,
     });
 
     // Create review and finish with zero findings -> immediate auto-close
@@ -430,6 +431,7 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(await putProjectSettings!.json()).toEqual({
       defaultReviewer: { providerInstanceId: "claude", model: "claude-opus-5-6" },
       inherited: false,
+      projectId: created.review.projectId,
     });
 
     await org.startCloudReviewReviewer(
@@ -698,5 +700,109 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(afterLateFinish?.review.state).toBe("closed");
     expect(afterLateFinish?.review.closedAt).toBe(closedAt);
     expect(aliceSession.userId).toBe("gh:1");
+
+    // Org and per-project default reviewer settings (including options + repo/localProjectId resolution)
+    const setOrgRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Origin: "https://acme.d7.example" },
+        body: JSON.stringify({
+          defaultReviewer: {
+            providerInstanceId: "codex",
+            model: "gpt-5.4",
+            options: { reasoningEffort: "high" },
+          },
+        }),
+      }),
+      env,
+      aliceSession,
+    );
+    expect(setOrgRes?.status).toBe(200);
+    expect(await setOrgRes!.json()).toEqual({
+      defaultReviewer: {
+        providerInstanceId: "codex",
+        model: "gpt-5.4",
+        options: { reasoningEffort: "high" },
+      },
+      inherited: false,
+      projectId: null,
+    });
+
+    // Unlinked repo reports inherited: true before any project record exists, then auto-links on override
+    const unlinkedRes = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/reviews/settings?repo=${encodeURIComponent("github.com/semistrict/private-repo")}`,
+      ),
+      env,
+      aliceSession,
+    );
+    expect(unlinkedRes?.status).toBe(200);
+    expect(await unlinkedRes!.json()).toEqual({
+      defaultReviewer: {
+        providerInstanceId: "codex",
+        model: "gpt-5.4",
+        options: { reasoningEffort: "high" },
+      },
+      inherited: true,
+      projectId: null,
+    });
+
+    // Setting a per-project override creates/resolves the project and takes precedence
+    const setProjectRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Origin: "https://acme.d7.example" },
+        body: JSON.stringify({
+          repo: "github.com/semistrict/private-repo",
+          defaultReviewer: {
+            providerInstanceId: "claudeAgent",
+            model: "claude-opus-4-6",
+            options: { effort: "max" },
+          },
+        }),
+      }),
+      env,
+      aliceSession,
+    );
+    expect(setProjectRes?.status).toBe(200);
+    const setProjectData = (await setProjectRes!.json()) as {
+      defaultReviewer: {
+        providerInstanceId: string;
+        model: string;
+        options?: Record<string, unknown>;
+      };
+      inherited: boolean;
+      projectId: string | null;
+    };
+    expect(setProjectData.inherited).toBe(false);
+    expect(setProjectData.projectId).toBeTruthy();
+    expect(setProjectData.defaultReviewer).toEqual({
+      providerInstanceId: "claudeAgent",
+      model: "claude-opus-4-6",
+      options: { effort: "max" },
+    });
+
+    const resetProjectRes = await handleDockyardRoutes(
+      new Request(
+        `https://acme.d7.example/api/dockyard/projects/${encodeURIComponent(setProjectData.projectId!)}/reviews/settings`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Origin: "https://acme.d7.example" },
+          body: JSON.stringify({ defaultReviewer: null }),
+        },
+      ),
+      env,
+      aliceSession,
+    );
+    expect(resetProjectRes?.status).toBe(200);
+    expect(await resetProjectRes!.json()).toEqual({
+      defaultReviewer: {
+        providerInstanceId: "codex",
+        model: "gpt-5.4",
+        options: { reasoningEffort: "high" },
+      },
+      inherited: true,
+      projectId: setProjectData.projectId,
+    });
   });
 });

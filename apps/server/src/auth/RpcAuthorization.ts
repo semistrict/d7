@@ -149,6 +149,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.reviewsRespond]: AuthOrchestrationOperateScope,
   [WS_METHODS.reviewsSubmit]: AuthOrchestrationOperateScope,
   [WS_METHODS.reviewsLifecycle]: AuthOrchestrationOperateScope,
+  [WS_METHODS.reviewsGetSettings]: AuthOrchestrationReadScope,
+  [WS_METHODS.reviewsUpdateSettings]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetProcessResourceHistory]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetResourceTelemetryHistory]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverRetryResourceTelemetry]: AuthDiagnosticsReadScope,

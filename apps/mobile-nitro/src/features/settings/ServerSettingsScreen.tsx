@@ -9,6 +9,7 @@ import {
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { cloudProjectRepoInfoFromIdentity } from "@t3tools/contracts/cloudProjects";
 import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -63,6 +64,7 @@ import {
 } from "./scopedServerSettings.ts";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
 import { SourceControlSections } from "./SourceControlScreens.tsx";
+import { NitroDefaultReviewerSection } from "../thread/NitroCloudReviews.tsx";
 
 export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
@@ -714,6 +716,22 @@ export function ServerSettingsScreen() {
           <>
             {choices("defaultThreadEnvMode", m(msg("Default workspace")), WORKSPACE_CHOICES, true)}
             {choices("defaultRuntimeMode", m(msg("Default permissions")), RUNTIME_MODE_CHOICES)}
+            {(() => {
+              const primaryProject = projectMembers?.[0] ?? null;
+              const repoInfo = primaryProject
+                ? cloudProjectRepoInfoFromIdentity(primaryProject.repositoryIdentity)
+                : null;
+              const projectRepo =
+                repoInfo?.repoCanonicalKey ?? repoInfo?.repoFullName ?? repoInfo?.remoteUrl ?? null;
+              return (
+                <NitroDefaultReviewerSection
+                  environmentId={reference.environment.environmentId}
+                  localProjectId={reference.projectId}
+                  repo={projectRepo}
+                  projectScoped={projectSelected}
+                />
+              );
+            })()}
             {choices("responseStreamingMode", m(msg("Response streaming")), STREAMING_CHOICES)}
             {projectSelected ? null : (
               <GroupedSection>

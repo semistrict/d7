@@ -9,9 +9,11 @@ import {
   cloudReviewStateLabel,
   cloudReviewTriageSummary,
   cloudReviewVerdictLabel,
+  defaultReviewerToModelSelection,
   formatCloudFindingFeedbackPrompt,
   formatCloudReviewLocation,
   matchCloudReviewToSubagent,
+  modelSelectionToDefaultReviewer,
   resolveCloudFindingFeedbackEligibility,
   resolveCloudReviewTargetThreadId,
   sortCloudFindings,
@@ -28,15 +30,23 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  MessageId,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { cloudProjectRepoInfoFromIdentity } from "@t3tools/contracts/cloudProjects";
-import type {
-  CloudFindingQuickAction,
-  CloudReview,
-  CloudReviewDetailResult,
-  CloudReviewFinding,
-  CloudReviewsResult,
-  CloudReviewSubmissionVerdict,
+import {
+  DEFAULT_CLOUD_REVIEWER,
+  type CloudFindingQuickAction,
+  type CloudReview,
+  type CloudReviewDefaultReviewer,
+  type CloudReviewDetailResult,
+  type CloudReviewFinding,
+  type CloudReviewSettingsResult,
+  type CloudReviewsResult,
+  type CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -62,11 +72,14 @@ import {
   environmentThreadShells,
   threadEnvironment,
 } from "../../state/threads.ts";
+import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, dismissKeyboard } from "../../ui/uikit.ts";
+import { openModelPickerForDraft } from "../modelPicker/ModelPicker.tsx";
+import { buildModelOptions, findModelOption } from "../modelPicker/modelOptions.ts";
 import { queueComposerDraft } from "./Composer.tsx";
 
 const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
@@ -76,6 +89,10 @@ const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult
 const IDLE_CLOUD_REVIEW_DETAIL_ATOM = Atom.make(
   AsyncResult.initial<CloudReviewDetailResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:cloud-review-detail:idle"));
+
+const IDLE_CLOUD_REVIEW_SETTINGS_ATOM = Atom.make(
+  AsyncResult.initial<CloudReviewSettingsResult, never>(),
+).pipe(Atom.withLabel("mobile-nitro:cloud-review-settings:idle"));
 
 const NULL_THREAD_ATOM = Atom.make(null).pipe(
   Atom.withLabel("mobile-nitro:cloud-reviews:null-thread"),
@@ -1001,6 +1018,163 @@ export function NitroPullRequestCloudReviewsSection(props: {
   );
 }
 
+export function NitroDefaultReviewerSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly localProjectId?: ProjectId | null | undefined;
+  readonly repo?: string | null | undefined;
+  readonly projectScoped?: boolean | undefined;
+  readonly embedded?: boolean | undefined;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const config = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) => configs.get(props.environmentId) ?? null,
+  );
+  const supportsCloudReviews = config?.environment.capabilities.cloudReviews === true;
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const projectScoped = props.projectScoped === true;
+  const input = projectScoped
+    ? {
+        ...(props.localProjectId ? { localProjectId: props.localProjectId } : {}),
+        ...(props.repo ? { repo: props.repo } : {}),
+      }
+    : {};
+  const settingsAtom = supportsCloudReviews
+    ? serverEnvironment.cloudReviewSettings({ environmentId: props.environmentId, input })
+    : IDLE_CLOUD_REVIEW_SETTINGS_ATOM;
+  const result = useAtomValue(settingsAtom);
+  const [saving, setSaving] = useState(false);
+
+  if (!supportsCloudReviews) return null;
+
+  const data = Option.getOrNull(AsyncResult.value(result));
+  if (data === null && AsyncResult.isFailure(result)) return null;
+  const reviewer = data?.defaultReviewer ?? DEFAULT_CLOUD_REVIEWER;
+  const inherited = data?.inherited ?? true;
+  const resolvedProjectId = data?.projectId ?? null;
+  const selection = defaultReviewerToModelSelection(reviewer);
+  const options = buildModelOptions(config, selection, props.localProjectId ?? null);
+  const matched = findModelOption(config, options, selection);
+  const optionSuffix =
+    reviewer.options && Object.keys(reviewer.options).length > 0
+      ? Object.values(reviewer.options)
+          .filter((value) => value !== null && value !== undefined && value !== false)
+          .map((value) => String(value))
+          .join(" · ")
+      : "";
+  const modelSummary = matched
+    ? optionSuffix
+      ? `${matched.label} · ${optionSuffix}`
+      : matched.label
+    : optionSuffix
+      ? `${reviewer.providerInstanceId} / ${reviewer.model} · ${optionSuffix}`
+      : `${reviewer.providerInstanceId} / ${reviewer.model}`;
+  const hasProjectTarget = Boolean(resolvedProjectId || props.repo);
+  const canEdit = canOperate && (!projectScoped || hasProjectTarget);
+
+  const saveReviewer = async (next: CloudReviewDefaultReviewer | null) => {
+    setSaving(true);
+    const outcome = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateCloudReviewSettings,
+      {
+        environmentId: props.environmentId,
+        input: {
+          defaultReviewer: next,
+          ...(projectScoped
+            ? {
+                ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+                ...(props.localProjectId ? { localProjectId: props.localProjectId } : {}),
+                ...(props.repo ? { repo: props.repo } : {}),
+              }
+            : {}),
+        },
+      },
+      { reportFailure: false },
+    );
+    setSaving(false);
+    if (outcome._tag === "Success") {
+      appAtomRegistry.refresh(settingsAtom);
+      return;
+    }
+    if (!isAtomCommandInterrupted(outcome)) {
+      alert(
+        next === null
+          ? m(msg("Could not reset default review model"))
+          : m(msg("Could not save default review model")),
+        atomCommandFailureMessage(outcome) ?? m(msg("Please try again.")),
+      );
+    }
+  };
+
+  const subtitle = projectScoped
+    ? !hasProjectTarget
+      ? m(msg("Link this project to a repository to override the organization default reviewer."))
+      : inherited
+        ? m(msg("Inheriting organization default"))
+        : m(msg("Project override"))
+    : m(msg("Default agent and model for code reviews. Projects can override it."));
+
+  const row = (
+    <View layout={{ paddingHorizontal: 16, paddingVertical: 12, gap: 6 }}>
+      <Pressable
+        disabled={saving || !canEdit || data === null}
+        onPress={() =>
+          openModelPickerForDraft({
+            environmentId: props.environmentId,
+            projectId: props.localProjectId ?? null,
+            selection,
+            hideRuntimeMode: true,
+            onSelectModel: (nextSelection) => {
+              void saveReviewer(modelSelectionToDefaultReviewer(nextSelection));
+            },
+          })
+        }
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+        }}
+      >
+        <View layout={{ flex: 1, gap: 2 }}>
+          <Text fontSize={16} color={theme.foreground}>
+            {m(msg("Default review model"))}
+          </Text>
+          <Text fontSize={13} color={theme.muted}>
+            {subtitle}
+          </Text>
+        </View>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Text fontSize={14} color={theme.muted} numberOfLines={1}>
+            {data === null ? m(msg("Loading…")) : modelSummary}
+          </Text>
+          {canEdit && data !== null ? (
+            <Icon name="chevron.right" size={14} color={theme.muted} />
+          ) : null}
+        </View>
+      </Pressable>
+      {data !== null && !inherited && canEdit ? (
+        <View layout={{ alignItems: "flex-start" }}>
+          <Button
+            label={
+              projectScoped ? m(msg("Reset to organization default")) : m(msg("Reset to default"))
+            }
+            tone="text"
+            disabled={saving}
+            onPress={() => void saveReviewer(null)}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+
+  if (props.embedded) return row;
+
+  return <GroupedSection title={m(msg("Cloud reviews"))}>{row}</GroupedSection>;
+}
+
 export function NitroProjectCloudReviewsSection(props: { readonly member: EnvironmentProject }) {
   const m = useMessages();
   const supportsCloudReviews = useAtomValue(
@@ -1021,23 +1195,32 @@ export function NitroProjectCloudReviewsSection(props: { readonly member: Enviro
   const reviews = enabled
     ? sortCloudReviews(Option.getOrNull(AsyncResult.value(result))?.reviews ?? [])
     : [];
-  if (reviews.length === 0) return null;
+  if (!supportsCloudReviews) return null;
 
   return (
     <GroupedSection title={m(msg("Cloud reviews"))}>
-      <View layout={{ paddingHorizontal: 14, paddingVertical: 6 }}>
-        {reviews.map((review) => (
-          <NitroCloudReviewExpandableCard
-            key={review.id}
-            environmentId={props.member.environmentId}
-            review={review}
-            showBranchTag
-            onMutated={() => {
-              if (enabled) appAtomRegistry.refresh(activeAtom);
-            }}
-          />
-        ))}
-      </View>
+      <NitroDefaultReviewerSection
+        environmentId={props.member.environmentId}
+        localProjectId={props.member.id}
+        repo={repo}
+        projectScoped
+        embedded
+      />
+      {reviews.length > 0 ? (
+        <View layout={{ paddingHorizontal: 14, paddingVertical: 6 }}>
+          {reviews.map((review) => (
+            <NitroCloudReviewExpandableCard
+              key={review.id}
+              environmentId={props.member.environmentId}
+              review={review}
+              showBranchTag
+              onMutated={() => {
+                if (enabled) appAtomRegistry.refresh(activeAtom);
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
     </GroupedSection>
   );
 }

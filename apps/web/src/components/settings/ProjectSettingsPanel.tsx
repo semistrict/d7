@@ -676,6 +676,7 @@ function ProjectDetail({
             <CloudReviewsSection
               cloudProjectId={linkedCloudProject.id}
               environmentId={filePickerProject.environmentId}
+              localProjectId={filePickerProject.id}
             />
           </>
         ) : null}

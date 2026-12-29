@@ -1,7 +1,14 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import {
+  cloudReviewMatchesPullRequest,
+  cloudReviewMatchesThread,
+  mergeCloudReviews,
+} from "@t3tools/client-runtime/cloud-reviews";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type {
   CloudReview,
+  CloudReviewDetail,
   CloudReviewDetailResult,
   CloudReviewsResult,
 } from "@t3tools/contracts/cloudReviews";
@@ -11,7 +18,13 @@ import * as Atom from "effect/reactivity/Atom";
 import { use, useEffect, useState, useSyncExternalStore } from "react";
 
 import { HiddenThreadContext } from "../components/chat/backgroundThread";
-import { onCloudReviewUpserted } from "../components/cloud/multiplayer/multiplayerLiveStore";
+import { useDockyardContext } from "../components/cloud/DockyardOrgSwitcher";
+import { getCloudReviewDetail } from "../components/cloud/multiplayer/multiplayerApi";
+import {
+  loadCloudReviews,
+  onCloudReviewUpserted,
+  useCloudReviews,
+} from "../components/cloud/multiplayer/multiplayerLiveStore";
 import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import { environmentPresentations } from "../state/presentation";
@@ -50,24 +63,37 @@ function useRetainedScopedReviews(
   return cached.key === scopeKey ? cached.reviews : EMPTY_REVIEWS;
 }
 
-export function useSupportsCloudReviews(environmentId: EnvironmentId): boolean {
+const EMPTY_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null).pipe(
+  Atom.withLabel("cloud-reviews:no-environment"),
+);
+
+export function useSupportsServerCloudReviews(environmentId: EnvironmentId | null): boolean {
   return useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
+    environmentId ? serverEnvironment.configValueAtom(environmentId) : EMPTY_SERVER_CONFIG_ATOM,
     (config) => config?.environment.capabilities.cloudReviews === true,
   );
 }
 
+export function useSupportsCloudReviews(environmentId: EnvironmentId): boolean {
+  const serverSupported = useSupportsServerCloudReviews(environmentId);
+  const dockyardContext = useDockyardContext();
+  return serverSupported || dockyardContext !== null;
+}
+
 /**
- * Shared thread-scoped D7 cloud reviews query. Uses one query key (`threadId` only) across
- * the chat timeline and the details sidebar so both surfaces share one cache and refresh on
- * live cloud review events.
+ * Shared thread-scoped D7 cloud reviews query. Combines the live D7 Cloud multiplayer store
+ * (instant WebSocket updates, works even against older local servers) with the local server's
+ * thread-scoped RPC when supported.
  */
 export function useThreadCloudReviews(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   options?: { readonly enabled?: boolean },
 ) {
-  const supportsCloudReviews = useSupportsCloudReviews(environmentId);
+  const serverSupported = useSupportsServerCloudReviews(environmentId);
+  const dockyardContext = useDockyardContext();
+  const hasDockyardCloud = dockyardContext !== null;
+  const supportsCloudReviews = serverSupported || hasDockyardCloud;
   const hiddenThread = use(HiddenThreadContext);
   const view = useOwnerWindow();
   const inView = useSyncExternalStore(
@@ -79,36 +105,49 @@ export function useThreadCloudReviews(
     presentationAtom,
     (presentation) => presentation?.connection.phase === "connected",
   );
-  const enabled =
-    (options?.enabled ?? true) && supportsCloudReviews && connected && !hiddenThread && inView;
+  const active = (options?.enabled ?? true) && !hiddenThread && inView;
+  const serverEnabled = active && serverSupported && connected;
   const queryAtom = serverEnvironment.cloudThreadReviews({
     environmentId,
     input: { threadId },
   });
-  const activeAtom = enabled ? queryAtom : IDLE_CLOUD_REVIEWS_ATOM;
+  const activeAtom = serverEnabled ? queryAtom : IDLE_CLOUD_REVIEWS_ATOM;
   const result = useAtomValue(activeAtom);
-  const refresh = useAtomRefresh(activeAtom);
+  const refreshServer = useAtomRefresh(activeAtom);
+  const liveOrgReviews = useCloudReviews();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates D7 Cloud reviews cache on mount when signed in
+  useEffect(() => {
+    if (!active || !hasDockyardCloud) return;
+    void loadCloudReviews();
+  }, [active, hasDockyardCloud]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external multiplayer WebSocket review.upserted events to refresh query atom
   useEffect(() => {
-    if (!enabled) return;
+    if (!serverEnabled) return;
     return onCloudReviewUpserted((review) => {
-      const matches =
-        review.requestedThreadId === threadId ||
-        review.implementerThreadId === threadId ||
-        review.reviewers.some((r) => r.t3codeThreadId === threadId);
-      if (matches) refresh();
+      if (cloudReviewMatchesThread(review, threadId)) refreshServer();
     });
-  }, [enabled, refresh, threadId]);
+  }, [serverEnabled, refreshServer, threadId]);
+
   const data = Option.getOrNull(AsyncResult.value(result));
-  const reviews = useRetainedScopedReviews(
+  const serverReviews = useRetainedScopedReviews(
     `thread:${environmentId}:${threadId}`,
-    supportsCloudReviews,
-    enabled && data !== null ? data.reviews : null,
+    serverSupported,
+    serverEnabled && data !== null ? data.reviews : null,
   );
+  const cloudReviews = hasDockyardCloud
+    ? liveOrgReviews.filter((review) => cloudReviewMatchesThread(review, threadId))
+    : EMPTY_REVIEWS;
+  const reviews = mergeCloudReviews(cloudReviews, serverReviews);
+  const refresh = () => {
+    if (serverEnabled) refreshServer();
+    if (hasDockyardCloud) void loadCloudReviews({ force: true });
+  };
   return {
     supportsCloudReviews,
     reviews,
-    failed: enabled && result._tag === "Failure",
+    failed: serverEnabled && !hasDockyardCloud && result._tag === "Failure",
     refresh,
   };
 }
@@ -118,7 +157,10 @@ export function usePullRequestCloudReviews(
   repo: string | null,
   branch: string | null,
 ) {
-  const supportsCloudReviews = useSupportsCloudReviews(environmentId);
+  const serverSupported = useSupportsServerCloudReviews(environmentId);
+  const dockyardContext = useDockyardContext();
+  const hasDockyardCloud = dockyardContext !== null;
+  const supportsCloudReviews = serverSupported || hasDockyardCloud;
   const view = useOwnerWindow();
   const inView = useSyncExternalStore(
     (listener) => subscribePageInView(listener, view),
@@ -131,35 +173,54 @@ export function usePullRequestCloudReviews(
   );
   const cleanRepo = repo?.trim() || null;
   const cleanBranch = branch?.trim() || null;
-  const enabled =
-    supportsCloudReviews && connected && inView && cleanRepo !== null && cleanBranch !== null;
-  const queryAtom =
-    cleanRepo !== null && cleanBranch !== null
-      ? serverEnvironment.cloudPullRequestReviews({
-          environmentId,
-          input: { repo: cleanRepo, branch: cleanBranch },
-        })
-      : IDLE_CLOUD_REVIEWS_ATOM;
-  const activeAtom = enabled ? queryAtom : IDLE_CLOUD_REVIEWS_ATOM;
+  const hasTarget = cleanRepo !== null && cleanBranch !== null;
+  const serverEnabled = serverSupported && connected && inView && hasTarget;
+  const queryAtom = hasTarget
+    ? serverEnvironment.cloudPullRequestReviews({
+        environmentId,
+        input: { repo: cleanRepo, branch: cleanBranch },
+      })
+    : IDLE_CLOUD_REVIEWS_ATOM;
+  const activeAtom = serverEnabled ? queryAtom : IDLE_CLOUD_REVIEWS_ATOM;
   const result = useAtomValue(activeAtom);
-  const refresh = useAtomRefresh(activeAtom);
+  const refreshServer = useAtomRefresh(activeAtom);
+  const liveOrgReviews = useCloudReviews();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates D7 Cloud reviews cache on mount when signed in
+  useEffect(() => {
+    if (!inView || !hasTarget || !hasDockyardCloud) return;
+    void loadCloudReviews();
+  }, [inView, hasTarget, hasDockyardCloud]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external multiplayer WebSocket review.upserted events to refresh query atom
   useEffect(() => {
-    if (!enabled || !cleanBranch) return;
+    if (!serverEnabled || !cleanBranch) return;
     return onCloudReviewUpserted((review) => {
-      if (review.branch?.trim() === cleanBranch) refresh();
+      if (review.branch?.trim() === cleanBranch) refreshServer();
     });
-  }, [cleanBranch, enabled, refresh]);
+  }, [cleanBranch, serverEnabled, refreshServer]);
+
   const data = Option.getOrNull(AsyncResult.value(result));
-  const reviews = useRetainedScopedReviews(
+  const serverReviews = useRetainedScopedReviews(
     `pr:${environmentId}:${cleanRepo ?? ""}:${cleanBranch ?? ""}`,
-    supportsCloudReviews && cleanRepo !== null && cleanBranch !== null,
-    enabled && data !== null ? data.reviews : null,
+    serverSupported && hasTarget,
+    serverEnabled && data !== null ? data.reviews : null,
   );
+  const cloudReviews =
+    hasDockyardCloud && hasTarget
+      ? liveOrgReviews.filter((review) =>
+          cloudReviewMatchesPullRequest(review, cleanRepo, cleanBranch),
+        )
+      : EMPTY_REVIEWS;
+  const reviews = mergeCloudReviews(cloudReviews, serverReviews);
+  const refresh = () => {
+    if (serverEnabled) refreshServer();
+    if (hasDockyardCloud) void loadCloudReviews({ force: true });
+  };
   return {
     supportsCloudReviews,
     reviews,
-    failed: enabled && result._tag === "Failure",
+    failed: serverEnabled && !hasDockyardCloud && result._tag === "Failure",
     refresh,
   };
 }
@@ -170,13 +231,16 @@ export function useCloudReviewDetail(
   open: boolean,
   orgId?: string,
 ) {
-  const supportsCloudReviews = useSupportsCloudReviews(environmentId);
+  const serverSupported = useSupportsServerCloudReviews(environmentId);
+  const dockyardContext = useDockyardContext();
+  const hasDockyardCloud = dockyardContext !== null;
   const presentationAtom = environmentPresentations.presentationAtom(environmentId);
   const connected = useAtomValue(
     presentationAtom,
     (presentation) => presentation?.connection.phase === "connected",
   );
-  const enabled = open && supportsCloudReviews && connected && reviewId !== null;
+  const serverEnabled = open && serverSupported && connected && reviewId !== null;
+  const directCloudEnabled = open && !serverEnabled && hasDockyardCloud && reviewId !== null;
   const queryAtom =
     reviewId !== null
       ? serverEnvironment.cloudReviewDetail({
@@ -184,23 +248,84 @@ export function useCloudReviewDetail(
           input: { reviewId, ...(orgId ? { orgId } : {}) },
         })
       : IDLE_CLOUD_REVIEW_DETAIL_ATOM;
-  const activeAtom = enabled ? queryAtom : IDLE_CLOUD_REVIEW_DETAIL_ATOM;
+  const activeAtom = serverEnabled ? queryAtom : IDLE_CLOUD_REVIEW_DETAIL_ATOM;
   const result = useAtomValue(activeAtom);
-  const refresh = useAtomRefresh(activeAtom);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external multiplayer WebSocket review.upserted events to refresh query atom
+  const refreshServer = useAtomRefresh(activeAtom);
+
+  const [directState, setDirectState] = useState<{
+    readonly fetchKey: string | null;
+    readonly detail: CloudReviewDetail | null;
+    readonly failed: boolean;
+  }>({ fetchKey: null, detail: null, failed: false });
+  const [directNonce, setDirectNonce] = useState(0);
+  const directFetchKey = directCloudEnabled && reviewId ? `${reviewId}:${directNonce}` : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads full review detail from D7 Cloud REST API when local server lacks cloudReviews capability
   useEffect(() => {
-    if (!enabled || !reviewId) return;
-    return onCloudReviewUpserted((review) => {
-      if (review.id === reviewId || String(review.number) === reviewId) {
-        refresh();
+    if (!directFetchKey || !reviewId) return;
+    let cancelled = false;
+    void getCloudReviewDetail(reviewId).then((res) => {
+      if (cancelled) return;
+      if (res.ok) {
+        setDirectState({ fetchKey: directFetchKey, detail: res.data.review, failed: false });
+      } else {
+        setDirectState((prev) => ({
+          fetchKey: directFetchKey,
+          detail: prev.detail?.id === reviewId ? prev.detail : null,
+          failed: true,
+        }));
       }
     });
-  }, [enabled, refresh, reviewId]);
-  const data = Option.getOrNull(AsyncResult.value(result));
+    return () => {
+      cancelled = true;
+    };
+  }, [directFetchKey, reviewId]);
+
+  const refresh = () => {
+    if (serverEnabled) {
+      refreshServer();
+    } else if (directCloudEnabled) {
+      setDirectNonce((n) => n + 1);
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external multiplayer WebSocket review.upserted events to refresh detail
+  useEffect(() => {
+    if ((!serverEnabled && !directCloudEnabled) || !reviewId) return;
+    return onCloudReviewUpserted((review) => {
+      if (review.id === reviewId || String(review.number) === reviewId) {
+        if (serverEnabled) {
+          refreshServer();
+        } else {
+          setDirectNonce((n) => n + 1);
+        }
+      }
+    });
+  }, [directCloudEnabled, refreshServer, reviewId, serverEnabled]);
+
+  if (serverEnabled) {
+    const data = Option.getOrNull(AsyncResult.value(result));
+    return {
+      detail: data?.review ?? null,
+      loading: result._tag === "Initial",
+      failed: result._tag === "Failure",
+      refresh,
+    };
+  }
+  if (directCloudEnabled) {
+    const sameReview = directState.detail?.id === reviewId;
+    const settled = directState.fetchKey === directFetchKey;
+    return {
+      detail: sameReview ? directState.detail : null,
+      loading: !settled && !sameReview,
+      failed: settled ? directState.failed : false,
+      refresh,
+    };
+  }
   return {
-    detail: data?.review ?? null,
-    loading: enabled && result._tag === "Initial",
-    failed: enabled && result._tag === "Failure",
+    detail: null,
+    loading: false,
+    failed: false,
     refresh,
   };
 }

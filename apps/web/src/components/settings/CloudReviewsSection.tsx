@@ -5,14 +5,13 @@ import {
   cloudReviewTriageSummary,
   sortCloudReviews,
 } from "@t3tools/client-runtime/cloud-reviews";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_CLOUD_REVIEWER,
   type CloudReview,
-  type CloudReviewOptionValue,
+  type CloudReviewDefaultReviewer,
 } from "@t3tools/contracts/cloudReviews";
 import { T, useGT, useMessages } from "gt-react";
-import { ShieldCheckIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { textDirection } from "~/textDirection";
@@ -24,11 +23,11 @@ import {
 } from "../cloud/multiplayer/multiplayerApi";
 import { loadCloudReviews, useCloudReviews } from "../cloud/multiplayer/multiplayerLiveStore";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
-import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { DefaultReviewerPicker } from "./CloudReviewSettingsSection";
+import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 
 type StateFilter = "all" | "active" | "closed";
 
@@ -36,10 +35,12 @@ export function CloudReviewsSection({
   id,
   cloudProjectId,
   environmentId,
+  localProjectId = null,
 }: {
   readonly id?: string;
   readonly cloudProjectId: string;
   readonly environmentId: EnvironmentId;
+  readonly localProjectId?: ProjectId | null | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -50,15 +51,10 @@ export function CloudReviewsSection({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
 
-  const [providerInstanceId, setProviderInstanceId] = useState(
-    DEFAULT_CLOUD_REVIEWER.providerInstanceId,
-  );
-  const [model, setModel] = useState(DEFAULT_CLOUD_REVIEWER.model);
-  const [storedOptions, setStoredOptions] = useState<
-    Readonly<Record<string, CloudReviewOptionValue>> | undefined
-  >(undefined);
+  const [reviewer, setReviewer] = useState<CloudReviewDefaultReviewer>(DEFAULT_CLOUD_REVIEWER);
   const [inherited, setInherited] = useState(true);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads project-scoped reviews and default reviewer setting from Dockyard 7 when the linked project changes
@@ -66,11 +62,14 @@ export function CloudReviewsSection({
     let cancelled = false;
     void loadCloudReviews({ projectId: cloudProjectId });
     void getCloudReviewSettings(cloudProjectId).then((res) => {
-      if (cancelled || !res.ok) return;
-      setProviderInstanceId(res.data.defaultReviewer.providerInstanceId);
-      setModel(res.data.defaultReviewer.model);
-      setStoredOptions(res.data.defaultReviewer.options);
-      setInherited(res.data.inherited ?? true);
+      if (cancelled) return;
+      if (res.ok) {
+        setReviewer(res.data.defaultReviewer);
+        setInherited(res.data.inherited ?? true);
+        setSettingsError(null);
+      } else {
+        setSettingsError(res.error);
+      }
       setSettingsLoaded(true);
     });
     return () => {
@@ -108,63 +107,20 @@ export function CloudReviewsSection({
       ? (projectReviews.find((review) => review.id === selectedReviewId) ?? null)
       : null;
 
-  async function handleSaveProjectReviewer() {
-    const cleanProvider = providerInstanceId.trim();
-    const cleanModel = model.trim();
-    if (!cleanProvider || !cleanModel) {
-      toastManager.add({
-        type: "error",
-        title: gt`Provider and model are required`,
-      });
-      return;
-    }
+  async function saveProjectReviewer(next: CloudReviewDefaultReviewer | null) {
     setSavingSettings(true);
-    const res = await updateCloudReviewSettings(
-      {
-        providerInstanceId: cleanProvider,
-        model: cleanModel,
-        ...(storedOptions && Object.keys(storedOptions).length > 0
-          ? { options: storedOptions }
-          : {}),
-      },
-      cloudProjectId,
-    );
+    const res = await updateCloudReviewSettings(next, cloudProjectId);
     setSavingSettings(false);
     if (res.ok) {
-      setProviderInstanceId(res.data.defaultReviewer.providerInstanceId);
-      setModel(res.data.defaultReviewer.model);
-      setStoredOptions(res.data.defaultReviewer.options);
-      setInherited(res.data.inherited ?? false);
-      toastManager.add({
-        type: "success",
-        title: gt`Saved project default reviewer`,
-      });
+      setReviewer(res.data.defaultReviewer);
+      setInherited(res.data.inherited ?? next === null);
     } else {
       toastManager.add({
         type: "error",
-        title: gt`Could not save project default reviewer`,
-        description: res.error,
-      });
-    }
-  }
-
-  async function handleResetProjectReviewer() {
-    setSavingSettings(true);
-    const res = await updateCloudReviewSettings(null, cloudProjectId);
-    setSavingSettings(false);
-    if (res.ok) {
-      setProviderInstanceId(res.data.defaultReviewer.providerInstanceId);
-      setModel(res.data.defaultReviewer.model);
-      setStoredOptions(res.data.defaultReviewer.options);
-      setInherited(res.data.inherited ?? true);
-      toastManager.add({
-        type: "success",
-        title: gt`Using organization default reviewer`,
-      });
-    } else {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not reset project default reviewer`,
+        title:
+          next === null
+            ? gt`Could not reset project default review model`
+            : gt`Could not save project default review model`,
         description: res.error,
       });
     }
@@ -174,59 +130,37 @@ export function CloudReviewsSection({
     <>
       <SettingsSection id={id} title={gt`Cloud reviews`}>
         <SettingsRow
-          title={gt`Default reviewer`}
+          title={gt`Default review model`}
           description={
             inherited
-              ? gt`Inheriting organization default for d7_review_request in this project.`
-              : gt`Project-specific reviewer override for d7_review_request.`
+              ? gt`Inheriting the organization default reviewer for code reviews in this project.`
+              : gt`Project override for code reviews requested in this project.`
+          }
+          resetAction={
+            settingsLoaded && !settingsError && !inherited && canManageProject ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset project default review model to organization default`}
+                onClick={() => void saveProjectReviewer(null)}
+              />
+            ) : null
           }
           control={
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <div className="w-36">
-                <Input
-                  size="sm"
-                  dir="ltr"
-                  aria-label={gt`Project default reviewer provider`}
-                  placeholder={DEFAULT_CLOUD_REVIEWER.providerInstanceId}
-                  value={providerInstanceId}
-                  disabled={!settingsLoaded || savingSettings || !canManageProject}
-                  onChange={(event) => setProviderInstanceId(event.target.value)}
-                />
-              </div>
-              <div className="w-44">
-                <Input
-                  size="sm"
-                  dir="ltr"
-                  aria-label={gt`Project default reviewer model`}
-                  placeholder={DEFAULT_CLOUD_REVIEWER.model}
-                  value={model}
-                  disabled={!settingsLoaded || savingSettings || !canManageProject}
-                  onChange={(event) => setModel(event.target.value)}
-                />
-              </div>
-              {canManageProject ? (
-                <>
-                  {!inherited ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!settingsLoaded || savingSettings}
-                      onClick={() => void handleResetProjectReviewer()}
-                    >
-                      <T>Inherit org default</T>
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    disabled={!settingsLoaded || savingSettings}
-                    onClick={() => void handleSaveProjectReviewer()}
-                  >
-                    <ShieldCheckIcon aria-hidden className="size-3.5" />
-                    <T>Save</T>
-                  </Button>
-                </>
-              ) : null}
-            </div>
+            !settingsLoaded ? (
+              <span className="text-sm text-muted-foreground">
+                <T>Loading…</T>
+              </span>
+            ) : settingsError ? (
+              <span className="text-sm text-muted-foreground">{settingsError}</span>
+            ) : (
+              <DefaultReviewerPicker
+                environmentId={environmentId}
+                localProjectId={localProjectId}
+                reviewer={reviewer}
+                disabled={savingSettings || !canManageProject}
+                settingLabel={gt`Default review model`}
+                onChange={(next) => void saveProjectReviewer(next)}
+              />
+            )
           }
         />
 

@@ -1804,6 +1804,14 @@ export function createServerEnvironmentAtoms<R, E>(
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetDetail>) =>
         request(WS_METHODS.reviewsGetDetail, input).pipe(Effect.timeout("10 seconds")),
     }),
+    /** Dockyard 7 cloud review default reviewer settings (organization-wide or project override). */
+    cloudReviewSettings: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-review-settings",
+      idleTtlMs: 60_000,
+      staleTimeMs: 30_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetSettings>) =>
+        request(WS_METHODS.reviewsGetSettings, input).pipe(Effect.timeout("10 seconds")),
+    }),
     processResourceHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-resource-history",
       tag: WS_METHODS.serverGetProcessResourceHistory,
@@ -2500,6 +2508,10 @@ export function createServerEnvironmentAtoms<R, E>(
     lifecycleCloudReview: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:cloud-review-lifecycle",
       tag: WS_METHODS.reviewsLifecycle,
+    }),
+    updateCloudReviewSettings: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-settings-update",
+      tag: WS_METHODS.reviewsUpdateSettings,
     }),
   };
 }

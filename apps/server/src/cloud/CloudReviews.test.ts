@@ -169,4 +169,68 @@ describe("CloudReviews server service", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("gets and updates org and project default reviewer settings", () => {
+    const calls: Array<{
+      method: string;
+      url: string;
+      headers: Readonly<Record<string, string>>;
+      body: string;
+    }> = [];
+    const layer = makeTestLayer((req) => {
+      calls.push(req);
+      if (req.method === "GET") {
+        return {
+          status: 200,
+          body: {
+            defaultReviewer: {
+              providerInstanceId: "codex",
+              model: "gpt-5.4",
+              options: { reasoningEffort: "high" },
+            },
+            inherited: false,
+            projectId: "proj_cloud_1",
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          defaultReviewer: {
+            providerInstanceId: "claudeAgent",
+            model: "claude-opus-4-6",
+          },
+          inherited: true,
+          projectId: "proj_cloud_1",
+        },
+      };
+    });
+
+    return Effect.gen(function* () {
+      const service = yield* CloudReviews.CloudReviews;
+      const got = yield* service.getSettings({
+        localProjectId: "local-proj-1",
+        repo: "github.com/semistrict/d7",
+      });
+      expect(got.defaultReviewer.options).toEqual({ reasoningEffort: "high" });
+      expect(got.inherited).toBe(false);
+      expect(got.projectId).toBe("proj_cloud_1");
+      expect(calls[0]?.url).toContain("localProjectId=local-proj-1");
+      expect(calls[0]?.url).toContain("repo=github.com%2Fsemistrict%2Fd7");
+      expect(calls[0]?.headers["x-d7-local-project-id"]).toBe("local-proj-1");
+
+      const updated = yield* service.updateSettings({
+        localProjectId: "local-proj-1",
+        repo: "github.com/semistrict/d7",
+        defaultReviewer: null,
+      });
+      expect(updated.inherited).toBe(true);
+      expect(calls[1]?.method).toBe("PUT");
+      expect(JSON.parse(calls[1]!.body)).toEqual({
+        defaultReviewer: null,
+        localProjectId: "local-proj-1",
+        repo: "github.com/semistrict/d7",
+      });
+    }).pipe(Effect.provide(layer));
+  });
 });

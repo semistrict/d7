@@ -10,11 +10,16 @@ import {
   cloudFindingFeedbackActionLabel,
   cloudReviewCommitRange,
   cloudReviewCountsSummary,
+  cloudReviewMatchesPullRequest,
+  cloudReviewMatchesThread,
   cloudReviewTriageSummary,
+  defaultReviewerToModelSelection,
   formatCloudFindingFeedbackPrompt,
   formatCloudReviewLocation,
   groupCloudReviewsByPullRequest,
   matchCloudReviewToSubagent,
+  mergeCloudReviews,
+  modelSelectionToDefaultReviewer,
   resolveCloudFindingFeedbackEligibility,
   resolveCloudReviewTargetThreadId,
   sortCloudFindings,
@@ -304,5 +309,53 @@ describe("cloudReviews", () => {
     expect(resolveCloudReviewTargetThreadId({}, ["t-only"])).toBe("t-only");
     expect(resolveCloudReviewTargetThreadId({}, ["t-a", "t-b"])).toBeNull();
     expect(resolveCloudReviewTargetThreadId({ implementerThreadId: "t-missing" }, [])).toBeNull();
+  });
+
+  it("matches reviews to threads and pull requests and merges by freshest revision", () => {
+    const rev = makeReview({
+      id: "rev_1",
+      requestedThreadId: "t-req",
+      implementerThreadId: "t-impl",
+      reviewers: [
+        { id: 1, model: "gpt-5.4", state: "done", findingsCount: 0, t3codeThreadId: "t-sub" },
+      ],
+    });
+    expect(cloudReviewMatchesThread(rev, "t-req")).toBe(true);
+    expect(cloudReviewMatchesThread(rev, "t-impl")).toBe(true);
+    expect(cloudReviewMatchesThread(rev, "t-sub")).toBe(true);
+    expect(cloudReviewMatchesThread(rev, "t-other")).toBe(false);
+
+    expect(
+      cloudReviewMatchesPullRequest(rev, "https://github.com/semistrict/falsim.git", rev.branch),
+    ).toBe(true);
+    expect(cloudReviewMatchesPullRequest(rev, "semistrict/falsim", rev.branch)).toBe(true);
+    expect(cloudReviewMatchesPullRequest(rev, "semistrict/falsim", "other-branch")).toBe(false);
+
+    const stale = makeReview({ id: "rev_1", state: "requested", syncRevision: 1, updatedAt: 100 });
+    const fresh = makeReview({ id: "rev_1", state: "done", syncRevision: 2, updatedAt: 90 });
+    const merged = mergeCloudReviews([stale], [fresh]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.state).toBe("done");
+  });
+
+  it("round-trips default reviewer config and model selections including options", () => {
+    const selection = defaultReviewerToModelSelection({
+      providerInstanceId: "codex",
+      model: "gpt-5.4",
+      options: { reasoningEffort: "high", fast: true, ignored: null },
+    });
+    expect(selection).toEqual({
+      instanceId: "codex",
+      model: "gpt-5.4",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "fast", value: true },
+      ],
+    });
+    expect(modelSelectionToDefaultReviewer(selection)).toEqual({
+      providerInstanceId: "codex",
+      model: "gpt-5.4",
+      options: { reasoningEffort: "high", fast: true },
+    });
   });
 });

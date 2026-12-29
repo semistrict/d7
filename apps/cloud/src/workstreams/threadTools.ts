@@ -870,10 +870,17 @@ const requestReviewTool: ThreadTool = {
         },
         reviewActor(caller, context, args),
       );
+      const targetSpec: Record<string, unknown> = {
+        providerInstanceId: result.defaultReviewer.providerInstanceId,
+        model: result.defaultReviewer.model,
+        ...(result.defaultReviewer.options && Object.keys(result.defaultReviewer.options).length > 0
+          ? { options: result.defaultReviewer.options }
+          : {}),
+      };
       return Response.json(
         {
           ...result,
-          guidance: `Delegate review #${result.review.number} (${result.review.id}) via delegate_task (role: "review", isolation: "shared", target: { providerInstanceId: "${result.defaultReviewer.providerInstanceId}", model: "${result.defaultReviewer.model}" }). Instruct the reviewer to inspect read-only and call d7_review_start, d7_review_findings, and d7_review_finish with reviewId "${result.review.id}". Limit to at most 4 review rounds.`,
+          guidance: `Delegate review #${result.review.number} (${result.review.id}) via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(targetSpec)}). Instruct the reviewer to inspect read-only and call d7_review_start, d7_review_findings, and d7_review_finish with reviewId "${result.review.id}". Limit to at most 4 review rounds.`,
         },
         { status: 201 },
       );

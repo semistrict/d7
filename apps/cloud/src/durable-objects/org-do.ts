@@ -12198,11 +12198,73 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return this.reviews.getDefaultReviewerSync(projectId);
   }
 
+  async resolveCloudProjectIdForReviewSettings(input: {
+    readonly projectId?: string | null | undefined;
+    readonly localProjectId?: string | null | undefined;
+    readonly environmentId?: string | null | undefined;
+    readonly repo?: string | null | undefined;
+    readonly createIfMissing?: boolean | undefined;
+    readonly userId?: string | undefined;
+  }): Promise<string | null> {
+    const orgId = this.getOrgId();
+    const explicitId = input.projectId?.trim() || null;
+    if (explicitId) {
+      return explicitId;
+    }
+    const envId = input.environmentId?.trim() || null;
+    const localId = input.localProjectId?.trim() || null;
+    if (envId && localId) {
+      const bound = this.projects.findProjectIdForCheckoutSync(envId, localId);
+      if (bound) return bound;
+    }
+    const rawRepo = input.repo?.trim() || null;
+    if (rawRepo) {
+      const repoKey = normalizeCloudProjectRepoKey(rawRepo);
+      const repoSlug = normalizeCloudProjectRepoSlug(rawRepo)?.toLowerCase();
+      if (repoKey || repoSlug) {
+        const orgProjects = this.projects.listSync(orgId, null, { includeArchived: false });
+        const matched = orgProjects.find(
+          (p) =>
+            (repoKey && p.repoCanonicalKey === repoKey) ||
+            (repoSlug && p.repoFullName?.toLowerCase() === repoSlug),
+        );
+        if (matched) return matched.id;
+        if (input.createIfMissing) {
+          const derivedSlug = normalizeCloudProjectRepoSlug(rawRepo);
+          const derivedTitle = derivedSlug?.split("/").pop() || repoKey || rawRepo;
+          const created = await this.projects.create(
+            orgId,
+            {
+              title: derivedTitle,
+              repoCanonicalKey: repoKey,
+              repoFullName: derivedSlug,
+              remoteUrl: rawRepo,
+            },
+            { userId: input.userId ?? "system" },
+          );
+          if (created.created) {
+            await this.broadcastEvent({
+              type: "project.upserted",
+              project: maskCloudProjectForViewer(created.project, null),
+            });
+          }
+          return created.project.id;
+        }
+      }
+    }
+    return null;
+  }
+
   async getCloudReviewDefaultReviewerSettings(projectId?: string | null): Promise<{
     readonly defaultReviewer: CloudReviewDefaultReviewer;
     readonly inherited: boolean;
+    readonly projectId: string | null;
   }> {
-    return this.reviews.getDefaultReviewerSettingsSync(projectId);
+    const cleanProjectId = projectId?.trim() || null;
+    return {
+      ...this.reviews.getDefaultReviewerSettingsSync(cleanProjectId),
+      projectId: cleanProjectId,
+    };
   }
 
   async setCloudReviewDefaultReviewer(
@@ -12211,15 +12273,20 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   ): Promise<{
     readonly defaultReviewer: CloudReviewDefaultReviewer;
     readonly inherited: boolean;
+    readonly projectId: string | null;
   }> {
-    if (projectId) {
-      const existing = this.projects.getSync(this.getOrgId(), projectId, null);
+    const cleanProjectId = projectId?.trim() || null;
+    if (cleanProjectId) {
+      const existing = this.projects.getSync(this.getOrgId(), cleanProjectId, null);
       if (!existing) {
         throw new Error("Cloud project not found.");
       }
     }
-    await this.reviews.setDefaultReviewer(config, projectId);
-    return this.reviews.getDefaultReviewerSettingsSync(projectId);
+    await this.reviews.setDefaultReviewer(config, cleanProjectId);
+    return {
+      ...this.reviews.getDefaultReviewerSettingsSync(cleanProjectId),
+      projectId: cleanProjectId,
+    };
   }
 
   async requestCloudReview(
