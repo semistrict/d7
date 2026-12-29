@@ -1166,7 +1166,7 @@ export function ServerBrowserSurface(props: {
                 {control.dialog.type === "auth" ? (
                   <>
                     <Input
-                      key={control.dialog.authChallengeId}
+                      key={`auth-username:${control.dialog.authChallengeId ?? ""}`}
                       ref={focusAuthUsername}
                       aria-label={gt`Username`}
                       placeholder={gt`Username`}
@@ -1175,7 +1175,7 @@ export function ServerBrowserSurface(props: {
                       onChange={(event) => setPromptText(event.target.value)}
                     />
                     <AuthPasswordInput
-                      key={control.dialog.authChallengeId ?? control.dialog.message}
+                      key={`auth-password:${control.dialog.authChallengeId ?? control.dialog.message}`}
                       inputRef={authPasswordInputRef}
                       aria-label={gt`Password`}
                       placeholder={gt`Password`}
