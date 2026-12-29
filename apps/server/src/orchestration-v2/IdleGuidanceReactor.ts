@@ -1,6 +1,7 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -11,6 +12,7 @@ import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as ClientActivity from "../environment/ClientActivity.ts";
 import * as UserQuestions from "../questions/UserQuestions.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -25,9 +27,9 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
-// Short settle window after run completion so post-turn PR detection, checkpoint capture, and
-// immediate user replies land before deciding whether the thread stopped idle without a PR.
-const DEFAULT_IDLE_GUIDANCE_DELAY_MS = 5_000;
+// Wait for 2 minutes of inactivity on the thread before prompting, resetting whenever the user
+// interacts with the thread so active reading or typing is not interrupted.
+const DEFAULT_IDLE_GUIDANCE_DELAY_MS = 120_000;
 
 export class IdleGuidanceDelayMs extends Context.Reference<number>(
   "t3/orchestration-v2/IdleGuidanceReactor/DelayMs",
@@ -49,6 +51,7 @@ const make = Effect.gen(function* () {
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const mcpSessionsOption = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   const userQuestionsOption = yield* Effect.serviceOption(UserQuestions.UserQuestions);
+  const clientActivityOption = yield* Effect.serviceOption(ClientActivity.ClientActivity);
   const delayMs = yield* IdleGuidanceDelayMs;
 
   const evaluateCompletedRun: IdleGuidanceReactor["Service"]["evaluateCompletedRun"] = Effect.fn(
@@ -56,7 +59,21 @@ const make = Effect.gen(function* () {
   )(
     function* (threadId: ThreadId, completedRunId: RunId) {
       if (delayMs > 0) {
-        yield* Effect.sleep(Duration.millis(delayMs));
+        const startedWaitingAtMs = yield* Clock.currentTimeMillis;
+        let deadlineMs = startedWaitingAtMs + delayMs;
+        while (true) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          if (Option.isSome(clientActivityOption)) {
+            const threadActivityAt =
+              yield* clientActivityOption.value.lastThreadActivityAt(threadId);
+            if (threadActivityAt !== null && threadActivityAt > startedWaitingAtMs) {
+              deadlineMs = Math.max(deadlineMs, threadActivityAt + delayMs);
+            }
+          }
+          const remainingMs = deadlineMs - nowMs;
+          if (remainingMs <= 0) break;
+          yield* Effect.sleep(Duration.millis(remainingMs));
+        }
       }
 
       const currentSettings = yield* settings.getSettings;

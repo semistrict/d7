@@ -793,4 +793,54 @@ describe("layer", () => {
         );
       }),
   );
+
+  it.effect(
+    "reports throttled fresh user interactions even right after a stale periodic heartbeat",
+    () =>
+      Effect.gen(function* () {
+        const entries = yield* SubscriptionRef.make(
+          new Map([[EnvironmentId.make("environment-interaction-test"), { enabled: true }]]),
+        );
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run: () => Effect.void,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        yield* Layer.build(
+          layer.pipe(
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+
+        // Initial report at t=0.25s and stale periodic heartbeat at t=75.25s.
+        yield* TestClock.adjust("76 seconds");
+        expect(reports).toHaveLength(2);
+        const initialInteractionAt = DateTime.toEpochMillis(reports[0]!.lastInteractionAt!);
+        expect(DateTime.toEpochMillis(reports[1]!.lastInteractionAt!)).toBe(initialInteractionAt);
+
+        // User starts typing 5s after the stale heartbeat (inside the 15s unchanged skip window);
+        // the fresh interaction still reports promptly.
+        yield* TestClock.adjust("4 seconds");
+        windowTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        expect(reports).toHaveLength(3);
+        const firstInteractionAt = DateTime.toEpochMillis(reports[2]!.lastInteractionAt!);
+        expect(firstInteractionAt).toBeGreaterThan(initialInteractionAt);
+
+        // Rapid follow-up interactions within 15s stay throttled.
+        yield* TestClock.adjust("5 seconds");
+        windowTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        expect(reports).toHaveLength(3);
+
+        // Once 15s have passed since the previous interaction report, the next interaction sends.
+        yield* TestClock.adjust("10 seconds");
+        windowTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        expect(reports).toHaveLength(4);
+        expect(DateTime.toEpochMillis(reports[3]!.lastInteractionAt!)).toBeGreaterThan(
+          firstInteractionAt,
+        );
+      }),
+  );
 });

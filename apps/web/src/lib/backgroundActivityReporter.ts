@@ -34,6 +34,7 @@ const LEASE_TTL_MS = 120_000;
 // Unchanged re-sends within 15s skip. Worst-case renewal + retry dispatch (15s skip + 75s cadence
 // + 2s lookup + 15s RPC timeout + 2s retry delay + 2s retry lookup = 111s < 120s) fits the lease.
 const UNCHANGED_SKIP_WINDOW_NANOS = 15_000_000_000n;
+const INTERACTION_PRESENCE_THROTTLE_MS = 15_000;
 const ACTIVE_PRESENCE_THROTTLE_MS = 5_000;
 const ACTIVE_PRESENCE_SKIP_WINDOW_NANOS = 5_000_000_000n;
 const RECENT_INTERACTION_WINDOW_MS = LEASE_TTL_MS;
@@ -48,6 +49,7 @@ interface ReportStateKey {
 
 interface LastSentReport extends ReportStateKey {
   readonly sentAtNanos: bigint;
+  readonly lastInteractionAtMs: number;
 }
 
 interface ReportAttempt extends ReportStateKey {
@@ -335,18 +337,14 @@ export const layer = Layer.effectDiscard(
       requestReport();
     };
     let lastInteractionAtMs = clock.currentTimeMillisUnsafe();
-    let lastPresenceRequestAtMs = 0;
+    let lastPresenceRequestAtMs = lastInteractionAtMs;
     const recordInteraction = () => {
       const observedAtMs = clock.currentTimeMillisUnsafe();
       const wasRecent = wasRecentlyInteracted(lastInteractionAtMs, observedAtMs);
       lastInteractionAtMs = observedAtMs;
-      if (!wasRecent) {
-        lastPresenceRequestAtMs = observedAtMs;
-        requestReport();
-      } else if (
-        activePresenceCount > 0 &&
-        observedAtMs - lastPresenceRequestAtMs >= ACTIVE_PRESENCE_THROTTLE_MS
-      ) {
+      const throttleMs =
+        activePresenceCount > 0 ? ACTIVE_PRESENCE_THROTTLE_MS : INTERACTION_PRESENCE_THROTTLE_MS;
+      if (!wasRecent || observedAtMs - lastPresenceRequestAtMs >= throttleMs) {
         lastPresenceRequestAtMs = observedAtMs;
         requestReport();
       }
@@ -504,7 +502,8 @@ export const layer = Layer.effectDiscard(
           const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
           const observedAtMs = yield* Clock.currentTimeMillis;
           const observedAtNanos = yield* Clock.monotonicTimeNanos;
-          const payload = createActivityReport(environmentId, lastInteractionAtMs, observedAtMs);
+          const payloadInteractionAtMs = lastInteractionAtMs;
+          const payload = createActivityReport(environmentId, payloadInteractionAtMs, observedAtMs);
           if (attemptIsRetry && !payload.visible) {
             return;
           }
@@ -516,12 +515,20 @@ export const layer = Layer.effectDiscard(
             previous.generation === generation &&
             previous.reassertEpoch === attemptReassertEpoch &&
             previous.fingerprint === fingerprint;
+          const interactionThrottleMs =
+            activePresenceCount > 0
+              ? ACTIVE_PRESENCE_THROTTLE_MS
+              : INTERACTION_PRESENCE_THROTTLE_MS;
+          const hasFreshInteraction =
+            previous !== undefined &&
+            payloadInteractionAtMs - previous.lastInteractionAtMs >= interactionThrottleMs;
           const skipWindowNanos =
             activePresenceCount > 0
               ? ACTIVE_PRESENCE_SKIP_WINDOW_NANOS
               : UNCHANGED_SKIP_WINDOW_NANOS;
           if (
             unchanged &&
+            !hasFreshInteraction &&
             observedAtNanos >= previous.sentAtNanos &&
             observedAtNanos - previous.sentAtNanos < skipWindowNanos
           ) {
@@ -596,6 +603,7 @@ export const layer = Layer.effectDiscard(
                     reassertEpoch: attemptReassertEpoch,
                     fingerprint,
                     sentAtNanos: observedAtNanos,
+                    lastInteractionAtMs: payloadInteractionAtMs,
                   });
                 }
               }),
