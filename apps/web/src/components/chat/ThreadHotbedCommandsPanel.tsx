@@ -2,7 +2,6 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
-  findHotbedPreviewTab,
   hotbedCommandElapsedMs,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
@@ -37,17 +36,12 @@ import {
 } from "lucide-react";
 import { memo, use, useState, useSyncExternalStore } from "react";
 
-import { canOpenLinksInApp } from "../../browser/browserLinkTarget";
-import { openUrlInPreview } from "../../browser/openFileInPreview";
+import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
 import { isPageInView, subscribePageInView } from "../../lib/documentActivity";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { tickTextContent } from "../../lib/tickTextContent";
 import { cn } from "../../lib/utils";
-import { readLocalApi } from "../../localApi";
-import { previewNavStatus, readThreadPreviewState } from "../../previewStateStore";
-import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { environmentPresentations } from "../../state/presentation";
-import { previewEnvironment } from "../../state/preview";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "~/textDirection";
@@ -58,6 +52,7 @@ import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/to
 import { HiddenThreadContext } from "./backgroundThread";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { ThreadHotbedReviewsPanel } from "./ThreadHotbedReviewsPanel";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
 
 const HOTBED_PAGE_COUNT = 4;
@@ -117,7 +112,14 @@ export const ThreadHotbedCommandsPanel = memo(function ThreadHotbedCommandsPanel
   if (!supportsHotbed) return null;
   return (
     <TooltipProvider>
-      <ThreadHotbedCommandsList key={`${props.environmentId}:${props.threadId}`} {...props} />
+      <ThreadHotbedCommandsList
+        key={`commands:${props.environmentId}:${props.threadId}`}
+        {...props}
+      />
+      <ThreadHotbedReviewsPanel
+        key={`reviews:${props.environmentId}:${props.threadId}`}
+        {...props}
+      />
     </TooltipProvider>
   );
 });
@@ -150,8 +152,9 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
   const stopCommand = useAtomCommand(serverEnvironment.stopHotbedCommand, {
     label: "hotbed command stop",
   });
-  const openPreview = useAtomCommand(previewEnvironment.open, {
-    label: "hotbed cockpit preview",
+  const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl({
+    environmentId: props.environmentId,
+    threadId: props.threadId,
   });
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(HOTBED_PAGE_COUNT);
@@ -173,53 +176,6 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
         description: thrownErrorMessage(error, m) ?? String(error),
       }),
     );
-  };
-
-  const openExternalUrl = (url: string) => {
-    void readLocalApi()
-      ?.shell.openExternal(url)
-      .catch((error: unknown) => reportFailure(gt`Unable to open in browser`, error));
-  };
-
-  const openHotbedUrl = async (
-    url: string,
-    event?: {
-      readonly metaKey: boolean;
-      readonly ctrlKey: boolean;
-      readonly shiftKey: boolean;
-      readonly altKey: boolean;
-      readonly button: number;
-    },
-  ) => {
-    const forceExternal =
-      event !== undefined &&
-      (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1);
-    const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
-    if (forceExternal || !canOpenLinksInApp(threadRef)) {
-      openExternalUrl(url);
-      return;
-    }
-    const hostRef = rightPanelHostRef(threadRef);
-    const previewState = readThreadPreviewState(hostRef);
-    const openTabs = Object.values(previewState.sessions)
-      .filter((session) => !previewState.closingTabIds.has(session.tabId))
-      .map((session) => ({
-        tabId: session.tabId,
-        navStatus: previewNavStatus(session, previewState.desktopByTabId[session.tabId] ?? null),
-      }));
-    const existingTab = findHotbedPreviewTab(openTabs, url);
-    if (existingTab !== null) {
-      useRightPanelStore.getState().openBrowser(hostRef, existingTab.tabId);
-      return;
-    }
-    const outcome = await openUrlInPreview({
-      threadRef,
-      url,
-      openPreview,
-    });
-    if (outcome._tag === "Failure" && !isAtomCommandInterrupted(outcome)) {
-      openExternalUrl(url);
-    }
   };
 
   const stop = async (command: HotbedThreadCommand) => {

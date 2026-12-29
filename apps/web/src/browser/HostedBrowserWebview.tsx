@@ -69,6 +69,8 @@ export function HostedBrowserWebview(props: {
   /** Fixed for the tab lifetime; Electron reads partition before guest attachment. */
   readonly profileId: string | undefined;
   readonly zoomFactor: number;
+  readonly embedded?: boolean;
+  readonly colorScheme?: DesktopPreviewColorScheme | undefined;
   readonly serverDriven?: boolean;
   readonly serverRendering?: {
     readonly colorScheme: DesktopPreviewColorScheme;
@@ -84,6 +86,8 @@ export function HostedBrowserWebview(props: {
     pictureInPicture,
     zoomFactor,
     profileId,
+    embedded = false,
+    colorScheme,
     serverDriven = false,
     serverRendering,
   } = props;
@@ -120,8 +124,16 @@ export function HostedBrowserWebview(props: {
   usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
   const viewerSize = useThreadPreviewState(threadRef).desktopByTabId[tabId]?.viewerSize ?? null;
 
-  const serverColorScheme = serverRendering?.colorScheme;
+  const syncedColorScheme = serverRendering?.colorScheme ?? colorScheme;
   const serverZoomFactor = serverRendering?.zoomFactor;
+  const initialTabRendering = useEffectEvent(() =>
+    embedded || syncedColorScheme !== undefined
+      ? {
+          colorScheme: syncedColorScheme,
+          ...(embedded ? { zoomFactor: 1 } : {}),
+        }
+      : undefined,
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- leases the desktop preview tab for this webview and releases it on cleanup
   useEffect(() => {
@@ -130,6 +142,7 @@ export function HostedBrowserWebview(props: {
     const lease = acquireDesktopTab(
       runtimeTabId,
       serverDriven ? { threadId: threadRef.threadId, tabId } : undefined,
+      initialTabRendering(),
     );
     tabLeaseRef.current = lease;
     return () => {
@@ -138,12 +151,12 @@ export function HostedBrowserWebview(props: {
     };
   }, [clientSettingsHydrated, runtimeTabId, serverDriven, tabId, threadRef.threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the server color scheme to the desktop preview tab through the desktop bridge
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the synced color scheme to the desktop preview tab through the desktop bridge
   useEffect(() => {
     const bridge = window.desktopBridge?.preview;
-    if (!bridge || serverColorScheme === undefined) return;
-    withDesktopTab(runtimeTabId, () => bridge.setColorScheme(runtimeTabId, serverColorScheme));
-  }, [runtimeTabId, serverColorScheme]);
+    if (!bridge || syncedColorScheme === undefined) return;
+    withDesktopTab(runtimeTabId, () => bridge.setColorScheme(runtimeTabId, syncedColorScheme));
+  }, [runtimeTabId, syncedColorScheme]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the server zoom factor to the desktop preview tab through the desktop bridge
   useEffect(() => {
     const bridge = window.desktopBridge?.preview;
@@ -495,7 +508,8 @@ export function HostedBrowserWebview(props: {
             }
             aria-hidden={active ? undefined : true}
             className={cn(
-              "absolute top-0 left-0 flex overflow-hidden bg-white",
+              "absolute top-0 left-0 flex overflow-hidden",
+              embedded ? "bg-background" : "bg-white",
               active && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
             )}
             style={{
