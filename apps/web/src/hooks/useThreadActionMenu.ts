@@ -139,9 +139,9 @@ export function useThreadActionMenu(input: {
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
     const supports = {
-      settlement: configLoaded,
+      settlement: true,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
-      snooze: configLoaded,
+      snooze: true,
       pinning: configLoaded,
       titleRegeneration: configLoaded && thread.persistentIdentity == null,
     };

@@ -22,11 +22,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/server.ts";
-import {
-  environmentServerConfigsAtom,
-  useNowAfter,
-  useThreadListNow,
-} from "../../state/threadList.ts";
+import { useNowAfter, useThreadListNow } from "../../state/threadList.ts";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -61,12 +57,7 @@ export function useThreadLifecycle(threadRef: ScopedThreadRef): ThreadLifecycle 
     shell?.snoozedUntil ? Date.parse(shell.snoozedUntil) : Number.NaN,
   );
   const nowMs = useNowAfter(Number.isNaN(wakeMs) ? null : wakeMs);
-  const configLoaded = useAtomValue(environmentServerConfigsAtom, (configs) =>
-    configs.has(threadRef.environmentId),
-  );
-  return useAtomValue(shellAtom, (shell) =>
-    shell && configLoaded ? threadLifecycle(shell, nowMs) : null,
-  );
+  return useAtomValue(shellAtom, (shell) => (shell ? threadLifecycle(shell, nowMs) : null));
 }
 
 const ROW_LAYOUT = {

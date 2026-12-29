@@ -752,21 +752,20 @@ function OpenCommandPaletteDialog(props: {
     handleNewThread,
   });
   const providersByEnvironment = useEnvironmentProviders();
-  const connectedEnvironmentIds = new Set(
-    environments.flatMap(({ connection, environmentId }) =>
-      connection.phase === "connected" ? [environmentId] : [],
-    ),
+  const connectionPhaseByEnvironmentId = new Map(
+    environments.map(({ connection, environmentId }) => [environmentId, connection.phase] as const),
   );
   const projectPickerEntries = buildSidebarProjectPickerEntries({
     groups: pickableProjectGroups(projectGroups),
     preferredProjectRef: contextualProjectRef,
     hasReadyProvider: ({ environmentId, id }) => {
       const providers = providersByEnvironment.get(environmentId);
+      const phase = connectionPhaseByEnvironmentId.get(environmentId);
       return projectHasReadyProvider(
-        connectedEnvironmentIds.has(environmentId) &&
-          readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
+        phase === "connected" && readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
         providers && { ...serverConfigs.get(environmentId), providers },
         id,
+        phase,
       );
     },
   });

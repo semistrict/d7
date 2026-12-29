@@ -814,8 +814,7 @@ function ThreadDetailBody(
       return () => clearInterval(timer);
     }, []),
   );
-  const configLoaded = props.serverConfig !== null;
-  const snoozed = configLoaded && effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
+  const snoozed = effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
   const snoozedUntil = props.selectedThread.snoozedUntil;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- arms a timer that refreshes the lifecycle clock when the thread's snooze expires
   useEffect(() => {
@@ -830,8 +829,8 @@ function ThreadDetailBody(
   // The usage-limit recovery card shows this snooze and its Wake now.
   const lifecycleSnoozed =
     snoozed && !threadLimitRecoveryOwnsSnooze(props.selectedThread, Date.parse(lifecycleNow));
-  const settled = configLoaded && props.selectedThread.settledOverride === "settled";
-  const wokeAt = configLoaded ? threadWokeAt(props.selectedThread, { now: lifecycleNow }) : null;
+  const settled = props.selectedThread.settledOverride === "settled";
+  const wokeAt = threadWokeAt(props.selectedThread, { now: lifecycleNow });
   const woke = isThreadWokeUnseen({
     wokeAt,
     settled,

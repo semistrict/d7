@@ -28,9 +28,10 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
  * or has not failed. Reads the supervisor state itself so callers that only need
  * the headline do not re-render on every attempt.
  */
-export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
+export function useConnectionDiagnosis(environment: EnvironmentPresentation, hostLabel?: string) {
   const m = useMessages();
   const environmentId = environment.environmentId;
+  const resolvedHostLabel = hostLabel ?? environment.label;
   const state = AsyncResult.getOrElse(
     useAtomValue(environmentCatalog.stateAtom(environmentId)),
     () => AVAILABLE_CONNECTION_STATE,
@@ -47,7 +48,7 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
     environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
       ? presentConnectionDiagnosis(
           {
-            hostLabel: environment.label,
+            hostLabel: resolvedHostLabel,
             state,
             via: relayOnly ? "relay" : "direct",
             // With a direct route as well, the relay's health says nothing about the route in use.
@@ -64,10 +65,12 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
 /** The failure headline alone, for banners outside Settings. */
 export function ConnectionDiagnosisHeadline({
   environment,
+  hostLabel,
 }: {
   readonly environment: EnvironmentPresentation;
+  readonly hostLabel?: string | undefined;
 }) {
-  return useConnectionDiagnosis(environment).diagnosis?.headline ?? null;
+  return useConnectionDiagnosis(environment, hostLabel).diagnosis?.headline ?? null;
 }
 
 const HOP_MARK = { ok: "✓", failed: "✕", unchecked: "–" } as const;

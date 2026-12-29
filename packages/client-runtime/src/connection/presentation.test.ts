@@ -15,6 +15,7 @@ import {
 import {
   connectionStatusText,
   connectionStatusTitle,
+  disambiguateEnvironmentLabels,
   environmentMcpUrl,
   presentConnectionState,
 } from "./presentation.ts";
@@ -157,5 +158,29 @@ describe("connection presentation", () => {
       "Approve this device on Mac mini. It shows code K7QM-2XFD.",
     );
     expect(connectionStatusTitle(awaitingApproval)).toBe("Waiting for approval");
+  });
+
+  it("disambiguates colliding environment labels with short IDs while leaving unique ones alone", () => {
+    const a = EnvironmentId.make("env-a9a89a23-1111");
+    const b = EnvironmentId.make("env-3f12bc01-2222");
+    const c = EnvironmentId.make("env-a9a8ff99-3333");
+    const studio = EnvironmentId.make("env-studio");
+
+    const labels = disambiguateEnvironmentLabels([
+      { environmentId: a, label: "Ramon's MacBook Pro" },
+      { environmentId: b, label: "Ramon's MacBook Pro" },
+      { environmentId: studio, label: "Mac Studio" },
+    ]);
+    expect(labels.get(a)).toBe("Ramon's MacBook Pro (a9a8)");
+    expect(labels.get(b)).toBe("Ramon's MacBook Pro (3f12)");
+    expect(labels.get(studio)).toBe("Mac Studio");
+
+    // Prefix collision expands until every colliding entry has a distinct tag.
+    const expanded = disambiguateEnvironmentLabels([
+      { environmentId: a, label: "Ramon's MacBook Pro" },
+      { environmentId: c, label: "ramon's macbook pro" },
+    ]);
+    expect(expanded.get(a)).toBe("Ramon's MacBook Pro (a9a89a)");
+    expect(expanded.get(c)).toBe("ramon's macbook pro (a9a8ff)");
   });
 });

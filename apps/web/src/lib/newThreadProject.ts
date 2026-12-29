@@ -11,7 +11,7 @@ import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { getClientSettings } from "../hooks/useSettings";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProject, readProjects } from "../state/entities";
-import { environmentSummaries } from "../state/presentation";
+import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { environmentServerConfigsAtom } from "../state/server";
 import { readEnvironmentScope } from "../state/session";
 
@@ -29,6 +29,7 @@ export function readNewThreadProject(project: EnvironmentProject): EnvironmentPr
           readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
         configs.get(environmentId),
         id,
+        appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId)),
       ),
   });
 }

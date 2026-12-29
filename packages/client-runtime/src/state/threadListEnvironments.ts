@@ -137,12 +137,15 @@ interface ThreadListEnvironments {
 
 function collectEnvironments(
   environments: ReadonlyMap<EnvironmentId, ListEnvironment>,
+  enabledEnvironmentIds: ReadonlySet<EnvironmentId> | null,
   previous?: ThreadListEnvironments,
 ): ThreadListEnvironments {
   const nextProvidersByEnvironmentId = new Map<EnvironmentId, ReadonlyArray<ThreadListProvider>>();
   const nextMachineByEnvironmentId = new Map<EnvironmentId, EnvironmentMachineKind>();
-  // Every protocol-2 server supports these thread actions; they only wait for its config.
+  // Every protocol-2 server supports these thread actions; pinning and title regeneration wait for
+  // config, while settle and snooze queue offline even before a server config has ever been cached.
   const nextLoadedEnvironmentIds = new Set<EnvironmentId>();
+  const nextTriageEnvironmentIds = new Set<EnvironmentId>(enabledEnvironmentIds ?? []);
   const nextAutoSettleOptOutEnvironmentIds = new Set<EnvironmentId>();
   const nextReorderableEnvironmentIds = new Set<EnvironmentId>();
   const nextSnoozePresetsByEnvironmentId = new Map<
@@ -157,6 +160,7 @@ function collectEnvironments(
     nextSnoozePresetsByEnvironmentId.set(id, snoozePresets);
     nextMachineByEnvironmentId.set(id, machineKind);
     nextLoadedEnvironmentIds.add(id);
+    nextTriageEnvironmentIds.add(id);
     if (threadAutoSettleOptOut) nextAutoSettleOptOutEnvironmentIds.add(id);
     if (isConnected) nextReorderableEnvironmentIds.add(id);
   }
@@ -170,9 +174,13 @@ function collectEnvironments(
       ? previous.machineByEnvironmentId
       : nextMachineByEnvironmentId;
   const loadedEnvironmentIds =
-    previous !== undefined && sameSet(previous.settlementEnvironmentIds, nextLoadedEnvironmentIds)
-      ? previous.settlementEnvironmentIds
+    previous !== undefined && sameSet(previous.pinningEnvironmentIds, nextLoadedEnvironmentIds)
+      ? previous.pinningEnvironmentIds
       : nextLoadedEnvironmentIds;
+  const triageEnvironmentIds =
+    previous !== undefined && sameSet(previous.settlementEnvironmentIds, nextTriageEnvironmentIds)
+      ? previous.settlementEnvironmentIds
+      : nextTriageEnvironmentIds;
   const autoSettleOptOutEnvironmentIds =
     previous !== undefined &&
     sameSet(previous.autoSettleOptOutEnvironmentIds, nextAutoSettleOptOutEnvironmentIds)
@@ -192,7 +200,8 @@ function collectEnvironments(
     previous !== undefined &&
     providersByEnvironmentId === previous.providersByEnvironmentId &&
     machineByEnvironmentId === previous.machineByEnvironmentId &&
-    loadedEnvironmentIds === previous.settlementEnvironmentIds &&
+    loadedEnvironmentIds === previous.pinningEnvironmentIds &&
+    triageEnvironmentIds === previous.settlementEnvironmentIds &&
     autoSettleOptOutEnvironmentIds === previous.autoSettleOptOutEnvironmentIds &&
     reorderableEnvironmentIds === previous.pinReorderEnvironmentIds &&
     snoozePresetsByEnvironmentId === previous.snoozePresetsByEnvironmentId
@@ -202,8 +211,8 @@ function collectEnvironments(
   return {
     providersByEnvironmentId,
     machineByEnvironmentId,
-    settlementEnvironmentIds: loadedEnvironmentIds,
-    snoozeEnvironmentIds: loadedEnvironmentIds,
+    settlementEnvironmentIds: triageEnvironmentIds,
+    snoozeEnvironmentIds: triageEnvironmentIds,
     pinningEnvironmentIds: loadedEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     pinReorderEnvironmentIds: reorderableEnvironmentIds,
@@ -216,14 +225,22 @@ function collectEnvironments(
 export function createThreadListEnvironmentsAtom(
   configsAtom: Atom.Atom<ReadonlyMap<EnvironmentId, ServerConfig>>,
   connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>,
+  enabledEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>,
 ) {
   let previous = new Map<EnvironmentId, ListEnvironment>();
-  let result = collectEnvironments(previous);
+  let previousEnabled: ReadonlySet<EnvironmentId> | null = null;
+  let result = collectEnvironments(previous, previousEnabled);
   return Atom.make((get) => {
     const configs = get(configsAtom);
     const connectedEnvironmentIds = new Set(get(connectedEnvironmentIdsAtom));
+    const enabledEnvironmentIds =
+      enabledEnvironmentIdsAtom === undefined ? null : new Set(get(enabledEnvironmentIdsAtom));
     const next = new Map<EnvironmentId, ListEnvironment>();
-    let changed = configs.size !== previous.size;
+    let changed =
+      configs.size !== previous.size ||
+      (enabledEnvironmentIds === null
+        ? previousEnabled !== null
+        : previousEnabled === null || !sameSet(previousEnabled, enabledEnvironmentIds));
     for (const [id, config] of configs) {
       const prior = previous.get(id);
       const selected = selectEnvironment(config, connectedEnvironmentIds.has(id), prior);
@@ -238,8 +255,9 @@ export function createThreadListEnvironmentsAtom(
       if (!unchanged) changed = true;
     }
     previous = next;
+    previousEnabled = enabledEnvironmentIds;
     if (changed) {
-      result = collectEnvironments(next, result);
+      result = collectEnvironments(next, enabledEnvironmentIds, result);
     }
     return result;
   }).pipe(Atom.withLabel("thread-list-environments"));

@@ -177,20 +177,6 @@ function useThreadActionExecutor(
     latestPendingActions.current.set(key, pending);
     selectionHaptic();
     const succeeded = await (async () => {
-      if (
-        (action === "settle" || action === "unsettle") &&
-        !environmentConfigLoaded(thread.environmentId)
-      ) {
-        Dialog.alert(
-          actionFailureTitle(m, action),
-          m(
-            msg(
-              "This environment's server does not support settling yet. Update the server to use Settle.",
-            ),
-          ),
-        );
-        return false;
-      }
       if (action === "archive" && !threadCanArchive(thread.runtime)) {
         Dialog.alert(
           actionFailureTitle(m, action),
@@ -504,17 +490,6 @@ export function useThreadListActions(): {
     }
     snoozeInFlightThreadKeys.current.add(key);
     return (async () => {
-      if (!environmentConfigLoaded(thread.environmentId)) {
-        Dialog.alert(
-          m(msg("Could not snooze thread")),
-          m(
-            msg(
-              "This environment's server does not support snoozing yet. Update the server to use Snooze.",
-            ),
-          ),
-        );
-        return false;
-      }
       if (!canSnooze(thread, { now: new Date().toISOString() })) {
         Dialog.alert(
           m(msg("Could not snooze thread")),
@@ -575,18 +550,6 @@ export function useThreadListActions(): {
     }
     snoozeInFlightThreadKeys.current.add(key);
     return (async () => {
-      if (!environmentConfigLoaded(thread.environmentId)) {
-        Dialog.alert(
-          m(msg("Could not wake thread")),
-          m(
-            msg(
-              "This environment's server does not support snoozing yet. Update the server to wake this thread.",
-            ),
-          ),
-        );
-        return false;
-      }
-
       selectionHaptic();
       ThreadUndo.invalidate("snooze", key);
       const result = await withThreadDismissal(
@@ -848,16 +811,15 @@ export function useThreadListActions(): {
           ? "pinned"
           : "active";
     if (section === "settled") {
-      if (!environmentConfigLoaded(thread.environmentId)) return false;
       appAtomRegistry.set(threadDropBusyAtom, true);
       const settled = await settleThread(thread);
       appAtomRegistry.set(threadDropBusyAtom, false);
       return settled;
     }
     if (section === "active" && options?.skipActiveReorder === true) {
-      if (!environmentConfigLoaded(thread.environmentId)) return false;
       const lifecycle = threadDropLifecycle(thread, "active", new Date().toISOString());
       if (!lifecycle.unpin && !lifecycle.unsettle && !lifecycle.unsnooze) return false;
+      if (lifecycle.unpin && !environmentConfigLoaded(thread.environmentId)) return false;
       appAtomRegistry.set(threadDropBusyAtom, true);
       const moved =
         (!lifecycle.unpin || (await unpinThread(thread))) &&

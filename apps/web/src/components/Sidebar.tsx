@@ -158,7 +158,12 @@ import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
+import { environmentCatalog } from "../connection/catalog";
+import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
+import { useAtomCommand } from "../state/use-atom-command";
 import {
+  readEnvironment,
   useEnvironmentIdentities,
   useConnectedEnvironmentIds,
   useEnvironmentMachines,
@@ -1068,9 +1073,7 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
   const projectGroups = useSidebarProjectGroups(excludedEnvironmentIds);
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectIconFallbacksByKey = useAtomValue(projectIconFallbacksByKeyAtom(groupingSettings));
-  const environmentLabelById = new Map(
-    environments.map((environment) => [environment.environmentId, environment.label] as const),
-  );
+  const environmentLabelById = disambiguateEnvironmentLabels(environments);
   const projectByKey = new Map(
     projects.map((project) => [`${project.environmentId}:${project.id}`, project] as const),
   );
@@ -1182,6 +1185,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     deleteThread,
   } = useThreadActions();
   const restartPersistentAgent = useRestartPersistentAgent();
+  const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
+    reportFailure: false,
+  });
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -2575,11 +2581,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const originSection = sectionByThreadKeyRef.current.get(originKey);
       const canApply = (key: string) => {
         const thread = threadByKeyRef.current.get(key);
-        return (
-          thread !== undefined &&
-          sectionByThreadKeyRef.current.get(key) === originSection &&
-          serverConfigs.has(thread.environmentId)
-        );
+        return thread !== undefined && sectionByThreadKeyRef.current.get(key) === originSection;
       };
       let targetKey: string | null = null;
       let sweptKeys: string[] = [];
@@ -3058,7 +3060,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeSection: source,
       activePinned: thread.pinnedAt != null,
       activeSettled: source === "settled" || thread.settledOverride === "settled",
-      supportsSettlement: serverConfigs.has(thread.environmentId),
+      supportsSettlement: true,
       target,
       pinnedOrder: pinnedKeys,
       pinnedKeysById,
@@ -3383,10 +3385,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const settlingThreads = selectedThreads.filter(
         (thread) => !settledThreadKeysRef.current.has(threadShellKey(thread)),
       );
-      const canSnoozeSelection = selectedThreads.every(
-        (thread) =>
-          serverConfigs.has(thread.environmentId) &&
-          canSnooze(thread, { now: selectionNow.toISOString() }),
+      const canSnoozeSelection = selectedThreads.every((thread) =>
+        canSnooze(thread, { now: selectionNow.toISOString() }),
       );
       const titleRegenerationThreads = selectedThreads.filter((thread) =>
         serverConfigs.has(thread.environmentId),
@@ -3755,6 +3755,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const threadEnvironmentPresentation = readEnvironment(threadRef.environmentId);
+        const canDisconnectThreadEnvironment =
+          threadEnvironmentPresentation !== null &&
+          threadEnvironmentPresentation.entry.enabled &&
+          threadEnvironmentPresentation.entry.target._tag !== "PrimaryConnectionTarget" &&
+          !isDesktopLocalConnectionTarget(threadEnvironmentPresentation.entry.target) &&
+          (threadEnvironmentPresentation.connection.phase === "offline" ||
+            threadEnvironmentPresentation.connection.phase === "error");
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
@@ -3796,13 +3804,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
                   : {}),
                 supports: {
-                  settlement: configLoaded,
-                  snooze: configLoaded,
+                  settlement: true,
+                  snooze: true,
                   pinning: configLoaded,
                   titleRegeneration: configLoaded && thread.persistentIdentity == null,
                 },
                 snoozePresets,
                 confirmsDelete: confirmThreadDelete,
+                disconnectEnvironmentLabel: canDisconnectThreadEnvironment
+                  ? (environmentLabelById.get(threadRef.environmentId) ??
+                    threadEnvironmentPresentation.label)
+                  : null,
               },
               messages,
             ),
@@ -3990,6 +4002,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }
             return;
           }
+          case "disconnect-environment": {
+            const result = await setEnvironmentEnabled({
+              environmentId: threadRef.environmentId,
+              enabled: false,
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Could not disconnect server`,
+                  description: thrownErrorMessage(error, messages) ?? gt`Failed to disconnect.`,
+                }),
+              );
+              return;
+            }
+            const currentRouteKey = readRouteThreadKey(router);
+            if (currentRouteKey?.startsWith(`${threadRef.environmentId}:`)) {
+              void router.navigate({ to: "/", replace: true });
+            }
+            return;
+          }
           default:
             return;
         }
@@ -4157,7 +4191,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               projectScope={
                 <SidebarProjectScopeMenu
                   triggerRef={projectScopeTriggerRef}
-                  environments={environments}
+                  environments={environments.map((environment) => ({
+                    ...environment,
+                    label: environmentLabelById.get(environment.environmentId) ?? environment.label,
+                  }))}
                   excludedEnvironmentIds={excludedEnvironmentIds}
                   onChangeEnvironmentFilter={changeEnvironmentFilter}
                   scopeGroups={scopeGroups}
@@ -4547,8 +4584,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 ? "unsettle"
                                 : "settle"
                           }
-                          settlementSupported={serverConfigs.has(thread.environmentId)}
-                          snoozeSupported={serverConfigs.has(thread.environmentId)}
+                          settlementSupported
+                          snoozeSupported
                           pinningSupported={serverConfigs.has(thread.environmentId)}
                           multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
                           isPinned={thread.pinnedAt != null}

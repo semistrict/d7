@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage, type MarkedText } from "@t3tools/client-runtime/errors";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -495,12 +496,19 @@ function useEnvironmentOptions(
     const runtimeByEnvironmentId = new Map(
       connectedEnvironments.map((environment) => [environment.environmentId, environment] as const),
     );
-    const options = Object.values(savedConnectionsById).map((connection) => {
+    const savedConnections = Object.values(savedConnectionsById);
+    const displayLabelById = disambiguateEnvironmentLabels(
+      savedConnections.map((connection) => ({
+        environmentId: connection.environmentId,
+        label: connection.environmentLabel,
+      })),
+    );
+    const options = savedConnections.map((connection) => {
       const config = serverConfigByEnvironmentId.get(connection.environmentId);
       const runtime = runtimeByEnvironmentId.get(connection.environmentId);
       return {
         environmentId: connection.environmentId,
-        label: connection.environmentLabel,
+        label: displayLabelById.get(connection.environmentId) ?? connection.environmentLabel,
         platform: platformFromOs(config?.environment.platform.os ?? null),
         machine: resolveEnvironmentMachineKind(config ?? null),
         baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
