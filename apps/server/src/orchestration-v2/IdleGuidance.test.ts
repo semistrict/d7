@@ -559,6 +559,17 @@ describe("idleGuidanceCandidate", () => {
       }),
     ).toBeNull();
 
+    // Even if cloud claimedAt is 5 minutes ahead of the local clock, mentioning itemId suppresses repeats.
+    expect(
+      idleGuidanceCandidate({
+        records: coordinatorRecords,
+        shell: baseShell(),
+        questions: [],
+        claimedTasks: [{ ...claimedTask, claimedAt: NOW_MS + 5 * MINUTE_MS }],
+        nowMs: NOW_MS,
+      }),
+    ).toBeNull();
+
     // Claiming a newer task after the prior guidance message is eligible once for the new task.
     const newerTask: IdleGuidanceClaimedTask = {
       ...claimedTask,

@@ -24,6 +24,7 @@ import * as DateTime from "effect/DateTime";
 import { runOutcome } from "./RestartBackgroundNote.ts";
 
 const IDLE_GUIDANCE_MESSAGE_PREFIX = "message:idle-guidance:";
+const CLOCK_SKEW_GRACE_MS = 15 * 60_000;
 export const IDLE_GUIDANCE_SUMMARY = "Checked if the agent needs guidance to continue";
 export const IDLE_GUIDANCE_CLAIMED_TASKS_SUMMARY =
   "Checked if claimed workstream tasks should be updated";
@@ -202,12 +203,39 @@ function isInProgressClaimedTask(task: IdleGuidanceClaimedTask): boolean {
 
 function claimedTasksNeedingReminder(
   claimedTasks: ReadonlyArray<IdleGuidanceClaimedTask>,
+  messages: IdleGuidanceRecords["messages"],
   markers: ReturnType<typeof latestMessageMarkers>,
 ): ReadonlyArray<IdleGuidanceClaimedTask> {
+  const cycleGuidanceMessages =
+    markers.latestGuidanceIndex === -1
+      ? []
+      : messages.filter((message, index) => {
+          if (!isIdleGuidanceMessageId(message.id)) return false;
+          if (markers.latestUserIndex === -1) return true;
+          const createdAtMs = DateTime.toEpochMillis(message.createdAt);
+          return (
+            createdAtMs > markers.latestUserMs ||
+            (createdAtMs === markers.latestUserMs && index > markers.latestUserIndex)
+          );
+        });
+
   return claimedTasks.filter((task) => {
     if (!isInProgressClaimedTask(task)) return false;
     if (markers.latestGuidanceIndex === -1) return true;
+    // Checking the reminded itemId inside this cycle's guidance messages avoids repeat nudges when
+    // the local machine clock lags behind the cloud claim timestamp.
+    const itemMarker = `itemId: \`${task.itemId}\``;
     const claimedAtMs = task.claimedAt ?? Number.NEGATIVE_INFINITY;
+    if (
+      cycleGuidanceMessages.some(
+        (message) =>
+          message.text.includes(itemMarker) &&
+          (task.claimedAt === null ||
+            claimedAtMs <= DateTime.toEpochMillis(message.createdAt) + CLOCK_SKEW_GRACE_MS),
+      )
+    ) {
+      return false;
+    }
     const cycleStartMs = Math.max(markers.latestUserMs, claimedAtMs);
     if (cycleStartMs === Number.NEGATIVE_INFINITY) return false;
     if (markers.latestGuidanceMs > cycleStartMs) return false;
@@ -382,7 +410,7 @@ export function idleGuidanceCandidate(input: {
     !isWorkstreamCoordinatorThreadId(thread.id) &&
     !hasOpenPullRequest(thread) &&
     !alreadyPromptedSinceLatestUserMessage(markers);
-  const claimedTasks = claimedTasksNeedingReminder(input.claimedTasks ?? [], markers);
+  const claimedTasks = claimedTasksNeedingReminder(input.claimedTasks ?? [], messages, markers);
 
   if (!includeGeneralGuidance && claimedTasks.length === 0) return null;
 

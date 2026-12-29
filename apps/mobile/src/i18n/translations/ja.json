@@ -8347,7 +8347,7 @@
   "fac83bd7643624dd": [["label"], " を停止しますか？"],
   "fad02ca165bc267f": "自身のステップを実行中",
   "fad0a88a925282c6": "停止中のエージェントに案内を促す",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "オープンなプルリクエスト、進行中の作業、未回答の質問がない状態でスレッドが停止したとき、または担当中のワークストリームタスクが進行中のまま停止したとき、続行、質問、またはタスクの完了・解放を促す任意の案内をエージェントに1回送信します。",
   "fad1f29684c130f6": ["まだ ", ["environments"], " にアクセスできる可能性があります。"],
   "faddd2cd3785f761": "対応待ちのものはありません。",
   "fae7a198c6fa085d": ["モバイルデバイスの ID を読み込めませんでした: ", ["cause"]],

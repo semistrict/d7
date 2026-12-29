@@ -8954,7 +8954,7 @@
   "fac83bd7643624dd": ["Zatrzymać ", ["label"], "?"],
   "fad02ca165bc267f": "Uruchamia własne kroki",
   "fad0a88a925282c6": "Przypominaj bezczynnym agentom o dalszych krokach",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "Gdy wątek zatrzyma się bez otwartego pull requesta, aktywnej pracy ani otwartego pytania lub gdy nadal utrzymuje przejęte zadanie workstreamu w toku, wyślij agentowi raz opcjonalne przypomnienie, aby kontynuował, zadał pytanie albo ukończył lub zwolnił zadanie.",
   "fad1f29684c130f6": ["Może nadal mieć dostęp do: ", ["environments"], "."],
   "faddd2cd3785f761": "Nic na Ciebie nie czeka.",
   "fae7a198c6fa085d": ["Nie udało się wczytać tożsamości urządzenia mobilnego: ", ["cause"]],

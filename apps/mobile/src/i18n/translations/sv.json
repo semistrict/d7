@@ -8077,7 +8077,7 @@
   "fac83bd7643624dd": ["Stoppa ", ["label"], "?"],
   "fad02ca165bc267f": "Kör sina egna steg",
   "fad0a88a925282c6": "Påminn vilande agenter om nästa steg",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "När en tråd stannar utan öppen pull request, pågående arbete eller öppen fråga, eller medan den håller en pågående workstream-uppgift, skicka en valfri påminnelse en gång till agenten att fortsätta, ställa en fråga eller slutföra eller släppa uppgiften.",
   "fad1f29684c130f6": ["Kan fortfarande ha åtkomst till ", ["environments"], "."],
   "faddd2cd3785f761": "Inget väntar på dig.",
   "fae7a198c6fa085d": ["Kunde inte läsa in den mobila enhetsidentiteten: ", ["cause"]],

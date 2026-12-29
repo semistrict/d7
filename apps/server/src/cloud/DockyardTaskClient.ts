@@ -158,6 +158,7 @@ export interface DockyardListTasksQuery {
   readonly tags?: ReadonlyArray<string> | undefined;
   readonly projectRepo?: string | undefined;
   readonly search?: string | undefined;
+  readonly linkedThreadId?: string | undefined;
 }
 
 export interface DockyardReorderWorkstreamTasksPayload {
@@ -1030,6 +1031,9 @@ const make = Effect.gen(function* () {
       }
       if (query?.search !== undefined) {
         params.set("search", query.search);
+      }
+      if (query?.linkedThreadId !== undefined) {
+        params.set("linkedThreadId", query.linkedThreadId);
       }
       const search = params.toString();
       return yield* requestJson("GET", `/api/dockyard/tasks${search ? `?${search}` : ""}`);

@@ -8463,7 +8463,7 @@
   "fac83bd7643624dd": [["label"], " stoppen?"],
   "fad02ca165bc267f": "Führt eigene Schritte aus",
   "fad0a88a925282c6": "Inaktive Agenten um Rückfrage bitten",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "Wenn ein Thread ohne offenen Pull Request, aktive Arbeit oder offene Frage stoppt oder noch eine übernommene laufende Workstream-Aufgabe hält, den Agenten einmalig mit einer optionalen Erinnerung auffordern, fortzufahren, eine Frage zu stellen oder die Aufgabe abzuschließen oder freizugeben.",
   "fad1f29684c130f6": ["Hat vielleicht noch Zugriff auf ", ["environments"], "."],
   "faddd2cd3785f761": "Nichts wartet auf dich.",
   "fae7a198c6fa085d": ["Die Identität des Mobilgeräts konnte nicht geladen werden: ", ["cause"]],

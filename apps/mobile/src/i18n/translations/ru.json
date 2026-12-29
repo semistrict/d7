@@ -8749,7 +8749,7 @@
   "fac83bd7643624dd": ["Остановить ", ["label"], "?"],
   "fad02ca165bc267f": "Выполняет свои шаги",
   "fad0a88a925282c6": "Подсказывать остановившимся агентам",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "Когда тред останавливается без открытого pull request, активной работы или открытого вопроса либо удерживая взятую в работу задачу воркстрима, один раз отправить агенту необязательное напоминание продолжить, задать вопрос или завершить либо освободить задачу.",
   "fad1f29684c130f6": ["Возможно, доступ сохранился к: ", ["environments"], "."],
   "faddd2cd3785f761": "Вас ничего не ждёт.",
   "fae7a198c6fa085d": ["Не удалось загрузить идентификатор мобильного устройства: ", ["cause"]],

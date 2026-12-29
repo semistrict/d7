@@ -8293,7 +8293,7 @@
   "fac83bd7643624dd": ["Parar ", ["label"], "?"],
   "fad02ca165bc267f": "Executando as próprias etapas",
   "fad0a88a925282c6": "Solicitar orientação a agentes ociosos",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "Quando um tópico parar sem pull request aberto, trabalho ativo ou pergunta aberta, ou enquanto mantiver uma tarefa de workstream assumida em andamento, envie ao agente um lembrete opcional uma vez para continuar, fazer uma pergunta, ou concluir ou liberar a tarefa.",
   "fad1f29684c130f6": ["Talvez ainda tenha acesso a ", ["environments"], "."],
   "faddd2cd3785f761": "Nada aguarda você.",
   "fae7a198c6fa085d": ["Não foi possível carregar a identidade do dispositivo móvel: ", ["cause"]],

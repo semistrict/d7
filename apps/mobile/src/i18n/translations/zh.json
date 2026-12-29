@@ -7404,7 +7404,7 @@
   "fac83bd7643624dd": ["停止 ", ["label"], "？"],
   "fad02ca165bc267f": "正在运行自身的步骤",
   "fad0a88a925282c6": "向空闲代理发送引导提示",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "当线程在没有打开的 Pull Request、进行中的工作或待回答问题时停止，或者仍持有已认领且进行中的工作流任务时，向代理发送一次可选提示，提醒其继续、提出问题，或完成或释放该任务。",
   "fad1f29684c130f6": ["可能仍可访问 ", ["environments"], "。"],
   "faddd2cd3785f761": "没有等你处理的内容。",
   "fae7a198c6fa085d": ["无法加载移动设备身份：", ["cause"]],

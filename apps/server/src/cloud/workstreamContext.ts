@@ -568,27 +568,16 @@ const readDockyardMachineAuth = Effect.fn("workstreamContext.readDockyardMachine
   return { key: bytes.toString("base64url"), environmentId: descriptor.environmentId };
 });
 
-export const loadThreadWorkstreamContext = Effect.fn(
-  "workstreamContext.loadThreadWorkstreamContext",
-)(function* (input: {
+const fetchDockyardJson = Effect.fn("workstreamContext.fetchDockyardJson")(function* (input: {
   readonly secrets: Option.Option<Context.Service.Shape<typeof ServerSecretStore>>;
   readonly environment: Option.Option<Context.Service.Shape<typeof ServerEnvironment>>;
   readonly threadId: string;
-  readonly projectId?: string | null | undefined;
-  readonly cwd?: string | null | undefined;
-  readonly fileSystem?: FileSystem.FileSystem | undefined;
-  readonly path?: Path.Path | undefined;
-  /** False for a thread that must not learn about other threads. */
-  readonly withRoster: boolean;
-}): Effect.fn.Return<ThreadWorkstreamContext> {
+  readonly pathnameAndQuery: string;
+}) {
   const auth = yield* readDockyardMachineAuth(input.secrets, input.environment);
-  if (!auth) return EMPTY_WORKSTREAM_CONTEXT;
-  const query = new URLSearchParams();
-  if (input.projectId) query.set("projectId", input.projectId);
-  const qs = query.toString();
-  const url = `${dockyardOrigin}/api/dockyard/threads/${encodeURIComponent(input.threadId)}/workstream-context${qs ? `?${qs}` : ""}`;
-
-  const fetched = yield* Effect.tryPromise({
+  if (!auth) return null;
+  const url = `${dockyardOrigin}${input.pathnameAndQuery}`;
+  return yield* Effect.tryPromise({
     try: async () => {
       const response = await fetch(url, {
         method: "GET",
@@ -606,6 +595,30 @@ export const loadThreadWorkstreamContext = Effect.fn(
     },
     catch: () => null,
   }).pipe(Effect.orElseSucceed(() => null));
+});
+
+export const loadThreadWorkstreamContext = Effect.fn(
+  "workstreamContext.loadThreadWorkstreamContext",
+)(function* (input: {
+  readonly secrets: Option.Option<Context.Service.Shape<typeof ServerSecretStore>>;
+  readonly environment: Option.Option<Context.Service.Shape<typeof ServerEnvironment>>;
+  readonly threadId: string;
+  readonly projectId?: string | null | undefined;
+  readonly cwd?: string | null | undefined;
+  readonly fileSystem?: FileSystem.FileSystem | undefined;
+  readonly path?: Path.Path | undefined;
+  /** False for a thread that must not learn about other threads. */
+  readonly withRoster: boolean;
+}): Effect.fn.Return<ThreadWorkstreamContext> {
+  const query = new URLSearchParams();
+  if (input.projectId) query.set("projectId", input.projectId);
+  const qs = query.toString();
+  const fetched = yield* fetchDockyardJson({
+    secrets: input.secrets,
+    environment: input.environment,
+    threadId: input.threadId,
+    pathnameAndQuery: `/api/dockyard/threads/${encodeURIComponent(input.threadId)}/workstream-context${qs ? `?${qs}` : ""}`,
+  });
 
   if (!fetched) {
     return EMPTY_WORKSTREAM_CONTEXT;
@@ -631,31 +644,16 @@ export const loadThreadClaimedTasks = Effect.fn("workstreamContext.loadThreadCla
     readonly environment: Option.Option<Context.Service.Shape<typeof ServerEnvironment>>;
     readonly threadId: string;
   }): Effect.fn.Return<ReadonlyArray<ThreadClaimedTask>> {
-    const auth = yield* readDockyardMachineAuth(input.secrets, input.environment);
-    if (!auth) return [];
     const params = new URLSearchParams({
       status: "claimed",
       linkedThreadId: input.threadId,
     });
-    const url = `${dockyardOrigin}/api/dockyard/tasks?${params.toString()}`;
-    const fetched = yield* Effect.tryPromise({
-      try: async () => {
-        const response = await fetch(url, {
-          method: "GET",
-          headers: {
-            Authorization: `D7-Machine ${auth.key}`,
-            "X-D7-Environment-Id": auth.environmentId,
-            "X-D7-Thread-Id": input.threadId,
-            Origin: dockyardOrigin,
-            Accept: "application/json",
-          },
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        });
-        if (!response.ok) return null;
-        return (await response.json()) as unknown;
-      },
-      catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null));
+    const fetched = yield* fetchDockyardJson({
+      secrets: input.secrets,
+      environment: input.environment,
+      threadId: input.threadId,
+      pathnameAndQuery: `/api/dockyard/tasks?${params.toString()}`,
+    });
     if (!fetched) return [];
     const decoded = Option.getOrUndefined(decodeClaimedTasks(fetched));
     if (!decoded) return [];

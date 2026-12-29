@@ -28,9 +28,9 @@ function taskStatusDotClass(status: string | null | undefined): string {
 }
 
 function taskStatusLabel(status: string | null | undefined, gt: ReturnType<typeof useGT>): string {
-  if (status === "in_progress") return gt`In progress`;
-  if (status === "review") return gt`In review`;
-  return gt`To do`;
+  if (status === "in_progress") return gt({ context: "workstream task status" })`In progress`;
+  if (status === "review") return gt({ context: "workstream task status" })`In review`;
+  return gt({ context: "workstream task status" })`To do`;
 }
 
 function ThreadWorkstreamTasksList({ threadId }: ThreadWorkstreamTasksPanelProps) {

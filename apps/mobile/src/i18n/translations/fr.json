@@ -8346,7 +8346,7 @@
   "fac83bd7643624dd": ["Arrêter ", ["label"], " ?"],
   "fad02ca165bc267f": "Exécute ses propres étapes",
   "fad0a88a925282c6": "Relancer les agents inactifs",
-  "d394778bdba99aad": "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
+  "d394778bdba99aad": "Lorsqu’un fil s’arrête sans pull request ouverte, tâche active ni question ouverte, ou alors qu’il détient encore une tâche de workstream en cours, rappeler une fois à l’agent (à titre facultatif) de continuer, de poser une question, ou de terminer ou libérer la tâche.",
   "fad1f29684c130f6": ["A peut-être encore accès à ", ["environments"], "."],
   "faddd2cd3785f761": "Rien n’attend votre réponse.",
   "fae7a198c6fa085d": ["Impossible de charger l’identité de l’appareil mobile : ", ["cause"]],
