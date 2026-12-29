@@ -5224,6 +5224,9 @@ const layerWsRpc = (
           [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
           [WS_METHODS.hotbedGetThreadCommands]: (input) => hotbedCommands.getThreadCommands(input),
           [WS_METHODS.hotbedStopCommand]: (input) => hotbedCommands.stopCommand(input),
+          [WS_METHODS.hotbedGetThreadReviews]: (input) => hotbedCommands.getThreadReviews(input),
+          [WS_METHODS.hotbedGetPullRequestReviews]: (input) =>
+            hotbedCommands.getPullRequestReviews(input),
           [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
             Stream.callback<DiscoveredLocalServerList>((queue) =>
               Effect.gen(function* () {

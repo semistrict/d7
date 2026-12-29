@@ -1,5 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { DesktopPreviewColorScheme } from "@t3tools/contracts/ipc";
 import * as Atom from "effect/reactivity/Atom";
 
 import { previewBridge } from "~/components/preview/previewBridge";
@@ -94,6 +95,10 @@ export interface AcquiredDesktopTab {
 export function acquireDesktopTab(
   tabId: string,
   serverTab?: { readonly threadId: string; readonly tabId: string },
+  initialRendering?: {
+    readonly colorScheme?: DesktopPreviewColorScheme | undefined;
+    readonly zoomFactor?: number | undefined;
+  },
 ): AcquiredDesktopTab {
   const current =
     leases.get(tabId) ??
@@ -101,12 +106,19 @@ export function acquireDesktopTab(
       references: 0,
       closeTimer: null,
       // Include defaults at creation to avoid painting a frame at 100%/system.
-      ready: enqueueDesktopTabOperation(tabId, async () =>
-        previewBridge?.createTab(tabId, {
-          ...browserDefaultTabState(await resolveBrowserDefaults()),
+      ready: enqueueDesktopTabOperation(tabId, async () => {
+        const defaults = browserDefaultTabState(await resolveBrowserDefaults());
+        return previewBridge?.createTab(tabId, {
+          ...defaults,
+          ...(initialRendering?.colorScheme === undefined
+            ? {}
+            : { colorScheme: initialRendering.colorScheme }),
+          ...(initialRendering?.zoomFactor === undefined
+            ? {}
+            : { zoomFactor: initialRendering.zoomFactor }),
           ...(serverTab === undefined ? {} : { serverTab }),
-        }),
-      ),
+        });
+      }),
     } satisfies DesktopTabLease);
   if (current.closeTimer !== null) window.clearTimeout(current.closeTimer);
   current.references += 1;

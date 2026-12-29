@@ -4,8 +4,10 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import type { SendPreviewAnnotation } from "./PreviewAnnotationButton";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
+import { useThreadPreviewState } from "~/previewStateStore";
 import { useEnvironmentScope } from "~/state/session";
 
+import { EmbeddedPreviewView } from "./EmbeddedPreviewView";
 import { PreviewPanelShell, type PreviewPanelMode } from "./PreviewPanelShell";
 import { PreviewView } from "./PreviewView";
 
@@ -29,6 +31,9 @@ export function PreviewPanel({
   const available = usePreviewAvailable(threadRef.environmentId);
   const gt = useGT();
   const canOperatePreview = useEnvironmentScope(threadRef.environmentId, AuthPreviewOperateScope);
+  const previewState = useThreadPreviewState(threadRef);
+  const resolvedTabId = tabId ?? previewState.activeTabId;
+  const snapshot = resolvedTabId ? (previewState.sessions[resolvedTabId] ?? null) : null;
   if (!canOperatePreview || !available) {
     return (
       <PreviewPanelShell mode={mode}>
@@ -45,13 +50,21 @@ export function PreviewPanel({
 
   return (
     <PreviewPanelShell mode={mode}>
-      <PreviewView
-        threadRef={threadRef}
-        {...(tabId !== undefined ? { tabId } : {})}
-        configuredUrls={configuredUrls}
-        visible={visible}
-        {...(onSendAnnotation ? { onSendAnnotation } : {})}
-      />
+      {snapshot?.presentation === "embedded" ? (
+        <EmbeddedPreviewView
+          threadRef={threadRef}
+          {...(tabId !== undefined ? { tabId } : {})}
+          visible={visible}
+        />
+      ) : (
+        <PreviewView
+          threadRef={threadRef}
+          {...(tabId !== undefined ? { tabId } : {})}
+          configuredUrls={configuredUrls}
+          visible={visible}
+          {...(onSendAnnotation ? { onSendAnnotation } : {})}
+        />
+      )}
     </PreviewPanelShell>
   );
 }

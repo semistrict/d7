@@ -1,17 +1,22 @@
 import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
 import { msg } from "gt-i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
-import { View } from "nitro-ui-renderer";
+import { Text, View } from "nitro-ui-renderer";
 
 import { m as resolveNow, useMessages } from "../../i18n/messages.ts";
+import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useThreadServerBrowserTabs } from "../../state/preview.ts";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession } from "../../state/server.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
 import { BrowserChrome, browserInk, RoundButton } from "./BrowserChrome.tsx";
@@ -55,7 +60,11 @@ export function BrowserPreviewScreen(props?: {
   const [selectedTabId, setSelectedTabId] = useState(initialTabId ?? null);
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
   const [streaming, setStreaming] = useState(false);
-  const [canControl, setCanControl] = useState(false);
+  const [controller, setController] = useState<
+    "agent" | "you" | "another-viewer" | "unclaimed" | null
+  >(null);
+  const canControl = controller === "you";
+  const canCloseTab = useAtomValue(previewEnvironment.close.permissionAtom(environmentId));
   const streamRef = useRef<PreviewStreamRef>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
@@ -82,12 +91,199 @@ export function BrowserPreviewScreen(props?: {
     setSelectedTabId(next);
     if (inspector === undefined) navigation.setParams({ tabId: next });
   };
+  const insets = useSafeArea("top", "left", "right");
+  const bottomInset = useBottomInset();
+  const isEmbedded = tab?.presentation === "embedded";
+  const canDriveTheme = controller === "you" || controller === "unclaimed";
+  const tabColorScheme = tab?.colorScheme ?? "system";
+  const inFlightThemeRef = useRef<string | null>(null);
+  const [inFlightThemeKey, setInFlightThemeKey] = useState<string | null>(null);
+  const runThemeSync = useEffectEvent((targetTabId: string, appearance: "dark" | "light") => {
+    const syncKey = `${targetTabId}:${appearance}`;
+    if (inFlightThemeRef.current === syncKey) return;
+    inFlightThemeRef.current = syncKey;
+    setInFlightThemeKey(syncKey);
+    const finish = () => {
+      if (inFlightThemeRef.current === syncKey) {
+        inFlightThemeRef.current = null;
+      }
+      setInFlightThemeKey((current) => (current === syncKey ? null : current));
+    };
+    void runAtomCommand(
+      appAtomRegistry,
+      previewEnvironment.adjust,
+      {
+        environmentId,
+        input: { threadId, tabId: targetTabId, colorScheme: appearance },
+      },
+      { reportFailure: false },
+    ).then(finish, finish);
+  });
+  // Keeps embedded pages synchronized with the app's active light/dark theme.
+  useEffect(() => {
+    if (!tabId || !isEmbedded || !canDriveTheme) return;
+    if (tabColorScheme === theme.appearance) return;
+    if (inFlightThemeKey === `${tabId}:${theme.appearance}`) return;
+    runThemeSync(tabId, theme.appearance);
+  }, [canDriveTheme, inFlightThemeKey, isEmbedded, tabColorScheme, tabId, theme.appearance]);
+
   const live = (focused && foreground) || pictureInPicture.active;
   const ready = streaming && canControl;
   const command: PreviewStreamRef["command"] = (input) => streamRef.current?.command(input);
   const showPictureInPicture =
     pictureInPicture.supported && (pictureInPicture.active || pdfUri === null);
   const { ink, scheme } = browserInk(theme.sheet);
+
+  if (isEmbedded && tab) {
+    const embeddedUrl = browserTabUrl(tab);
+    const closeEmbeddedTab = () => {
+      void runAtomCommand(
+        appAtomRegistry,
+        previewEnvironment.close,
+        { environmentId, input: { threadId, tabId: tab.tabId } },
+        { reportFailure: false },
+      ).then((result) => {
+        if (result._tag === "Failure") {
+          alert(resolveNow(msg("Could not close this browser tab")), "");
+        }
+      });
+    };
+    return (
+      <View
+        layout={{ flex: 1, paddingLeft: insets.left, paddingRight: insets.right }}
+        style={{ background: theme.sheet }}
+      >
+        <View
+          layout={{
+            paddingTop: insets.top,
+            height: insets.top + 52,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 12,
+            paddingRight: 12,
+          }}
+          style={{ background: theme.sheet }}
+        >
+          <RoundButton icon="xmark" ink={ink} scheme={scheme} onPress={onClose} />
+          {ready && tab.canGoBack ? (
+            <RoundButton
+              icon="chevron.left"
+              ink={ink}
+              scheme={scheme}
+              onPress={() => command({ type: "history", delta: -1 })}
+            />
+          ) : null}
+          <Text
+            fontSize={15}
+            fontWeight="semibold"
+            color={theme.foreground}
+            numberOfLines={1}
+            layout={{ flex: 1, minWidth: 0 }}
+          >
+            {browserTabTitle(tab, m)}
+          </Text>
+          {ready ? (
+            <RoundButton
+              icon="arrow.clockwise"
+              ink={ink}
+              scheme={scheme}
+              onPress={() => command({ type: "reload" })}
+            />
+          ) : null}
+          {inspector !== undefined ? (
+            <RoundButton
+              icon="arrow.up.left.and.arrow.down.right"
+              ink={ink}
+              scheme={scheme}
+              onPress={() => inspector.onMaximize(tabId)}
+            />
+          ) : null}
+          {tabs.length > 1 ? (
+            <RoundButton icon="square.on.square" ink={ink} scheme={scheme}>
+              <MenuOverlay
+                accessibilityTitle={m(msg({ context: "browser tabs menu" })`Tabs`)}
+                items={tabs.map((entry) => ({
+                  id: entry.tabId,
+                  title: browserTabTitle(entry, m),
+                  subtitle: browserTabUrl(entry),
+                  group: "",
+                  on: entry.tabId === tabId,
+                }))}
+                onSelect={selectTab}
+              />
+            </RoundButton>
+          ) : null}
+          <RoundButton icon="ellipsis" ink={ink} scheme={scheme}>
+            <MenuOverlay
+              accessibilityTitle={m(msg("Page options"))}
+              items={[
+                ...(embeddedUrl
+                  ? [
+                      {
+                        id: "open-external",
+                        title: m(msg("Open in external browser")),
+                        systemImage: "arrow.up.right",
+                        group: "",
+                        on: false,
+                      },
+                    ]
+                  : []),
+                ...(ready
+                  ? [
+                      {
+                        id: "release",
+                        title: m(msg("Release control")),
+                        systemImage: "hand.raised",
+                        group: "",
+                        on: false,
+                      },
+                    ]
+                  : []),
+                {
+                  id: "close",
+                  title: m(msg("Close tab")),
+                  systemImage: "xmark",
+                  group: "",
+                  on: false,
+                  destructive: true,
+                  disabled: !canCloseTab,
+                },
+              ]}
+              onSelect={(actionId) => {
+                if (actionId === "open-external" && embeddedUrl) {
+                  openUrl(embeddedUrl);
+                } else if (actionId === "release") {
+                  command({ type: "releaseControl" });
+                } else if (actionId === "close") {
+                  closeEmbeddedTab();
+                }
+              }}
+            />
+          </RoundButton>
+        </View>
+        <View layout={{ flex: 1, paddingBottom: bottomInset }}>
+          {live ? (
+            <PreviewStream
+              key={`stream:${tab.tabId}`}
+              environmentId={environmentId}
+              threadId={threadId}
+              tabId={tab.tabId}
+              pdfUri={pdfUri}
+              ref={streamRef}
+              interactive
+              background={theme.sheet}
+              onPictureInPicture={onPictureInPicture}
+              onStreamingChange={setStreaming}
+              onControl={(nextControl) => setController(nextControl?.controller ?? null)}
+            />
+          ) : (
+            <View layout={{ flex: 1 }} />
+          )}
+        </View>
+      </View>
+    );
+  }
 
   return (
     <BrowserChrome
@@ -176,7 +372,7 @@ export function BrowserPreviewScreen(props?: {
             background={theme.sheet}
             onPictureInPicture={onPictureInPicture}
             onStreamingChange={setStreaming}
-            onControl={(control) => setCanControl(control?.controller === "you")}
+            onControl={(nextControl) => setController(nextControl?.controller ?? null)}
           />
         ) : (
           <View layout={{ flex: 1 }} />

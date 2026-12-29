@@ -1755,6 +1755,24 @@ export function createServerEnvironmentAtoms<R, E>(
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetThreadCommands>) =>
         request(WS_METHODS.hotbedGetThreadCommands, input).pipe(Effect.timeout("8 seconds")),
     }),
+    /** Hotbed code reviews associated with a thread (and optionally its active repo/branch). */
+    hotbedThreadReviews: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:hotbed-thread-reviews",
+      idleTtlMs: 30_000,
+      staleTimeMs: 15_000,
+      refreshIntervalMs: 30_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetThreadReviews>) =>
+        request(WS_METHODS.hotbedGetThreadReviews, input).pipe(Effect.timeout("10 seconds")),
+    }),
+    /** Hotbed code reviews associated with a pull request's repository and head branch. */
+    hotbedPullRequestReviews: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:hotbed-pr-reviews",
+      idleTtlMs: 30_000,
+      staleTimeMs: 30_000,
+      refreshIntervalMs: 60_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetPullRequestReviews>) =>
+        request(WS_METHODS.hotbedGetPullRequestReviews, input).pipe(Effect.timeout("10 seconds")),
+    }),
     processResourceHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-resource-history",
       tag: WS_METHODS.serverGetProcessResourceHistory,

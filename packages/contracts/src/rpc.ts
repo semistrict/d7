@@ -82,9 +82,12 @@ import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
   HotbedCommandError,
+  HotbedPullRequestReviewsInput,
+  HotbedReviewsResult,
   HotbedStopCommandInput,
   HotbedThreadCommandsInput,
   HotbedThreadCommandsResult,
+  HotbedThreadReviewsInput,
 } from "./hotbed.ts";
 import {
   ProviderAuthCancelInput,
@@ -678,6 +681,8 @@ export const WS_METHODS = {
   previewStopLocalServer: "preview.stopLocalServer",
   hotbedGetThreadCommands: "hotbed.getThreadCommands",
   hotbedStopCommand: "hotbed.stopCommand",
+  hotbedGetThreadReviews: "hotbed.getThreadReviews",
+  hotbedGetPullRequestReviews: "hotbed.getPullRequestReviews",
 
   deviceConfigure: "device.configure",
   deviceList: "device.list",
@@ -2393,6 +2398,18 @@ const WsHotbedStopCommandRpc = Rpc.make(WS_METHODS.hotbedStopCommand, {
   error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
 });
 
+const WsHotbedGetThreadReviewsRpc = Rpc.make(WS_METHODS.hotbedGetThreadReviews, {
+  payload: HotbedThreadReviewsInput,
+  success: HotbedReviewsResult,
+  error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsHotbedGetPullRequestReviewsRpc = Rpc.make(WS_METHODS.hotbedGetPullRequestReviews, {
+  payload: HotbedPullRequestReviewsInput,
+  success: HotbedReviewsResult,
+  error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeDiscoveredLocalServersRpc = Rpc.make(WS_METHODS.subscribeDiscoveredLocalServers, {
   payload: Schema.Struct({
     configuredUrls: Schema.optional(ConfiguredLocalServerUrls),
@@ -3229,6 +3246,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewStopLocalServerRpc,
   WsHotbedGetThreadCommandsRpc,
   WsHotbedStopCommandRpc,
+  WsHotbedGetThreadReviewsRpc,
+  WsHotbedGetPullRequestReviewsRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,
