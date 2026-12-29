@@ -36,6 +36,7 @@ import {
   ScrollViewContent,
   Text,
   TextInput,
+  type TextInputRef,
   View,
   type ViewRef,
 } from "nitro-ui-renderer";
@@ -62,7 +63,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
-import { useTheme } from "../../ui/theme.ts";
+import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { useScreenSize } from "./embedWidth.ts";
 import { MarkdownImageLayoutContext, MessageMarkdown } from "./MessageMarkdown.tsx";
 
@@ -508,7 +509,14 @@ export function PendingUserInputCard(props: {
                 key={question.id}
                 footer={footer}
                 hasNext={index < request.questions.length - 1}
-                text={<MessageMarkdown threadRef={props.threadRef} text={question.question} />}
+                text={
+                  <View layout={{ gap: 6 }}>
+                    <MessageMarkdown threadRef={props.threadRef} text={question.question} />
+                    {question.body ? (
+                      <MessageMarkdown threadRef={props.threadRef} text={question.body} />
+                    ) : null}
+                  </View>
+                }
               >
                 {question.header.trim() && question.header.trim() !== question.question.trim() ? (
                   <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
@@ -546,9 +554,36 @@ export function PendingUserInputCard(props: {
                           style={{ opacity: disabled ? 0.45 : 1 }}
                         >
                           <View layout={{ flex: 1, gap: 2 }}>
-                            <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
-                              {option.label}
-                            </Text>
+                            <View
+                              layout={{
+                                flexDirection: "row",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                                gap: 6,
+                              }}
+                            >
+                              <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
+                                {option.label}
+                              </Text>
+                              {option.recommended ? (
+                                <View
+                                  layout={{
+                                    paddingLeft: 6,
+                                    paddingRight: 6,
+                                    paddingTop: 2,
+                                    paddingBottom: 2,
+                                  }}
+                                  style={{
+                                    background: colorWithAlpha(theme.primaryText, 0.14),
+                                    cornerRadius: 6,
+                                  }}
+                                >
+                                  <Text fontSize={11} fontWeight="medium" color={theme.primaryText}>
+                                    {m(msg("Recommended"))}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
                             {description ? (
                               <Text
                                 fontSize={14}
@@ -586,32 +621,19 @@ export function PendingUserInputCard(props: {
                   })}
                 </GroupedSection>
                 {question.allowCustomAnswer !== false ? (
-                  <TextInput
-                    multiline
-                    defaultValue={draft?.customAnswer ?? ""}
+                  <QuestionCustomAnswerInput
+                    value={draft?.customAnswer ?? ""}
+                    editable={!disabled}
                     placeholder={
                       question.options.length === 0
                         ? m(msg("Type your answer"))
-                        : m(msg("Or type a custom answer"))
+                        : question.multiSelect
+                          ? m(msg("Add a custom answer"))
+                          : m(msg("Or type a custom answer"))
                     }
-                    onTextChanged={(change) =>
-                      setUserInputCustomAnswer(props.threadRef, request, question, change.text)
+                    onChange={(text) =>
+                      setUserInputCustomAnswer(props.threadRef, request, question, text)
                     }
-                    layout={{
-                      minHeight: 48,
-                      maxHeight: 140,
-                      height: undefined,
-                      paddingLeft: 14,
-                      paddingRight: 14,
-                      paddingTop: 12,
-                      paddingBottom: 12,
-                      borderWidth: 1,
-                    }}
-                    style={{
-                      background: theme.inputBackground,
-                      cornerRadius: 16,
-                      borderColor: theme.inputBorder,
-                    }}
                   />
                 ) : null}
               </QuestionLayout>
@@ -667,6 +689,51 @@ export function PendingUserInputCard(props: {
 
 // The composer pill at its largest, its bottom gutter, and the gaps around the card.
 const COMPOSER_RESERVE = 96;
+
+function QuestionCustomAnswerInput(props: {
+  readonly value: string;
+  readonly editable: boolean;
+  readonly placeholder: string;
+  readonly onChange: (text: string) => void;
+}) {
+  const theme = useTheme();
+  const inputRef = useRef<TextInputRef>(null);
+  const nativeTextRef = useRef(props.value);
+  // Single-select option taps clear `value` from outside; push that clear into the native field.
+  useEffect(() => {
+    if (props.value !== "" || nativeTextRef.current === "") return;
+    nativeTextRef.current = "";
+    inputRef.current?.setText("");
+  }, [props.value]);
+  return (
+    <TextInput
+      ref={inputRef}
+      multiline
+      defaultValue={props.value}
+      placeholder={props.placeholder}
+      onTextChanged={(change) => {
+        nativeTextRef.current = change.text;
+        props.onChange(change.text);
+      }}
+      onBeforeTextChange={(edit) => (props.editable ? edit.proposedText : edit.text)}
+      layout={{
+        minHeight: 48,
+        maxHeight: 140,
+        height: undefined,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 12,
+        paddingBottom: 12,
+        borderWidth: 1,
+      }}
+      style={{
+        background: theme.inputBackground,
+        cornerRadius: 16,
+        borderColor: theme.inputBorder,
+      }}
+    />
+  );
+}
 const MIN_CARD_HEIGHT = 200;
 // Card padding, border and the gaps around the question text and the footer.
 const QUESTION_CARD_SPACING = 56;

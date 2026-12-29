@@ -178,14 +178,33 @@ export function buildQuestionSubmissionAnswers(
   const answers: Record<string, string | Array<string>> = {};
   for (const question of questions) {
     const selected = selectedByQuestionId[question.id] ?? [];
-    const custom = (customTextByQuestionId[question.id] ?? "").trim();
+    const custom =
+      question.allowCustomAnswer === false
+        ? ""
+        : (customTextByQuestionId[question.id] ?? "").trim();
     if (question.multiSelect) {
-      const combined = custom.length > 0 ? [...selected, custom] : [...selected];
-      if (combined.length > 0) answers[question.id] = combined;
+      const selectionsRequired = question.required === true && question.minSelections !== undefined;
+      if (selectionsRequired && selected.length < (question.minSelections ?? 1)) {
+        return null;
+      }
+      const combined =
+        custom.length > 0 && !selected.includes(custom) ? [...selected, custom] : [...selected];
+      if (combined.length > 0) {
+        if (!selectionsRequired && combined.length < (question.minSelections ?? 1)) {
+          return null;
+        }
+        answers[question.id] = combined;
+      } else if (question.required === true) {
+        return null;
+      } else {
+        answers[question.id] = [];
+      }
     } else if (custom.length > 0) {
       answers[question.id] = custom;
     } else if (selected[0] !== undefined) {
       answers[question.id] = selected[0];
+    } else if (question.required !== false) {
+      return null;
     }
   }
   return Object.keys(answers).length > 0 ? answers : null;

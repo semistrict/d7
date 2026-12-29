@@ -159,4 +159,43 @@ describe("buildPendingUserInputAnswers", () => {
       }),
     ).toBeNull();
   });
+
+  it("combines selected options and custom text for multi-select questions", () => {
+    const extrasQuestion = {
+      id: "extras",
+      header: "Extras",
+      question: "Which extras do you want?",
+      options: [{ label: "Lint" }, { label: "Tests" }, { label: "CI" }],
+      multiSelect: true,
+    } as const;
+
+    const checked = togglePendingUserInputOptionSelection(extrasQuestion, undefined, "Lint");
+    const withCustom = setPendingUserInputCustomAnswer(extrasQuestion, checked, "Also typecheck");
+    expect(isPendingUserInputOptionSelected(extrasQuestion, withCustom, "Lint")).toBe(true);
+    expect(resolvePendingUserInputAnswer(extrasQuestion, withCustom)).toEqual([
+      "Lint",
+      "Also typecheck",
+    ]);
+
+    const toggledSecond = togglePendingUserInputOptionSelection(extrasQuestion, withCustom, "CI");
+    expect(toggledSecond.customAnswer).toBe("Also typecheck");
+    expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "Lint")).toBe(true);
+    expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "CI")).toBe(true);
+    expect(resolvePendingUserInputAnswer(extrasQuestion, toggledSecond)).toEqual([
+      "Lint",
+      "CI",
+      "Also typecheck",
+    ]);
+
+    const customOnly = setPendingUserInputCustomAnswer(extrasQuestion, undefined, "Just docs");
+    expect(resolvePendingUserInputAnswer(extrasQuestion, customOnly)).toEqual(["Just docs"]);
+
+    const minRequired = { ...extrasQuestion, required: true, minSelections: 2 };
+    expect(resolvePendingUserInputAnswer(minRequired, withCustom)).toBeNull();
+    expect(resolvePendingUserInputAnswer(minRequired, toggledSecond)).toEqual([
+      "Lint",
+      "CI",
+      "Also typecheck",
+    ]);
+  });
 });

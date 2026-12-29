@@ -461,6 +461,7 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
   const [customTextByQuestionId, setCustomTextByQuestionId] = useState<Record<string, string>>(() =>
     initialQuestionCustomText(questions, baselineAnswers),
   );
+  const [customTextRevision, setCustomTextRevision] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
   const boundedIndex = Math.min(activeIndex, Math.max(questions.length - 1, 0));
@@ -505,6 +506,7 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
     });
     if (!question.multiSelect) {
       setCustomTextByQuestionId((existing) => ({ ...existing, [question.id]: "" }));
+      setCustomTextRevision((rev) => rev + 1);
     }
   };
 
@@ -661,11 +663,18 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
           <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {questions.map((question, index) => {
               const isActive = index === boundedIndex;
+              const hasSelection =
+                (selectedByQuestionId[question.id]?.length ?? 0) > 0 ||
+                (question.allowCustomAnswer !== false &&
+                  (customTextByQuestionId[question.id]?.trim().length ?? 0) > 0);
               return (
                 <Pressable
                   key={question.id}
                   onPress={() => setActiveIndex(index)}
                   layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
                     paddingLeft: 10,
                     paddingRight: 10,
                     paddingTop: 6,
@@ -680,6 +689,9 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                     cornerRadius: 10,
                   }}
                 >
+                  {hasSelection ? (
+                    <Icon name="checkmark" size={11} color={theme.primaryText} />
+                  ) : null}
                   <Text
                     fontSize={12}
                     fontWeight="medium"
@@ -690,6 +702,26 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                 </Pressable>
               );
             })}
+          </View>
+        ) : null}
+
+        {record?.status === "awaiting_user" ? (
+          <View
+            layout={{ gap: 4, padding: 12, borderWidth: 1 }}
+            style={{
+              background: colorWithAlpha(theme.warning, 0.1),
+              borderColor: colorWithAlpha(theme.warning, 0.35),
+              cornerRadius: 14,
+            }}
+          >
+            <Text fontSize={12} fontWeight="bold" color={theme.foreground}>
+              {m(msg("Agent is waiting for your answer"))}
+            </Text>
+            {record.waitingReason ? (
+              <Text fontSize={12} color={theme.muted}>
+                {record.waitingReason}
+              </Text>
+            ) : null}
           </View>
         ) : null}
 
@@ -734,7 +766,14 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                 const optionValue = option.value ?? option.label;
                 const isSelected = activeQuestion.multiSelect
                   ? activeSelected.includes(optionValue)
-                  : activeCustomText.trim().length === 0 && activeSelected.includes(optionValue);
+                  : (activeQuestion.allowCustomAnswer === false ||
+                      activeCustomText.trim().length === 0) &&
+                    activeSelected.includes(optionValue);
+                const wasAssumed = questionSelectionIncludes(
+                  record?.assumption?.selections[activeQuestion.id],
+                  optionValue,
+                  option.label,
+                );
                 const wasAnswered = questionSelectionIncludes(
                   previousAnswersSource?.[activeQuestion.id],
                   optionValue,
@@ -788,6 +827,42 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                         <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
                           {option.label}
                         </Text>
+                        {option.recommended ? (
+                          <View
+                            layout={{
+                              paddingLeft: 6,
+                              paddingRight: 6,
+                              paddingTop: 2,
+                              paddingBottom: 2,
+                            }}
+                            style={{
+                              background: colorWithAlpha(theme.primaryText, 0.14),
+                              cornerRadius: 6,
+                            }}
+                          >
+                            <Text fontSize={10} fontWeight="medium" color={theme.primaryText}>
+                              {m(msg("Recommended"))}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {wasAssumed ? (
+                          <View
+                            layout={{
+                              paddingLeft: 6,
+                              paddingRight: 6,
+                              paddingTop: 2,
+                              paddingBottom: 2,
+                            }}
+                            style={{
+                              background: colorWithAlpha(theme.primaryText, 0.14),
+                              cornerRadius: 6,
+                            }}
+                          >
+                            <Text fontSize={10} fontWeight="medium" color={theme.primaryText}>
+                              {m(msg("Proceeded with"))}
+                            </Text>
+                          </View>
+                        ) : null}
                         {wasAnswered ? (
                           <View
                             layout={{
@@ -812,19 +887,38 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                           {option.description}
                         </Text>
                       ) : null}
+                      {option.preview ? (
+                        <View
+                          layout={{ marginTop: 6, padding: 8, borderWidth: 1 }}
+                          style={{
+                            background: theme.subtle,
+                            borderColor: theme.borderSubtle,
+                            cornerRadius: 10,
+                          }}
+                        >
+                          <Text fontSize={12} lineHeight={17} color={theme.muted}>
+                            {option.preview}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
                   </Pressable>
                 );
               })}
             </View>
 
-            {isEditable && canOperate ? (
+            {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
               <View layout={{ gap: 6 }}>
                 <Text fontSize={12} fontWeight="medium" color={theme.muted}>
                   {m(msg("Other (custom answer)"))}
                 </Text>
                 <TextInput
-                  placeholder={m(msg("Type a custom answer or extra guidance…"))}
+                  key={`${activeQuestion.id}:${customTextRevision}`}
+                  placeholder={
+                    activeQuestion.multiSelect
+                      ? m(msg("Add a custom answer or extra guidance…"))
+                      : m(msg("Type a custom answer or extra guidance…"))
+                  }
                   defaultValue={activeCustomText}
                   onTextChanged={(change) =>
                     setCustomTextByQuestionId((existing) => ({
@@ -848,7 +942,7 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                   }}
                 />
               </View>
-            ) : activeCustomText.trim().length > 0 ? (
+            ) : activeQuestion.allowCustomAnswer !== false && activeCustomText.trim().length > 0 ? (
               <View layout={{ gap: 6 }}>
                 <Text fontSize={12} fontWeight="medium" color={theme.muted}>
                   {m(msg("Other (custom answer)"))}

@@ -18,6 +18,7 @@ import { BackgroundThreadContext } from "./backgroundThread";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { type PendingUserInput } from "../../session-logic";
 import {
+  isPendingUserInputOptionSelected,
   resolvePendingUserInputAnswer,
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
@@ -135,10 +136,18 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
   const customAnswerActive = progress.customAnswer.trim().length > 0;
+  const hasAttachments = (progress.activeDraft?.attachmentCount ?? 0) > 0;
+  const otherSelected =
+    customAnswerActive ||
+    (hasAttachments &&
+      (activeQuestion?.multiSelect === true || progress.selectedOptionValues.length === 0));
   // Read before later hooks to preserve the question's compiler cache.
-  const draftSelectedOptions = activeQuestion?.options.map(
-    (option) =>
-      !customAnswerActive && progress.selectedOptionValues.includes(option.value ?? option.label),
+  const draftSelectedOptions = activeQuestion?.options.map((option) =>
+    isPendingUserInputOptionSelected(
+      activeQuestion,
+      progress.activeDraft,
+      option.value ?? option.label,
+    ),
   );
   const isCollapsed = collapsedQuestionId !== null && collapsedQuestionId === activeQuestion?.id;
 
@@ -328,8 +337,16 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             >
               {prompt.questions.map((question, index) => {
                 const isActiveTab = index === progress.questionIndex;
+                const resolvedTabAnswer = resolvePendingUserInputAnswer(
+                  question,
+                  answers[question.id],
+                );
                 const isAnsweredTab =
-                  resolvePendingUserInputAnswer(question, answers[question.id]) !== undefined;
+                  resolvedTabAnswer !== null &&
+                  (Array.isArray(resolvedTabAnswer)
+                    ? resolvedTabAnswer.length > 0
+                    : resolvedTabAnswer.length > 0 ||
+                      (answers[question.id]?.attachmentCount ?? 0) > 0);
                 return (
                   <span
                     key={question.id}
@@ -569,6 +586,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                   {showOtherRow ? (
                     <button
                       type="button"
+                      aria-pressed={otherSelected}
                       disabled={disabled || isResponding}
                       onClick={() => {
                         onFocusCustomAnswer();
@@ -576,18 +594,20 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                       className={cn(
                         questionTextAlign,
                         "group flex w-full items-center gap-2.5 rounded-md bg-transparent py-1.5 ps-2 pe-1 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
-                        customAnswerActive
+                        otherSelected
                           ? "bg-primary/8 text-foreground"
-                          : "text-muted-foreground hover:bg-muted/35 hover:text-foreground",
+                          : answerBoxFocused
+                            ? "bg-muted/35 text-foreground"
+                            : "text-muted-foreground hover:bg-muted/35 hover:text-foreground",
                         (disabled || isResponding) && "opacity-50 cursor-not-allowed",
                         !disabled && !isResponding && "cursor-pointer",
                       )}
                     >
                       <span className="pointer-events-none flex h-5 shrink-0 items-center">
                         {activeQuestion.multiSelect ? (
-                          <CheckboxMark checked={customAnswerActive} />
+                          <CheckboxMark checked={otherSelected} />
                         ) : (
-                          <OptionRadio checked={customAnswerActive} />
+                          <OptionRadio checked={otherSelected} />
                         )}
                       </span>
                       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
@@ -595,7 +615,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                         <span className="truncate">
                           {customAnswerActive
                             ? progress.customAnswer.trim()
-                            : gt`Other: type your own answer below`}
+                            : otherSelected
+                              ? gt`Other: attachment added below`
+                              : activeQuestion.multiSelect
+                                ? gt`Other: add your own answer below`
+                                : gt`Other: type your own answer below`}
                         </span>
                       </span>
                     </button>

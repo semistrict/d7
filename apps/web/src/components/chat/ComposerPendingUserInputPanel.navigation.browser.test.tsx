@@ -452,3 +452,97 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
     threadContexts: [reference],
   });
 });
+
+it("keeps multi-select options and Other text together without displacing typed text, and only marks answered tabs", async () => {
+  const environmentId = EnvironmentId.make("multiselect-other-environment");
+  const base = questionProjection(threadRef.threadId, ["multi"]);
+  const multiQuestions = [
+    {
+      id: "question-0",
+      header: "Extras",
+      question: "Which extras should we include?",
+      options: [
+        { label: "Copy link", description: "Add copy link" },
+        { label: "Mention pills", description: "Render mention pills" },
+      ],
+      multiSelect: true,
+    },
+    {
+      id: "question-1",
+      header: "Followup",
+      question: "Pick a followup",
+      options: [{ label: "Ship now", description: "Ship immediately" }],
+      multiSelect: false,
+    },
+  ];
+  const projection: OrchestrationV2ThreadProjection = {
+    ...base,
+    turnItems: base.turnItems.map((item) =>
+      item.type === "user_input_request" ? { ...item, questions: multiQuestions } : item,
+    ),
+  };
+
+  function MultiPanelProbe() {
+    const state = useProbeRequests({ environmentId, projection });
+    return (
+      <>
+        <input
+          aria-label="Answer"
+          value={state.activePendingProgress?.customAnswer ?? ""}
+          onChange={(event) =>
+            state.onChangeActivePendingUserInputCustomAnswer(
+              state.activePendingProgress?.activeQuestion?.id ?? "question-0",
+              event.target.value,
+            )
+          }
+        />
+        <ComposerPendingUserInputPanel
+          pendingUserInputs={state.pendingUserInputs}
+          cwd={undefined}
+          threadRef={threadRef}
+          respondingRequestIds={[]}
+          answers={state.activePendingDraftAnswers}
+          questionIndex={state.activePendingQuestionIndex}
+          onToggleOption={state.onSelectActivePendingUserInputOption}
+          onAdvance={state.onAdvanceActivePendingUserInput}
+          onDismiss={() => {}}
+          onSelectQuestionIndex={state.onSelectActivePendingUserInputQuestionIndex}
+          onFocusCustomAnswer={() => {}}
+        />
+      </>
+    );
+  }
+
+  await using screen = await render(<MultiPanelProbe />);
+
+  // Neither tab has an answer yet, so neither tab shows a check icon.
+  const extrasTab = screen.getByRole("tab", { name: "Extras" });
+  const followupTab = screen.getByRole("tab", { name: "Followup" });
+  expect(extrasTab.element().querySelector("svg")).toBeNull();
+  expect(followupTab.element().querySelector("svg")).toBeNull();
+
+  // Select an option, then type in Other, then toggle another option: all stay selected together.
+  const copyLinkButton = screen.getByRole("button", { name: /Copy link/ });
+  const mentionPillsButton = screen.getByRole("button", { name: /Mention pills/ });
+  await userEvent.click(copyLinkButton);
+  await expect.element(copyLinkButton).toHaveAttribute("aria-pressed", "true");
+  expect(extrasTab.element().querySelector("svg")).not.toBeNull();
+  expect(followupTab.element().querySelector("svg")).toBeNull();
+
+  const answerInput = screen.getByRole("textbox", { name: "Answer" });
+  await userEvent.click(answerInput);
+  await userEvent.type(answerInput, "Also add tooltips");
+
+  await expect.element(copyLinkButton).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .element(screen.getByRole("button", { name: /Also add tooltips/ }))
+    .toHaveAttribute("aria-pressed", "true");
+
+  await userEvent.click(mentionPillsButton);
+  await expect.element(copyLinkButton).toHaveAttribute("aria-pressed", "true");
+  await expect.element(mentionPillsButton).toHaveAttribute("aria-pressed", "true");
+  await expect.element(answerInput).toHaveValue("Also add tooltips");
+
+  const threadDraft = { environmentId, threadId: projection.thread.id };
+  expect(useComposerDraftStore.getState().getComposerDraft(threadDraft)?.prompt ?? "").toBe("");
+});

@@ -197,6 +197,21 @@ describe("answered question message resolution", () => {
       custom,
     );
     expect(haveQuestionAnswersChanged([multiQuestion], baseline, changed)).toBe(true);
+
+    // Enforces all required questions and respects allowCustomAnswer: false.
+    expect(
+      buildQuestionSubmissionAnswers([runtimeQuestion, multiQuestion], { targets: ["web"] }, {}),
+    ).toBeNull();
+    expect(
+      buildQuestionSubmissionAnswers(
+        [{ ...runtimeQuestion, allowCustomAnswer: false }],
+        {},
+        { runtime: "Ignored custom text" },
+      ),
+    ).toBeNull();
+    expect(buildQuestionSubmissionAnswers([multiQuestion], { targets: [] }, {})).toEqual({
+      targets: [],
+    });
   });
 
   it("filters questions by project scope, excluded environments, and search query", () => {

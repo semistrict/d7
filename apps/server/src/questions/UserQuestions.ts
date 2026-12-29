@@ -1016,9 +1016,14 @@ const make = Effect.gen(function* () {
         return yield* new UserQuestionError({ reason: "not_found" });
       }
       const normalizedAnswers = normalizeAnswerRecord(record.questions, input.answers);
-      const hasAnyAnswer = Object.values(normalizedAnswers).some((value) =>
-        typeof value === "string" ? value.trim().length > 0 : value.length > 0,
-      );
+      const hasAnyAnswer = record.questions.some((question) => {
+        const value = normalizedAnswers[question.id];
+        if (typeof value === "string") return value.trim().length > 0;
+        if (Array.isArray(value)) {
+          return value.length > 0 || (question.multiSelect === true && question.required !== true);
+        }
+        return false;
+      });
       if (!hasAnyAnswer) {
         return yield* new UserQuestionError({ reason: "invalid_answers" });
       }
