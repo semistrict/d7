@@ -13,6 +13,7 @@
         ".coderabbit.config.ts",
         // scripts/i18n-untranslated.ts passes it to `vp lint --config`.
         "vite.i18n-audit.config.ts",
+        ".github/scripts/fork-archives.cjs",
         ".github/scripts/thread-transfer-report.cjs",
         ".github/scripts/pr-limits.cjs",
         ".github/scripts/test-delta.cjs",

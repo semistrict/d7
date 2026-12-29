@@ -203,7 +203,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     appPath: input.appPath,
     resourcesPath,
     homeDirectory,
-    appDataDirectory: Option.getOrElse(config.dockyardHome, () => appDataDirectory),
+    appDataDirectory: Option.isSome(config.dockyardHome) ? baseDir : appDataDirectory,
     userDataDirectoryOverride: isDevelopment
       ? Option.getOrUndefined(config.userDataDirectoryOverride)
       : undefined,

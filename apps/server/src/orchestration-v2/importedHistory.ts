@@ -48,6 +48,7 @@ export function importedMessageEvents(input: {
   readonly threadId: ThreadId;
   readonly index: number;
   readonly message: ImportedHistoryMessage;
+  readonly preserveAttribution?: boolean;
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
   const ordinal = input.index + 1;
   const suffix = String(input.index).padStart(6, "0");
@@ -83,7 +84,11 @@ export function importedMessageEvents(input: {
     ];
   }
   const context =
-    input.message.role === "user" ? importableContext(input.message.context) : undefined;
+    input.message.role !== "user"
+      ? undefined
+      : input.preserveAttribution === true
+        ? input.message.context
+        : importableContext(input.message.context);
   const message: OrchestrationV2ConversationMessage = {
     createdBy: input.message.role === "user" ? "user" : "agent",
     creationSource: "server",

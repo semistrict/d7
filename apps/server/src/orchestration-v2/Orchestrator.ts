@@ -5546,6 +5546,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         index,
         message,
+        preserveAttribution: true,
       }),
     );
     yield* Ref.update(events, (existing) => [...existing, ...historyEvents]);

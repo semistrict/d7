@@ -29,10 +29,12 @@ export function deactivateManagedRelayAuthentication(): void {
 export function activateManagedRelayAuthentication(
   accountId: string,
   readClerkToken: () => Promise<string | null>,
+  options?: { readonly opaqueToken?: boolean },
 ): void {
   setManagedRelaySession(appAtomRegistry, {
     accountId,
     readClerkToken,
+    ...(options?.opaqueToken === true ? { opaqueToken: true } : {}),
   });
 }
 

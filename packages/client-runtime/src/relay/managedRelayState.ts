@@ -31,11 +31,13 @@ const isManagedRelayRequestFailedError = Schema.is(ManagedRelay.ManagedRelayRequ
 
 export interface ManagedRelaySession {
   readonly accountId: string;
+  readonly opaqueToken?: boolean;
   readonly readClerkToken: () => Effect.Effect<string | null, ManagedRelaySessionError>;
 }
 
 export interface ManagedRelaySessionInput {
   readonly accountId: string;
+  readonly opaqueToken?: boolean;
   readonly readClerkToken: () => Promise<string | null>;
 }
 
@@ -133,6 +135,7 @@ export function createManagedRelaySession(input: ManagedRelaySessionInput): Mana
 
   const session: ManagedRelaySession = {
     accountId: input.accountId,
+    ...(input.opaqueToken === true ? { opaqueToken: true } : {}),
     readClerkToken: Effect.fn("clientRuntime.managedRelaySession.readClerkToken")(function* () {
       for (let attempt = 0; attempt < CLERK_TOKEN_READ_ATTEMPTS; attempt += 1) {
         const nowMillis = yield* Clock.currentTimeMillis;

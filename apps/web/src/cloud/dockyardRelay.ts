@@ -38,7 +38,9 @@ export async function startDockyardRelay(config: { accountId: string; relayUrl: 
     localStorage.setItem(ownerKey, owner);
   }
   activeAccount = config.accountId;
-  activateManagedRelayAuthentication(config.accountId, readDockyardRelayToken);
+  activateManagedRelayAuthentication(config.accountId, readDockyardRelayToken, {
+    opaqueToken: true,
+  });
   window.addEventListener("storage", (event) => {
     if (
       (event.key === ownerKey || event.key === null) &&

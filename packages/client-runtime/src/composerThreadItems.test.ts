@@ -276,6 +276,7 @@ it("matches persistent identity threads by name and description and exposes thei
         description: "Handles incoming dependency issues for Project B.",
         avatarSeed: "triage-seed",
       },
+      matchedByTypo: false,
     },
   ]);
 });
