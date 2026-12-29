@@ -80,6 +80,15 @@ import { cn } from "~/lib/utils";
 import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
+import {
+  matchHotbedReviewToPullRequest,
+  matchHotbedReviewToSubagent,
+} from "@t3tools/client-runtime/hotbed-reviews";
+import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
+import { useSupportsHotbed, useThreadHotbedReviews } from "../../hooks/useThreadHotbedReviews";
+import { useOpenPrLink } from "../../lib/openPullRequestLink";
+import { HotbedReviewInlineCard } from "./HotbedReviewCard";
+import { useThreadPullRequestCandidates } from "./ThreadHotbedReviewsPanel";
 import { Button, InlineButton } from "../ui/button";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { T3Wordmark } from "../T3Wordmark";
@@ -730,23 +739,92 @@ function SubagentTimelineLink(props: {
     ),
   };
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          open === null ? (
-            <WorkLogRow {...row} tabIndex={0} />
-          ) : (
-            <WorkLogButton
-              {...row}
-              aria-label={gt`Open ${{ title: props.title }}`}
-              {...trigger(open, { panel })}
-            />
-          )
-        }
+    <div className="flex min-w-0 flex-col">
+      <Tooltip>
+        <TooltipTrigger
+          delay={200}
+          render={
+            open === null ? (
+              <WorkLogRow {...row} tabIndex={0} />
+            ) : (
+              <WorkLogButton
+                {...row}
+                aria-label={gt`Open ${{ title: props.title }}`}
+                {...trigger(open, { panel })}
+              />
+            )
+          }
+        />
+        <ThreadHoverCardPopup>{tooltip}</ThreadHoverCardPopup>
+      </Tooltip>
+      <HotbedReviewSubagentAttachment
+        parentRef={props.parentRef}
+        childThreadId={threadId}
+        subagentTitle={props.title}
+        startedAtMs={timing.startedAt ? Date.parse(timing.startedAt) : null}
+        completedAtMs={timing.completedAt ? Date.parse(timing.completedAt) : null}
       />
-      <ThreadHoverCardPopup>{tooltip}</ThreadHoverCardPopup>
-    </Tooltip>
+    </div>
+  );
+}
+
+function HotbedReviewSubagentAttachment({
+  parentRef,
+  childThreadId,
+  subagentTitle,
+  startedAtMs,
+  completedAtMs,
+}: {
+  readonly parentRef: ScopedThreadRef;
+  readonly childThreadId: ThreadId | null;
+  readonly subagentTitle: string;
+  readonly startedAtMs: number | null;
+  readonly completedAtMs: number | null;
+}) {
+  const supportsHotbed = useSupportsHotbed(parentRef.environmentId);
+  if (!supportsHotbed) return null;
+  return (
+    <HotbedReviewSubagentAttachmentInner
+      parentRef={parentRef}
+      childThreadId={childThreadId}
+      subagentTitle={subagentTitle}
+      startedAtMs={startedAtMs}
+      completedAtMs={completedAtMs}
+    />
+  );
+}
+
+function HotbedReviewSubagentAttachmentInner({
+  parentRef,
+  childThreadId,
+  subagentTitle,
+  startedAtMs,
+  completedAtMs,
+}: {
+  readonly parentRef: ScopedThreadRef;
+  readonly childThreadId: ThreadId | null;
+  readonly subagentTitle: string;
+  readonly startedAtMs: number | null;
+  readonly completedAtMs: number | null;
+}) {
+  const { reviews } = useThreadHotbedReviews(parentRef.environmentId, parentRef.threadId);
+  const review = matchHotbedReviewToSubagent(reviews, childThreadId, subagentTitle, {
+    startedAtMs,
+    completedAtMs,
+  });
+  const candidates = useThreadPullRequestCandidates(parentRef.environmentId, parentRef.threadId);
+  const openPrLink = useOpenPrLink(parentRef);
+  const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(parentRef);
+  if (review === null) return null;
+  const pullRequest = matchHotbedReviewToPullRequest(review, candidates);
+  return (
+    <HotbedReviewInlineCard
+      review={review}
+      pullRequest={pullRequest}
+      onOpenPr={openPrLink}
+      onOpenUrl={(url, event) => void openHotbedUrl(url, event)}
+      onOpenExternal={openExternalUrl}
+    />
   );
 }
 

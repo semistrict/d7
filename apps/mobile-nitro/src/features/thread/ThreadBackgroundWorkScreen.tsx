@@ -10,6 +10,16 @@ import {
   hotbedSessionExternalUrl,
   sortHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
+import {
+  buildHotbedReviewPullRequestCandidates,
+  formatHotbedReviewLocation,
+  groupHotbedReviewsByPullRequest,
+  hotbedFindingDecisionLabel,
+  hotbedReviewCountsSummary,
+  hotbedReviewExternalUrl,
+  hotbedReviewTriageSummary,
+  sortHotbedFindings,
+} from "@t3tools/client-runtime/hotbed-reviews";
 import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
@@ -31,10 +41,18 @@ import {
   type SubagentThreadTarget,
   subagentThreadTarget,
 } from "@t3tools/client-runtime/state/thread-subagents";
-import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
+import {
+  pullRequestAuthorPriority,
+  threadPullRequestKeyOf,
+} from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import type {
+  HotbedReview,
+  HotbedReviewsResult,
+  HotbedThreadCommand,
+  HotbedThreadCommandsResult,
+} from "@t3tools/contracts/hotbed";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
@@ -104,6 +122,136 @@ const NO_TURN_ITEMS: ReadonlyArray<ThreadStructureTurnItem> = [];
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
+
+const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
+  Atom.withLabel("mobile-nitro:background-work:hotbed-reviews:idle"),
+);
+
+function HotbedReviewRowNitro(props: {
+  readonly review: HotbedReview;
+  readonly showBranchTag: boolean;
+  readonly onOpenUrl: (url: string) => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const [expanded, setExpanded] = useState(false);
+  const url = hotbedReviewExternalUrl(props.review);
+  const countsSummary = hotbedReviewCountsSummary(props.review, m);
+  const triageSummary = hotbedReviewTriageSummary(props.review, m);
+  const findings = sortHotbedFindings(props.review.findings);
+  const subtitle = [countsSummary, triageSummary, props.showBranchTag ? props.review.branch : null]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <View layout={{ gap: 4, paddingVertical: 6 }}>
+      <View layout={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Pressable
+          onPress={() => setExpanded((prev) => !prev)}
+          layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
+        >
+          <Icon
+            name="checkmark.shield"
+            size={16}
+            color={
+              props.review.state === "closed"
+                ? theme.done
+                : props.review.state === "failed"
+                  ? theme.danger
+                  : props.review.state === "in_progress"
+                    ? theme.working
+                    : theme.warning
+            }
+          />
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
+              {`#${props.review.id} ${props.review.title}`}
+            </Text>
+            <Text fontSize={12} color={theme.muted} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          </View>
+          <Icon name={expanded ? "chevron.down" : "chevron.right"} size={12} color={theme.muted} />
+        </Pressable>
+        {url ? (
+          <Pressable
+            onPress={() => props.onOpenUrl(url)}
+            layout={{
+              minHeight: 40,
+              minWidth: 40,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon name="arrow.up.right" size={13} color={theme.muted} />
+          </Pressable>
+        ) : null}
+      </View>
+      {expanded ? (
+        <View
+          layout={{ gap: 6, paddingHorizontal: 12, paddingVertical: 8 }}
+          style={{ background: theme.subtle, cornerRadius: 8 }}
+        >
+          {props.review.summary ? (
+            <Text fontSize={12} color={theme.muted}>
+              {props.review.summary}
+            </Text>
+          ) : null}
+          {findings.map((finding) => {
+            const loc = finding.locations[0];
+            return (
+              <View key={finding.id} layout={{ gap: 2, paddingTop: 4 }}>
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "baseline",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <Text
+                    fontSize={12}
+                    fontWeight="medium"
+                    color={theme.foreground}
+                    numberOfLines={2}
+                    layout={{ flex: 1 }}
+                  >
+                    {finding.title}
+                  </Text>
+                  <Text fontSize={11} color={theme.muted}>
+                    {hotbedFindingDecisionLabel(finding.decision, m)}
+                  </Text>
+                </View>
+                {loc ? (
+                  <Text fontSize={11} color={theme.muted} numberOfLines={1}>
+                    {formatHotbedReviewLocation(loc)}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+          {url ? (
+            <Pressable
+              onPress={() => props.onOpenUrl(url)}
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                alignSelf: "flex-end",
+                gap: 4,
+                paddingVertical: 4,
+              }}
+            >
+              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                {m(msg("Open in Hotbed"))}
+              </Text>
+              <Icon name="arrow.up.right" size={11} color={theme.foreground} />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
 
 function HotbedCommandSubtitle(props: {
   readonly environmentId: EnvironmentId;
@@ -693,10 +841,33 @@ export function ThreadBackgroundWorkScreen() {
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const hotbedReviewsAtom = serverEnvironment.hotbedThreadReviews({
+    environmentId,
+    input: { threadId: threadRef.threadId },
+  });
+  const hotbedReviewsResult = useAtomValue(
+    supportsHotbed ? hotbedReviewsAtom : IDLE_HOTBED_REVIEWS_ATOM,
+  );
+  const hotbedReviewsData = supportsHotbed
+    ? Option.getOrNull(AsyncResult.value(hotbedReviewsResult))
+    : null;
+  const hotbedReviews = hotbedReviewsData?.reviews ?? [];
+  const reviewPrCandidates = useMemo(
+    () => buildHotbedReviewPullRequestCandidates(links, threadPullRequestKeyOf),
+    [links],
+  );
+  const reviewGroups = useMemo(
+    () => groupHotbedReviewsByPullRequest(hotbedReviews, reviewPrCandidates),
+    [hotbedReviews, reviewPrCandidates],
+  );
+  const hasReviewPrGroup = reviewGroups.some((group) => group.pullRequest !== null);
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
     environmentId,
     threadId: threadRef.threadId,
-    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
+    enabled:
+      serverBrowserEnabled &&
+      canOpenPreview &&
+      (hotbedCommands.length > 0 || hotbedReviews.length > 0),
   });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
@@ -727,6 +898,8 @@ export function ThreadBackgroundWorkScreen() {
             threadId: threadRef.threadId,
             url,
             runtime: "server",
+            presentation: "embedded",
+            colorScheme: theme.appearance,
           },
         },
         { reportFailure: false },
@@ -749,6 +922,7 @@ export function ThreadBackgroundWorkScreen() {
       navigation,
       serverBrowserEnabled,
       serverBrowserTabs,
+      theme.appearance,
       threadRef.threadId,
     ],
   );
@@ -784,7 +958,12 @@ export function ThreadBackgroundWorkScreen() {
   const { empty, agents, work, watchedThreads, watches, showRepository } = useMemo(() => {
     const items = presentPendingBackgroundWork(tasks, m)?.items;
     return {
-      empty: items === undefined && hotbedCommands.length === 0 && !hotbedLoading && !hotbedFailed,
+      empty:
+        items === undefined &&
+        hotbedCommands.length === 0 &&
+        hotbedReviews.length === 0 &&
+        !hotbedLoading &&
+        !hotbedFailed,
       ...backgroundWorkSections({
         environmentId,
         items: items ?? [],
@@ -797,6 +976,7 @@ export function ThreadBackgroundWorkScreen() {
   }, [
     environmentId,
     hotbedCommands.length,
+    hotbedReviews.length,
     hotbedFailed,
     hotbedLoading,
     tasks,
@@ -857,7 +1037,8 @@ export function ThreadBackgroundWorkScreen() {
           </Text>
         ) : null}
         {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
-        hotbedLoading ? (
+        hotbedLoading &&
+        hotbedReviews.length === 0 ? (
           <Text
             key="hotbed-loading"
             fontSize={14}
@@ -870,7 +1051,8 @@ export function ThreadBackgroundWorkScreen() {
         ) : null}
         {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
         hotbedFailed &&
-        hotbedCommands.length === 0 ? (
+        hotbedCommands.length === 0 &&
+        hotbedReviews.length === 0 ? (
           <Text
             key="hotbed-error"
             fontSize={14}
@@ -1107,6 +1289,60 @@ export function ThreadBackgroundWorkScreen() {
                 {m(msg("Could not refresh Hotbed status."))}
               </Text>
             ) : null}
+          </View>
+        ) : null}
+        {reviewGroups.length > 0 ? (
+          <View
+            key="hotbed-reviews"
+            layout={{
+              gap: 6,
+              paddingTop:
+                agents.length +
+                  work.length +
+                  watchedThreads.length +
+                  watches.length +
+                  hotbedCommands.length >
+                0
+                  ? 12
+                  : 4,
+              paddingBottom: 12,
+            }}
+          >
+            {agents.length +
+              work.length +
+              watchedThreads.length +
+              watches.length +
+              hotbedCommands.length >
+            0 ? (
+              <View layout={{ height: 1 }} style={{ background: theme.border }} />
+            ) : null}
+            <View layout={{ minHeight: 32, justifyContent: "center" }}>
+              <SectionTitle text={m(msg("Hotbed reviews"))} />
+            </View>
+            {reviewGroups.map((group) => (
+              <View
+                key={group.pullRequest ? group.pullRequest.key : "unattached"}
+                layout={{ gap: 2 }}
+              >
+                {group.pullRequest ? (
+                  <Text fontSize={12} fontWeight="medium" color={theme.muted}>
+                    {m(msg`PR #${{ number: group.pullRequest.number }}`)}
+                  </Text>
+                ) : hasReviewPrGroup || reviewPrCandidates.length > 0 ? (
+                  <Text fontSize={12} fontWeight="medium" color={theme.muted}>
+                    {m(msg("Not on a PR"))}
+                  </Text>
+                ) : null}
+                {group.reviews.map((review) => (
+                  <HotbedReviewRowNitro
+                    key={review.id}
+                    review={review}
+                    showBranchTag={group.pullRequest === null}
+                    onOpenUrl={(url) => void openHotbedUrl(url)}
+                  />
+                ))}
+              </View>
+            ))}
           </View>
         ) : null}
         {agents.length + work.length + watches.length > 0 &&

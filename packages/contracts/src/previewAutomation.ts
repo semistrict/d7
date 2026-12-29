@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { EnvironmentId, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   PREVIEW_VIEWPORT_MAX_AREA,
+  PreviewPresentation,
   PreviewRenderedViewportSize,
   PreviewTabId,
   PreviewViewportPresetId,
@@ -178,6 +179,9 @@ export const PreviewAutomationOpenInput = Schema.Struct({
   ),
   profileId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).annotate({
     description: PROFILE_GUIDANCE,
+  }),
+  presentation: Schema.optional(PreviewPresentation).annotate({
+    description: "Default 'browser'. 'embedded' omits browser chrome and follows app theme.",
   }),
 }).check(
   Schema.makeFilter(

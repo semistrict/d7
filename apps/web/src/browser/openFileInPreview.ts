@@ -63,6 +63,9 @@ export async function openUrlInPreview<E>(input: {
   readonly url: string;
   readonly openPreview: OpenPreviewMutation<E>;
   readonly profileId?: PreviewOpenInput["profileId"];
+  readonly presentation?: PreviewOpenInput["presentation"];
+  readonly viewport?: PreviewOpenInput["viewport"];
+  readonly colorScheme?: PreviewOpenInput["colorScheme"];
   readonly background?: boolean;
   /** From `startPanelOpen`, when the open began before this call. */
   readonly openPanel?: ReturnType<typeof startPanelOpen>;
@@ -88,11 +91,18 @@ export async function openUrlInPreview<E>(input: {
     input: {
       threadId: threadRef.threadId,
       url: input.url,
-      viewport: defaults.viewport,
+      viewport: input.viewport ?? defaults.viewport,
       profileId: input.profileId ?? defaults.profileId,
+      ...(input.presentation === undefined ? {} : { presentation: input.presentation }),
       ...(runtime === undefined
-        ? {}
-        : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
+        ? input.colorScheme === undefined
+          ? {}
+          : { colorScheme: input.colorScheme }
+        : {
+            runtime,
+            zoomFactor: input.presentation === "embedded" ? 1 : defaults.zoomFactor,
+            colorScheme: input.colorScheme ?? defaults.appearance,
+          }),
     },
   });
   return mapAtomCommandResult(result, (snapshot) => {

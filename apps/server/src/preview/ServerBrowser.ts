@@ -3150,6 +3150,7 @@ const make = Effect.gen(function* () {
                 threadId: request.threadId,
                 ...(url ? { url } : {}),
                 ...(profileId === undefined ? {} : { profileId }),
+                ...(open.presentation === undefined ? {} : { presentation: open.presentation }),
                 runtime: "server",
                 reveal: false,
                 automationOwner: request.agentSessionId,

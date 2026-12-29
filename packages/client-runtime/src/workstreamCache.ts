@@ -370,14 +370,30 @@ export class WorkstreamCache {
       this.rawList = list;
     }
     const current = new Map(this.rawList.map((ws) => [ws.id, ws]));
+    const canRestoreThread = (t: WorkstreamLinkedThread) =>
+      t.myRole === "none" || (t.ownerUserId === this.options.userId && t.myRole === "owner");
     for (const { key, value } of saved) {
       if (!isDetail(value)) continue;
       const id = value.workstream.id;
       const summary = current.get(id);
       const state = this.rawDetails.get(id);
       if (!summary || key !== this.key(id) || state?.detail) continue;
-      const restored = { ...value, workstream: summary };
-      this.confirm(value);
+      // Older clients could persist collaborator coordinator reports before this filter existed.
+      const sanitizedCoordinatorThread =
+        value.coordinatorThread !== undefined
+          ? value.coordinatorThread && canRestoreThread(value.coordinatorThread)
+            ? value.coordinatorThread
+            : null
+          : undefined;
+      const sanitizedValue: WorkstreamDetail = {
+        ...value,
+        threads: value.threads.filter(canRestoreThread),
+        ...(sanitizedCoordinatorThread !== undefined
+          ? { coordinatorThread: sanitizedCoordinatorThread }
+          : {}),
+      };
+      const restored: WorkstreamDetail = { ...sanitizedValue, workstream: summary };
+      this.confirm(sanitizedValue);
       if (this.hydrated && this.current(summary)) this.fresh.add(id);
       const updates = this.pending.get(id);
       this.setRawDetailState(id, {
@@ -407,10 +423,16 @@ export class WorkstreamCache {
   private confirm(detail: WorkstreamDetail) {
     const { id, syncRevision, threadCount } = detail.workstream;
     this.confirmed.delete(id);
+    const coordinatorThread = detail.coordinatorThread ?? null;
+    const coordinatorOwnedOrAbsent =
+      coordinatorThread === null ||
+      (coordinatorThread.myRole === "owner" &&
+        coordinatorThread.ownerUserId === this.options.userId);
     if (
       syncRevision !== undefined &&
       detail.threads.length === threadCount &&
-      detail.threads.every((t) => t.myRole === "owner" && t.ownerUserId === this.options.userId)
+      detail.threads.every((t) => t.myRole === "owner" && t.ownerUserId === this.options.userId) &&
+      coordinatorOwnedOrAbsent
     ) {
       this.confirmed.set(id, syncRevision);
     }
@@ -428,13 +450,19 @@ export class WorkstreamCache {
     this.projectList();
     // Shared thread access can expire between sessions. Only persist reports the viewer owns.
     const { syncRevision: _syncRevision, ...summary } = detail.workstream;
+    const persistThread = (t: WorkstreamLinkedThread) =>
+      t.myRole === "none" || (t.ownerUserId === this.options.userId && t.myRole === "owner");
+    const persistedCoordinatorThread =
+      detail.coordinatorThread && persistThread(detail.coordinatorThread)
+        ? detail.coordinatorThread
+        : null;
     this.save(id, {
       ...detail,
       workstream: this.current(detail.workstream) ? detail.workstream : summary,
-      threads: detail.threads.filter(
-        (t) =>
-          t.myRole === "none" || (t.ownerUserId === this.options.userId && t.myRole === "owner"),
-      ),
+      threads: detail.threads.filter(persistThread),
+      ...(detail.coordinatorThread !== undefined
+        ? { coordinatorThread: persistedCoordinatorThread }
+        : {}),
     });
   }
 
@@ -521,16 +549,32 @@ export class WorkstreamCache {
         this.forget(id);
       } else if (state.detail) {
         if (this.current(summary)) this.fresh.add(id);
-        const threads = state.detail.threads.filter(
-          (t) =>
-            !access ||
-            t.myRole === "none" ||
-            t.ownerUserId === this.options.userId ||
-            access.has(t.threadId),
-        );
+        const keepThread = (t: WorkstreamLinkedThread) =>
+          !access ||
+          t.myRole === "none" ||
+          t.ownerUserId === this.options.userId ||
+          access.has(t.threadId);
+        const threads = state.detail.threads.filter(keepThread);
+        const activeCoordId =
+          summary.coordinator && summary.coordinator.leaseState !== "released"
+            ? summary.coordinator.threadId
+            : null;
+        const coordinatorThread =
+          state.detail.coordinatorThread !== undefined
+            ? state.detail.coordinatorThread &&
+              state.detail.coordinatorThread.threadId === activeCoordId &&
+              keepThread(state.detail.coordinatorThread)
+              ? state.detail.coordinatorThread
+              : null
+            : undefined;
         this.setRawDetailState(id, {
           ...state,
-          detail: { ...state.detail, workstream: summary, threads },
+          detail: {
+            ...state.detail,
+            workstream: summary,
+            threads,
+            ...(coordinatorThread !== undefined ? { coordinatorThread } : {}),
+          },
         });
       }
     }
@@ -661,18 +705,31 @@ export class WorkstreamCache {
   }
 
   thread(id: string, thread: WorkstreamLinkedThread) {
-    this.update(id, (detail) => ({
-      ...detail,
-      threads: detail.threads.map((t) => (t.threadId === thread.threadId ? thread : t)),
-    }));
+    this.update(id, (detail) => {
+      const isCoordinator =
+        detail.coordinatorThread?.threadId === thread.threadId ||
+        (detail.workstream.coordinator?.leaseState !== "released" &&
+          detail.workstream.coordinator?.threadId === thread.threadId);
+      return {
+        ...detail,
+        threads: detail.threads.map((t) => (t.threadId === thread.threadId ? thread : t)),
+        ...(isCoordinator ? { coordinatorThread: thread } : {}),
+      };
+    });
   }
 
   revoke(threadId: string) {
     for (const [id, state] of this.rawDetails) {
-      if (state.loading || state.detail?.threads.some((t) => t.threadId === threadId)) {
+      const matchesCoordinator = state.detail?.coordinatorThread?.threadId === threadId;
+      if (
+        state.loading ||
+        matchesCoordinator ||
+        state.detail?.threads.some((t) => t.threadId === threadId)
+      ) {
         this.update(id, (detail) => ({
           ...detail,
           threads: detail.threads.filter((t) => t.threadId !== threadId),
+          ...(detail.coordinatorThread?.threadId === threadId ? { coordinatorThread: null } : {}),
         }));
         this.fresh.delete(id);
       }

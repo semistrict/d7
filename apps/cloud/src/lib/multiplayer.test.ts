@@ -3547,6 +3547,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     const started = (await startedRes!.json()) as {
       workstream: WorkstreamSummary;
       threads: ReadonlyArray<{ threadId: string }>;
+      coordinatorThread: { threadId: string } | null;
       previousThreadId: string | null;
     };
     expect(started.previousThreadId).toBeNull();
@@ -3556,9 +3557,69 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       environmentId: `env_${alice.userId}`,
       ownerUserId: alice.userId,
     });
-    expect(started.threads.map((t) => t.threadId)).toContain("coord-1");
+    expect(started.workstream.threadCount).toBe(0);
+    expect(started.threads.map((t) => t.threadId)).not.toContain("coord-1");
+    expect(started.coordinatorThread?.threadId).toBe("coord-1");
 
-    // Bob takes over the coordinator on his machine — avatarSeed stays identical and Alice's watch is released.
+    // Link a real member thread and verify coordinator stays excluded from member threads, counts, catchUp, and peer context.
+    await orgDo.linkWorkstreamThread(
+      ws.id,
+      {
+        threadId: "member-1",
+        environmentId: `env_${alice.userId}`,
+        title: "Implement rollout",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      },
+      { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    );
+    await orgDo.recordWorkstreamThread(alice.userId, "coord-1", {
+      status: "working",
+      finishedAt: null,
+      about: {
+        title: "Rollout Coordinator",
+        branch: null,
+        pullRequests: [],
+        recap: {
+          turnId: "coord-turn-1",
+          done: null,
+          next: "Watching member-1.",
+          blocked: null,
+          needsUser: null,
+        },
+      },
+    });
+    const detailWhileActive = await orgDo.getWorkstream(ws.id, {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(detailWhileActive?.workstream.threadCount).toBe(1);
+    expect(detailWhileActive?.threads.map((t) => t.threadId)).toEqual(["member-1"]);
+    expect(detailWhileActive?.coordinatorThread).toMatchObject({
+      threadId: "coord-1",
+      myRole: "owner",
+      report: { status: "working" },
+    });
+    const memberContext = await orgDo.getThreadWorkstreamContext("member-1", {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(memberContext[0]?.threads.map((t) => t.threadId)).toEqual([]);
+    const coordContext = await orgDo.getThreadWorkstreamContext("coord-1", {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(coordContext[0]?.threads.map((t) => t.threadId)).toEqual(["member-1"]);
+    const catchUpSummary = await orgDo.catchUp(
+      { workstreamId: ws.id, threadId: null },
+      { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    );
+    expect(catchUpSummary?.[0]?.summary).not.toContain("Rollout Coordinator");
+
+    // Bob takes over the coordinator on his machine — avatarSeed stays identical, Alice's watch is released, and coord-1 is cleaned up.
     const takenRes = await assign(bob, {
       threadId: "coord-2",
       environmentId: `env_${bob.userId}`,
@@ -3567,6 +3628,8 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(takenRes?.status).toBe(200);
     const taken = (await takenRes!.json()) as {
       workstream: WorkstreamSummary;
+      threads: ReadonlyArray<{ threadId: string }>;
+      coordinatorThread: { threadId: string } | null;
       previousThreadId: string | null;
     };
     expect(taken.previousThreadId).toBe("coord-1");
@@ -3576,6 +3639,9 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       environmentId: `env_${bob.userId}`,
       ownerUserId: bob.userId,
     });
+    expect(taken.workstream.threadCount).toBe(1);
+    expect(taken.threads.map((t) => t.threadId)).toEqual(["member-1"]);
+    expect(taken.coordinatorThread?.threadId).toBe("coord-2");
     expect(retired).toContainEqual({
       owner: alice.userId,
       threadId: "coord-1",
@@ -3583,7 +3649,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       interrupt: true,
     });
 
-    // Stopping clears the coordinator lease, interrupts the running coordinator, and blocks auto-restart.
+    // Stopping clears the coordinator lease, interrupts the running coordinator, blocks auto-restart, and does not leave coord-2 in member threads.
     const stopRes = await handleDockyardRoutes(
       new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/coordinator`, {
         method: "DELETE",
@@ -3594,10 +3660,15 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(stopRes?.status).toBe(200);
     const stopped = (await stopRes!.json()) as {
       workstream: WorkstreamSummary;
+      threads: ReadonlyArray<{ threadId: string }>;
+      coordinatorThread: { threadId: string } | null;
       previousThreadId: string | null;
     };
     expect(stopped.previousThreadId).toBe("coord-2");
     expect(stopped.workstream.coordinator).toBeNull();
+    expect(stopped.workstream.threadCount).toBe(1);
+    expect(stopped.threads.map((t) => t.threadId)).toEqual(["member-1"]);
+    expect(stopped.coordinatorThread).toBeNull();
     expect(retired).toContainEqual({
       owner: bob.userId,
       threadId: "coord-2",
@@ -3733,7 +3804,52 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       userLogin: alice.githubLogin,
       canWrite: true,
     });
-    expect(detail?.threads).toContainEqual(
+    expect(detail?.threads).toEqual([]);
+    expect(detail?.coordinatorThread).toMatchObject({
+      threadId: "thread-starter",
+      title: "Making better use of Falsim",
+      branch: "t3/falsim-harness-perf",
+    });
+
+    // Re-linking a promoted member while it is active coordinator preserves its member role on step-down.
+    await orgDo.linkWorkstreamThread(
+      fromThread.workstream.id,
+      {
+        threadId: "thread-starter",
+        environmentId: "env_alice",
+        title: "Making better use of Falsim",
+        branch: "t3/falsim-harness-perf",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      },
+      { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    );
+
+    // Stepping down restores a thread that was explicitly linked as a member before coordinating.
+    const stepDownRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": "thread-starter",
+          "X-D7-Environment-Id": "env_alice",
+        },
+        body: JSON.stringify({
+          name: "d7_set_workstream_coordinator",
+          arguments: { workstreamId: fromThread.workstream.id, active: false },
+        }),
+      }),
+      envWithMachines,
+      machineSession,
+    );
+    expect(stepDownRes?.status).toBe(200);
+    const afterStepDown = await orgDo.getWorkstream(fromThread.workstream.id, {
+      userId: alice.userId,
+      userLogin: alice.githubLogin,
+      canWrite: true,
+    });
+    expect(afterStepDown?.coordinatorThread).toBeNull();
+    expect(afterStepDown?.threads).toContainEqual(
       expect.objectContaining({
         threadId: "thread-starter",
         title: "Making better use of Falsim",
@@ -7141,6 +7257,309 @@ it("imports existing workstreams once, retaining claims, private reports and pen
   expect(db.prepare("SELECT title FROM org_workstreams_pre_lunora").get()).toEqual({
     title: "Launch",
   });
+});
+
+it("backfills coordinator roles and removes legacy retired coordinator links on startup", async () => {
+  const { orgDo, db, alice } = await createTestOrgHarness();
+  const ws = await orgDo.createWorkstream({
+    title: "Secure Input",
+    goal: "Fix leaks",
+    createdByUserId: alice.userId,
+  });
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "member-thread",
+    environmentId: "env_alice",
+    title: "Fix leak",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.setWorkstreamCoordinator(
+    ws.id,
+    {
+      threadId: "legacy-retired-coord",
+      environmentId: "env_alice",
+      title: "Secure Input Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: null,
+    },
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+  );
+  // Simulate pre-migration state: retired coordinator remained in workstreamThreads with role: null.
+  await orgDo.setWorkstreamCoordinator(
+    ws.id,
+    {
+      threadId: `d7:coordinator:${ws.id}:active1`,
+      environmentId: "env_alice",
+      title: "Secure Input Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: null,
+    },
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+  );
+  const legacyLinkedAt = 1_700_000_000_000;
+  db.prepare(
+    `INSERT INTO workstreamThreads (id, _creationTime, __doc__)
+     VALUES (?, ?, ?)`,
+  ).run(
+    `${ws.id}:legacy-retired-coord`,
+    legacyLinkedAt,
+    JSON.stringify({
+      _id: `${ws.id}:legacy-retired-coord`,
+      _creationTime: legacyLinkedAt,
+      workstream_id: ws.id,
+      thread_id: "legacy-retired-coord",
+      environment_id: "env_alice",
+      title: "Secure Input Coordinator",
+      owner_user_id: alice.userId,
+      owner_display_name: alice.displayName,
+      branch: "main",
+      linked_at: legacyLinkedAt,
+    }),
+  );
+  db.prepare(
+    `UPDATE workstreamThreads
+     SET __doc__ = json_remove(__doc__, '$.role')
+     WHERE id = ?`,
+  ).run(`${ws.id}:d7:coordinator:${ws.id}:active1`);
+  db.prepare("DELETE FROM _dockyard_migrations WHERE id = ?").run(
+    "025_backfill_workstream_coordinator_roles",
+  );
+
+  const restarted = await createTestOrgHarness(db);
+  const detail = await restarted.orgDo.getWorkstream(ws.id, {
+    userId: alice.userId,
+    userLogin: alice.githubLogin,
+    canWrite: true,
+  });
+  expect(detail?.workstream.threadCount).toBe(1);
+  expect(detail?.threads.map((t) => t.threadId)).toEqual(["member-thread"]);
+  expect(detail?.coordinatorThread?.threadId).toBe(`d7:coordinator:${ws.id}:active1`);
+  const rawRows = db
+    .prepare("SELECT thread_id, role FROM org_workstream_threads WHERE workstream_id = ?")
+    .all(ws.id) as Array<{ thread_id: string; role: string | null }>;
+  expect(rawRows.map((r) => [r.thread_id, r.role]).sort()).toEqual([
+    [`d7:coordinator:${ws.id}:active1`, "coordinator"],
+    ["member-thread", null],
+  ]);
+});
+
+it("enforces coordinator access on merge, preserves promoted members, and retains settled reports on refused auto-replacement", async () => {
+  const { orgDo, orgEnv, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+  const aliceViewer = { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true };
+  const bobViewer = { userId: bob.userId, userLogin: bob.githubLogin, canWrite: true };
+
+  // Target has a private coordinator owned by Alice; Bob cannot open it, so Bob cannot merge into target.
+  const target = await orgDo.createWorkstream({
+    title: "Target",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+  });
+  await orgDo.updateThreadAccess({
+    threadId: "priv-target-coord",
+    environmentId: "env_alice",
+    title: "Target Coordinator",
+    actingUserId: alice.userId,
+    actingDisplayName: alice.displayName,
+    actingAvatarUrl: null,
+    actingCanWrite: true,
+    actingUserLogin: alice.githubLogin,
+    accessMode: "private",
+  });
+  await orgDo.setWorkstreamCoordinator(
+    target.id,
+    {
+      threadId: "priv-target-coord",
+      environmentId: "env_alice",
+      title: "Target Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: null,
+    },
+    aliceViewer,
+  );
+  const source = await orgDo.createWorkstream({
+    title: "Source",
+    createdByUserId: bob.userId,
+    participantUserIds: [bob.userId],
+  });
+  // Source has a promoted member thread (linked before becoming coordinator) and a coordinator-only replacement check.
+  await orgDo.linkWorkstreamThread(
+    source.id,
+    {
+      threadId: "src-promoted-member",
+      environmentId: "env_bob",
+      title: "Promoted member",
+      ownerUserId: bob.userId,
+      ownerDisplayName: bob.displayName,
+    },
+    bobViewer,
+  );
+  await orgDo.setWorkstreamCoordinator(
+    source.id,
+    {
+      threadId: "src-promoted-member",
+      environmentId: "env_bob",
+      title: "Promoted member",
+      ownerUserId: bob.userId,
+      ownerDisplayName: bob.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: bob.githubLogin,
+      machineId: null,
+    },
+    bobViewer,
+  );
+
+  // Bob cannot merge source into target because target's coordinator is private to Alice.
+  await expect(
+    orgDo.mergeWorkstreams(target.id, [source.id], {
+      ...bobViewer,
+      displayName: bob.displayName,
+      avatarUrl: null,
+    }),
+  ).rejects.toThrow(/cannot open/i);
+
+  // Alice can merge (adding herself to source or with org_collaborate on src-promoted-member),
+  // and src-promoted-member transfers as a member thread rather than being dropped.
+  await orgDo.updateWorkstreamParticipants(source.id, { addUserIds: [alice.userId] });
+  const merged = await orgDo.mergeWorkstreams(target.id, [source.id], {
+    ...aliceViewer,
+    displayName: alice.displayName,
+    avatarUrl: null,
+  });
+  expect(merged?.threads.map((t) => t.threadId)).toContain("src-promoted-member");
+  expect(merged?.coordinatorThread?.threadId).toBe("priv-target-coord");
+
+  // Archiving a workstream with a promoted member broadcasts workstream.threads.updated.
+  const archWs = await orgDo.createWorkstream({
+    title: "Archive Broadcast",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+  });
+  await orgDo.linkWorkstreamThread(
+    archWs.id,
+    {
+      threadId: "arch-member",
+      environmentId: "env_alice",
+      title: "Member",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    },
+    aliceViewer,
+  );
+  await orgDo.setWorkstreamCoordinator(
+    archWs.id,
+    {
+      threadId: "arch-member",
+      environmentId: "env_alice",
+      title: "Member",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: null,
+    },
+    aliceViewer,
+  );
+  const live = await connectLiveSocket({
+    userId: alice.userId,
+    login: alice.githubLogin,
+    displayName: alice.displayName,
+  });
+  await orgDo.updateWorkstream(archWs.id, { status: "archived" });
+  const threadUpdates = live.sent.filter(
+    (event) => event.type === "workstream.threads.updated" && event.workstreamId === archWs.id,
+  );
+  expect(threadUpdates).toHaveLength(1);
+  expect(
+    threadUpdates[0]?.type === "workstream.threads.updated"
+      ? threadUpdates[0].threads.map((t) => t.threadId)
+      : [],
+  ).toEqual(["arch-member"]);
+
+  // Refused provisional auto-replacement keeps the settled previous coordinator's report intact so retries work.
+  let shouldStart = false;
+  const startedIds: Array<string> = [];
+  Object.assign(orgEnv, {
+    USER_PROFILE_DO: {
+      getByName: () => ({
+        machineList: async () => [{ id: "m_alice", label: "Alice", createdAt: 1, lastSeenAt: 1 }],
+      }),
+    },
+    MACHINE_DO: {
+      getByName: () => ({
+        describe: async () => ({ environmentId: "env_alice", label: "Alice", online: true }),
+        workstreamsChanged: async () => undefined,
+        retireWorkstreamCoordinator: async () => undefined,
+        queueWorkstreamNotice: () => true,
+        startWorkstreamCoordinator: async (
+          _owner: string,
+          payload: { workstreamId: string; threadId: string },
+        ) => {
+          startedIds.push(payload.threadId);
+          return shouldStart
+            ? { started: true as const, environmentId: "env_alice" }
+            : { started: false as const };
+        },
+      }),
+    },
+  });
+  const retryWs = await orgDo.createWorkstream({
+    title: "Retry Coord",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+  });
+  await orgDo.setWorkstreamCoordinator(
+    retryWs.id,
+    {
+      threadId: "settled-coord-1",
+      environmentId: "env_alice",
+      title: "Retry Coord Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: "m_alice",
+    },
+    aliceViewer,
+  );
+  await orgDo.recordWorkstreamThread(alice.userId, "settled-coord-1", {
+    status: "settled",
+    finishedAt: 100,
+  });
+  // First task triggers provisional auto-replacement, which is refused by the machine.
+  await orgDo.addWorkstreamItem(retryWs.id, {
+    kind: "task",
+    title: "First task",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  });
+  expect(startedIds).toHaveLength(1);
+  const afterRefusal = await orgDo.getWorkstream(retryWs.id, aliceViewer);
+  expect(afterRefusal?.coordinatorThread).toMatchObject({
+    threadId: "settled-coord-1",
+    report: { status: "settled" },
+  });
+
+  // Second task retries because settled-coord-1 still has its settled report; acceptance cleans it up.
+  shouldStart = true;
+  await orgDo.addWorkstreamItem(retryWs.id, {
+    kind: "task",
+    title: "Second task",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  });
+  expect(startedIds).toHaveLength(2);
+  const acceptedId = startedIds[1]!;
+  await orgDo.handleCoordinatorStartAccepted(retryWs.id, acceptedId);
+  const afterAccept = await orgDo.getWorkstream(retryWs.id, aliceViewer);
+  expect(afterAccept?.coordinatorThread?.threadId).toBe(acceptedId);
+  expect(afterAccept?.threads).toEqual([]);
 });
 
 it("defaults new threads to org_collaborate via ensureDefaultThreadAccess and workstream linking, preserves explicit Private, and persists workstream threadDefaults", async () => {

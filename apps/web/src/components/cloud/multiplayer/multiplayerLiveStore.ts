@@ -838,7 +838,12 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       return;
     }
     case "workstream.threads.updated": {
-      applyWorkstreamThreadsUpdated(event.workstreamId, event.threads, event.workstream);
+      applyWorkstreamThreadsUpdated(
+        event.workstreamId,
+        event.threads,
+        event.workstream,
+        event.coordinatorThread,
+      );
       return;
     }
     case "workstream.thread.updated": {
@@ -2048,9 +2053,18 @@ export function applyWorkstreamThreadsUpdated(
   workstreamId: string,
   threads: ReadonlyArray<WorkstreamLinkedThread>,
   workstream: WorkstreamSummary,
+  coordinatorThread?: WorkstreamLinkedThread | null,
 ): void {
-  workstreamCache.upsert(workstream, (detail) => ({ ...detail, threads }));
+  workstreamCache.upsert(workstream, (detail) => ({
+    ...detail,
+    threads,
+    ...(coordinatorThread !== undefined ? { coordinatorThread } : {}),
+  }));
   const linkedThreadIds = new Set(threads.map((thread) => thread.threadId));
+  const coordinator = workstream.coordinator ?? null;
+  if (coordinator?.threadId && coordinator.leaseState !== "released") {
+    linkedThreadIds.add(coordinator.threadId);
+  }
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
   for (const [threadId, access] of threadAccessById) {

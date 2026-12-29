@@ -1,4 +1,7 @@
-import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
+import {
+  isWorkstreamCoordinatorThreadId,
+  type WorkstreamThreadStatus,
+} from "@t3tools/contracts/workstreams";
 import {
   buildWorkstreamBrief,
   formatWorkstreamHandoff,
@@ -833,7 +836,16 @@ export function WorkstreamBriefSections({
   readonly linkThreadControl?: ReactNode;
   readonly quickThreadComposer?: ReactNode;
 }) {
-  const visible = threads
+  const activeCoordinatorThreadId =
+    workstream.coordinator && workstream.coordinator.leaseState !== "released"
+      ? workstream.coordinator.threadId
+      : null;
+  const memberThreads = threads.filter(
+    (thread) =>
+      thread.threadId !== activeCoordinatorThreadId &&
+      !isWorkstreamCoordinatorThreadId(thread.threadId),
+  );
+  const visible = memberThreads
     .filter(({ myRole }) => myRole !== "none")
     .map((thread) => ({ ...thread, title: thread.title?.trim() || thread.threadId }));
   const environmentIds = new Map(
@@ -845,7 +857,7 @@ export function WorkstreamBriefSections({
     <>
       <WorkstreamSummarySection
         workstream={workstream}
-        threads={threads}
+        threads={memberThreads}
         items={items.filter(({ filingState }) => filingState !== "pending").map(toBriefItem)}
         canUnlinkThread={canUnlinkThread}
         unlinkingThreadId={unlinkingThreadId}
