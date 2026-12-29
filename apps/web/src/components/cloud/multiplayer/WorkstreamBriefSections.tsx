@@ -1,12 +1,11 @@
 import {
-  isWorkstreamCoordinatorThreadId,
-  type WorkstreamThreadStatus,
-} from "@t3tools/contracts/workstreams";
+  buildWorkstreamHomeData,
+  type WorkstreamHomeData,
+  type WorkstreamHomeSectionFilter,
+} from "@t3tools/client-runtime/workstreams";
+import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import {
-  buildWorkstreamBrief,
   formatWorkstreamHandoff,
-  workstreamPullRequests,
-  type BriefItem,
   type BriefLine,
   type WorkstreamPullRequest,
 } from "@t3tools/shared/workstreamBrief";
@@ -47,17 +46,6 @@ import type {
   WorkstreamSummary,
 } from "./multiplayerApi";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
-
-const toMillis = (at: string | number | undefined) =>
-  typeof at === "string" ? Date.parse(at) : (at ?? 0);
-
-const isDoneThreadStatus = (status: WorkstreamThreadStatus | undefined): boolean =>
-  status === "settled" || status === "archived" || status === "moved" || status === "deleted";
-
-const toBriefItem = (item: WorkstreamItemRecord): BriefItem => ({
-  ...item,
-  updatedAt: toMillis(item.updatedAt),
-});
 
 function CollapsibleWorkstreamSection({
   heading,
@@ -406,32 +394,42 @@ function CollapsibleDoneLines({
   lines,
   environmentIds,
   threadActions,
+  forceExpanded = false,
 }: {
   readonly lines: ReadonlyArray<BriefLine>;
   readonly environmentIds: ReadonlyMap<string, string>;
   readonly threadActions: ThreadRowActions;
+  readonly forceExpanded?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const isExpanded = forceExpanded || expanded;
   if (lines.length === 0) return null;
   return (
     <div className="flex flex-col gap-1.5">
       <button
         type="button"
-        aria-expanded={expanded}
+        disabled={forceExpanded}
+        aria-expanded={isExpanded}
         data-workstream-summary-done-toggle="true"
-        onClick={() => setExpanded((value) => !value)}
-        className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        onClick={() => {
+          if (forceExpanded) return;
+          setExpanded((value) => !value);
+        }}
+        className={cn(
+          "flex w-fit items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors",
+          !forceExpanded && "cursor-pointer hover:text-foreground",
+        )}
       >
         <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />
         <T>Done</T>
         <span className="text-2xs tabular-nums">{lines.length}</span>
-        {expanded ? (
+        {forceExpanded ? null : isExpanded ? (
           <ChevronDownIcon aria-hidden className="size-3.5" />
         ) : (
           <ChevronRightIcon aria-hidden className="size-3.5" />
         )}
       </button>
-      {expanded ? (
+      {isExpanded ? (
         <BriefLineList
           lines={lines}
           environmentIds={environmentIds}
@@ -444,75 +442,46 @@ function CollapsibleDoneLines({
 
 function WorkstreamSummarySection({
   workstream,
-  threads,
-  items,
+  data,
   canUnlinkThread,
   unlinkingThreadId,
   onUnlinkThread,
   linkThreadControl,
   quickThreadComposer,
+  onClearFilters,
 }: {
   readonly workstream: WorkstreamSummary;
-  readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
-  readonly items: ReadonlyArray<BriefItem>;
+  readonly data: WorkstreamHomeData;
   readonly canUnlinkThread: (thread: WorkstreamLinkedThread) => boolean;
   readonly unlinkingThreadId: string | null;
   readonly onUnlinkThread: (threadId: string) => void;
   readonly linkThreadControl?: ReactNode;
   readonly quickThreadComposer?: ReactNode;
+  readonly onClearFilters?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const { copyToClipboard, isCopied } = useCopyToClipboard();
-  const visible = threads
-    .filter(({ myRole }) => myRole !== "none")
-    .map((thread) => ({ ...thread, title: thread.title?.trim() || thread.threadId }));
-  const environmentIds = new Map(
-    visible.flatMap(({ threadId, environmentId }) =>
-      environmentId === null ? [] : [[threadId, environmentId] as const],
-    ),
-  );
-  const threadsById = new Map(threads.map((thread) => [thread.threadId, thread] as const));
-  const { inProgress, blocked, needsYou } = buildWorkstreamBrief(visible, items);
-  const shownActiveThreadIds = new Set<string>();
-  for (const line of [...needsYou, ...blocked, ...inProgress]) {
-    if (line.source.type === "thread") {
-      shownActiveThreadIds.add(line.source.threadId);
-    }
-  }
-  const doneThreads: Array<WorkstreamLinkedThread> = [];
-  const otherThreads: Array<WorkstreamLinkedThread> = [];
-  for (const thread of threads) {
-    if (shownActiveThreadIds.has(thread.threadId)) continue;
-    if (thread.myRole !== "none" && isDoneThreadStatus(thread.report?.status)) {
-      doneThreads.push(thread);
-    } else {
-      otherThreads.push(thread);
-    }
-  }
-  const doneEntries: Array<BriefLine & { readonly at: number }> = [
-    ...doneThreads.map((thread) => ({
-      source: { type: "thread" as const, threadId: thread.threadId },
-      title: thread.title?.trim() || thread.threadId,
-      reason: "finished" as const,
-      detail: thread.report?.recap?.done?.trim() || null,
-      person: null,
-      at: thread.report?.finishedAt ?? toMillis(thread.linkedAt),
-    })),
-    ...items
-      .filter((item) => item.kind === "task" && item.status === "done")
-      .map((item) => ({
-        source: { type: "item" as const, itemId: item.id },
-        title: item.title,
-        reason: "finished" as const,
-        detail: item.outcomeSummary?.trim() || null,
-        person: item.claim?.displayName ?? null,
-        at: item.completedAt ?? item.updatedAt,
-      })),
-  ];
-  const doneLines: ReadonlyArray<BriefLine> = doneEntries
-    .sort((a, b) => b.at - a.at)
-    .map(({ at: _, ...line }) => line);
-  const hasBriefLines = [doneLines, inProgress, blocked, needsYou].some(({ length }) => length > 0);
+  const {
+    memberThreads: threads,
+    visible,
+    briefItems: items,
+    environmentIds,
+    threadsById,
+    needsYou,
+    blocked,
+    inProgress,
+    doneLines,
+    otherThreads,
+    hasAnySummaryContent,
+    hasFiltersApplied,
+    autoExpandDone,
+  } = data;
+  const hasVisibleLines =
+    needsYou.length > 0 ||
+    blocked.length > 0 ||
+    inProgress.length > 0 ||
+    doneLines.length > 0 ||
+    otherThreads.length > 0;
   const hasActiveLines = needsYou.length > 0 || blocked.length > 0 || inProgress.length > 0;
   const threadActions: ThreadRowActions = {
     threadsById,
@@ -542,7 +511,7 @@ function WorkstreamSummarySection({
       actions={
         <>
           {linkThreadControl}
-          {hasBriefLines || visible.length > 0 ? (
+          {hasAnySummaryContent || visible.length > 0 ? (
             <Button
               type="button"
               size="xs"
@@ -558,10 +527,23 @@ function WorkstreamSummarySection({
     >
       <div className="flex flex-col gap-3.5 rounded-lg border border-border bg-card p-4">
         {quickThreadComposer}
-        {!hasBriefLines && threads.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            <T>No threads linked to this workstream yet.</T>
-          </p>
+        {!hasVisibleLines ? (
+          hasFiltersApplied ? (
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                <T>No summary items match the current search or filters.</T>
+              </span>
+              {onClearFilters ? (
+                <Button type="button" size="xs" variant="ghost-muted" onClick={onClearFilters}>
+                  <T>Clear filters</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : threads.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              <T>No threads linked to this workstream yet.</T>
+            </p>
+          ) : null
         ) : null}
         <BriefLines
           label={<T>Needs you</T>}
@@ -596,6 +578,7 @@ function WorkstreamSummarySection({
           lines={doneLines}
           environmentIds={environmentIds}
           threadActions={threadActions}
+          forceExpanded={autoExpandDone}
         />
       </div>
     </CollapsibleWorkstreamSection>
@@ -679,6 +662,7 @@ function CollapsiblePullRequestGroup({
   environmentIds,
   dataToggleAttr,
   borderTop = true,
+  forceExpanded = false,
 }: {
   readonly label: ReactNode;
   readonly icon: ReactNode;
@@ -686,33 +670,42 @@ function CollapsiblePullRequestGroup({
   readonly environmentIds: ReadonlyMap<string, string>;
   readonly dataToggleAttr: "closed" | "unknown";
   readonly borderTop?: boolean;
+  readonly forceExpanded?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const isExpanded = forceExpanded || expanded;
   if (pullRequests.length === 0) return null;
   return (
     <div className={cn("flex flex-col", borderTop && "border-t border-border")}>
       <button
         type="button"
-        aria-expanded={expanded}
+        disabled={forceExpanded}
+        aria-expanded={isExpanded}
         data-workstream-pull-requests-closed-toggle={
           dataToggleAttr === "closed" ? "true" : undefined
         }
         data-workstream-pull-requests-unknown-toggle={
           dataToggleAttr === "unknown" ? "true" : undefined
         }
-        onClick={() => setExpanded((value) => !value)}
-        className="flex w-fit cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        onClick={() => {
+          if (forceExpanded) return;
+          setExpanded((value) => !value);
+        }}
+        className={cn(
+          "flex w-fit items-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          !forceExpanded && "cursor-pointer hover:text-foreground",
+        )}
       >
         {icon}
         {label}
         <span className="text-2xs tabular-nums">{pullRequests.length}</span>
-        {expanded ? (
+        {forceExpanded ? null : isExpanded ? (
           <ChevronDownIcon aria-hidden className="size-3.5" />
         ) : (
           <ChevronRightIcon aria-hidden className="size-3.5" />
         )}
       </button>
-      {expanded ? (
+      {isExpanded ? (
         <ul className="flex flex-col divide-y divide-border border-t border-border">
           {pullRequests.map((pullRequest) => (
             <PullRequestRow
@@ -731,10 +724,12 @@ function WorkstreamPullRequestsSection({
   workstreamId,
   pullRequests,
   environmentIds,
+  forceExpanded = false,
 }: {
   readonly workstreamId: string;
   readonly pullRequests: ReadonlyArray<WorkstreamPullRequest>;
   readonly environmentIds: ReadonlyMap<string, string>;
+  readonly forceExpanded?: boolean;
 }) {
   const gt = useGT();
   const openPullRequests = pullRequests.filter(({ state }) => state === "open");
@@ -752,7 +747,7 @@ function WorkstreamPullRequestsSection({
     <CollapsibleWorkstreamSection
       key={workstreamId}
       dataAttr="pull-requests"
-      defaultCollapsed={open === 0}
+      defaultCollapsed={!forceExpanded && open === 0}
       heading={<T>Pull requests</T>}
       badge={
         <>
@@ -794,6 +789,7 @@ function WorkstreamPullRequestsSection({
               }
               pullRequests={unknownPullRequests}
               environmentIds={environmentIds}
+              forceExpanded={forceExpanded}
             />
             <CollapsiblePullRequestGroup
               key={`${workstreamId}:closed`}
@@ -802,6 +798,7 @@ function WorkstreamPullRequestsSection({
               icon={<CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />}
               pullRequests={closedPullRequests}
               environmentIds={environmentIds}
+              forceExpanded={forceExpanded}
             />
           </>
         ) : (
@@ -825,54 +822,52 @@ export function WorkstreamBriefSections({
   workstream,
   threads,
   items,
+  homeData,
   canUnlinkThread,
   unlinkingThreadId,
   onUnlinkThread,
   linkThreadControl,
   quickThreadComposer,
+  searchQuery,
+  sectionFilters,
+  onClearFilters,
 }: {
   readonly workstream: WorkstreamSummary;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
+  readonly homeData?: WorkstreamHomeData | undefined;
   readonly canUnlinkThread: (thread: WorkstreamLinkedThread) => boolean;
   readonly unlinkingThreadId: string | null;
   readonly onUnlinkThread: (threadId: string) => void;
   readonly linkThreadControl?: ReactNode;
   readonly quickThreadComposer?: ReactNode;
+  readonly searchQuery?: string | undefined;
+  readonly sectionFilters?: ReadonlySet<WorkstreamHomeSectionFilter> | undefined;
+  readonly onClearFilters?: (() => void) | undefined;
 }) {
-  const activeCoordinatorThreadId =
-    workstream.coordinator && workstream.coordinator.leaseState !== "released"
-      ? workstream.coordinator.threadId
-      : null;
-  const memberThreads = threads.filter(
-    (thread) =>
-      thread.threadId !== activeCoordinatorThreadId &&
-      !isWorkstreamCoordinatorThreadId(thread.threadId),
-  );
-  const visible = memberThreads
-    .filter(({ myRole }) => myRole !== "none")
-    .map((thread) => ({ ...thread, title: thread.title?.trim() || thread.threadId }));
-  const environmentIds = new Map(
-    visible.flatMap(({ threadId, environmentId }) =>
-      environmentId === null ? [] : [[threadId, environmentId] as const],
-    ),
-  );
+  const data =
+    homeData ??
+    buildWorkstreamHomeData(workstream, threads, items, {
+      searchQuery,
+      sectionFilters,
+    });
   return (
     <>
       <WorkstreamSummarySection
         workstream={workstream}
-        threads={memberThreads}
-        items={items.filter(({ filingState }) => filingState !== "pending").map(toBriefItem)}
+        data={data}
         canUnlinkThread={canUnlinkThread}
         unlinkingThreadId={unlinkingThreadId}
         onUnlinkThread={onUnlinkThread}
         linkThreadControl={linkThreadControl}
         quickThreadComposer={quickThreadComposer}
+        onClearFilters={onClearFilters}
       />
       <WorkstreamPullRequestsSection
         workstreamId={workstream.id}
-        pullRequests={workstreamPullRequests(visible)}
-        environmentIds={environmentIds}
+        pullRequests={data.pullRequests}
+        environmentIds={data.environmentIds}
+        forceExpanded={data.autoExpandPullRequests}
       />
     </>
   );
