@@ -327,8 +327,9 @@ it("shows Details and clickable thread and workstream links for a workstream lau
   );
 
   // Clicking the thread count or workstream name directly in the bar opens them.
+  // Cross-environment watched threads omit intent so useThreadLifecycle checks linked reachability.
   await screen.getByRole("button", { name: "1 launched thread", exact: true }).click();
-  expect(onOpenThread).toHaveBeenCalledWith(launchedThreadId, remoteEnvId, "primary");
+  expect(onOpenThread).toHaveBeenCalledWith(launchedThreadId, remoteEnvId, undefined);
   await screen
     .getByRole("button", { name: "Falsim TS SDK types & CladeFS Vitest harness", exact: true })
     .click();

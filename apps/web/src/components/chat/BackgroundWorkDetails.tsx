@@ -194,6 +194,7 @@ function PendingSubagentRow({
 }
 
 function WatchedThreadRow({
+  hostEnvironmentId,
   environmentId,
   watchedThreadId,
   fallbackTitle,
@@ -201,6 +202,7 @@ function WatchedThreadRow({
   isPrivate = false,
   onOpenThread,
 }: {
+  readonly hostEnvironmentId: EnvironmentId;
   readonly environmentId: EnvironmentId | null;
   readonly watchedThreadId: ThreadId;
   readonly fallbackTitle: string;
@@ -223,7 +225,11 @@ function WatchedThreadRow({
       part="backgroundAgent"
       {...(canOpen
         ? trigger((intent) => {
-            onOpenThread(watchedThreadId, environmentId, intent);
+            onOpenThread(
+              watchedThreadId,
+              environmentId,
+              environmentId === hostEnvironmentId ? intent : undefined,
+            );
           })
         : { render: <div />, className: "cursor-default" })}
     >
@@ -256,6 +262,7 @@ function WatchedThreadRow({
 }
 
 function WatchedWorkstreamSection({
+  hostEnvironmentId,
   threadId,
   task,
   workstreamId,
@@ -263,6 +270,7 @@ function WatchedWorkstreamSection({
   onOpenThread,
   onOpenWorkstream,
 }: {
+  readonly hostEnvironmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly task: OrchestrationV2PendingBackgroundTask;
   readonly workstreamId: string;
@@ -385,6 +393,7 @@ function WatchedWorkstreamSection({
             isLast={isLastSection && index === rows.length - 1}
           >
             <WatchedThreadRow
+              hostEnvironmentId={hostEnvironmentId}
               environmentId={row.environmentId}
               watchedThreadId={row.threadId}
               fallbackTitle={row.fallbackTitle}
@@ -644,6 +653,7 @@ function BackgroundWorkDetailsContent(
           {workstreamWatches.map(({ task, workstreamId }, index) => (
             <WatchedWorkstreamSection
               key={task.taskId}
+              hostEnvironmentId={props.environmentId}
               threadId={props.threadId}
               task={task}
               workstreamId={workstreamId}
@@ -679,6 +689,7 @@ function BackgroundWorkDetailsContent(
                   isLast={index === watchedThreads.length - 1 && watches.length === 0}
                 >
                   <WatchedThreadRow
+                    hostEnvironmentId={props.environmentId}
                     environmentId={entry.environmentId}
                     watchedThreadId={entry.threadId}
                     fallbackTitle={entry.fallbackTitle}

@@ -367,7 +367,9 @@ function backgroundWorkNowItem(
                 onOpenThread(
                   singleWatched.threadId,
                   singleWatchedEnvId,
-                  sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+                  singleWatchedEnvId === input.environmentId
+                    ? sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform))
+                    : undefined,
                 )
               }
             >
@@ -397,7 +399,9 @@ function backgroundWorkNowItem(
               onOpenThread(
                 singleWatched.threadId,
                 singleWatchedEnvId,
-                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+                singleWatchedEnvId === input.environmentId
+                  ? sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform))
+                  : undefined,
               )
             }
           >
@@ -438,7 +442,9 @@ function backgroundWorkNowItem(
               onOpenThread(
                 target.threadId,
                 targetEnvId,
-                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+                targetEnvId === input.environmentId
+                  ? sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform))
+                  : undefined,
               )
             }
           >
