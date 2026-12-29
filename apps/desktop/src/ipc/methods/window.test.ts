@@ -12,13 +12,14 @@ import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 import type * as Electron from "electron";
 
-const { focusedWebContents, ownerWindow } = vi.hoisted(() => ({
+const { focusedWebContents, ownerWindow, getFocusedWindow } = vi.hoisted(() => ({
   focusedWebContents: vi.fn(),
   ownerWindow: vi.fn(),
+  getFocusedWindow: vi.fn<() => Electron.BrowserWindow | null>(() => null),
 }));
 vi.mock("electron", () => ({
   webContents: { getFocusedWebContents: focusedWebContents },
-  BrowserWindow: { fromWebContents: ownerWindow },
+  BrowserWindow: { fromWebContents: ownerWindow, getFocusedWindow },
 }));
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
@@ -31,6 +32,8 @@ import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
+import * as MacSecureInput from "../../window/MacSecureInput.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
@@ -39,6 +42,7 @@ import {
   pickFolder,
   probeRemoteEditors,
   readMedia,
+  releaseSecureInput,
   syncHtmlFullscreen,
   toLocalBackendPath,
 } from "./window.ts";
@@ -519,3 +523,36 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.include(editors, "webstorm");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+describe("releaseSecureInput", () => {
+  it.effect("skips draining when a non-workspace window such as an OAuth popup owns focus", () => {
+    const release = vi.fn(() => 1);
+    const mainWindow = {} as Electron.BrowserWindow;
+    const popupWindow = {} as Electron.BrowserWindow;
+    const layer = Layer.mergeAll(
+      Layer.mock(DesktopWindow.DesktopWindow)({
+        isWorkspaceWindow: (candidate) => Effect.succeed(candidate === mainWindow),
+      }),
+      MacSecureInput.layerTest({
+        release: Effect.sync(release),
+        releaseBestEffort: vi.fn(),
+      }),
+    );
+    return Effect.gen(function* () {
+      getFocusedWindow.mockReturnValue(popupWindow);
+      yield* releaseSecureInput.handler(undefined);
+      assert.strictEqual(release.mock.calls.length, 0);
+
+      getFocusedWindow.mockReturnValue(mainWindow);
+      yield* releaseSecureInput.handler(undefined);
+      assert.strictEqual(release.mock.calls.length, 1);
+
+      getFocusedWindow.mockReturnValue(null);
+      yield* releaseSecureInput.handler(undefined);
+      assert.strictEqual(release.mock.calls.length, 2);
+    }).pipe(
+      Effect.provide(layer),
+      Effect.ensuring(Effect.sync(() => getFocusedWindow.mockReturnValue(null))),
+    );
+  });
+});

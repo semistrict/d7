@@ -56,6 +56,7 @@ import * as WslImagePaste from "./WslImagePaste.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
 import { linuxTrayHostAvailable } from "./LinuxTrayHost.ts";
 import { watchMacKeyHold } from "./MacKeyHold.ts";
+import * as MacSecureInput from "./MacSecureInput.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
@@ -175,6 +176,8 @@ export class DesktopWindow extends Context.Service<
     readonly revealThreadPopout: (name: string) => Effect.Effect<void>;
     /** The open thread pop-out window that was admitted under `name`. */
     readonly threadPopout: (name: string) => Effect.Effect<Option.Option<Electron.BrowserWindow>>;
+    /** True when `window` is the main app window or an open thread pop-out (false for preview/OAuth popups). */
+    readonly isWorkspaceWindow: (window: Electron.BrowserWindow) => Effect.Effect<boolean>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
   }
@@ -562,6 +565,15 @@ export const make = Effect.gen(function* () {
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
   const electronApp = yield* ElectronApp.ElectronApp;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
+  const macSecureInput = yield* MacSecureInput.MacSecureInput;
+  const releaseSecureInputIfWindowOwnsFocus = (targetWindow: Electron.BrowserWindow) => {
+    const focused =
+      typeof Electron.BrowserWindow?.getFocusedWindow === "function"
+        ? Electron.BrowserWindow.getFocusedWindow()
+        : null;
+    if (focused !== null && focused !== targetWindow) return;
+    macSecureInput.releaseBestEffort();
+  };
   const backendReadyRef = yield* Ref.make(false);
   let backendHasStarted = false;
   let mainClosedDuringStartup = false;
@@ -1077,7 +1089,9 @@ export const make = Effect.gen(function* () {
           void runPromise(electronShell.openExternal(url));
         }
       });
+      popout.on("blur", () => releaseSecureInputIfWindowOwnsFocus(popout));
       popout.once("closed", () => {
+        releaseSecureInputIfWindowOwnsFocus(popout);
         threadPopouts.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
           holdBackgroundThrottlingOff(window.webContents, "thread-popouts", false);
@@ -1107,6 +1121,7 @@ export const make = Effect.gen(function* () {
     if (altMenuTap) {
       window.on("blur", altMenuTap.reset);
     }
+    window.on("blur", () => releaseSecureInputIfWindowOwnsFocus(window));
     // A focused Browser page receives the keys instead of the app page.
     window.webContents.on("did-attach-webview", (_event, contents) => {
       contents.on("before-input-event", (inputEvent, input) => {
@@ -1232,6 +1247,7 @@ export const make = Effect.gen(function* () {
       returnToDisplayAfterRestore(window, readPersistableState);
     }
     window.on("hide", sendHiddenState);
+    window.on("hide", () => releaseSecureInputIfWindowOwnsFocus(window));
     window.on("show", sendHiddenState);
 
     if (environment.platform === "darwin") {
@@ -1337,6 +1353,7 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
+      releaseSecureInputIfWindowOwnsFocus(window);
       closeThreadPopouts();
       const recoverable =
         details.reason === "crashed" ||
@@ -1432,6 +1449,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
+      releaseSecureInputIfWindowOwnsFocus(window);
       closeThreadPopouts();
       if (!backendHasStarted) mainClosedDuringStartup = true;
       clearDevelopmentLoadRetry();
@@ -1673,6 +1691,16 @@ export const make = Effect.gen(function* () {
     threadPopout: Effect.fn("desktop.window.threadPopout")(function* (name) {
       const popout = yield* Effect.sync(() => threadPopouts.get(name));
       return Option.filter(Option.fromNullishOr(popout), (open) => !open.isDestroyed());
+    }),
+    isWorkspaceWindow: Effect.fn("desktop.window.isWorkspaceWindow")(function* (candidate) {
+      const main = yield* electronWindow.main;
+      if (Option.isSome(main) && !main.value.isDestroyed() && main.value === candidate) {
+        return true;
+      }
+      for (const popout of threadPopouts.values()) {
+        if (!popout.isDestroyed() && popout === candidate) return true;
+      }
+      return false;
     }),
     runMainContentsCommand: Effect.fn("desktop.window.runMainContentsCommand")(function* (command) {
       yield* Effect.annotateCurrentSpan({ command });
