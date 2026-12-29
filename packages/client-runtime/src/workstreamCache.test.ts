@@ -10,6 +10,8 @@ import {
   buildWorkstreamCoordinatorPrompt,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
+  resolveWorkstreamCoordinatorAvatarSeed,
+  resolveWorkstreamThreadIds,
   type LocalWorkstreamThreadShell,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
@@ -575,4 +577,69 @@ it("evicts removed-org entries and purges all Dockyard query cache databases on 
       writable: true,
     });
   }
+});
+
+it("resolves workstream thread ids from detail, coordinator, pending drafts, and access fallback", () => {
+  const fromDetail = resolveWorkstreamThreadIds({
+    workstreamId: "ws_1",
+    workstream: {
+      id: "ws_1",
+      coordinator: {
+        avatarSeed: "custom-seed",
+        threadId: "thr_coord",
+        environmentId: "env_1",
+        ownerUserId: "u1",
+        ownerDisplayName: "Alice",
+        ownerAvatarUrl: null,
+        assignedAt: 1,
+        leaseState: "active",
+      },
+    },
+    detail: {
+      threads: [
+        { threadId: "thr_a", environmentId: "env_1", title: "A", branch: null },
+        { threadId: "thr_b", environmentId: "env_2", title: "B", branch: null },
+      ],
+    },
+    threadAccessList: [{ threadId: "thr_stale", linkedWorkstreams: [{ id: "ws_1" }] }],
+    pendingDraftWorkstreams: new Map([
+      ["draft_1", { id: "ws_1" }],
+      ["draft_other", { id: "ws_2" }],
+    ]),
+  });
+
+  expect([...fromDetail].sort()).toEqual(["draft_1", "thr_a", "thr_b", "thr_coord"]);
+
+  const whileLoading = resolveWorkstreamThreadIds({
+    workstreamId: "ws_1",
+    workstream: {
+      id: "ws_1",
+      coordinator: {
+        avatarSeed: " ",
+        threadId: "thr_released",
+        environmentId: "env_1",
+        ownerUserId: "u1",
+        ownerDisplayName: "Alice",
+        ownerAvatarUrl: null,
+        assignedAt: 1,
+        leaseState: "released",
+      },
+    },
+    detail: null,
+    threadAccessList: [
+      { threadId: "thr_shared", linkedWorkstreams: [{ id: "ws_1" }] },
+      { threadId: "thr_other", linkedWorkstreams: [{ id: "ws_2" }] },
+    ],
+  });
+
+  expect([...whileLoading]).toEqual(["thr_shared"]);
+  expect(resolveWorkstreamCoordinatorAvatarSeed({ id: "ws_1" })).toBe(
+    "workstream-coordinator:ws_1",
+  );
+  expect(
+    resolveWorkstreamCoordinatorAvatarSeed({
+      id: "ws_1",
+      coordinator: { avatarSeed: "custom-seed" },
+    }),
+  ).toBe("custom-seed");
 });

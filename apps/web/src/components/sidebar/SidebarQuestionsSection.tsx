@@ -25,6 +25,7 @@ import {
 
 export interface SidebarQuestionsSectionProps {
   readonly scopedProjectKeys?: ReadonlySet<string> | null;
+  readonly scopedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly searchQuery?: string;
   readonly threads?: ReadonlyArray<{
@@ -37,6 +38,7 @@ export interface SidebarQuestionsSectionProps {
 
 export function SidebarQuestionsSection({
   scopedProjectKeys = null,
+  scopedThreadIds = null,
   excludedEnvironmentIds,
   searchQuery,
   threads,
@@ -44,10 +46,15 @@ export function SidebarQuestionsSection({
 }: SidebarQuestionsSectionProps = {}) {
   const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const allQuestions = useAllUserQuestions();
+  const allUnfilteredQuestions = useAllUserQuestions();
   const [collapsed, setCollapsed] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
   const [selectedQuestionKey, setSelectedQuestionKey] = useState<string | null>(null);
+
+  const allQuestions =
+    scopedThreadIds == null
+      ? allUnfilteredQuestions
+      : allUnfilteredQuestions.filter((entry) => scopedThreadIds.has(entry.question.threadId));
 
   if (allQuestions.length === 0) return null;
 

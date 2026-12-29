@@ -326,6 +326,67 @@ export function overlayLocalWorkstreamThreads(
 const COORDINATOR_NAME_MAX_CHARS = 80;
 const COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
 
+export function resolveWorkstreamCoordinatorAvatarSeed(workstream: {
+  readonly id: string;
+  readonly coordinator?: Pick<WorkstreamCoordinator, "avatarSeed"> | null | undefined;
+}): string {
+  return (
+    workstream.coordinator?.avatarSeed?.trim() || workstreamCoordinatorAvatarSeed(workstream.id)
+  );
+}
+
+/**
+ * Resolves the set of thread IDs associated with a workstream from its detail,
+ * coordinator, pending drafts, and (while detail is loading) thread-access snapshots.
+ */
+export function resolveWorkstreamThreadIds(input: {
+  readonly workstreamId: string;
+  readonly workstream?: Pick<WorkstreamSummary, "id" | "coordinator"> | null | undefined;
+  readonly detail?: Pick<WorkstreamDetail, "threads"> | null | undefined;
+  readonly threadAccessList?:
+    | Iterable<
+        | {
+            readonly threadId: string;
+            readonly linkedWorkstreams?: ReadonlyArray<{ readonly id: string }> | undefined;
+          }
+        | null
+        | undefined
+      >
+    | null
+    | undefined;
+  readonly pendingDraftWorkstreams?:
+    | ReadonlyMap<string, { readonly id: string }>
+    | null
+    | undefined;
+}): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const coordinator = input.workstream?.coordinator ?? null;
+  if (coordinator?.threadId && coordinator.leaseState !== "released") {
+    ids.add(coordinator.threadId);
+  }
+  if (input.pendingDraftWorkstreams) {
+    for (const [threadId, workstream] of input.pendingDraftWorkstreams) {
+      if (workstream.id === input.workstreamId) {
+        ids.add(threadId);
+      }
+    }
+  }
+  if (input.detail) {
+    for (const thread of input.detail.threads) {
+      ids.add(thread.threadId);
+    }
+    return ids;
+  }
+  if (input.threadAccessList) {
+    for (const access of input.threadAccessList) {
+      if (access?.linkedWorkstreams?.some((ws) => ws.id === input.workstreamId)) {
+        ids.add(access.threadId);
+      }
+    }
+  }
+  return ids;
+}
+
 export function buildWorkstreamCoordinatorIdentity(workstream: {
   readonly id: string;
   readonly title: string;
@@ -347,8 +408,7 @@ export function buildWorkstreamCoordinatorIdentity(workstream: {
       0,
       COORDINATOR_DESCRIPTION_MAX_CHARS,
     );
-  const avatarSeed =
-    workstream.coordinator?.avatarSeed?.trim() || workstreamCoordinatorAvatarSeed(workstream.id);
+  const avatarSeed = resolveWorkstreamCoordinatorAvatarSeed(workstream);
   return { name, description, avatarSeed };
 }
 

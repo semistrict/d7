@@ -32,8 +32,17 @@ function pendingSidebarRouteReveal(
   return reveal.pendingKey;
 }
 
-function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
+export function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
   reveal.pendingKey = null;
+}
+
+export function resolvePendingWorkstreamRouteId(
+  reveal: SidebarRouteReveal,
+  routeWorkstreamId: string | null,
+): string | null {
+  if (routeWorkstreamId === null) return null;
+  const key = `workstream:${routeWorkstreamId}`;
+  return reveal.observedKey !== key || reveal.pendingKey === key ? routeWorkstreamId : null;
 }
 
 // Each route change and each mount scroll to the open thread once. Render records
@@ -116,19 +125,39 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   readonly routeKeyInPlace: boolean;
   readonly isSearching: boolean;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly scopedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly findThread: (key: string) => T | undefined;
-}): { readonly pendingKey: string | null; readonly hiddenThread: T | null } {
-  const { reveal, routeKey, isSearching, scopedProjectKeys, delegatedUnderParent, findThread } =
-    input;
+}): {
+  readonly pendingKey: string | null;
+  readonly hiddenThread: T | null;
+  readonly hiddenByWorkstreamScope: boolean;
+} {
+  const {
+    reveal,
+    routeKey,
+    isSearching,
+    scopedProjectKeys,
+    scopedThreadIds = null,
+    delegatedUnderParent,
+    findThread,
+  } = input;
   const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
   // Search results replace the thread list; the reveal waits for it to return.
   const thread = pendingKey === null || isSearching ? undefined : findThread(pendingKey);
-  const hiddenByScope =
+  const visibleUnscoped =
     thread !== undefined &&
+    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
+  const hiddenByScope =
+    visibleUnscoped &&
     scopedProjectKeys !== null &&
     filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
-      0 &&
-    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
-  return { pendingKey, hiddenThread: hiddenByScope ? thread : null };
+      0;
+  const hiddenByWorkstreamScope =
+    visibleUnscoped && scopedThreadIds !== null && !scopedThreadIds.has(thread.id);
+  return {
+    pendingKey,
+    hiddenThread: hiddenByScope ? thread : null,
+    hiddenByWorkstreamScope,
+  };
 }

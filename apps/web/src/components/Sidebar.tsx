@@ -75,6 +75,10 @@ import {
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import {
+  resolveWorkstreamCoordinatorAvatarSeed,
+  resolveWorkstreamThreadIds,
+} from "@t3tools/client-runtime/workstreams";
+import {
   parseScopedThreadKey,
   scopeProjectRef,
   scopeThreadRef,
@@ -250,10 +254,13 @@ import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "./Sid
 import { deriveProviderEntriesByEnvironment } from "../providerInstances";
 import { useStableCallback } from "../hooks/useStableCallback";
 import {
+  completeSidebarRouteReveal,
+  resolvePendingWorkstreamRouteId,
   resolveSidebarRouteReveal,
   type SidebarRouteReveal,
   useActiveRowReveal,
 } from "./sidebar/routeReveal";
+import { PersistentAgentAvatar } from "./PersistentAgentAvatar";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -262,6 +269,17 @@ import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcu
 import { Button } from "./ui/button";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { Spinner } from "./ui/spinner";
+import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
+import {
+  loadWorkstreamDetail,
+  usePendingDraftWorkstreams,
+  useThreadAccessById,
+  useWorkstreamById,
+  useWorkstreamDetail,
+  useWorkstreamMergedInto,
+  useWorkstreamsHydrated,
+} from "./cloud/multiplayer/multiplayerLiveStore";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -449,6 +467,7 @@ type SidebarOptimisticDrop = {
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly scopedThreadIds: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
@@ -542,6 +561,8 @@ function routeThreadOnly(
 function useSidebarThreads(input: {
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly workstreamScopeId: string | null;
+  readonly scopedThreadIds: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
@@ -557,6 +578,8 @@ function useSidebarThreads(input: {
   const {
     projectScopeKey,
     scopedProjectKeys,
+    workstreamScopeId,
+    scopedThreadIds,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
@@ -592,6 +615,38 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
+  // Workstream-filtered lists are small and often contain only working or settled threads,
+  // so shelves start open while filtered without changing the user's global shelf preferences.
+  const [workstreamShelfState, setWorkstreamShelfState] = useState<{
+    readonly workstreamId: string | null;
+    readonly settled: boolean;
+    readonly snoozed: boolean;
+    readonly working: boolean;
+  }>({ workstreamId: null, settled: true, snoozed: true, working: true });
+  if (workstreamShelfState.workstreamId !== workstreamScopeId) {
+    setWorkstreamShelfState({
+      workstreamId: workstreamScopeId,
+      settled: true,
+      snoozed: true,
+      working: true,
+    });
+  }
+  const hasWorkstreamScope = workstreamScopeId !== null;
+  const effectiveSettledShelfExpanded = hasWorkstreamScope
+    ? workstreamShelfState.workstreamId === workstreamScopeId
+      ? workstreamShelfState.settled
+      : true
+    : settledShelfExpanded;
+  const effectiveSnoozedShelfExpanded = hasWorkstreamScope
+    ? workstreamShelfState.workstreamId === workstreamScopeId
+      ? workstreamShelfState.snoozed
+      : true
+    : snoozedShelfExpanded;
+  const effectiveWorkingShelfExpanded = hasWorkstreamScope
+    ? workstreamShelfState.workstreamId === workstreamScopeId
+      ? workstreamShelfState.working
+      : true
+    : workingShelfExpanded;
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
@@ -611,6 +666,7 @@ function useSidebarThreads(input: {
   const partition = partitionSidebarThreads({
     threads,
     scopedProjectKeys,
+    scopedThreadIds,
     delegatedUnderParent,
     serverConfigs,
     connectedEnvironmentIds,
@@ -630,25 +686,29 @@ function useSidebarThreads(input: {
   } = partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
-    scopes: resolveOlderSettledScopes({
-      environmentIds: [...serverConfigs.keys()],
-      scopedProjectKeys,
-    }),
-    expanded: settledShelfExpanded,
+    scopes: hasWorkstreamScope
+      ? []
+      : resolveOlderSettledScopes({
+          environmentIds: [...serverConfigs.keys()],
+          scopedProjectKeys,
+        }),
+    expanded: !hasWorkstreamScope && effectiveSettledShelfExpanded,
     visibleCount: settledVisibleCount,
   });
   const shelves = deriveThreadListShelves({
     workingThreads,
     snoozedThreads,
     settledThreads,
-    workingShelfExpanded,
-    snoozedShelfExpanded,
-    settledShelfExpanded,
+    workingShelfExpanded: effectiveWorkingShelfExpanded,
+    snoozedShelfExpanded: effectiveSnoozedShelfExpanded,
+    settledShelfExpanded: effectiveSettledShelfExpanded,
     workingRouteThreadKey: routeRowThreadKey,
     parkedRouteThreadKey: shelfRouteThreadKey,
     settledLimit: settledVisibleCount,
-    isListedSettled: olderSettledShelf.isListed,
-    unloadedSettledCount: olderSettledShelf.unloadedCount(partition.visibleThreads),
+    isListedSettled: hasWorkstreamScope ? undefined : olderSettledShelf.isListed,
+    unloadedSettledCount: hasWorkstreamScope
+      ? 0
+      : olderSettledShelf.unloadedCount(partition.visibleThreads),
   });
   const olderSettledFailed = useOlderSettledShelfGrowth(
     olderSettledShelf,
@@ -734,12 +794,45 @@ function useSidebarThreads(input: {
         scopeKey: current.scopeKey,
         count: current.count + THREAD_LIST_SETTLED_PAGE_COUNT,
       })),
-    settledShelfExpanded,
-    toggleSettledShelf: () => setSettledShelfExpanded((value) => !value),
-    snoozedShelfExpanded,
-    toggleSnoozedShelf: () => setSnoozedShelfExpanded((value) => !value),
-    workingShelfExpanded,
-    toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
+    settledShelfExpanded: effectiveSettledShelfExpanded,
+    toggleSettledShelf: () => {
+      if (hasWorkstreamScope) {
+        setWorkstreamShelfState((current) => ({
+          workstreamId: workstreamScopeId,
+          settled: current.workstreamId === workstreamScopeId ? !current.settled : false,
+          snoozed: current.workstreamId === workstreamScopeId ? current.snoozed : true,
+          working: current.workstreamId === workstreamScopeId ? current.working : true,
+        }));
+        return;
+      }
+      setSettledShelfExpanded((value) => !value);
+    },
+    snoozedShelfExpanded: effectiveSnoozedShelfExpanded,
+    toggleSnoozedShelf: () => {
+      if (hasWorkstreamScope) {
+        setWorkstreamShelfState((current) => ({
+          workstreamId: workstreamScopeId,
+          settled: current.workstreamId === workstreamScopeId ? current.settled : true,
+          snoozed: current.workstreamId === workstreamScopeId ? !current.snoozed : false,
+          working: current.workstreamId === workstreamScopeId ? current.working : true,
+        }));
+        return;
+      }
+      setSnoozedShelfExpanded((value) => !value);
+    },
+    workingShelfExpanded: effectiveWorkingShelfExpanded,
+    toggleWorkingShelf: () => {
+      if (hasWorkstreamScope) {
+        setWorkstreamShelfState((current) => ({
+          workstreamId: workstreamScopeId,
+          settled: current.workstreamId === workstreamScopeId ? current.settled : true,
+          snoozed: current.workstreamId === workstreamScopeId ? current.snoozed : true,
+          working: current.workstreamId === workstreamScopeId ? !current.working : false,
+        }));
+        return;
+      }
+      setWorkingShelfExpanded((value) => !value);
+    },
     projectFolders,
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
       const keys = sidebarFolderExpansionKeys(group);
@@ -768,6 +861,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const {
     threads,
     scopedProjectKeys,
+    scopedThreadIds,
     delegatedUnderParent,
     serverConfigs,
     optimisticDrop,
@@ -781,6 +875,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     threads,
     now: preciseNow,
     scopedProjectKeys,
+    scopedThreadIds,
     delegatedUnderParent,
     workingShelfEnabled,
     sortActiveBySend,
@@ -1143,6 +1238,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     select: (matches) =>
       matches.find((match) => isSidebarUtilityPage(match.pathname))?.pathname ?? null,
   });
+  const routeWorkstreamId = useMatches({
+    select: (matches) => {
+      for (let index = matches.length - 1; index >= 0; index -= 1) {
+        const params = matches[index]?.params as { workstreamId?: unknown } | undefined;
+        if (typeof params?.workstreamId === "string" && params.workstreamId.length > 0) {
+          return params.workstreamId;
+        }
+      }
+      return null;
+    },
+  });
+  const dockyardContext = useDockyardContext();
   const routeDraftThread = useComposerDraftStore((store) =>
     routeTarget?.kind === "draft" ? store.getDraftSession(routeTarget.draftId) : null,
   );
@@ -1153,6 +1260,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+  const persistedWorkstreamScopeId = useUiStateStore((store) => store.sidebarWorkstreamScopeId);
+  const setPersistedWorkstreamScopeId = useUiStateStore(
+    (store) => store.setSidebarWorkstreamScopeId,
+  );
+  const workstreamLookupId =
+    dockyardContext === null ? null : (routeWorkstreamId ?? persistedWorkstreamScopeId);
+  const mergedWorkstreamScopeId = useWorkstreamMergedInto(workstreamLookupId);
+  const resolvedWorkstreamLookupId = mergedWorkstreamScopeId ?? workstreamLookupId;
+  const workstreamSummary = useWorkstreamById(resolvedWorkstreamLookupId);
+  const workstreamsHydrated = useWorkstreamsHydrated();
+  const workstreamDetailState = useWorkstreamDetail(resolvedWorkstreamLookupId);
+  const threadAccessById = useThreadAccessById(
+    resolvedWorkstreamLookupId !== null && workstreamDetailState.detail === null,
+  );
+  const pendingDraftWorkstreams = usePendingDraftWorkstreams(resolvedWorkstreamLookupId !== null);
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
@@ -1238,7 +1360,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // The viewport outlives the scope and does not anchor, so a new list starts at the top.
   const setProjectScopeKeys = useStableCallback((keys: readonly string[]) => {
     clearSelection();
+    setPersistedWorkstreamScopeId(null);
     setPersistedProjectScopeKeys(keys);
+    scrollSidebarToTop(sidebarContentRef.current);
+  });
+  const clearWorkstreamScope = useStableCallback(() => {
+    clearSelection();
+    setPersistedWorkstreamScopeId(null);
+    scrollSidebarToTop(sidebarContentRef.current);
+  });
+  const handleWorkstreamScopeChange = useStableCallback(() => {
     scrollSidebarToTop(sidebarContentRef.current);
   });
   // A scope whose project is gone reads as all projects once every snapshot has
@@ -1282,22 +1413,57 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // null is left for Settings' gap.
   const routeRevealKey =
     routeRowThreadKey ??
-    (routeTarget?.kind === "draft"
-      ? `draft:${routeTarget.draftId}`
-      : routeUtilityPathname === null
-        ? null
-        : `page:${routeUtilityPathname}`);
+    (routeWorkstreamId !== null
+      ? `workstream:${routeWorkstreamId}`
+      : routeTarget?.kind === "draft"
+        ? `draft:${routeTarget.draftId}`
+        : routeUtilityPathname === null
+          ? null
+          : `page:${routeUtilityPathname}`);
+
+  const pendingWorkstreamRouteId =
+    dockyardContext === null
+      ? null
+      : resolvePendingWorkstreamRouteId(routeReveal, routeWorkstreamId);
+  const rawWorkstreamScopeId =
+    dockyardContext === null ? null : (pendingWorkstreamRouteId ?? persistedWorkstreamScopeId);
+  const candidateWorkstreamScopeId =
+    rawWorkstreamScopeId === null
+      ? null
+      : rawWorkstreamScopeId === workstreamLookupId
+        ? resolvedWorkstreamLookupId
+        : rawWorkstreamScopeId;
+  const missingWorkstreamScope =
+    workstreamsHydrated && candidateWorkstreamScopeId !== null && workstreamSummary === null;
+  const preRevealWorkstreamScope =
+    candidateWorkstreamScopeId === null || missingWorkstreamScope ? null : workstreamSummary;
+  const preRevealWorkstreamThreadIds =
+    preRevealWorkstreamScope === null
+      ? null
+      : resolveWorkstreamThreadIds({
+          workstreamId: preRevealWorkstreamScope.id,
+          workstream: preRevealWorkstreamScope,
+          detail: workstreamDetailState.detail,
+          threadAccessList:
+            workstreamDetailState.detail === null ? threadAccessById.values() : null,
+          pendingDraftWorkstreams,
+        });
 
   // History, the palette and links can open a thread the scope hides or the list
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
   // thread once. Render decides the widening, so the first frame of the new route
   // already lists the row; the active row's ref callback scrolls to it.
-  const { hiddenThread: revealHiddenThread } = resolveSidebarRouteReveal({
+  const { hiddenThread: revealHiddenThread, hiddenByWorkstreamScope } = resolveSidebarRouteReveal({
     reveal: routeReveal,
     routeKey: routeRevealKey,
     routeKeyInPlace,
     isSearching: !showThreadList,
-    scopedProjectKeys: chosenProjectScope.scopedProjectKeys,
+    scopedProjectKeys:
+      preRevealWorkstreamScope !== null ? null : chosenProjectScope.scopedProjectKeys,
+    scopedThreadIds:
+      preRevealWorkstreamScope !== null && workstreamDetailState.detail !== null
+        ? preRevealWorkstreamThreadIds
+        : null,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
@@ -1305,6 +1471,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? threads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
+  const activeWorkstreamScope = hiddenByWorkstreamScope ? null : preRevealWorkstreamScope;
+  const activeWorkstreamScopeId = activeWorkstreamScope?.id ?? null;
+  const scopedWorkstreamThreadIds =
+    activeWorkstreamScope === null ? null : preRevealWorkstreamThreadIds;
+  const workstreamDetailLoading =
+    activeWorkstreamScope !== null &&
+    workstreamDetailState.detail === null &&
+    workstreamDetailState.loading;
   const revealProjectGroup =
     revealHiddenThread === null
       ? undefined
@@ -1329,7 +1503,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   } = widenedProjectScopeKeys === null
     ? chosenProjectScope
     : resolveProjectScope(widenedProjectScopeKeys);
-  const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
+  const effectiveProjectScopeKeys = activeWorkstreamScope !== null ? [] : projectScopeKeys;
+  const effectiveScopedProjectGroups = activeWorkstreamScope !== null ? [] : scopedProjectGroups;
+  const effectiveScopedProjectKeys = activeWorkstreamScope !== null ? null : scopedProjectKeys;
+  const projectScopeKey = JSON.stringify([
+    activeWorkstreamScopeId,
+    effectiveProjectScopeKeys,
+    excludedIds,
+  ]);
   const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
     const keys = filterSidebarProjectScopeKeysByEnvironment({
       groups: projectGroups,
@@ -1348,7 +1529,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const toggleProjectScopeKey = useStableCallback((key: string) =>
     setProjectScopeKeys(
-      projectScopeKeys.includes(key)
+      effectiveProjectScopeKeys.includes(key)
         ? persistedProjectScopeKeys.filter(
             (candidate) =>
               resolveSidebarProjectScopeKey({
@@ -1357,7 +1538,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settings: projectGroupingSettings,
               }) !== key,
           )
-        : [...persistedProjectScopeKeys, key],
+        : activeWorkstreamScope !== null
+          ? [key]
+          : [...persistedProjectScopeKeys, key],
     ),
   );
   // The widened scope outlives the reveal, so it is written back to the persisted
@@ -1370,6 +1553,60 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     clearSelection();
     setPersistedProjectScopeKeys(widenedProjectScopeKeys);
   }, [clearSelection, widenedProjectScopeKeys, setPersistedProjectScopeKeys]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the scoped workstream's detail and syncs route-driven or merged workstream scope changes to the UI store
+  useEffect(() => {
+    if (
+      candidateWorkstreamScopeId !== null &&
+      !missingWorkstreamScope &&
+      workstreamDetailState.detail === null &&
+      !workstreamDetailState.loading &&
+      workstreamDetailState.error === null
+    ) {
+      void loadWorkstreamDetail(candidateWorkstreamScopeId);
+    }
+    if (pendingWorkstreamRouteId !== null) {
+      const targetId =
+        pendingWorkstreamRouteId === workstreamLookupId
+          ? resolvedWorkstreamLookupId
+          : pendingWorkstreamRouteId;
+      completeSidebarRouteReveal(routeReveal);
+      if (targetId !== null && persistedWorkstreamScopeId !== targetId) {
+        clearSelection();
+        setPersistedWorkstreamScopeId(targetId);
+        scrollSidebarToTop(sidebarContentRef.current);
+      }
+      return;
+    }
+    if (hiddenByWorkstreamScope || missingWorkstreamScope) {
+      if (persistedWorkstreamScopeId !== null) {
+        clearSelection();
+        setPersistedWorkstreamScopeId(null);
+      }
+      return;
+    }
+    if (
+      mergedWorkstreamScopeId !== null &&
+      persistedWorkstreamScopeId !== null &&
+      persistedWorkstreamScopeId !== mergedWorkstreamScopeId
+    ) {
+      setPersistedWorkstreamScopeId(mergedWorkstreamScopeId);
+    }
+  }, [
+    candidateWorkstreamScopeId,
+    clearSelection,
+    hiddenByWorkstreamScope,
+    mergedWorkstreamScopeId,
+    missingWorkstreamScope,
+    pendingWorkstreamRouteId,
+    persistedWorkstreamScopeId,
+    resolvedWorkstreamLookupId,
+    routeReveal,
+    setPersistedWorkstreamScopeId,
+    workstreamDetailState.detail,
+    workstreamDetailState.error,
+    workstreamDetailState.loading,
+    workstreamLookupId,
+  ]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
@@ -1380,7 +1617,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
-  const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
+  const scopedProjectRefs = effectiveScopedProjectGroups.flatMap(
+    (project) => project.memberProjectRefs,
+  );
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
@@ -1391,7 +1630,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         )
       : undefined;
   const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
-    ...(scopedProjectGroups.length === 0
+    ...(effectiveScopedProjectGroups.length === 0
       ? {}
       : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
     ...(searchEnvironmentLabels === undefined
@@ -1535,7 +1774,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     activeKeys,
   } = useSidebarThreads({
     projectScopeKey,
-    scopedProjectKeys,
+    scopedProjectKeys: effectiveScopedProjectKeys,
+    workstreamScopeId: activeWorkstreamScopeId,
+    scopedThreadIds: scopedWorkstreamThreadIds,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
@@ -1544,13 +1785,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeRowThreadKey,
     departingThreadKey,
     folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
+      ? effectiveScopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
           [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
+        : effectiveScopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+      activeWorkstreamScope === null &&
+      (effectiveScopedProjectGroups.length > 0 || (group.pinned && !group.archived)),
   });
 
   const setThreadGroups = useSetThreadGroups();
@@ -1707,10 +1949,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
 
   const { draftIds, routeDraftComposer } = useSidebarDrafts(
-    scopedProjectKeys,
+    effectiveScopedProjectKeys,
     routeDraftIdForRows,
     draftTerminalLabels,
     excludedEnvironmentIds,
+    scopedWorkstreamThreadIds,
   );
   // Draft rows sit above the threads, so jumps and traversal reach them first.
   // Search hides them, so they drop out while it is open.
@@ -2530,7 +2773,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       workingThreads.length +
       snoozedThreads.length ===
       0 &&
-    (settledCount === 0 || scopedProjectGroups.length > 0);
+    (settledCount === 0 || (activeWorkstreamScope === null && scopedProjectGroups.length > 0));
   const showEmptyState = useComposerDraftStore(
     (store) =>
       canShowEmptyState &&
@@ -2538,8 +2781,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ([draftKey, session]) =>
           session.promotedTo == null &&
           !excludedEnvironmentIds.has(session.environmentId) &&
-          (scopedProjectKeys === null ||
-            scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
+          (effectiveScopedProjectKeys === null ||
+            effectiveScopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
+          (scopedWorkstreamThreadIds === null || scopedWorkstreamThreadIds.has(session.threadId)) &&
           (draftTerminalLabel(session, draftTerminalLabels) !== null ||
             composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
       ),
@@ -3791,7 +4035,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ? scopeGroups
           : boringSidebarEnabled
             ? []
-            : scopedProjectGroups,
+            : effectiveScopedProjectGroups,
       viewed,
     });
     if (scopedProjectRef) {
@@ -3823,7 +4067,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
-      <WorkstreamsSidebarSection />
+      <WorkstreamsSidebarSection onWorkstreamScopeChange={handleWorkstreamScopeChange} />
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(
@@ -3860,8 +4104,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   excludedEnvironmentIds={excludedEnvironmentIds}
                   onChangeEnvironmentFilter={changeEnvironmentFilter}
                   scopeGroups={scopeGroups}
-                  scopedProjectGroups={scopedProjectGroups}
-                  projectScopeKeys={projectScopeKeys}
+                  scopedProjectGroups={effectiveScopedProjectGroups}
+                  projectScopeKeys={effectiveProjectScopeKeys}
                   showProjectEnvironments={showProjectEnvironments}
                   primaryEnvironmentId={primaryEnvironmentId}
                   environmentMachineById={environmentMachineById}
@@ -3887,7 +4131,35 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchHighlight={searchHighlight}
               onClearSearch={clearThreadSearch}
             />
-            {scopedProjectGroups.length > 0 && !showEmptyState ? (
+            {activeWorkstreamScope !== null && !showEmptyState ? (
+              <div className="mt-1 flex px-2">
+                <SharedTooltipTrigger
+                  label={<T>Show all threads</T>}
+                  render={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="max-w-full"
+                      data-testid="sidebar-workstream-scope-pill"
+                      onClick={clearWorkstreamScope}
+                    />
+                  }
+                >
+                  <span className="sr-only">
+                    <T>Show all threads</T>
+                  </span>
+                  <PersistentAgentAvatar
+                    seed={resolveWorkstreamCoordinatorAvatarSeed(activeWorkstreamScope)}
+                    size={14}
+                    className="size-3.5"
+                  />
+                  <span className="truncate" dir="auto">
+                    {activeWorkstreamScope.title}
+                  </span>
+                  <XIcon aria-hidden />
+                </SharedTooltipTrigger>
+              </div>
+            ) : effectiveScopedProjectGroups.length > 0 && !showEmptyState ? (
               <div className="mt-1 flex px-2">
                 <SharedTooltipTrigger
                   label={<T>Show all projects</T>}
@@ -3909,7 +4181,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   </span>
                   <ListFilterIcon aria-hidden />
                   <span className="truncate" dir="auto">
-                    {scopedProjectGroups.map((project) => project.displayName).join(", ")}
+                    {effectiveScopedProjectGroups.map((project) => project.displayName).join(", ")}
                   </span>
                   <XIcon aria-hidden />
                 </SharedTooltipTrigger>
@@ -3919,15 +4191,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarQuestionsSection
-          scopedProjectKeys={scopedProjectKeys}
+          scopedProjectKeys={effectiveScopedProjectKeys}
+          scopedThreadIds={scopedWorkstreamThreadIds}
           excludedEnvironmentIds={excludedEnvironmentIds}
           searchQuery={threadSearchQuery}
           threads={allThreads}
           projectByKey={projectByKey}
         />
         <SharedThreadsSidebarSection
-          scopedProjectGroups={scopedProjectGroups}
-          scopedProjectKeys={scopedProjectKeys}
+          scopedProjectGroups={effectiveScopedProjectGroups}
+          scopedProjectKeys={effectiveScopedProjectKeys}
+          scopedThreadIds={scopedWorkstreamThreadIds}
           excludedEnvironmentIds={excludedEnvironmentIds}
           searchQuery={threadSearchQuery}
           localProjects={projects}
@@ -4027,16 +4301,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Add project</T>
                   </button>
                 </>
-              ) : scopedProjectGroups.length > 0 ? (
+              ) : activeWorkstreamScope !== null ? (
+                workstreamDetailLoading ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <Spinner size="xs" />
+                    <span>
+                      <T>Loading workstream threads…</T>
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <span>
+                      {gt`No threads in ${{ workstream: activeWorkstreamScope.title }} yet`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearWorkstreamScope}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    >
+                      <T>Show all threads</T>
+                    </button>
+                  </>
+                )
+              ) : effectiveScopedProjectGroups.length > 0 ? (
                 <>
                   <span>
                     {settledCount > 0
-                      ? scopedProjectGroups.length > 1
+                      ? effectiveScopedProjectGroups.length > 1
                         ? gt`No active threads in these projects`
-                        : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
-                      : scopedProjectGroups.length > 1
+                        : gt`No active threads in ${{ project: effectiveScopedProjectGroups[0]!.displayName }}`
+                      : effectiveScopedProjectGroups.length > 1
                         ? gt`No threads in these projects yet`
-                        : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
+                        : gt`No threads in ${{ project: effectiveScopedProjectGroups[0]!.displayName }} yet`}
                   </span>
                   <button
                     type="button"

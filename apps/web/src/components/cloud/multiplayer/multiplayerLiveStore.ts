@@ -88,6 +88,11 @@ const EMPTY_PROMPT_SUGGESTIONS: ReadonlyArray<OrgThreadPromptSuggestion> = [];
 const EMPTY_ORG_TASKS: ReadonlyArray<OrgPickupableTask> = [];
 const EMPTY_MACHINE_STATUSES: ReadonlyMap<string, OrgMachineStatus> = new Map();
 const EMPTY_OWN_MACHINE_ONLINE: ReadonlyMap<string, boolean> = new Map();
+const EMPTY_THREAD_ACCESS_MAP: ReadonlyMap<string, ThreadAccessSummary | null> = new Map();
+const EMPTY_PENDING_DRAFT_WORKSTREAMS: ReadonlyMap<
+  string,
+  { readonly id: string; readonly title: string }
+> = new Map();
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
@@ -1236,6 +1241,15 @@ export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
 }
 
+export function getWorkstreamsHydratedSnapshot(): boolean {
+  return workstreamCache.hydrated;
+}
+
+export function getWorkstreamByIdSnapshot(workstreamId: string | null): WorkstreamSummary | null {
+  if (!workstreamId) return null;
+  return workstreamCache.list.find((workstream) => workstream.id === workstreamId) ?? null;
+}
+
 function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
   return cloudProjectsCache.list;
 }
@@ -1398,7 +1412,8 @@ export async function unbindCloudProjectCheckoutOptimistic(
   return result;
 }
 
-export function getWorkstreamDetailSnapshot(workstreamId: string): WorkstreamDetailState {
+export function getWorkstreamDetailSnapshot(workstreamId: string | null): WorkstreamDetailState {
+  if (!workstreamId) return EMPTY_WORKSTREAM_DETAIL_STATE;
   return workstreamCache.details.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
 }
 
@@ -2150,7 +2165,23 @@ export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
   );
 }
 
-export function useWorkstreamDetail(workstreamId: string): WorkstreamDetailState {
+export function useWorkstreamsHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamsHydratedSnapshot,
+    () => false,
+  );
+}
+
+export function useWorkstreamById(workstreamId: string | null): WorkstreamSummary | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamByIdSnapshot(workstreamId),
+    () => null,
+  );
+}
+
+export function useWorkstreamDetail(workstreamId: string | null): WorkstreamDetailState {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
     () => getWorkstreamDetailSnapshot(workstreamId),
@@ -2173,11 +2204,12 @@ export function useCloudMemories(): ReadonlyArray<CloudMemory> {
     () => EMPTY_CLOUD_MEMORIES,
   );
 }
-export function getWorkstreamMergedIntoSnapshot(workstreamId: string): string | null {
+export function getWorkstreamMergedIntoSnapshot(workstreamId: string | null): string | null {
+  if (!workstreamId) return null;
   return mergedInto.get(workstreamId) ?? null;
 }
 
-export function useWorkstreamMergedInto(workstreamId: string): string | null {
+export function useWorkstreamMergedInto(workstreamId: string | null): string | null {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
     () => getWorkstreamMergedIntoSnapshot(workstreamId),
@@ -2214,6 +2246,16 @@ export function useThreadAccess(threadId: string): ThreadAccessSummary | null | 
     subscribeMultiplayerLiveStore,
     () => getThreadAccessSnapshot(threadId),
     () => undefined,
+  );
+}
+
+export function useThreadAccessById(
+  enabled = true,
+): ReadonlyMap<string, ThreadAccessSummary | null> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? threadAccessById : EMPTY_THREAD_ACCESS_MAP),
+    () => EMPTY_THREAD_ACCESS_MAP,
   );
 }
 
@@ -2315,16 +2357,20 @@ export function useActiveClaimedTaskForThread(
   );
 }
 
-const pendingDraftWorkstreamByThreadId = new Map<
+let pendingDraftWorkstreamByThreadId: ReadonlyMap<
   string,
   { readonly id: string; readonly title: string }
->();
+> = EMPTY_PENDING_DRAFT_WORKSTREAMS;
 
 export function setPendingDraftWorkstream(
   threadId: string,
   workstream: { readonly id: string; readonly title: string },
 ): void {
-  pendingDraftWorkstreamByThreadId.set(threadId, workstream);
+  const existing = pendingDraftWorkstreamByThreadId.get(threadId);
+  if (existing && existing.id === workstream.id && existing.title === workstream.title) return;
+  const next = new Map(pendingDraftWorkstreamByThreadId);
+  next.set(threadId, workstream);
+  pendingDraftWorkstreamByThreadId = next;
   notifyListeners();
 }
 
@@ -2336,7 +2382,10 @@ export function getPendingDraftWorkstream(
 }
 
 export function clearPendingDraftWorkstream(threadId: string): void {
-  if (!pendingDraftWorkstreamByThreadId.delete(threadId)) return;
+  if (!pendingDraftWorkstreamByThreadId.has(threadId)) return;
+  const next = new Map(pendingDraftWorkstreamByThreadId);
+  next.delete(threadId);
+  pendingDraftWorkstreamByThreadId = next.size === 0 ? EMPTY_PENDING_DRAFT_WORKSTREAMS : next;
   notifyListeners();
 }
 
@@ -2347,6 +2396,16 @@ export function usePendingDraftWorkstream(
     subscribeMultiplayerLiveStore,
     () => getPendingDraftWorkstream(threadId),
     () => null,
+  );
+}
+
+export function usePendingDraftWorkstreams(
+  enabled = true,
+): ReadonlyMap<string, { readonly id: string; readonly title: string }> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? pendingDraftWorkstreamByThreadId : EMPTY_PENDING_DRAFT_WORKSTREAMS),
+    () => EMPTY_PENDING_DRAFT_WORKSTREAMS,
   );
 }
 
@@ -2393,7 +2452,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
-  pendingDraftWorkstreamByThreadId.clear();
+  pendingDraftWorkstreamByThreadId = EMPTY_PENDING_DRAFT_WORKSTREAMS;
   pendingDraftAccessModeByThreadId.clear();
   closeSocket();
   presenceStack.length = 0;

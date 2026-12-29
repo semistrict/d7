@@ -1,6 +1,7 @@
 import {
   buildWorkstreamCoordinatorIdentity,
   buildWorkstreamCoordinatorPrompt,
+  resolveWorkstreamCoordinatorAvatarSeed,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamLinkedThread,
@@ -131,7 +132,7 @@ export function WorkstreamCoordinatorCard({
         })
       : null;
   const coordinatorSeed = workstreamCoordinatorAvatarSeed(workstream.id);
-  const avatarSeed = coordinator?.avatarSeed || coordinatorSeed;
+  const avatarSeed = resolveWorkstreamCoordinatorAvatarSeed(workstream);
   const identity = buildWorkstreamCoordinatorIdentity(workstream);
   const isWorkstreamCoordinatorIdentity = (
     shell: (typeof localShells)[number] | undefined,

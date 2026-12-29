@@ -7,6 +7,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
 const TAB_PROJECT_SCOPE_KEY = "t3code:sidebar-project-scope:v1";
+const TAB_WORKSTREAM_SCOPE_KEY = "t3code:sidebar-workstream-scope:v1";
 const isEnvironmentId = Schema.is(EnvironmentId);
 const LEGACY_PERSISTED_STATE_KEYS = [
   "t3code:renderer-state:v8",
@@ -192,6 +193,26 @@ function readPersistedState(): UiState | null {
 function writeTabProjectScope(projectKeys: readonly string[]): void {
   try {
     window.sessionStorage.setItem(TAB_PROJECT_SCOPE_KEY, JSON.stringify(projectKeys));
+  } catch {}
+}
+
+function readTabWorkstreamScope(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return sanitizeOptionalKey(window.sessionStorage.getItem(TAB_WORKSTREAM_SCOPE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeTabWorkstreamScope(workstreamId: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (workstreamId) {
+      window.sessionStorage.setItem(TAB_WORKSTREAM_SCOPE_KEY, workstreamId);
+    } else {
+      window.sessionStorage.removeItem(TAB_WORKSTREAM_SCOPE_KEY);
+    }
   } catch {}
 }
 
@@ -388,10 +409,12 @@ export function reorderProjects(
 }
 
 interface UiStateStore extends UiState {
+  sidebarWorkstreamScopeId: string | null;
   markThreadVisited: (threadId: string, visitedAt: string) => void;
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
+  setSidebarWorkstreamScopeId: (workstreamId: string | null) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
   reorderProjects: (groups: readonly ProjectOrderGroup[], from: number, to: number) => void;
@@ -432,6 +455,7 @@ const debouncedPersistState = new Debouncer(
 
 export const useUiStateStore = create<UiStateStore>((set) => ({
   ...readInitialState(),
+  sidebarWorkstreamScopeId: readTabWorkstreamScope(),
   markThreadVisited: (threadId, visitedAt) =>
     set((state) => {
       const next = markThreadVisited(state, threadId, visitedAt);
@@ -448,6 +472,13 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => setDefaultAdvertisedEndpointKey(state, key)),
   setSidebarProjectScopeKeys: (projectKeys) =>
     set((state) => setSidebarProjectScopeKeys(state, projectKeys)),
+  setSidebarWorkstreamScopeId: (workstreamId) =>
+    set((state) => {
+      const next = sanitizeOptionalKey(workstreamId);
+      return state.sidebarWorkstreamScopeId === next
+        ? state
+        : { ...state, sidebarWorkstreamScopeId: next };
+    }),
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),
@@ -455,6 +486,9 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
 }));
 
 useUiStateStore.subscribe((state, previous) => {
+  if (state.sidebarWorkstreamScopeId !== previous.sidebarWorkstreamScopeId) {
+    writeTabWorkstreamScope(state.sidebarWorkstreamScopeId);
+  }
   if (state.projectExpandedById !== previous.projectExpandedById) {
     const changes: Record<string, boolean> = (pendingPreferences.projectExpandedById ??= {});
     for (const [id, expanded] of Object.entries(state.projectExpandedById)) {
