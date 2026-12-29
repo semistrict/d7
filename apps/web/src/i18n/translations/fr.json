@@ -14413,5 +14413,18 @@
   "3fe9728594a7340c": "Effacer les filtres",
   "b288a0e62c48101b": "Le workstream est fermé",
   "388050ca93beb097": "Rouvrez ce workstream avant de redémarrer son coordinateur.",
-  "30cc0941962c1a2a": "Le workstream n’est plus ouvert pour l’attribution d’un coordinateur."
+  "30cc0941962c1a2a": "Le workstream n’est plus ouvert pour l’attribution d’un coordinateur.",
+  "d19ec09a0f449ff8": "Décrivez ce que couvre ce domaine et quand les autres fils doivent créer des tâches dans ce workstream",
+  "39ec4e0be695cf3f": "Publié comme agent persistant",
+  "1563f786ccb02295": "Retiré de la liste des agents persistants",
+  "2906cba0f477635a": "Agent persistant",
+  "ce6c069a0c8c9629": "Les workstreams publiés apparaissent dans le prompt de démarrage de chaque fil de votre organisation afin que les agents y créent des tâches pour les sujets liés et réveillent ce coordinateur.",
+  "5ee508635010d6c3": "Publier dans la liste des agents persistants de l'organisation",
+  "cff48e37f02388fd": "Décochez pour ne plus lister ce workstream dans les prompts de démarrage des autres fils.",
+  "67c6d6c9ffe6f56f": "Quand créer des tâches ici",
+  "d7cb67389f313a35": "Utilise l'objectif du workstream par défaut si laissé vide",
+  "e95b187e0ef64d6a": "Publier comme agent persistant",
+  "72283fc968bcadbe": "Les autres fils de votre organisation voient ce workstream et y créent des tâches pour les sujets liés.",
+  "d12c5666e71f45d6": "Paramètres de la liste",
+  "63fb496cdaaf270c": "Publier l'agent"
 }

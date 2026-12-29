@@ -14362,5 +14362,18 @@
   "3fe9728594a7340c": "Borrar filtros",
   "b288a0e62c48101b": "El workstream está cerrado",
   "388050ca93beb097": "Vuelve a abrir este workstream antes de reiniciar su coordinador.",
-  "30cc0941962c1a2a": "El workstream ya no está abierto para asignar un coordinador."
+  "30cc0941962c1a2a": "El workstream ya no está abierto para asignar un coordinador.",
+  "d19ec09a0f449ff8": "Describe qué abarca este dominio y cuándo otros hilos deben crear tareas en este workstream",
+  "39ec4e0be695cf3f": "Publicado como agente persistente",
+  "1563f786ccb02295": "Eliminado del directorio de agentes persistentes",
+  "2906cba0f477635a": "Agente persistente",
+  "ce6c069a0c8c9629": "Los workstreams publicados aparecen en el prompt inicial de cada hilo de tu organización para que los agentes creen tareas aquí ante problemas relacionados y despierten a este coordinador.",
+  "5ee508635010d6c3": "Publicar en el directorio de agentes persistentes de la organización",
+  "cff48e37f02388fd": "Desmarca esta opción para dejar de incluir este workstream en los prompts iniciales de otros hilos.",
+  "67c6d6c9ffe6f56f": "Cuándo crear tareas aquí",
+  "d7cb67389f313a35": "Usa el objetivo del workstream por defecto si se deja vacío",
+  "e95b187e0ef64d6a": "Publicar como agente persistente",
+  "72283fc968bcadbe": "Otros hilos de tu organización ven este workstream y crean tareas aquí para problemas relacionados.",
+  "d12c5666e71f45d6": "Ajustes del directorio",
+  "63fb496cdaaf270c": "Publicar agente"
 }

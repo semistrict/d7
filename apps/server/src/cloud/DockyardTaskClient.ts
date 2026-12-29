@@ -22,6 +22,7 @@ import {
   formatWorkstreamCoordinatorName,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamPersistentAgentInput,
   type WorkstreamTaskPriority,
 } from "@t3tools/contracts/workstreams";
 import * as Cache from "effect/Cache";
@@ -167,6 +168,7 @@ export interface DockyardCreateWorkstreamPayload {
   readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+  readonly persistentAgent?: WorkstreamPersistentAgentInput | undefined;
 }
 
 export interface DockyardUpdateWorkstreamPayload {
@@ -178,6 +180,7 @@ export interface DockyardUpdateWorkstreamPayload {
   readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+  readonly persistentAgent?: WorkstreamPersistentAgentInput | null | undefined;
 }
 
 export interface DockyardAddWorkstreamItemPayload {
@@ -911,7 +914,15 @@ const make = Effect.gen(function* () {
 
     let workstreamTitle =
       typeof result.workstreamTitle === "string" ? result.workstreamTitle.trim() : "";
-    if (!workstreamTitle) {
+    let routingDescription =
+      Predicate.isObject(result.persistentAgent) &&
+      !Array.isArray(result.persistentAgent) &&
+      typeof (result.persistentAgent as Record<string, unknown>).description === "string"
+        ? ((result.persistentAgent as Record<string, unknown>).description as string).trim()
+        : typeof result.workstreamGoal === "string"
+          ? result.workstreamGoal.trim()
+          : "";
+    if (!workstreamTitle || !routingDescription) {
       const detail = yield* requestJson("GET", workstreamPath(rawWorkstreamId)).pipe(
         Effect.orElseSucceed(() => null),
       );
@@ -921,8 +932,17 @@ const make = Effect.gen(function* () {
         !Array.isArray(detail.workstream)
           ? (detail.workstream as Record<string, unknown>)
           : null;
-      if (typeof ws?.title === "string") {
+      if (!workstreamTitle && typeof ws?.title === "string") {
         workstreamTitle = ws.title.trim();
+      }
+      if (!routingDescription && ws !== null) {
+        const pa =
+          Predicate.isObject(ws.persistentAgent) && !Array.isArray(ws.persistentAgent)
+            ? (ws.persistentAgent as Record<string, unknown>)
+            : null;
+        routingDescription =
+          (typeof pa?.description === "string" ? pa.description.trim() : "") ||
+          (typeof ws.goal === "string" ? ws.goal.trim() : "");
       }
     }
 
@@ -938,6 +958,7 @@ const make = Effect.gen(function* () {
     const identityDescription = formatWorkstreamCoordinatorDescription(
       rawWorkstreamId,
       workstreamTitle,
+      routingDescription,
     );
     const rawAvatarSeed =
       typeof coordinator.avatarSeed === "string" && coordinator.avatarSeed.trim().length > 0

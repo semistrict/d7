@@ -38,9 +38,12 @@ import {
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
+  sanitizeWorkstreamPersistentAgent,
   sanitizeWorkstreamThreadDefaults,
   sanitizeWorkstreamWatchFilter,
+  validateWorkstreamPersistentAgentInput,
   WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
+  WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorCheckpoint,
@@ -49,6 +52,9 @@ import {
   type WorkstreamCoordinatorModelSelection,
   type WorkstreamEventRecord,
   type WorkstreamEventType,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
+  type WorkstreamPersistentAgentRosterEntry,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadStatus,
@@ -704,6 +710,42 @@ interface StoredWorkstreamCoordinator {
   readonly previousStatus?: WorkstreamThreadStatus | null;
   readonly checkpoint?: WorkstreamCoordinatorCheckpoint | null;
   readonly pendingLaunches?: ReadonlyArray<string>;
+}
+
+const WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX = "WORKSTREAM_PERSISTENT_AGENT_CONFLICT:";
+const WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX = "WORKSTREAM_PERSISTENT_AGENT_INVALID:";
+
+export function isWorkstreamPersistentAgentConflictError(error: unknown): error is Error {
+  return (
+    error instanceof Error && error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX)
+  );
+}
+
+export function isWorkstreamPersistentAgentInvalidError(error: unknown): error is Error {
+  return (
+    error instanceof Error && error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX)
+  );
+}
+
+export function stripWorkstreamPersistentAgentErrorPrefix(error: Error): string {
+  if (error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX)) {
+    return error.message.slice(WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX.length);
+  }
+  if (error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX)) {
+    return error.message.slice(WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX.length);
+  }
+  return error.message;
+}
+
+function parseStoredPersistentAgent(
+  raw: string | null | undefined,
+): WorkstreamPersistentAgent | null {
+  if (!raw) return null;
+  try {
+    return sanitizeWorkstreamPersistentAgent(JSON.parse(raw));
+  } catch {
+    return null;
+  }
 }
 
 function parseLeaseState(value: unknown): StoredCoordinatorLeaseState {
@@ -2426,6 +2468,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       storedCoordinator,
       storedCoordinator ? this.workstreamEvents.latestSeq(row.id) : 0,
     );
+    const persistentAgent = parseStoredPersistentAgent(row.persistent_agent_json);
     const threadCount = this.ctx.storage.sql
       .exec<{ thread_id: string; role: string | null }>(
         "SELECT thread_id, role FROM org_workstream_threads WHERE workstream_id = ?",
@@ -2458,6 +2501,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       noteCount,
       threadCount,
       coordinator,
+      persistentAgent,
       createdByUserId: row.created_by_user_id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -3149,6 +3193,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     handoff?: WorkstreamCoordinatorHandoff | null,
   ): string {
     const goal = ws.goal.trim();
+    const persistentAgent = parseStoredPersistentAgent(ws.persistent_agent_json);
     const handoffLines: string[] = [];
     if (handoff) {
       if (handoff.disconnectedMidTurn) {
@@ -3189,6 +3234,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return [
       `You are the coordinator for Dockyard 7 workstream "${ws.title}" (${ws.id}).`,
       ...(goal ? [`Goal: ${goal}`] : []),
+      ...(persistentAgent
+        ? [
+            `Persistent agent role (@${persistentAgent.slug}): ${persistentAgent.description}`,
+            "Other threads across the organization see this workstream in their startup prompt and file tasks here for related issues or requests.",
+          ]
+        : []),
       `Triggered by event #${trigger.seq} (${trigger.type}): ${trigger.summary}`,
       ...(handoffLines.length > 0
         ? ["", `<coordinator_handoff>\n${handoffLines.join("\n\n")}\n</coordinator_handoff>`]
@@ -3197,8 +3248,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       "Your responsibilities:",
       `1. Call \`d7_get_workstream\` and \`d7_list_workstream_events\` with \`workstreamId: ${JSON.stringify(ws.id)}\` right now to inspect all tasks, checks, notes, pull requests, recent events, and linked threads.`,
       "2. Act on the triggering event and keep the workstream state accurate: reconcile task and check statuses with what linked threads have actually completed, and settle finished threads you own when their work is done so stale blockers do not linger.",
-      "3. Keep work in flight: nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
-      "4. Save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine can take over seamlessly if this environment goes offline.",
+      "3. Keep work in flight: triage newly filed tasks, nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
+      '4. Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) and save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine or fresh thread can take over seamlessly.',
       "5. Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
     ].join("\n");
   }
@@ -4221,7 +4272,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           threadId,
           workstreamId: wsId,
           title: wsRow.title,
-          goal: wsRow.goal,
+          goal: parseStoredPersistentAgent(wsRow.persistent_agent_json)?.description || wsRow.goal,
           projectRepos,
           avatarSeed,
           prompt,
@@ -5150,6 +5201,47 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }));
   }
 
+  private resolveActivePersistentAgentSlugSync(
+    desired: WorkstreamPersistentAgent,
+    options: {
+      readonly excludeWorkstreamId?: string;
+      readonly explicitSlug: boolean;
+      readonly active: boolean;
+    },
+  ): WorkstreamPersistentAgent {
+    if (!options.active) return desired;
+    const activeSlugs = new Set<string>();
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; persistent_agent_json: string | null }>(
+        "SELECT id, persistent_agent_json FROM org_workstreams WHERE status = 'active' AND persistent_agent_json IS NOT NULL",
+      )
+      .toArray();
+    for (const row of rows) {
+      if (options.excludeWorkstreamId && row.id === options.excludeWorkstreamId) continue;
+      const parsed = parseStoredPersistentAgent(row.persistent_agent_json);
+      if (parsed) activeSlugs.add(parsed.slug);
+    }
+    if (!activeSlugs.has(desired.slug)) return desired;
+    if (options.explicitSlug) {
+      throw new Error(
+        `${WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX}Slug "@${desired.slug}" is already used by another active persistent-agent workstream.`,
+      );
+    }
+    for (let suffix = 2; suffix < 1000; suffix += 1) {
+      const tail = `-${suffix}`;
+      const base = desired.slug
+        .slice(0, Math.max(1, WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS - tail.length))
+        .replace(/-+$/g, "");
+      const candidate = `${base || "agent"}${tail}`;
+      if (!activeSlugs.has(candidate)) {
+        return { ...desired, slug: candidate };
+      }
+    }
+    throw new Error(
+      `${WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX}Could not find a unique persistent-agent slug for "${desired.slug}".`,
+    );
+  }
+
   async createWorkstream(input: {
     readonly title: string;
     readonly goal?: string;
@@ -5160,6 +5252,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly projectRepos?: ReadonlyArray<string>;
     readonly threadDefaults?: WorkstreamThreadDefaults | null;
     readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
+    readonly persistentAgent?: WorkstreamPersistentAgent | null;
+    readonly persistentAgentExplicitSlug?: boolean;
     readonly participantUserIds?: ReadonlyArray<string>;
     readonly participantTeamIds?: ReadonlyArray<string>;
     readonly createdByUserId: string;
@@ -5190,6 +5284,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const coordinatorModelSelectionJson = sanitizedCoordinatorModelSelection
       ? JSON.stringify(sanitizedCoordinatorModelSelection)
       : null;
+    const sanitizedPersistentAgent =
+      input.persistentAgent !== undefined && input.persistentAgent !== null
+        ? sanitizeWorkstreamPersistentAgent(input.persistentAgent)
+        : null;
+    const resolvedPersistentAgent = sanitizedPersistentAgent
+      ? this.resolveActivePersistentAgentSlugSync(sanitizedPersistentAgent, {
+          explicitSlug: input.persistentAgentExplicitSlug === true,
+          active: status === "active",
+        })
+      : null;
+    const persistentAgentJson = resolvedPersistentAgent
+      ? JSON.stringify(resolvedPersistentAgent)
+      : null;
     const participantUserIds = [
       ...new Set(
         [input.createdByUserId, ...(input.participantUserIds ?? [])]
@@ -5219,6 +5326,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           project_repos_json: projectReposJson,
           coordinator_model_selection_json: coordinatorModelSelectionJson,
           thread_defaults_json: threadDefaultsJson,
+          persistent_agent_json: persistentAgentJson,
           participant_user_ids_json: participantUserIdsJson,
           participant_team_ids_json: participantTeamIdsJson,
           created_by_user_id: input.createdByUserId,
@@ -5302,6 +5410,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly projectRepos?: ReadonlyArray<string>;
       readonly threadDefaults?: WorkstreamThreadDefaults | null;
       readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
+      readonly persistentAgent?: WorkstreamPersistentAgentInput | null;
     },
     source?: Watcher,
   ): Promise<WorkstreamSummary | null> {
@@ -5342,6 +5451,31 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             return sanitized ? JSON.stringify(sanitized) : null;
           })()
         : (existing.coordinator_model_selection_json ?? null);
+    const existingPersistentAgent = parseStoredPersistentAgent(existing.persistent_agent_json);
+    let nextPersistentAgentCandidate: WorkstreamPersistentAgent | null = existingPersistentAgent;
+    let explicitSlug = true;
+    if (patch.persistentAgent !== undefined) {
+      const checked = validateWorkstreamPersistentAgentInput(patch.persistentAgent, {
+        title,
+        goal,
+        existing: existingPersistentAgent,
+      });
+      if (!checked.ok) {
+        throw new Error(`${WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX}${checked.error}`);
+      }
+      nextPersistentAgentCandidate = checked.value;
+      explicitSlug = checked.explicitSlug;
+    }
+    const resolvedPersistentAgent = nextPersistentAgentCandidate
+      ? this.resolveActivePersistentAgentSlugSync(nextPersistentAgentCandidate, {
+          excludeWorkstreamId: id,
+          explicitSlug,
+          active: status === "active",
+        })
+      : null;
+    const persistentAgentJson = resolvedPersistentAgent
+      ? JSON.stringify(resolvedPersistentAgent)
+      : null;
 
     let teamId = existing.team_id;
     let teamSlug = existing.team_slug;
@@ -5390,6 +5524,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         project_repos_json: projectReposJson,
         coordinator_model_selection_json: coordinatorModelSelectionJson,
         thread_defaults_json: threadDefaultsJson,
+        persistent_agent_json: persistentAgentJson,
         ...(releaseExistingCoordinator ? { coordinator_json: null } : {}),
         updated_at: now,
       });
@@ -5422,7 +5557,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       teamId === existing.team_id &&
       teamSlug === existing.team_slug &&
       projectReposJson === (existing.project_repos_json ?? "[]") &&
-      threadDefaultsJson === (existing.thread_defaults_json ?? null);
+      threadDefaultsJson === (existing.thread_defaults_json ?? null) &&
+      persistentAgentJson === (existing.persistent_agent_json ?? null);
     if (status !== "archived" && !onlyCoordinatorModelChanged) {
       const completedNow = status === "completed" && existing.status !== "completed";
       await this.emitWorkstreamEvent({
@@ -8495,6 +8631,51 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         this.broadcastThreadAccessUpdated(record, { skipPeerBroadcast: true });
       }
     }
+  }
+
+  async getPersistentAgentWorkstreamsContext(
+    threadId: string,
+  ): Promise<Array<WorkstreamPersistentAgentRosterEntry>> {
+    const cleanThreadId = threadId.trim();
+    const rows = this.ctx.storage.sql
+      .exec<WorkstreamRow>(
+        `SELECT * FROM org_workstreams
+         WHERE status = 'active' AND persistent_agent_json IS NOT NULL
+         ORDER BY LOWER(title) ASC, id ASC`,
+      )
+      .toArray();
+    const entries: Array<WorkstreamPersistentAgentRosterEntry> = [];
+    for (const row of rows) {
+      const persistentAgent = parseStoredPersistentAgent(row.persistent_agent_json);
+      if (!persistentAgent) continue;
+      const storedCoord = parseStoredCoordinator(row.coordinator_json);
+      const hasActiveCoord =
+        storedCoord !== null &&
+        storedCoord.threadId !== null &&
+        !isUnassignedLeaseState(storedCoord.leaseState);
+      const coordinatorThreadId = hasActiveCoord ? storedCoord.threadId : null;
+      const coordinatorEnvironmentId = hasActiveCoord ? storedCoord.environmentId : null;
+      const coordinatorStatus =
+        coordinatorThreadId !== null
+          ? (this.threadReports.get(coordinatorThreadId)?.status ?? null)
+          : null;
+      const coordinatorLeaseState: WorkstreamCoordinatorLeaseState | "stopped" | null =
+        storedCoord?.leaseState ?? null;
+      entries.push({
+        workstreamId: row.id,
+        title: row.title,
+        slug: persistentAgent.slug,
+        description: persistentAgent.description,
+        projectRepos: this.parseWorkstreamProjectReposSync(row),
+        coordinatorThreadId,
+        coordinatorEnvironmentId,
+        coordinatorStatus,
+        coordinatorLeaseState,
+        isCurrentThreadCoordinator:
+          cleanThreadId.length > 0 && coordinatorThreadId === cleanThreadId,
+      });
+    }
+    return entries;
   }
 
   async getThreadWorkstreamContext(

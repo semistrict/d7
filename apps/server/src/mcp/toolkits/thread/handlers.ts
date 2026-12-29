@@ -700,68 +700,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       );
     }),
   ),
-  t3_thread_identity: McpToolAccess.writesOwnerWork("change persistent agent identities", (input) =>
-    Effect.gen(function* () {
-      const patch =
-        input.clear === true
-          ? undefined
-          : {
-              ...(input.name === undefined ? {} : { name: input.name }),
-              ...(input.description === undefined ? {} : { description: input.description }),
-              ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
-              ...(input.eventSubscriptions === undefined
-                ? {}
-                : { eventSubscriptions: input.eventSubscriptions }),
-            };
-      if (input.assumeFromThreadId !== undefined) {
-        if (input.clear || (patch && Object.keys(patch).length))
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Assume an identity separately from editing it.",
-          });
-        const { threads, projection } = yield* readThread(input.threadId);
-        const source = yield* readThread(input.assumeFromThreadId);
-        const threadId = projection.thread.id;
-        const result = yield* threads
-          .dispatch({
-            type: "thread.persistent-identity.assume",
-            commandId: yield* newCommandId(),
-            threadId,
-            sourceThreadId: source.projection.thread.id,
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-        return {
-          sequence: result.sequence,
-          threadId,
-          persistentIdentity:
-            (yield* readThread(threadId)).projection.thread.persistentIdentity ?? null,
-        };
-      }
-      if (input.clear !== true && (patch === undefined || Object.keys(patch).length === 0)) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            "Provide `name` and `description` (or fields to update), or pass `clear: true` to remove persistent identity.",
-        });
-      }
-      const { threads, projection } = yield* readThread(input.threadId);
-      const threadId = projection.thread.id;
-      const result = yield* threads
-        .dispatch({
-          commandId: yield* newCommandId(),
-          type: "thread.persistent-identity.set",
-          threadId,
-          ...(input.clear === true ? { persistentIdentity: null } : { patch }),
-        })
-        .pipe(Effect.mapError(dispatchFailure));
-      const updated = yield* readThread(threadId);
-      return {
-        sequence: result.sequence,
-        threadId,
-        persistentIdentity: updated.projection.thread.persistentIdentity ?? null,
-      };
-    }),
-  ),
   t3_thread_group: writesThread((input) =>
     Effect.gen(function* () {
       yield* threadGroupsOn;

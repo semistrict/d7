@@ -7944,57 +7944,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
     }
 
-    const persistentAgentChanged =
-      (command.type === "thread.persistent-identity.set" &&
-        updatedThread.archivedAt === null &&
-        ((thread.persistentIdentity == null) !== (updatedThread.persistentIdentity == null) ||
-          thread.persistentIdentity?.name !== updatedThread.persistentIdentity?.name ||
-          thread.persistentIdentity?.description !==
-            updatedThread.persistentIdentity?.description)) ||
-      (command.type === "thread.metadata.update" &&
-        updatedThread.archivedAt === null &&
-        updatedThread.persistentIdentity != null &&
-        updatedThread.persistentIdentity.name !== thread.persistentIdentity?.name) ||
-      (command.type === "thread.workspace.move" &&
-        updatedThread.archivedAt === null &&
-        updatedThread.persistentIdentity != null &&
-        updatedThread.projectId !== thread.projectId) ||
-      (command.type === "thread.archive" &&
-        thread.archivedAt === null &&
-        thread.persistentIdentity != null) ||
-      (command.type === "thread.unarchive" &&
-        thread.archivedAt !== null &&
-        updatedThread.persistentIdentity != null);
-    if (persistentAgentChanged) {
-      const previousName =
-        updatedThread.archivedAt !== null || updatedThread.persistentIdentity == null
-          ? thread.persistentIdentity?.name
-          : undefined;
-      yield* Ref.update(effects, (existing) => [
-        ...existing,
-        {
-          id: `effect:${command.commandId}:persistent-agent.broadcast`,
-          commandId: command.commandId,
-          threadId: command.threadId,
-          request: {
-            type: "persistent-agent.broadcast",
-            ...(previousName === undefined ? {} : { previousName }),
-          },
-        } satisfies PendingOrchestrationEffectV2,
-      ]);
-    }
-    if (command.type === "thread.unarchive" && thread.archivedAt !== null) {
-      yield* Ref.update(effects, (existing) => [
-        ...existing,
-        {
-          id: `effect:${command.commandId}:persistent-agent.reconcile`,
-          commandId: command.commandId,
-          threadId: command.threadId,
-          request: { type: "persistent-agent.reconcile" },
-        } satisfies PendingOrchestrationEffectV2,
-      ]);
-    }
-
     let abandonedEffects: Effect.Success<ReturnType<typeof dispatchRunInterrupt>>;
     if (command.type === "thread.archive" && archive) {
       const emitEvent = emit(events, command);

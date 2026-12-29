@@ -199,6 +199,8 @@ const coordinator: ThreadTool = {
       ? Response.json({
           workstreamId: id,
           workstreamTitle: result.workstream.title,
+          workstreamGoal: result.workstream.goal,
+          persistentAgent: result.workstream.persistentAgent ?? null,
           coordinator: result.workstream.coordinator ?? null,
           previousThreadId: result.previousThreadId,
           handoff: result.handoff ?? null,

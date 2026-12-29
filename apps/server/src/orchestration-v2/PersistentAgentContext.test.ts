@@ -305,7 +305,8 @@ it.effect(
             0,
           );
 
-          // Turn 1 on threadA: receives the full startup <persistent_agents> block once.
+          // Turn 1 on threadA: local persistentIdentity does NOT inject local <persistent_agents>
+          // (the org-wide persistent-agent roster is delivered through D7 workstream-context).
           yield* startTurnAndAwaitRunning(
             threadA,
             "cmd:a-turn-1",
@@ -315,25 +316,13 @@ it.effect(
           );
           assert.equal(harness.turns.length, 1);
           const turn1Text = harness.turns[0]!.turn.message.text;
-          assert.include(turn1Text, "<persistent_agents>");
-          assert.include(turn1Text, "Project B Triage");
-          assert.include(turn1Text, triageB);
-          assert.include(turn1Text, "Project B (/work/project-b)");
+          assert.notInclude(turn1Text, "<persistent_agents>");
           assert.include(turn1Text, "Check the dependency crash.");
 
-          // While threadA is STILL RUNNING Turn 1, promote releaseB and update it twice.
+          // Promoting releaseB while threadA is running does NOT enqueue local broadcast messages.
           yield* orchestrator.dispatch({
             type: "thread.persistent-identity.set",
             commandId: CommandId.make("cmd:promote-release-1"),
-            threadId: releaseB,
-            persistentIdentity: {
-              name: "Release Bot",
-              description: "First draft description.",
-            },
-          });
-          yield* orchestrator.dispatch({
-            type: "thread.persistent-identity.set",
-            commandId: CommandId.make("cmd:promote-release-2"),
             threadId: releaseB,
             persistentIdentity: {
               name: "Release Bot",
@@ -341,36 +330,10 @@ it.effect(
             },
           });
           yield* worker.drain();
-
-          // Repeated updates coalesced into ONE pending system next-turn message on threadA,
-          // while unstartedA and releaseB itself received none.
-          const pendingOnA =
-            (yield* orchestrator.getThreadProjection(threadA)).nextTurnMessages ?? [];
-          assert.equal(pendingOnA.length, 1);
-          assert.equal(pendingOnA[0]!.status, "pending");
-          assert.equal(pendingOnA[0]!.createdBy, "system");
-          assert.include(pendingOnA[0]!.text, "Final release coordination description.");
-          assert.notInclude(pendingOnA[0]!.text, "First draft description.");
-          // Orchestrator protects system-staged next-turn messages from edit/cancel.
-          const editSystem = yield* Effect.exit(
-            orchestrator.dispatch({
-              type: "next-turn-message.edit",
-              commandId: CommandId.make("cmd:edit-system-ntm"),
-              threadId: threadA,
-              messageId: pendingOnA[0]!.id,
-              text: "Tampered",
-            }),
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadA)).nextTurnMessages?.length ?? 0,
+            0,
           );
-          assert.isTrue(Exit.isFailure(editSystem));
-          const cancelSystem = yield* Effect.exit(
-            orchestrator.dispatch({
-              type: "next-turn-message.cancel",
-              commandId: CommandId.make("cmd:cancel-system-ntm"),
-              threadId: threadA,
-              messageId: pendingOnA[0]!.id,
-            }),
-          );
-          assert.isTrue(Exit.isFailure(cancelSystem));
           assert.equal(
             (yield* orchestrator.getThreadProjection(unstartedA)).nextTurnMessages?.length ?? 0,
             0,
@@ -380,77 +343,9 @@ it.effect(
             0,
           );
 
-          // Complete Turn 1 cleanly; threadA stays idle without being woken by the broadcast.
           yield* completeTurn(orchestrator, threadA, harness.turns[0]!);
           yield* worker.drain();
           assert.equal(harness.turns.length, 1);
-
-          // Turn 2 on threadA: receives ONLY the coalesced <persistent_agents_update> (NOT the full startup block).
-          yield* startTurnAndAwaitRunning(
-            threadA,
-            "cmd:a-turn-2",
-            "msg:a-2",
-            "Follow up on the crash.",
-            2,
-          );
-          assert.equal(harness.turns.length, 2);
-          const turn2Text = harness.turns[1]!.turn.message.text;
-          assert.notInclude(turn2Text, "<persistent_agents>");
-          assert.include(turn2Text, "<persistent_agents_update>");
-          assert.include(turn2Text, "Release Bot");
-          assert.include(turn2Text, "Final release coordination description.");
-          assert.notInclude(turn2Text, "Queued context for this turn:");
-          assert.include(turn2Text, "Follow up on the crash.");
-          yield* completeTurn(orchestrator, threadA, harness.turns[1]!);
-          yield* worker.drain();
-
-          // Turn 3 on threadA with no further changes: receives ZERO persistent-agent context.
-          yield* startTurnAndAwaitRunning(
-            threadA,
-            "cmd:a-turn-3",
-            "msg:a-3",
-            "One more question.",
-            3,
-          );
-          assert.equal(harness.turns.length, 3);
-          assert.equal(harness.turns[2]!.turn.message.text, "One more question.");
-          yield* completeTurn(orchestrator, threadA, harness.turns[2]!);
-          yield* worker.drain();
-
-          // Archiving releaseB queues a removal update on threadA for its next turn.
-          yield* orchestrator.dispatch({
-            type: "thread.archive",
-            commandId: CommandId.make("cmd:archive-release"),
-            threadId: releaseB,
-          });
-          yield* worker.drain();
-          assert.equal(harness.turns.length, 3);
-
-          yield* startTurnAndAwaitRunning(threadA, "cmd:a-turn-4", "msg:a-4", "Ship it?", 4);
-          assert.equal(harness.turns.length, 4);
-          const turn4Text = harness.turns[3]!.turn.message.text;
-          assert.include(turn4Text, "<persistent_agents_update>");
-          assert.include(turn4Text, "no longer active");
-          assert.include(turn4Text, "Release Bot");
-          assert.include(turn4Text, "Ship it?");
-          yield* completeTurn(orchestrator, threadA, harness.turns[3]!);
-          yield* worker.drain();
-
-          // Now unstartedA starts Turn 1: it receives only currently active triageB (not archived releaseB).
-          yield* startTurnAndAwaitRunning(
-            unstartedA,
-            "cmd:unstarted-turn-1",
-            "msg:unstarted-1",
-            "Hello fresh thread.",
-            1,
-          );
-          assert.equal(harness.turns.length, 5);
-          const unstartedTurn1Text = harness.turns[4]!.turn.message.text;
-          assert.include(unstartedTurn1Text, "<persistent_agents>");
-          assert.include(unstartedTurn1Text, "Project B Triage");
-          assert.notInclude(unstartedTurn1Text, "Release Bot");
-          yield* completeTurn(orchestrator, unstartedA, harness.turns[4]!);
-          yield* worker.drain();
 
           // Non-system callers cannot use reserved persistent-agent coalesce keys.
           const reservedAttempt = yield* Effect.exit(
@@ -507,42 +402,22 @@ it.effect(
           });
           assert.isNull((yield* orchestrator.getThreadProjection(triageB)).thread.deletedAt);
 
-          // Archive unstartedA (which saw triageB at startup, with zero next_turn_messages rows),
-          // clear ALL remaining persistent identities (both triageB and archived releaseB) so zero
-          // projection rows carry persistentIdentity, and unarchive unstartedA:
-          // it must still receive an empty-roster reconcile via orchestration_events history.
+          // Unarchiving a thread does NOT enqueue local persistent-agent reconcile messages.
           yield* orchestrator.dispatch({
             type: "thread.archive",
             commandId: CommandId.make("cmd:archive-unstarted-a"),
             threadId: unstartedA,
           });
           yield* orchestrator.dispatch({
-            type: "thread.persistent-identity.set",
-            commandId: CommandId.make("cmd:clear-triage-b"),
-            threadId: triageB,
-            persistentIdentity: null,
-          });
-          yield* orchestrator.dispatch({
-            type: "thread.persistent-identity.set",
-            commandId: CommandId.make("cmd:clear-release-b"),
-            threadId: releaseB,
-            persistentIdentity: null,
-          });
-          yield* worker.drain();
-          yield* orchestrator.dispatch({
             type: "thread.unarchive",
             commandId: CommandId.make("cmd:unarchive-unstarted-a"),
             threadId: unstartedA,
           });
           yield* worker.drain();
-          const reconciledPending = (yield* orchestrator.getThreadProjection(
+          const systemPending = (yield* orchestrator.getThreadProjection(
             unstartedA,
           )).nextTurnMessages?.filter((m) => m.status === "pending" && m.createdBy === "system");
-          assert.isTrue(
-            reconciledPending?.some((m) =>
-              m.text.includes("no other persistent agents are currently active."),
-            ),
-          );
+          assert.equal(systemPending?.length ?? 0, 0);
         }).pipe(Effect.provide(harness.layerTest));
       }),
     ),

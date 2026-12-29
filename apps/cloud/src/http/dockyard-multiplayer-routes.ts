@@ -3,11 +3,19 @@ import {
   parseWorkstreamCoordinatorModelSelectionInput,
   parseWorkstreamWatchFilter,
   sanitizeWorkstreamThreadDefaults,
+  validateWorkstreamPersistentAgentInput,
   WORKSTREAM_SYNC_BATCH,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
   type WorkstreamThreadDefaults,
   type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
+import {
+  isWorkstreamPersistentAgentConflictError,
+  isWorkstreamPersistentAgentInvalidError,
+  stripWorkstreamPersistentAgentErrorPrefix,
+} from "../durable-objects/org-do.ts";
 import {
   DOCKYARD_THREAD_TOOLS_PATH,
   DOCKYARD_WATCH_HOLD_HEADER,
@@ -683,23 +691,46 @@ export async function handleDockyardMultiplayerRoutes(
         if (!parsed.ok) return json({ error: parsed.error }, 400);
         coordinatorModelSelection = parsed.value;
       }
+      let persistentAgent: WorkstreamPersistentAgent | null | undefined;
+      let persistentAgentExplicitSlug = false;
+      if (body.persistentAgent !== undefined) {
+        const checked = validateWorkstreamPersistentAgentInput(body.persistentAgent, {
+          title: body.title,
+          goal: typeof body.goal === "string" ? body.goal : "",
+        });
+        if (!checked.ok) {
+          return json({ error: checked.error }, 400);
+        }
+        persistentAgent = checked.value;
+        persistentAgentExplicitSlug = checked.explicitSlug;
+      }
 
-      const workstream = await orgDo.createWorkstream({
-        title: body.title,
-        ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
-        ...(status !== undefined ? { status } : {}),
-        ...(template !== undefined ? { template } : {}),
-        ...(teamId !== undefined ? { teamId } : {}),
-        ...(teamSlug !== undefined ? { teamSlug } : {}),
-        ...(projectRepos !== undefined ? { projectRepos } : {}),
-        ...(threadDefaults !== undefined ? { threadDefaults } : {}),
-        ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
-        ...(participantUserIds !== undefined ? { participantUserIds } : {}),
-        ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
-        createdByUserId: session.userId,
-      });
+      try {
+        const workstream = await orgDo.createWorkstream({
+          title: body.title,
+          ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
+          ...(status !== undefined ? { status } : {}),
+          ...(template !== undefined ? { template } : {}),
+          ...(teamId !== undefined ? { teamId } : {}),
+          ...(teamSlug !== undefined ? { teamSlug } : {}),
+          ...(projectRepos !== undefined ? { projectRepos } : {}),
+          ...(threadDefaults !== undefined ? { threadDefaults } : {}),
+          ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
+          ...(persistentAgent !== undefined
+            ? { persistentAgent, persistentAgentExplicitSlug }
+            : {}),
+          ...(participantUserIds !== undefined ? { participantUserIds } : {}),
+          ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
+          createdByUserId: session.userId,
+        });
 
-      return json({ workstream }, 201);
+        return json({ workstream }, 201);
+      } catch (err) {
+        if (isWorkstreamPersistentAgentConflictError(err)) {
+          return json({ error: stripWorkstreamPersistentAgentErrorPrefix(err) }, 409);
+        }
+        throw err;
+      }
     }
     return json({ error: "Method not allowed." }, 405);
   }
@@ -1396,27 +1427,50 @@ export async function handleDockyardMultiplayerRoutes(
         if (!parsed.ok) return json({ error: parsed.error }, 400);
         coordinatorModelSelection = parsed.value;
       }
-      const updated = await orgDo.updateWorkstream(
-        wsId,
-        {
-          ...(typeof body.title === "string" ? { title: body.title } : {}),
-          ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
-          ...(isWorkstreamStatus(body.status) ? { status: body.status } : {}),
-          ...(isWorkstreamTemplate(body.template) ? { template: body.template } : {}),
-          ...(projectRepos !== undefined ? { projectRepos } : {}),
-          ...(threadDefaults !== undefined ? { threadDefaults } : {}),
-          ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
-          ...(body.teamId !== undefined
-            ? { teamId: typeof body.teamId === "string" ? body.teamId : null }
-            : {}),
-          ...(body.teamSlug !== undefined
-            ? { teamSlug: typeof body.teamSlug === "string" ? body.teamSlug : null }
-            : {}),
-        },
-        source,
-      );
-      if (!updated) return json({ error: "Workstream not found." }, 404);
-      return json({ workstream: updated }, 200);
+      let persistentAgentPatch: WorkstreamPersistentAgentInput | null | undefined;
+      if (body.persistentAgent !== undefined) {
+        if (
+          body.persistentAgent !== null &&
+          (typeof body.persistentAgent !== "object" || Array.isArray(body.persistentAgent))
+        ) {
+          return json({ error: "persistentAgent must be an object or null." }, 400);
+        }
+        persistentAgentPatch = body.persistentAgent as WorkstreamPersistentAgentInput | null;
+      }
+      try {
+        const updated = await orgDo.updateWorkstream(
+          wsId,
+          {
+            ...(typeof body.title === "string" ? { title: body.title } : {}),
+            ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
+            ...(isWorkstreamStatus(body.status) ? { status: body.status } : {}),
+            ...(isWorkstreamTemplate(body.template) ? { template: body.template } : {}),
+            ...(projectRepos !== undefined ? { projectRepos } : {}),
+            ...(threadDefaults !== undefined ? { threadDefaults } : {}),
+            ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
+            ...(persistentAgentPatch !== undefined
+              ? { persistentAgent: persistentAgentPatch }
+              : {}),
+            ...(body.teamId !== undefined
+              ? { teamId: typeof body.teamId === "string" ? body.teamId : null }
+              : {}),
+            ...(body.teamSlug !== undefined
+              ? { teamSlug: typeof body.teamSlug === "string" ? body.teamSlug : null }
+              : {}),
+          },
+          source,
+        );
+        if (!updated) return json({ error: "Workstream not found." }, 404);
+        return json({ workstream: updated }, 200);
+      } catch (err) {
+        if (isWorkstreamPersistentAgentInvalidError(err)) {
+          return json({ error: stripWorkstreamPersistentAgentErrorPrefix(err) }, 400);
+        }
+        if (isWorkstreamPersistentAgentConflictError(err)) {
+          return json({ error: stripWorkstreamPersistentAgentErrorPrefix(err) }, 409);
+        }
+        throw err;
+      }
     }
     if (method === "DELETE") {
       if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
@@ -1910,7 +1964,7 @@ export async function handleDockyardMultiplayerRoutes(
       null;
     const localProjectId = url.searchParams.get("projectId")?.trim() || null;
     const repoCanonicalKey = url.searchParams.get("repo")?.trim() || null;
-    const [workstreams, memories] = await Promise.all([
+    const [workstreams, memories, persistentAgents] = await Promise.all([
       orgDo.getThreadWorkstreamContext(threadId, {
         userId: session.userId,
         userLogin: session.githubLogin,
@@ -1922,8 +1976,9 @@ export async function handleDockyardMultiplayerRoutes(
         localProjectId,
         repoCanonicalKey,
       }),
+      orgDo.getPersistentAgentWorkstreamsContext(threadId),
     ]);
-    return json({ workstreams, memories }, 200);
+    return json({ workstreams, memories, persistentAgents }, 200);
   }
 
   // GET /api/dockyard/threads/:threadId/live/ws?environmentId=...

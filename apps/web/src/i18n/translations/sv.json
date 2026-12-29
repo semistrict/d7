@@ -14092,5 +14092,18 @@
   "3fe9728594a7340c": "Rensa filter",
   "b288a0e62c48101b": "Arbetsströmmen är stängd",
   "388050ca93beb097": "Öppna denna arbetsström igen innan du startar om dess koordinator.",
-  "30cc0941962c1a2a": "Arbetsströmmen är inte längre öppen för tilldelning av koordinator."
+  "30cc0941962c1a2a": "Arbetsströmmen är inte längre öppen för tilldelning av koordinator.",
+  "d19ec09a0f449ff8": "Beskriv vad det här området ansvarar för och när andra trådar ska lägga uppgifter i denna arbetsström",
+  "39ec4e0be695cf3f": "Publicerad som beständig agent",
+  "1563f786ccb02295": "Borttagen från listan över beständiga agenter",
+  "2906cba0f477635a": "Beständig agent",
+  "ce6c069a0c8c9629": "Publicerade arbetsströmmar visas i startprompten för varje tråd i organisationen så att agenter lägger uppgifter här för relaterade ärenden och väcker koordinatorn.",
+  "5ee508635010d6c3": "Publicera i organisationens lista över beständiga agenter",
+  "cff48e37f02388fd": "Avmarkera för att sluta lista denna arbetsström i andra trådars startprompter.",
+  "67c6d6c9ffe6f56f": "När uppgifter ska läggas här",
+  "d7cb67389f313a35": "Använder arbetsströmmens mål som standard om fältet lämnas tomt",
+  "e95b187e0ef64d6a": "Publicera som beständig agent",
+  "72283fc968bcadbe": "Andra trådar i organisationen ser denna arbetsström och lägger uppgifter här för relaterade ärenden.",
+  "d12c5666e71f45d6": "Listinställningar",
+  "63fb496cdaaf270c": "Publicera agent"
 }

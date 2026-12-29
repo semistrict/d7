@@ -14324,5 +14324,18 @@
   "3fe9728594a7340c": "Limpar filtros",
   "b288a0e62c48101b": "O workstream está fechado",
   "388050ca93beb097": "Reabra este workstream antes de reiniciar seu coordenador.",
-  "30cc0941962c1a2a": "O workstream não está mais aberto para atribuição de coordenador."
+  "30cc0941962c1a2a": "O workstream não está mais aberto para atribuição de coordenador.",
+  "d19ec09a0f449ff8": "Descreva o que este domínio cobre e quando outras threads devem registrar tarefas neste workstream",
+  "39ec4e0be695cf3f": "Publicado como agente persistente",
+  "1563f786ccb02295": "Removido da lista de agentes persistentes",
+  "2906cba0f477635a": "Agente persistente",
+  "ce6c069a0c8c9629": "Workstreams publicados aparecem no prompt inicial de cada thread da sua organização para que agentes registrem tarefas aqui para problemas relacionados e acionem este coordenador.",
+  "5ee508635010d6c3": "Publicar na lista de agentes persistentes da organização",
+  "cff48e37f02388fd": "Desmarque para parar de listar este workstream nos prompts iniciais de outras threads.",
+  "67c6d6c9ffe6f56f": "Quando registrar tarefas aqui",
+  "d7cb67389f313a35": "Usa o objetivo do workstream por padrão se ficar em branco",
+  "e95b187e0ef64d6a": "Publicar como agente persistente",
+  "72283fc968bcadbe": "Outras threads da sua organização veem este workstream e registram tarefas aqui para problemas relacionados.",
+  "d12c5666e71f45d6": "Configurações da lista",
+  "63fb496cdaaf270c": "Publicar agente"
 }

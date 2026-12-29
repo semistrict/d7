@@ -14608,5 +14608,18 @@
   "3fe9728594a7340c": "Filter zurücksetzen",
   "b288a0e62c48101b": "Workstream ist geschlossen",
   "388050ca93beb097": "Öffne diesen Workstream erneut, bevor du seinen Koordinator neu startest.",
-  "30cc0941962c1a2a": "Der Workstream ist nicht mehr für die Zuweisung eines Koordinators geöffnet."
+  "30cc0941962c1a2a": "Der Workstream ist nicht mehr für die Zuweisung eines Koordinators geöffnet.",
+  "d19ec09a0f449ff8": "Beschreibe, wofür dieser Bereich zuständig ist und wann andere Threads Aufgaben in diesem Workstream anlegen sollen",
+  "39ec4e0be695cf3f": "Als persistenter Agent veröffentlicht",
+  "1563f786ccb02295": "Aus der Liste persistenter Agenten entfernt",
+  "2906cba0f477635a": "Persistenter Agent",
+  "ce6c069a0c8c9629": "Veröffentlichte Workstreams erscheinen im Start-Prompt jedes Threads in deiner Organisation, damit Agenten bei verwandten Themen hier Aufgaben anlegen und diesen Koordinator wecken.",
+  "5ee508635010d6c3": "In der Organisationsliste persistenter Agenten veröffentlichen",
+  "cff48e37f02388fd": "Deaktivieren, um diesen Workstream nicht mehr in den Start-Prompts anderer Threads aufzulisten.",
+  "67c6d6c9ffe6f56f": "Wann hier Aufgaben anlegen",
+  "d7cb67389f313a35": "Verwendet standardmäßig das Workstream-Ziel, wenn leer",
+  "e95b187e0ef64d6a": "Als persistenten Agent veröffentlichen",
+  "72283fc968bcadbe": "Andere Threads in deiner Organisation sehen diesen Workstream und legen bei verwandten Themen hier Aufgaben an.",
+  "d12c5666e71f45d6": "Listen-Einstellungen",
+  "63fb496cdaaf270c": "Agent veröffentlichen"
 }

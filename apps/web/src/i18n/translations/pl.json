@@ -15237,5 +15237,18 @@
   "3fe9728594a7340c": "Wyczyść filtry",
   "b288a0e62c48101b": "Workstream jest zamknięty",
   "388050ca93beb097": "Otwórz ponownie ten workstream przed zrestartowaniem jego koordynatora.",
-  "30cc0941962c1a2a": "Ten workstream nie jest już otwarty do przypisania koordynatora."
+  "30cc0941962c1a2a": "Ten workstream nie jest już otwarty do przypisania koordynatora.",
+  "d19ec09a0f449ff8": "Opisz zakres odpowiedzialności tej domeny i kiedy inne wątki powinny zgłaszać tu zadania",
+  "39ec4e0be695cf3f": "Opublikowano jako stałego agenta",
+  "1563f786ccb02295": "Usunięto z listy stałych agentów",
+  "2906cba0f477635a": "Stały agent",
+  "ce6c069a0c8c9629": "Opublikowane workstreamy pojawiają się w prompcie startowym każdego wątku w organizacji, dzięki czemu agenci zgłaszają tu zadania dla powiązanych spraw i budzą tego koordynatora.",
+  "5ee508635010d6c3": "Publikuj na liście stałych agentów organizacji",
+  "cff48e37f02388fd": "Odznacz, aby przestać wymieniać ten workstream w promptach startowych innych wątków.",
+  "67c6d6c9ffe6f56f": "Kiedy zgłaszać tu zadania",
+  "d7cb67389f313a35": "Domyślnie używa celu workstreamu, jeśli pozostawiono puste",
+  "e95b187e0ef64d6a": "Opublikuj jako stałego agenta",
+  "72283fc968bcadbe": "Inne wątki w organizacji widzą ten workstream i zgłaszają tu zadania dla powiązanych spraw.",
+  "d12c5666e71f45d6": "Ustawienia listy",
+  "63fb496cdaaf270c": "Opublikuj agenta"
 }

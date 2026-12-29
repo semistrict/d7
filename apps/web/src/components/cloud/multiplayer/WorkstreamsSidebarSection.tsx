@@ -8,6 +8,7 @@ import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-gro
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   filterWorkstreams,
+  slugifyWorkstreamTitle,
   type FilterWorkstreamsThreadLike,
 } from "@t3tools/client-runtime/workstreams";
 import * as Arr from "effect/Array";
@@ -53,6 +54,7 @@ import {
 } from "../../ui/dialog";
 import { Input } from "../../ui/input";
 import { Label } from "../../ui/label";
+import { Textarea } from "../../ui/textarea";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import {
   SidebarGroup,
@@ -264,6 +266,9 @@ function CreateWorkstreamDialog({
   const [projectReposOverride, setProjectReposOverride] = useState<ReadonlyArray<string> | null>(
     null,
   );
+  const [publishAsPersistentAgent, setPublishAsPersistentAgent] = useState(false);
+  const [persistentAgentSlug, setPersistentAgentSlug] = useState("");
+  const [persistentAgentDescription, setPersistentAgentDescription] = useState("");
   const [linkCurrentThread, setLinkCurrentThread] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -299,6 +304,9 @@ function CreateWorkstreamDialog({
     setTemplate("feature");
     setTeamSlugValue(ALL_ORG_TEAM_VALUE);
     setProjectReposOverride(null);
+    setPublishAsPersistentAgent(false);
+    setPersistentAgentSlug("");
+    setPersistentAgentDescription("");
     setLinkCurrentThread(true);
     setError(null);
   };
@@ -331,12 +339,22 @@ function CreateWorkstreamDialog({
         ? null
         : (context.teams.find((team) => team.slug === teamSlugValue) ?? null);
     const trimmedGoal = goal.trim();
+    const trimmedAgentSlug = persistentAgentSlug.trim();
+    const trimmedAgentDescription = persistentAgentDescription.trim();
     const result = await createWorkstream({
       title: trimmedTitle,
       goal: trimmedGoal || undefined,
       template,
       ...(selectedTeam ? { teamId: selectedTeam.teamId, teamSlug: selectedTeam.slug } : {}),
       ...(selectedRepos.length > 0 ? { projectRepos: selectedRepos } : {}),
+      ...(publishAsPersistentAgent
+        ? {
+            persistentAgent: {
+              ...(trimmedAgentSlug ? { slug: trimmedAgentSlug } : {}),
+              ...(trimmedAgentDescription ? { description: trimmedAgentDescription } : {}),
+            },
+          }
+        : {}),
     });
     if (!result.ok) {
       setSubmitting(false);
@@ -559,6 +577,59 @@ function CreateWorkstreamDialog({
                         ))}
                       </SelectPopup>
                     </Select>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/25 p-2.5">
+                <button
+                  type="button"
+                  data-create-workstream-persistent-agent-toggle="true"
+                  onClick={() => setPublishAsPersistentAgent((value) => !value)}
+                  className="flex w-full cursor-pointer items-start gap-2 text-left text-xs"
+                >
+                  <span className="mt-0.5 shrink-0">
+                    <CheckboxMark checked={publishAsPersistentAgent} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-foreground">
+                      <T>Publish as persistent agent</T>
+                    </div>
+                    <div className="text-2xs text-muted-foreground">
+                      <T>
+                        Other threads across your organization see this workstream and file tasks
+                        here for related issues.
+                      </T>
+                    </div>
+                  </div>
+                </button>
+                {publishAsPersistentAgent ? (
+                  <div className="flex flex-col gap-2 pl-6">
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor="workstream-agent-slug-input">
+                        <T>Slug</T>
+                      </Label>
+                      <Input
+                        id="workstream-agent-slug-input"
+                        size="sm"
+                        placeholder={title.trim() ? slugifyWorkstreamTitle(title) : "my-agent"}
+                        value={persistentAgentSlug}
+                        onChange={(event) => setPersistentAgentSlug(event.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor="workstream-agent-description-input">
+                        <T>When to file tasks here</T>
+                      </Label>
+                      <Textarea
+                        id="workstream-agent-description-input"
+                        size="sm"
+                        rows={2}
+                        placeholder={gt`Defaults to the workstream goal if left blank`}
+                        value={persistentAgentDescription}
+                        onChange={(event) => setPersistentAgentDescription(event.target.value)}
+                      />
+                    </div>
                   </div>
                 ) : null}
               </div>

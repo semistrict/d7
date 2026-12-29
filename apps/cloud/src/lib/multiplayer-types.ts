@@ -7,6 +7,7 @@ import type {
   WorkstreamCoordinator,
   WorkstreamCoordinatorModelOption,
   WorkstreamCoordinatorModelSelection,
+  WorkstreamPersistentAgent,
   WorkstreamRevision,
   WorkstreamTaskPriority,
   WorkstreamThreadDefaults,
@@ -20,6 +21,7 @@ export type {
   WorkstreamCoordinator,
   WorkstreamCoordinatorModelOption,
   WorkstreamCoordinatorModelSelection,
+  WorkstreamPersistentAgent,
   WorkstreamTaskPriority,
   WorkstreamThreadDefaults,
 };
@@ -159,6 +161,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly noteCount: number;
   readonly threadCount: number;
   readonly coordinator?: WorkstreamCoordinator | null;
+  readonly persistentAgent?: WorkstreamPersistentAgent | null;
   readonly createdByUserId: string;
   readonly createdAt: number;
   readonly updatedAt: number;

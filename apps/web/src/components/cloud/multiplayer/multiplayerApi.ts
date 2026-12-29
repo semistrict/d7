@@ -31,6 +31,7 @@ import type {
   OrgPickupableTask,
   WorkstreamLinkedThread,
   WorkstreamDetail,
+  WorkstreamPersistentAgentInput,
   WorkstreamThreadDefaults,
 } from "@t3tools/client-runtime/workstreams";
 import { getMessages, msg } from "gt-react";
@@ -396,6 +397,7 @@ export function createWorkstream(input: {
   readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
   readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+  readonly persistentAgent?: WorkstreamPersistentAgentInput | undefined;
 }): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson("/api/dockyard/workstreams", {
     method: "POST",
@@ -428,6 +430,7 @@ export function updateWorkstream(
     readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
     readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+    readonly persistentAgent?: WorkstreamPersistentAgentInput | null | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {

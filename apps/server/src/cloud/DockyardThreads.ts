@@ -172,7 +172,11 @@ export interface CoordinatorLaunchEnv {
 function formatCoordinatorIdentity(frame: StartCoordinator) {
   return {
     name: formatWorkstreamCoordinatorName(frame.title),
-    description: formatWorkstreamCoordinatorDescription(frame.workstreamId, frame.title),
+    description: formatWorkstreamCoordinatorDescription(
+      frame.workstreamId,
+      frame.title,
+      frame.goal,
+    ),
     avatarSeed: frame.avatarSeed,
   };
 }

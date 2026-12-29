@@ -9948,3 +9948,132 @@ it("suppresses self-triggered organize/interrupt wakes, coordinator noise, obser
   b.host.close();
   b.socket.close();
 });
+
+it("publishes persistent-agent workstreams into org workstream-context with unique slugs and reversible toggles", async () => {
+  const { orgDo, env, alice } = await createTestOrgHarness();
+  const session = alice;
+
+  // Create a published persistent-agent workstream (slug auto-derived from title, description falls back to goal).
+  const createRes = await handleDockyardMultiplayerRoutes(
+    new Request("https://acme.d7.example/api/dockyard/workstreams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Hotbed Fixer",
+        goal: "Owns Hotbed bugs, fleet health, and releases.",
+        projectRepos: ["semistrict/hotbed"],
+        persistentAgent: {},
+      }),
+    }),
+    env,
+    session,
+  );
+  expect(createRes?.status).toBe(201);
+  const { workstream: hotbedWs } = (await createRes!.json()) as { workstream: WorkstreamSummary };
+  expect(hotbedWs.persistentAgent).toEqual({
+    slug: "hotbed-fixer",
+    description: "Owns Hotbed bugs, fleet health, and releases.",
+  });
+
+  // Explicit duplicate slug returns 409 conflict.
+  const dupRes = await handleDockyardMultiplayerRoutes(
+    new Request("https://acme.d7.example/api/dockyard/workstreams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Another Hotbed",
+        goal: "Duplicate slug attempt.",
+        persistentAgent: { slug: "hotbed-fixer" },
+      }),
+    }),
+    env,
+    session,
+  );
+  expect(dupRes?.status).toBe(409);
+
+  // Regular workstream (without persistentAgent) stays out of the global persistent-agent roster.
+  await orgDo.createWorkstream({
+    title: "Private Feature",
+    goal: "Short-lived feature work.",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+  });
+
+  // Assign a coordinator to Hotbed Fixer.
+  await orgDo.setWorkstreamCoordinator(
+    hotbedWs.id,
+    {
+      threadId: "coord-hotbed",
+      environmentId: "env_alice",
+      title: "Hotbed Fixer Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: "machine-1",
+    },
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+  );
+
+  // Any unlinked thread in the org receives the persistent-agent workstream roster.
+  const unlinkedCtxRes = await handleDockyardMultiplayerRoutes(
+    new Request("https://acme.d7.example/api/dockyard/threads/unlinked-thread/workstream-context"),
+    env,
+    session,
+  );
+  expect(unlinkedCtxRes?.status).toBe(200);
+  const unlinkedCtx = (await unlinkedCtxRes!.json()) as {
+    persistentAgents: ReadonlyArray<{
+      workstreamId: string;
+      slug: string;
+      description: string;
+      projectRepos: ReadonlyArray<string>;
+      coordinatorThreadId: string | null;
+      isCurrentThreadCoordinator: boolean;
+    }>;
+  };
+  expect(unlinkedCtx.persistentAgents).toEqual([
+    expect.objectContaining({
+      workstreamId: hotbedWs.id,
+      slug: "hotbed-fixer",
+      description: "Owns Hotbed bugs, fleet health, and releases.",
+      projectRepos: ["semistrict/hotbed"],
+      coordinatorThreadId: "coord-hotbed",
+      isCurrentThreadCoordinator: false,
+    }),
+  ]);
+
+  // The coordinator thread itself is marked isCurrentThreadCoordinator: true.
+  const coordCtxRes = await handleDockyardMultiplayerRoutes(
+    new Request("https://acme.d7.example/api/dockyard/threads/coord-hotbed/workstream-context"),
+    env,
+    session,
+  );
+  expect(coordCtxRes?.status).toBe(200);
+  const coordCtx = (await coordCtxRes!.json()) as {
+    persistentAgents: ReadonlyArray<{ isCurrentThreadCoordinator: boolean }>;
+  };
+  expect(coordCtx.persistentAgents[0]?.isCurrentThreadCoordinator).toBe(true);
+
+  // Pausing removes it from the active roster; reactivating brings it back; persistentAgent: null unpublishes it.
+  await orgDo.updateWorkstream(hotbedWs.id, { status: "paused" });
+  expect(await orgDo.getPersistentAgentWorkstreamsContext("unlinked-thread")).toEqual([]);
+  await orgDo.updateWorkstream(hotbedWs.id, { status: "active" });
+  expect(await orgDo.getPersistentAgentWorkstreamsContext("unlinked-thread")).toHaveLength(1);
+
+  const unpublishRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${hotbedWs.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ persistentAgent: null }),
+    }),
+    env,
+    session,
+  );
+  expect(unpublishRes?.status).toBe(200);
+  const { workstream: unpublished } = (await unpublishRes!.json()) as {
+    workstream: WorkstreamSummary;
+  };
+  expect(unpublished.persistentAgent).toBeNull();
+  expect(await orgDo.getPersistentAgentWorkstreamsContext("unlinked-thread")).toEqual([]);
+});
