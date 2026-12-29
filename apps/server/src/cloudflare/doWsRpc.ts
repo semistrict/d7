@@ -15,7 +15,13 @@ import {
 import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ExecutionEnvironmentDescriptor,
+  type RepositoryIdentity,
 } from "@t3tools/contracts/environment";
+import {
+  ProjectCloneListEvent,
+  type ProjectCloneSnapshot,
+  type ProjectCloneStartResult,
+} from "@t3tools/contracts/projectClone";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2AppThread,
@@ -37,6 +43,10 @@ import type { ProviderAuthState } from "@t3tools/contracts/providerSetup";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ServerConfig, type ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import {
+  SourceControlDiscoveryResult,
+  type SourceControlRepositoryInfo,
+} from "@t3tools/contracts/sourceControl";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -65,6 +75,10 @@ const encodeThreadStreamItem = Schema.encodeSync(
 const encodeThreadProjection = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
 );
+const encodeSourceControlDiscovery = Schema.encodeSync(
+  Schema.toCodecJson(SourceControlDiscoveryResult),
+);
+const encodeProjectCloneList = Schema.encodeSync(Schema.toCodecJson(ProjectCloneListEvent));
 
 const DEFAULT_PROVIDER_INSTANCE = ProviderInstanceId.make("pi");
 const DEFAULT_PROVIDER_DRIVER = ProviderDriverKind.make("pi");
@@ -161,6 +175,44 @@ export interface DoWsRpcScheduledTasksHandler {
   readonly runNow: (payload: Record<string, unknown>) => Promise<unknown>;
 }
 
+export interface DoWsRpcSourceControlHandler {
+  readonly discover: () => Promise<SourceControlDiscoveryResult>;
+  readonly lookupRepository: (input: {
+    readonly provider: string;
+    readonly repository: string;
+  }) => Promise<SourceControlRepositoryInfo>;
+  readonly checkAppAccess: (input: {
+    readonly provider: string;
+    readonly host: string;
+    readonly repository: string;
+  }) => Promise<{ readonly status: "covered" | "not-covered" | "signed-out" }>;
+  readonly cloneRepository: (input: {
+    readonly provider?: string;
+    readonly repository?: string;
+    readonly remoteUrl?: string;
+    readonly destinationPath: string;
+    readonly protocol?: "auto" | "ssh" | "https";
+  }) => Promise<{
+    readonly cwd: string;
+    readonly remoteUrl: string;
+    readonly repository: SourceControlRepositoryInfo | null;
+  }>;
+  readonly listProjectClones: () => ReadonlyArray<ProjectCloneSnapshot>;
+  readonly startProjectClone: (input: {
+    readonly projectId: string;
+    readonly title: string;
+    readonly createdAt: string;
+    readonly provider?: string;
+    readonly repository?: string;
+    readonly remoteUrl?: string;
+    readonly destinationPath: string;
+    readonly protocol?: "auto" | "ssh" | "https";
+    readonly subdirectory?: string;
+  }) => Promise<ProjectCloneStartResult>;
+  readonly cancelProjectClone: (projectId: string) => Promise<{ readonly applied: boolean }>;
+  readonly retryProjectClone: (projectId: string) => Promise<{ readonly applied: boolean }>;
+}
+
 export interface DoWsRpcContext {
   readonly environmentId: string;
   readonly label: string;
@@ -172,6 +224,36 @@ export interface DoWsRpcContext {
   readonly getDefaultModelSelection?: () => { readonly instanceId: string; readonly model: string };
   readonly getSettings?: () => ServerSettings;
   readonly providerAuth?: DoWsRpcProviderAuthHandler;
+  readonly sourceControl?: DoWsRpcSourceControlHandler;
+  readonly getProjectRepositoryIdentity?: (
+    projectId: string,
+    workspaceRoot: string,
+  ) => RepositoryIdentity | null;
+  readonly getVcsStatus?: (cwd: string) => Promise<{
+    readonly isRepo: boolean;
+    readonly refName: string | null;
+    readonly isDefaultRef: boolean;
+    readonly hasPrimaryRemote: boolean;
+  }>;
+  readonly listVcsRefs?: (
+    cwd: string,
+    query?: string,
+  ) => Promise<{
+    readonly refs: ReadonlyArray<{
+      readonly name: string;
+      readonly current: boolean;
+      readonly isDefault: boolean;
+      readonly worktreePath: null;
+    }>;
+    readonly isRepo: boolean;
+    readonly hasPrimaryRemote: boolean;
+  }>;
+  readonly writeProjectFile?: (input: {
+    readonly cwd: string;
+    readonly relativePath: string;
+    readonly contents: string;
+    readonly encoding?: "utf8" | "base64";
+  }) => Promise<{ readonly relativePath: string }>;
   readonly runTurn?: (input: DoWsRpcTurnInput) => Promise<DoWsRpcTurnResult>;
   readonly abortRun?: (threadId: ThreadId, runId?: RunId) => Promise<boolean>;
   readonly canExecuteTurn?: (runId: RunId) => boolean;
@@ -214,6 +296,7 @@ interface PersistedRpcSubs {
   readonly configSubs?: ReadonlyArray<string | number>;
   readonly authSubs?: ReadonlyArray<readonly [string | number, string]>;
   readonly scheduledTasksSubs?: ReadonlyArray<string | number>;
+  readonly projectCloneSubs?: ReadonlyArray<string | number>;
 }
 
 interface HibernatableWebSocket extends WebSocket {
@@ -238,6 +321,7 @@ export class DoWsRpcHub {
   readonly #configSubs = new Map<WebSocket, Set<string | number>>();
   readonly #authSubs = new Map<WebSocket, Map<string | number, string>>();
   readonly #scheduledTasksSubs = new Map<WebSocket, Set<string | number>>();
+  readonly #projectCloneSubs = new Map<WebSocket, Set<string | number>>();
   readonly #threadQueues = new Map<string, Promise<void>>();
 
   /** Serializes concurrent turns targeting the same thread while keeping distinct threads parallel. */
@@ -264,6 +348,7 @@ export class DoWsRpcHub {
         configSubs: [...(this.#configSubs.get(ws) ?? [])],
         authSubs: [...(this.#authSubs.get(ws)?.entries() ?? [])],
         scheduledTasksSubs: [...(this.#scheduledTasksSubs.get(ws) ?? [])],
+        projectCloneSubs: [...(this.#projectCloneSubs.get(ws) ?? [])],
       };
       hws.serializeAttachment({ ...existing, rpcSubs });
     } catch {
@@ -290,6 +375,9 @@ export class DoWsRpcHub {
       }
       if (Array.isArray(rpcSubs.scheduledTasksSubs) && rpcSubs.scheduledTasksSubs.length > 0) {
         this.#scheduledTasksSubs.set(ws, new Set(rpcSubs.scheduledTasksSubs));
+      }
+      if (Array.isArray(rpcSubs.projectCloneSubs) && rpcSubs.projectCloneSubs.length > 0) {
+        this.#projectCloneSubs.set(ws, new Set(rpcSubs.projectCloneSubs));
       }
     }
   }
@@ -344,12 +432,23 @@ export class DoWsRpcHub {
     this.#persistSocket(ws);
   }
 
+  addProjectCloneSub(ws: WebSocket, requestId: string | number): void {
+    let set = this.#projectCloneSubs.get(ws);
+    if (!set) {
+      set = new Set();
+      this.#projectCloneSubs.set(ws, set);
+    }
+    set.add(requestId);
+    this.#persistSocket(ws);
+  }
+
   removeSocket(ws: WebSocket): void {
     this.#shellSubs.delete(ws);
     this.#threadSubs.delete(ws);
     this.#configSubs.delete(ws);
     this.#authSubs.delete(ws);
     this.#scheduledTasksSubs.delete(ws);
+    this.#projectCloneSubs.delete(ws);
   }
 
   removeRequest(ws: WebSocket, requestId: string | number): void {
@@ -358,6 +457,7 @@ export class DoWsRpcHub {
     this.#configSubs.get(ws)?.delete(requestId);
     this.#authSubs.get(ws)?.delete(requestId);
     this.#scheduledTasksSubs.get(ws)?.delete(requestId);
+    this.#projectCloneSubs.get(ws)?.delete(requestId);
     this.#persistSocket(ws);
   }
 
@@ -413,6 +513,15 @@ export class DoWsRpcHub {
       }
     }
   }
+
+  broadcastProjectClones(clones: ReadonlyArray<ProjectCloneSnapshot>): void {
+    const encoded = encodeProjectCloneList(clones);
+    for (const [ws, ids] of this.#projectCloneSubs) {
+      for (const requestId of ids) {
+        sendChunk(ws, requestId, [encoded]);
+      }
+    }
+  }
 }
 
 export const CLOUD_DO_AUTH_DESCRIPTOR: ServerAuthDescriptor = {
@@ -434,7 +543,8 @@ export function makeCloudDoEnvironmentDescriptor(
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     alwaysOn: true,
     capabilities: {
-      repositoryIdentity: false,
+      repositoryIdentity: true,
+      projectCloneTracking: true,
       connectionProbe: true,
       accessTokenRenewal: true,
     },
@@ -487,6 +597,7 @@ export function makeCloudDoServerConfig(
       : [makeDefaultCloudDoProvider()];
   const settings = options?.settings ?? {
     ...DEFAULT_SERVER_SETTINGS,
+    addProjectBaseDirectory: "/home/agent/workspace",
     providerInstances: {
       ...DEFAULT_SERVER_SETTINGS.providerInstances,
       [DEFAULT_PROVIDER_INSTANCE]: {
@@ -626,12 +737,21 @@ async function buildShellSnapshotItems(ctx: DoWsRpcContext) {
       return { shell, projects, seq };
     }),
   );
+  const projectsWithIdentity = ctx.getProjectRepositoryIdentity
+    ? result.projects.map((project) => {
+        const identity = ctx.getProjectRepositoryIdentity!(
+          String(project.id),
+          project.workspaceRoot,
+        );
+        return identity ? { ...project, repositoryIdentity: identity } : project;
+      })
+    : result.projects;
   const snapshotItem = encodeShellStreamItem({
     kind: "snapshot",
     snapshot: {
       ...result.shell,
       eventLogId,
-      projects: result.projects,
+      projects: projectsWithIdentity,
     },
   });
   const syncedItem = encodeShellStreamItem({
@@ -672,7 +792,7 @@ async function buildThreadSnapshotItems(ctx: DoWsRpcContext, threadId: ThreadId)
   return items;
 }
 
-async function broadcastShellUpdate(ctx: DoWsRpcContext): Promise<void> {
+export async function broadcastShellUpdate(ctx: DoWsRpcContext): Promise<void> {
   if (!ctx.hub) return;
   const subs = ctx.hub.shellSubscribers();
   if (subs.length === 0) return;
@@ -2556,13 +2676,22 @@ export async function handleDoWsRpcMessage(
             return { archived, projects };
           }),
         );
+        const projectsWithIdentity = ctx.getProjectRepositoryIdentity
+          ? result.projects.map((project) => {
+              const identity = ctx.getProjectRepositoryIdentity!(
+                String(project.id),
+                project.workspaceRoot,
+              );
+              return identity ? { ...project, repositoryIdentity: identity } : project;
+            })
+          : result.projects;
         sendExitSuccess(
           ws,
           requestId,
           encodeArchivedShellSnapshot({
             schemaVersion: result.archived.schemaVersion,
             snapshotSequence: result.archived.snapshotSequence,
-            projects: result.projects,
+            projects: projectsWithIdentity,
             threads: result.archived.threads,
           }),
         );
@@ -2651,12 +2780,186 @@ export async function handleDoWsRpcMessage(
         continue;
       }
 
-      if (frame.tag === "git.status") {
-        sendExitSuccess(ws, requestId, {
-          branch: null,
+      if (frame.tag === WS_METHODS.serverDiscoverSourceControl && ctx.sourceControl) {
+        const discovered = await ctx.sourceControl.discover();
+        sendExitSuccess(ws, requestId, encodeSourceControlDiscovery(discovered));
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.sourceControlLookupRepository && ctx.sourceControl) {
+        const provider =
+          typeof frame.payload?.provider === "string" ? frame.payload.provider : "github";
+        const repository =
+          typeof frame.payload?.repository === "string" ? frame.payload.repository : "";
+        const info = await ctx.sourceControl.lookupRepository({ provider, repository });
+        sendExitSuccess(ws, requestId, info);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.sourceControlAppAccess && ctx.sourceControl) {
+        const provider =
+          typeof frame.payload?.provider === "string" ? frame.payload.provider : "github";
+        const host = typeof frame.payload?.host === "string" ? frame.payload.host : "github.com";
+        const repository =
+          typeof frame.payload?.repository === "string" ? frame.payload.repository : "";
+        const access = await ctx.sourceControl.checkAppAccess({ provider, host, repository });
+        sendExitSuccess(ws, requestId, access);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.sourceControlCloneRepository && ctx.sourceControl) {
+        const payload = (frame.payload ?? {}) as Record<string, unknown>;
+        const result = await ctx.sourceControl.cloneRepository({
+          ...(typeof payload.provider === "string" ? { provider: payload.provider } : {}),
+          ...(typeof payload.repository === "string" ? { repository: payload.repository } : {}),
+          ...(typeof payload.remoteUrl === "string" ? { remoteUrl: payload.remoteUrl } : {}),
+          destinationPath:
+            typeof payload.destinationPath === "string" ? payload.destinationPath : "",
+          ...(payload.protocol === "auto" ||
+          payload.protocol === "ssh" ||
+          payload.protocol === "https"
+            ? { protocol: payload.protocol }
+            : {}),
+        });
+        sendExitSuccess(ws, requestId, result);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.subscribeProjectClones) {
+        ctx.hub?.addProjectCloneSub(ws, requestId);
+        const clones = ctx.sourceControl?.listProjectClones() ?? [];
+        sendChunk(ws, requestId, [encodeProjectCloneList(clones)]);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.projectCloneStart && ctx.sourceControl) {
+        const payload = (frame.payload ?? {}) as Record<string, unknown>;
+        const started = await ctx.sourceControl.startProjectClone({
+          projectId: typeof payload.projectId === "string" ? payload.projectId : "",
+          title: typeof payload.title === "string" ? payload.title : "",
+          createdAt:
+            typeof payload.createdAt === "string"
+              ? payload.createdAt
+              : DateTime.formatIso(DateTime.nowUnsafe()),
+          ...(typeof payload.provider === "string" ? { provider: payload.provider } : {}),
+          ...(typeof payload.repository === "string" ? { repository: payload.repository } : {}),
+          ...(typeof payload.remoteUrl === "string" ? { remoteUrl: payload.remoteUrl } : {}),
+          destinationPath:
+            typeof payload.destinationPath === "string" ? payload.destinationPath : "",
+          ...(payload.protocol === "auto" ||
+          payload.protocol === "ssh" ||
+          payload.protocol === "https"
+            ? { protocol: payload.protocol }
+            : {}),
+          ...(typeof payload.subdirectory === "string"
+            ? { subdirectory: payload.subdirectory }
+            : {}),
+        });
+        sendExitSuccess(ws, requestId, started);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.projectCloneCancel && ctx.sourceControl) {
+        const projectId =
+          typeof frame.payload?.projectId === "string" ? frame.payload.projectId : "";
+        const res = await ctx.sourceControl.cancelProjectClone(projectId);
+        sendExitSuccess(ws, requestId, res);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.projectCloneRetry && ctx.sourceControl) {
+        const projectId =
+          typeof frame.payload?.projectId === "string" ? frame.payload.projectId : "";
+        const res = await ctx.sourceControl.retryProjectClone(projectId);
+        sendExitSuccess(ws, requestId, res);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.projectsWriteFile && ctx.writeProjectFile) {
+        const payload = (frame.payload ?? {}) as Record<string, unknown>;
+        const res = await ctx.writeProjectFile({
+          cwd: typeof payload.cwd === "string" ? payload.cwd : "",
+          relativePath: typeof payload.relativePath === "string" ? payload.relativePath : "",
+          contents: typeof payload.contents === "string" ? payload.contents : "",
+          ...(payload.encoding === "utf8" || payload.encoding === "base64"
+            ? { encoding: payload.encoding }
+            : {}),
+        });
+        sendExitSuccess(ws, requestId, res);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.subscribeVcsBranch) {
+        const cwd = typeof frame.payload?.cwd === "string" ? frame.payload.cwd : "";
+        const status = ctx.getVcsStatus
+          ? await ctx.getVcsStatus(cwd)
+          : { isRepo: false, refName: null, isDefaultRef: true, hasPrimaryRemote: false };
+        sendChunk(ws, requestId, [{ refName: status.refName, isRepo: status.isRepo }]);
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.vcsRefreshBranch) {
+        sendExitSuccess(ws, requestId, undefined);
+        continue;
+      }
+
+      if (
+        frame.tag === WS_METHODS.subscribeVcsStatus ||
+        frame.tag === WS_METHODS.vcsRefreshStatus
+      ) {
+        const cwd = typeof frame.payload?.cwd === "string" ? frame.payload.cwd : "";
+        const status = ctx.getVcsStatus
+          ? await ctx.getVcsStatus(cwd)
+          : { isRepo: false, refName: null, isDefaultRef: true, hasPrimaryRemote: false };
+        const local = {
+          isRepo: status.isRepo,
+          hasPrimaryRemote: status.hasPrimaryRemote,
+          isDefaultRef: status.isDefaultRef,
+          refName: status.refName,
           hasWorkingTreeChanges: false,
           workingTree: { files: [], insertions: 0, deletions: 0 },
-          hasUpstream: false,
+        };
+        const remote = {
+          hasUpstream: status.hasPrimaryRemote,
+          aheadCount: 0,
+          behindCount: 0,
+          pr: null,
+        };
+        if (frame.tag === WS_METHODS.subscribeVcsStatus) {
+          sendChunk(ws, requestId, [{ _tag: "snapshot", local, remote }]);
+        } else {
+          sendExitSuccess(ws, requestId, { ...local, ...remote });
+        }
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.vcsListRefs) {
+        const cwd = typeof frame.payload?.cwd === "string" ? frame.payload.cwd : "";
+        const query = typeof frame.payload?.query === "string" ? frame.payload.query : undefined;
+        const listed = ctx.listVcsRefs
+          ? await ctx.listVcsRefs(cwd, query)
+          : { refs: [], isRepo: false, hasPrimaryRemote: false };
+        sendExitSuccess(ws, requestId, {
+          isAtRepositoryRoot: listed.isRepo,
+          refs: listed.refs,
+          isRepo: listed.isRepo,
+          hasPrimaryRemote: listed.hasPrimaryRemote,
+          nextCursor: null,
+          totalCount: listed.refs.length,
+        });
+        continue;
+      }
+
+      if (frame.tag === "git.status") {
+        const cwd = typeof frame.payload?.cwd === "string" ? frame.payload.cwd : "";
+        const status = ctx.getVcsStatus
+          ? await ctx.getVcsStatus(cwd)
+          : { isRepo: false, refName: null, isDefaultRef: true, hasPrimaryRemote: false };
+        sendExitSuccess(ws, requestId, {
+          branch: status.refName,
+          hasWorkingTreeChanges: false,
+          workingTree: { files: [], insertions: 0, deletions: 0 },
+          hasUpstream: status.hasPrimaryRemote,
           aheadCount: 0,
           behindCount: 0,
           pr: null,
@@ -2704,10 +3007,14 @@ export async function handleDoWsRpcMessage(
       }
 
       if (frame.tag === "git.listBranches") {
+        const cwd = typeof frame.payload?.cwd === "string" ? frame.payload.cwd : "";
+        const listed = ctx.listVcsRefs
+          ? await ctx.listVcsRefs(cwd)
+          : { refs: [], isRepo: false, hasPrimaryRemote: false };
         sendExitSuccess(ws, requestId, {
-          branches: [],
-          isRepo: false,
-          hasOriginRemote: false,
+          branches: listed.refs,
+          isRepo: listed.isRepo,
+          hasOriginRemote: listed.hasPrimaryRemote,
         });
         continue;
       }

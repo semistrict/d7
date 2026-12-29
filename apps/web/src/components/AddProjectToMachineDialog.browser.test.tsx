@@ -4,6 +4,7 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { act, render } from "../../test/render";
 
 const clone = vi.hoisted(() => vi.fn());
@@ -51,11 +52,46 @@ vi.mock(import("../state/entities"), async (original) => {
     useProject: (() => useSyncExternalStore(project.subscribe, project.get)) as never,
   };
 });
+const environmentTargets = vi.hoisted(() => ({
+  current: [
+    {
+      environmentId: "environment-2" as EnvironmentId,
+      label: "Remote machine",
+      machine: "linux" as const,
+    },
+  ] as ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+    readonly machine: "linux" | "cloud";
+  }>,
+}));
+
 vi.mock(import("../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironments: (() => ({
     environments: [
       { environmentId: EnvironmentId.make("environment-2") },
+      {
+        environmentId: EnvironmentId.make("environment-cloud"),
+        label: "Dockyard Cloud",
+        serverConfig: {
+          environment: {
+            platform: { os: "linux", machine: "cloud" },
+            capabilities: { repositoryIdentity: true, projectCloneTracking: true },
+          },
+          settings: { addProjectBaseDirectory: "/home/agent/workspace" },
+        },
+      },
+      {
+        environmentId: EnvironmentId.make("environment-1"),
+        label: "Ramon's MacBook Pro",
+        serverConfig: {
+          environment: {
+            platform: { os: "darwin", machine: "laptop" },
+            capabilities: { ignoredFileListing: true, ignoredFileSearch: true },
+          },
+        },
+      },
       {
         environmentId: EnvironmentId.make("environment-3"),
         serverConfig: {
@@ -85,13 +121,7 @@ vi.mock(import("../hooks/useHandleNewThread"), async (original) => ({
 }));
 vi.mock(import("../hooks/useAddProjectTargets"), async (original) => ({
   ...(await original()),
-  useAddProjectTargets: () => [
-    {
-      environmentId: EnvironmentId.make("environment-2"),
-      label: "Remote machine",
-      machine: "linux",
-    },
-  ],
+  useAddProjectTargets: () => environmentTargets.current,
 }));
 vi.mock(import("../hooks/useLogicalProjectEnvironments"), async (original) => ({
   ...(await original()),
@@ -117,6 +147,13 @@ const PROJECT = {
 
 describe("AddProjectToMachineDialog", () => {
   it("keeps the move waiting in the clone dialog until project setup finishes", async () => {
+    environmentTargets.current = [
+      {
+        environmentId: EnvironmentId.make("environment-2"),
+        label: "Remote machine",
+        machine: "linux",
+      },
+    ];
     project.setup(PROJECT);
     const ready = Promise.withResolvers<ProjectId>();
     clone.mockImplementationOnce(() => ready.promise);
@@ -133,5 +170,63 @@ describe("AddProjectToMachineDialog", () => {
     await act(() => ready.resolve(projectId));
     await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
     expect(onReady).toHaveBeenCalledWith(scopeProjectRef(targetEnvironmentId, projectId));
+  });
+
+  it("shows direct GitHub HTTPS clone without SSH toggle or Mac ignored files for cloud targets", async () => {
+    const cloudEnvironmentId = EnvironmentId.make("environment-cloud");
+    environmentTargets.current = [
+      {
+        environmentId: cloudEnvironmentId,
+        label: "Dockyard Cloud",
+        machine: "cloud",
+      },
+    ];
+    project.setup({
+      ...PROJECT,
+      title: "d7",
+      workspaceRoot: "/Users/ramon/src/d7",
+      repositoryIdentity: {
+        canonicalKey: "github.com/semistrict/d7",
+        displayName: "semistrict/d7",
+        provider: "github",
+        rootPath: "/Users/ramon/src/d7",
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: "git@github.com:semistrict/d7.git",
+        },
+      },
+    });
+    clone.mockReset();
+    clone.mockResolvedValueOnce(ProjectId.make("proj-cloud-d7"));
+
+    await using screen = await render(<AddProjectToMachineDialogHost />);
+    await act(() =>
+      openAddProjectToMachine({ projectRef, targetEnvironmentId: cloudEnvironmentId }),
+    );
+
+    await expect
+      .element(screen.getByRole("heading", { name: "Clone to Dockyard Cloud" }))
+      .toBeInTheDocument();
+    await expect
+      .element(screen.getByText("https://github.com/semistrict/d7.git"))
+      .toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "SSH" })).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Copy ignored files")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Ramon's MacBook Pro")).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("textbox", { name: "Folder on Dockyard Cloud" }))
+      .toHaveValue("/home/agent/workspace/d7");
+
+    await screen.getByRole("button", { name: "Clone to Dockyard Cloud" }).click();
+    expect(clone).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: { environmentId: cloudEnvironmentId, label: "Dockyard Cloud" },
+        remoteUrl: "https://github.com/semistrict/d7.git",
+        destinationPath: "/home/agent/workspace/d7",
+        files: [],
+      }),
+      undefined,
+    );
   });
 });

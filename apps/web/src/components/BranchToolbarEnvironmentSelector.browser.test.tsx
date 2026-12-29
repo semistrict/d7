@@ -200,3 +200,48 @@ it("marks offline environments clearly in the selector", async () => {
     )
     .toEqual(["Ramon's MacBook Pro (a9a8)", "Ramon's MacBook Pro (3f12)Offline"]);
 });
+
+it("offers direct Clone to Dockyard Cloud instead of Add to another machine for cloud targets", async () => {
+  const macEnv = EnvironmentId.make("env-mac");
+  const cloudEnv = EnvironmentId.make("env-cloud");
+  const onAddToMachine = vi.fn();
+
+  await using screen = await render(
+    <BranchToolbarEnvironmentSelector
+      envLocked={false}
+      environmentId={macEnv}
+      availableEnvironments={[
+        {
+          environmentId: macEnv,
+          projectId: ProjectId.make("project-mac"),
+          label: "Ramon's MacBook Pro",
+          machine: "laptop",
+          isPrimary: true,
+        },
+      ]}
+      addTargets={[
+        {
+          environmentId: cloudEnv,
+          label: "Dockyard Cloud",
+          machine: "cloud",
+        },
+      ]}
+      onEnvironmentChange={vi.fn()}
+      onAddToMachine={onAddToMachine}
+    />,
+    { router: false },
+  );
+
+  await screen.getByRole("combobox", { name: "Run on" }).click();
+  await expect
+    .poll(() =>
+      page
+        .getByRole("option")
+        .elements()
+        .map((element) => element.textContent?.trim()),
+    )
+    .toEqual(["Ramon's MacBook Pro", "Clone to Dockyard Cloud"]);
+
+  await page.getByRole("option", { name: "Clone to Dockyard Cloud" }).click();
+  expect(onAddToMachine).toHaveBeenCalledWith(cloudEnv);
+});
