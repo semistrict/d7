@@ -3,6 +3,7 @@ import {
   createSharedThreadProjectLookup,
   type ResolvedSharedThreadProject,
 } from "@t3tools/client-runtime/shared-threads";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
@@ -359,7 +360,7 @@ function OrgLiveHub({
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
 
   const projectLookup = createSharedThreadProjectLookup(cloudProjects, localProjects);
-  const activeWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const activeWorkstreams = workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const visiblePickupTasks = pickupTasks.filter(
     (task) =>
       task.item.status !== "done" &&

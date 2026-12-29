@@ -1,18 +1,23 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { buildWorkstreamShareUrl } from "@t3tools/client-runtime/dockyard-references";
 import {
   createSharedThreadProjectLookup,
   filterSharedThreads,
   type ResolvedSharedThreadProject,
 } from "@t3tools/client-runtime/shared-threads";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import {
   filterWorkstreams,
+  isClosedWorkstreamStatus,
   slugifyWorkstreamTitle,
   type FilterWorkstreamsThreadLike,
+  type WorkstreamStatus,
 } from "@t3tools/client-runtime/workstreams";
 import * as Arr from "effect/Array";
-import { T, useGT, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ChevronDownIcon,
   EyeIcon,
@@ -22,11 +27,22 @@ import {
   StarIcon,
   XIcon,
 } from "lucide-react";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import {
+  type ComponentProps,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  useRef,
+  useState,
+} from "react";
+import { requestConfirmDialog } from "~/confirmDialog";
+import { contextMenuSourceOf, openContextMenuFromKeyboard } from "~/contextMenuSource";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 import type { DockyardContext } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
+import { readLocalApi } from "~/localApi";
 import {
   projectGroupsSpanEnvironments,
   type SidebarProjectSnapshot,
@@ -37,6 +53,7 @@ import type { Project } from "~/types";
 import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
 import { RemoteProjectIcon } from "../../ProjectFavicon";
+import { useLocalDockyardLinkState } from "../../settings/DockyardMachines";
 import { ProjectPicker } from "../../sidebar/SidebarProjectScopeMenu";
 import { ThreadHoverCardTrigger } from "../../ThreadHoverCard";
 import { Badge } from "../../ui/badge";
@@ -75,12 +92,15 @@ import { MentionsInboxButton } from "./MentionsInboxButton";
 import {
   createMentions,
   createWorkstream,
+  deleteWorkstream,
   linkWorkstreamThread,
+  updateWorkstream,
   type ThreadAccessSummary,
   type WorkstreamSummary,
   type WorkstreamTemplate,
 } from "./multiplayerApi";
 import {
+  applyWorkstreamDeleted,
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
   useCloudProjects,
@@ -95,25 +115,116 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { getPrimaryProjectRepoSlug } from "./threadLaunchTarget";
+import { buildSidebarWorkstreamMenuItems } from "./workstreamActionMenu.logic";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
-import { WorkstreamChipHoverCard } from "./WorkstreamContextChip";
+import { resolveDockyardShareOrigin, WorkstreamChipHoverCard } from "./WorkstreamContextChip";
+import { useStopWorkstreamCoordinator } from "./WorkstreamCoordinatorCard";
 
 const ALL_ORG_TEAM_VALUE = "__org__";
+
+function WorkstreamRenameInput({
+  title,
+  onTitleChange,
+  onCommit,
+  onCancel,
+}: {
+  readonly title: string;
+  readonly onTitleChange: (title: string) => void;
+  readonly onCommit: () => void;
+  readonly onCancel: () => void;
+}) {
+  const settledRef = useRef(false);
+  const gt = useGT();
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      settledRef.current = true;
+      onCommit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      settledRef.current = true;
+      onCancel();
+    }
+  };
+  return (
+    <input
+      autoFocus
+      value={title}
+      dir="auto"
+      aria-label={gt`Workstream title`}
+      onChange={(event) => onTitleChange(event.target.value)}
+      onFocus={(event) => event.currentTarget.select()}
+      onKeyDown={handleKeyDown}
+      onBlur={() => {
+        if (!settledRef.current) onCommit();
+      }}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.stopPropagation()}
+      className="min-w-0 flex-1 rounded-sm bg-card px-1 text-xs font-medium text-card-foreground outline-none ring-1 ring-inset ring-input focus:ring-foreground"
+    />
+  );
+}
 
 function WorkstreamSidebarRow({
   workstream,
   active,
   filtered,
+  isRenaming,
+  renamingTitle,
+  onRenameTitleChange,
+  onCommitRename,
+  onCancelRename,
   onSelect,
+  onContextMenu,
 }: {
   readonly workstream: WorkstreamSummary;
   readonly active: boolean;
   readonly filtered: boolean;
+  readonly isRenaming: boolean;
+  readonly renamingTitle: string;
+  readonly onRenameTitleChange: (title: string) => void;
+  readonly onCommitRename: () => void;
+  readonly onCancelRename: () => void;
   readonly onSelect: () => void;
+  readonly onContextMenu: (
+    workstream: WorkstreamSummary,
+    position: { x: number; y: number },
+    source: ContextMenuSource,
+  ) => void;
 }) {
   const peers = useWorkstreamPeers(workstream.id);
   const totalTasks = workstream.taskCount ?? 0;
   const doneTasks = workstream.doneTaskCount ?? 0;
+  const isClosed = isClosedWorkstreamStatus(workstream.status);
+
+  if (isRenaming) {
+    return (
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          isActive={active}
+          variant={filtered && !active ? "outline" : "default"}
+          size="sm"
+          data-workstream-filtered={filtered ? "true" : undefined}
+        >
+          <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
+          <WorkstreamRenameInput
+            title={renamingTitle}
+            onTitleChange={onRenameTitleChange}
+            onCommit={onCommitRename}
+            onCancel={onCancelRename}
+          />
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    );
+  }
+
+  const handleContextMenu = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    onContextMenu(workstream, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
+  };
 
   return (
     <SidebarMenuItem>
@@ -125,6 +236,8 @@ function WorkstreamSidebarRow({
             variant={filtered && !active ? "outline" : "default"}
             size="sm"
             data-workstream-filtered={filtered ? "true" : undefined}
+            onContextMenu={handleContextMenu}
+            onKeyDown={openContextMenuFromKeyboard}
             render={
               <Link
                 to="/workstreams/$workstreamId"
@@ -136,13 +249,19 @@ function WorkstreamSidebarRow({
         }
       >
         <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
-        <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
+        <span className={cn("min-w-0 flex-1 truncate", isClosed && "text-sidebar-foreground/75")}>
+          {workstream.title}
+        </span>
         {workstream.teamSlug ? (
           <span className="max-w-20 shrink-0 truncate font-mono text-3xs text-muted-foreground">
             @{workstream.teamSlug}
           </span>
         ) : null}
-        {totalTasks > 0 ? (
+        {isClosed ? (
+          <span className="shrink-0 text-3xs text-muted-foreground">
+            {workstream.status === "completed" ? <T>Completed</T> : <T>Archived</T>}
+          </span>
+        ) : totalTasks > 0 ? (
           <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
             {doneTasks}/{totalTasks}
           </span>
@@ -883,21 +1002,66 @@ function WorkstreamsSidebarSectionConnected({
   readonly context: DockyardContext;
 }) {
   const gt = useGT();
+  const messages = useMessages();
+  const navigate = useNavigate();
   const workstreams = useWorkstreams();
   const workstreamDetails = useWorkstreamDetails();
   const cloudProjects = useCloudProjects();
   const storeProjects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const linkState = useLocalDockyardLinkState(primaryEnvironmentId);
   const threadAccessById = useThreadAccessById();
   const pendingDraftWorkstreams = usePendingDraftWorkstreams();
   const onlinePeers = useOnlineOrgPeers();
   const closeMobileSidebar = useCloseMobileSidebar();
+  const stopWorkstreamCoordinator = useStopWorkstreamCoordinator();
   const pathname = useLocation({ select: (location) => location.pathname });
   const sidebarWorkstreamScopeId = useUiStateStore((store) => store.sidebarWorkstreamScopeId);
   const setSidebarWorkstreamScopeId = useUiStateStore((store) => store.setSidebarWorkstreamScopeId);
   const clearSelection = useThreadSelectionStore((store) => store.clearSelection);
   const [createOpen, setCreateOpen] = useState(false);
+  const [renamingWorkstream, setRenamingWorkstream] = useState<{
+    readonly id: string;
+    readonly originalTitle: string;
+    readonly title: string;
+  } | null>(null);
 
-  const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const { copyToClipboard: copyWorkstreamLink } = useCopyToClipboard({
+    target: {
+      target: "workstream link",
+      unavailableMessage: msg("Clipboard API is unavailable while copying workstream link."),
+      failureMessage: msg("Failed to copy workstream link to the clipboard."),
+    },
+    onCopy: () => {
+      toastManager.add({
+        type: "success",
+        title: gt`Workstream link copied`,
+      });
+    },
+  });
+  const { copyToClipboard: copyWorkstreamId } = useCopyToClipboard<{ workstreamId: string }>({
+    target: {
+      target: "workstream ID",
+      unavailableMessage: msg("Clipboard API is unavailable while copying workstream ID."),
+      failureMessage: msg("Failed to copy workstream ID to the clipboard."),
+    },
+    onCopy: ({ workstreamId }) => {
+      toastManager.add({
+        type: "success",
+        title: gt`Workstream ID copied`,
+        description: workstreamId,
+      });
+    },
+  });
+
+  const isSearching = (searchQuery ?? "").trim().length > 0;
+  const visibleWorkstreams = isSearching
+    ? workstreams.toSorted(
+        (left, right) =>
+          Number(isClosedWorkstreamStatus(left.status)) -
+          Number(isClosedWorkstreamStatus(right.status)),
+      )
+    : workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const resolvedLocalProjects = localProjects ?? storeProjects;
   const scopedProjects = scopedProjectGroups?.flatMap((group) => group.memberProjects);
   const detailsById = new Map(
@@ -915,11 +1079,208 @@ function WorkstreamsSidebarSectionConnected({
     searchQuery,
   });
 
-  const isSearching = (searchQuery ?? "").trim().length > 0;
   const hasProjectFilter =
     scopedProjectKeys !== null ||
     (scopedProjectGroups !== undefined && scopedProjectGroups.length > 0);
   const showGroup = !isSearching || filteredWorkstreams.length > 0;
+
+  const commitWorkstreamRename = async () => {
+    const current = renamingWorkstream;
+    setRenamingWorkstream(null);
+    if (!current) return;
+    const trimmed = current.title.trim();
+    if (!trimmed || trimmed === current.originalTitle) return;
+    const result = await updateWorkstream(current.id, { title: trimmed });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not rename workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+  };
+
+  const restoreWorkstreamStatus = async (workstreamId: string, status: WorkstreamStatus) => {
+    const result = await updateWorkstream(workstreamId, { status });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+  };
+
+  const changeWorkstreamStatus = async (ws: WorkstreamSummary, nextStatus: WorkstreamStatus) => {
+    if (ws.status === nextStatus) return;
+    const previousStatus = ws.status;
+    const result = await updateWorkstream(ws.id, { status: nextStatus });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+    if (
+      isClosedWorkstreamStatus(nextStatus) &&
+      useUiStateStore.getState().sidebarWorkstreamScopeId === ws.id
+    ) {
+      setSidebarWorkstreamScopeId(null);
+    }
+    if (nextStatus === "completed" || nextStatus === "archived") {
+      toastManager.add({
+        type: "success",
+        title:
+          nextStatus === "completed" ? gt`Marked workstream completed` : gt`Archived workstream`,
+        description: ws.title,
+        actionProps: {
+          children: gt`Undo`,
+          onClick: () => {
+            void restoreWorkstreamStatus(ws.id, previousStatus);
+          },
+        },
+      });
+    }
+  };
+
+  const handleDeleteWorkstream = async (ws: WorkstreamSummary) => {
+    const confirmed = await requestConfirmDialog(
+      gt`Delete workstream "${{ title: ws.title }}"? Its tasks, checks, and notes will be permanently removed.`,
+      { variant: "destructive" },
+    );
+    if (!confirmed) return;
+    const result = await deleteWorkstream(ws.id);
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete workstream`,
+        description: result.error,
+      });
+      return;
+    }
+    applyWorkstreamDeleted(ws.id);
+    if (useUiStateStore.getState().sidebarWorkstreamScopeId === ws.id) {
+      setSidebarWorkstreamScopeId(null);
+    }
+    toastManager.add({ type: "success", title: gt`Deleted workstream` });
+    const isViewingDeleted =
+      pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
+      pathname === `/workstreams/${ws.id}`;
+    if (isViewingDeleted) {
+      void navigate({ to: "/" });
+    }
+  };
+
+  const handleWorkstreamContextMenu = (
+    ws: WorkstreamSummary,
+    position: { x: number; y: number },
+    source: ContextMenuSource,
+  ) => {
+    void (async () => {
+      const api = readLocalApi();
+      if (!api) return;
+      const isFiltered = sidebarWorkstreamScopeId === ws.id;
+      const coordinator = ws.coordinator ?? null;
+      const activeCoordinatorThreadId =
+        coordinator && coordinator.leaseState !== "released" ? coordinator.threadId : null;
+      const detail = detailsById.get(ws.id) ?? null;
+      const linkedCoordinator = activeCoordinatorThreadId
+        ? detail?.coordinatorThread?.threadId === activeCoordinatorThreadId
+          ? detail.coordinatorThread
+          : (detail?.threads.find((thread) => thread.threadId === activeCoordinatorThreadId) ??
+            null)
+        : null;
+      const coordinatorEnvId =
+        linkedCoordinator?.environmentId ?? coordinator?.environmentId ?? null;
+      const isCoordinatorOwner =
+        activeCoordinatorThreadId !== null && coordinator?.ownerUserId === context.user.userId;
+      const canOpenCoordinator =
+        activeCoordinatorThreadId !== null &&
+        coordinatorEnvId !== null &&
+        (linkedCoordinator ? linkedCoordinator.myRole !== "none" : isCoordinatorOwner);
+
+      const clicked = await settlePromise(() =>
+        api.contextMenu.show(
+          buildSidebarWorkstreamMenuItems(
+            {
+              status: ws.status,
+              isFiltered,
+              hasActiveCoordinator: activeCoordinatorThreadId !== null,
+              canOpenCoordinator,
+            },
+            messages,
+          ),
+          position,
+          source,
+          { minWidth: 176 },
+        ),
+      );
+      if (clicked._tag === "Failure" || clicked.value === null) return;
+      switch (clicked.value) {
+        case "filter-toggle":
+          clearSelection();
+          setSidebarWorkstreamScopeId(isFiltered ? null : ws.id);
+          onWorkstreamScopeChange?.();
+          closeMobileSidebar();
+          return;
+        case "status:active":
+          await changeWorkstreamStatus(ws, "active");
+          return;
+        case "status:paused":
+          await changeWorkstreamStatus(ws, "paused");
+          return;
+        case "status:completed":
+          await changeWorkstreamStatus(ws, "completed");
+          return;
+        case "status:archived":
+          await changeWorkstreamStatus(ws, "archived");
+          return;
+        case "rename":
+          setRenamingWorkstream({ id: ws.id, originalTitle: ws.title, title: ws.title });
+          return;
+        case "open-coordinator":
+          if (activeCoordinatorThreadId && coordinatorEnvId) {
+            closeMobileSidebar();
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: {
+                environmentId: coordinatorEnvId,
+                threadId: activeCoordinatorThreadId,
+              },
+            });
+          }
+          return;
+        case "stop-coordinator":
+          await stopWorkstreamCoordinator(ws, {
+            currentUserId: context.user.userId,
+            openEnvironmentId: coordinatorEnvId,
+          });
+          return;
+        case "copy-link":
+          copyWorkstreamLink(
+            buildWorkstreamShareUrl({
+              workstreamId: ws.id,
+              origin: resolveDockyardShareOrigin(context, linkState?.origin),
+            }),
+            undefined,
+          );
+          return;
+        case "copy-id":
+          copyWorkstreamId(ws.id, { workstreamId: ws.id });
+          return;
+        case "delete":
+          await handleDeleteWorkstream(ws);
+          return;
+      }
+    })();
+  };
 
   const defaultProjectRepos = (() => {
     if (!scopedProjectGroups || scopedProjectGroups.length === 0) return null;
@@ -983,12 +1344,23 @@ function WorkstreamsSidebarSectionConnected({
                 pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
                 pathname === `/workstreams/${ws.id}`;
               const filtered = sidebarWorkstreamScopeId === ws.id;
+              const isRenaming = renamingWorkstream?.id === ws.id;
               return (
                 <WorkstreamSidebarRow
                   key={ws.id}
                   workstream={ws}
                   active={active}
                   filtered={filtered}
+                  isRenaming={isRenaming}
+                  renamingTitle={isRenaming ? renamingWorkstream.title : ws.title}
+                  onRenameTitleChange={(nextTitle) =>
+                    setRenamingWorkstream((current) =>
+                      current?.id === ws.id ? { ...current, title: nextTitle } : current,
+                    )
+                  }
+                  onCommitRename={() => void commitWorkstreamRename()}
+                  onCancelRename={() => setRenamingWorkstream(null)}
+                  onContextMenu={handleWorkstreamContextMenu}
                   onSelect={() => {
                     clearSelection();
                     // Clicking the already-open filtered workstream clears the filter without leaving it.

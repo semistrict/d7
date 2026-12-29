@@ -21,6 +21,11 @@ export const WORKSTREAM_WATCH_MAX_FILTER_THREADS = 50;
 export const WORKSTREAM_TASK_PRIORITIES = ["urgent", "high", "medium", "low"] as const;
 export type WorkstreamTaskPriority = (typeof WORKSTREAM_TASK_PRIORITIES)[number];
 
+/** Completed and archived workstreams are closed: hidden from active lists, with no live coordinator or watches. */
+export function isClosedWorkstreamStatus(status: string | null | undefined): boolean {
+  return status === "completed" || status === "archived";
+}
+
 export function isWorkstreamTaskPriority(value: unknown): value is WorkstreamTaskPriority {
   return value === "urgent" || value === "high" || value === "medium" || value === "low";
 }

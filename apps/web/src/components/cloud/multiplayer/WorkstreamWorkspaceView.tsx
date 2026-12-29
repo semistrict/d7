@@ -10,6 +10,7 @@ import {
   partitionWorkstreamTasks,
 } from "@t3tools/client-runtime/workstreams";
 import {
+  isClosedWorkstreamStatus,
   isWorkstreamCoordinatorAvatarSeed,
   isWorkstreamCoordinatorThreadId,
 } from "@t3tools/contracts/workstreams";
@@ -2867,7 +2868,7 @@ export function WorkstreamWorkspaceView({
                 unlinkingThreadId={linkingThreadId}
                 onUnlinkThread={(threadId) => void handleUnlinkThread(threadId)}
                 quickThreadComposer={
-                  workstream.status !== "archived" ? (
+                  !isClosedWorkstreamStatus(workstream.status) ? (
                     <form
                       onSubmit={(event) => void handleQuickStartThread(event)}
                       data-workstream-quick-thread="true"
