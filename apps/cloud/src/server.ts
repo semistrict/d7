@@ -1,3 +1,4 @@
+import { CloudMachineDO } from "./durable-objects/cloud-machine-do.ts";
 import { IntegrationDO } from "./durable-objects/integration-do.ts";
 import { integrationApi } from "./http/integration-api.ts";
 import { MachineDO } from "./durable-objects/machine-do.ts";
@@ -34,7 +35,15 @@ import {
   type CloudSession,
 } from "./lib/session.ts";
 
-export { IntegrationDO, MachineDO, OrgDO, OrgRegistryDO, UserProfileDO, UserRegistryDO };
+export {
+  CloudMachineDO,
+  IntegrationDO,
+  MachineDO,
+  OrgDO,
+  OrgRegistryDO,
+  UserProfileDO,
+  UserRegistryDO,
+};
 
 function injectDockyardHead(html: string): string {
   let out = html.replace(/<title>[^<]*<\/title>/, "<title>Dockyard 7</title>");
@@ -441,9 +450,12 @@ export default {
       }
 
       // 6. Dockyard 7 machine relay account endpoints & org/team API (`/api/dockyard/*`)
+      const allowLocalDevMachines =
+        session?.authProvider === "dev" &&
+        (env.DEV_ALLOW_LOCAL_LOGIN === "true" || env.DEV_ALLOW_LOCAL_LOGIN === "1");
       if (
         session &&
-        isForgeAuthProvider(session.authProvider) &&
+        (isForgeAuthProvider(session.authProvider) || allowLocalDevMachines) &&
         session.sessionMethod === "browser-session-cookie"
       ) {
         const response = await machineAccount(request, env, session.userId);
@@ -479,7 +491,7 @@ export default {
         if (contentType.includes("text/html")) {
           let html = injectDockyardHead(await assetRes.text());
           if (
-            isForgeAuthProvider(session?.authProvider) &&
+            (isForgeAuthProvider(session?.authProvider) || allowLocalDevMachines) &&
             session?.sessionMethod === "browser-session-cookie"
           ) {
             const config = JSON.stringify({

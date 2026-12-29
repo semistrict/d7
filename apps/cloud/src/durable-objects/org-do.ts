@@ -53,6 +53,8 @@ import {
 } from "../workstreams/lunora.ts";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { userProfileStub, type AppEnv } from "../env.ts";
+import { machineStub } from "../http/machines.ts";
+import type { MachineDO } from "./machine-do.ts";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
   formatWorkstreamCoordinatorName,
@@ -1152,7 +1154,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         await this.routeClosedThreadPrFallback(workstreamId, threadId, changes);
       },
       deliver: ({ machine, owner, workstream }, delivery) =>
-        this.env.MACHINE_DO.getByName(machine).queueWorkstreamNotice(owner, workstream, delivery),
+        machineStub(this.env, machine).queueWorkstreamNotice(owner, workstream, delivery),
       wakeChanged: () => this.recomputeNextAlarmSync(),
       isCoordinator: (workstream, threadId) => {
         const row = this.getWorkstreamRowSync(workstream);
@@ -2931,7 +2933,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const tell = async (owner: string) => {
       const machines = await userProfileStub(this.env, owner).machineList();
       await Promise.all(
-        machines.map(({ id }) => this.env.MACHINE_DO.getByName(id).workstreamsChanged(owner, id)),
+        machines.map(({ id }) => machineStub(this.env, id).workstreamsChanged(owner, id)),
       );
     };
     // A machine that misses this asks again when it next connects.
@@ -2963,8 +2965,24 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     | { readonly ok: false; readonly retry: boolean }
   > {
-    if (!this.env.MACHINE_DO || !owner || !machine) return { ok: false, retry: false };
-    const stub = this.env.MACHINE_DO.getByName(machine);
+    if ((!this.env.MACHINE_DO && !this.env.CLOUD_MACHINE_DO) || !owner || !machine)
+      return { ok: false, retry: false };
+    const stub = machineStub(this.env, machine) as unknown as {
+      workstreamWatchesChanged?: (
+        owner: string,
+        machine: string,
+      ) => Promise<
+        | {
+            readonly ok: true;
+            readonly seq: number;
+            readonly holds: ReadonlyArray<{
+              readonly threadId: string;
+              readonly holds: WorkstreamWatchHoldSync["holds"];
+            }>;
+          }
+        | { readonly ok: false; readonly retry: boolean }
+      >;
+    };
     if (typeof stub.workstreamWatchesChanged !== "function") return { ok: false, retry: false };
     let result:
       | {
@@ -3128,14 +3146,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       holdGen,
       isCoordinator,
     );
-    if (released && !isCoordinator && this.env.MACHINE_DO) {
+    if (released && !isCoordinator && (this.env.MACHINE_DO || this.env.CLOUD_MACHINE_DO)) {
       await Promise.resolve()
         .then(() =>
-          this.env.MACHINE_DO.getByName(machineId).recallWorkstreamNotice(
-            owner,
-            threadId,
-            workstreamId,
-          ),
+          machineStub(this.env, machineId).recallWorkstreamNotice(owner, threadId, workstreamId),
         )
         .catch(() => undefined);
     }
@@ -3186,7 +3200,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (!watcher) return;
     await this.watches.stop(wsId, watcher);
     if (options?.skipRetire) return;
-    const machine = this.env.MACHINE_DO.getByName(watcher.machine);
+    const machine = machineStub(this.env, watcher.machine);
     await Promise.resolve()
       .then(() =>
         machine.retireWorkstreamCoordinator(
@@ -3263,12 +3277,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       previousThreadId &&
       previousMachineId &&
       previousOwnerUserId &&
-      this.env.MACHINE_DO
+      (this.env.MACHINE_DO || this.env.CLOUD_MACHINE_DO)
     ) {
-      const machineStub = this.env.MACHINE_DO.getByName(previousMachineId);
-      if (typeof machineStub.history === "function") {
+      const targetStub = machineStub(this.env, previousMachineId);
+      if (typeof targetStub.history === "function") {
         const historyBuf = await Promise.resolve()
-          .then(() => machineStub.history(previousOwnerUserId, `thread:${previousThreadId}`))
+          .then(() => targetStub.history(previousOwnerUserId, `thread:${previousThreadId}`))
           .catch(() => null);
         recentMessages = extractRecentMessagesFromHistory(historyBuf);
       }
@@ -3846,7 +3860,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   }
 
   private async reconcileUserMachines(userId: string): Promise<ReadonlyArray<OrgMachineStatus>> {
-    if (!userId || !this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) {
+    if (
+      !userId ||
+      !this.env.USER_PROFILE_DO ||
+      (!this.env.MACHINE_DO && !this.env.CLOUD_MACHINE_DO)
+    ) {
       return this.listMachineStatusesSync(userId);
     }
     if (!this.isActiveMemberSync(userId)) {
@@ -3861,7 +3879,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const activeMachineIds = new Set(rows.map((row) => row.id));
     const described = await Promise.all(
       rows.map(async (row) => {
-        const desc = await this.env.MACHINE_DO.getByName(row.id)
+        const desc = await machineStub(this.env, row.id)
           .describe(userId)
           .catch(() => null);
         return desc?.environmentId ? { machineId: row.id, desc } : null;
@@ -4087,11 +4105,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     coord: StoredWorkstreamCoordinator,
     now: number,
   ): Promise<void> {
-    if (coord.machineId && coord.ownerUserId && this.env.MACHINE_DO) {
-      const machineStub = this.env.MACHINE_DO.getByName(coord.machineId);
-      if (typeof machineStub.describe === "function") {
+    if (
+      coord.machineId &&
+      coord.ownerUserId &&
+      (this.env.MACHINE_DO || this.env.CLOUD_MACHINE_DO)
+    ) {
+      const targetStub = machineStub(this.env, coord.machineId);
+      if (typeof targetStub.describe === "function") {
         const described = await Promise.resolve()
-          .then(() => machineStub.describe(coord.ownerUserId!))
+          .then(() => targetStub.describe(coord.ownerUserId!))
           .catch(() => null);
         if (described?.online) {
           const restored: StoredWorkstreamCoordinator = {
@@ -4280,7 +4302,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ? { machineId: origin.machineId, environmentId: origin.environmentId ?? null }
         : null;
 
-      if (!targetMachine && this.env.USER_PROFILE_DO && this.env.MACHINE_DO) {
+      if (
+        !targetMachine &&
+        this.env.USER_PROFILE_DO &&
+        (this.env.MACHINE_DO || this.env.CLOUD_MACHINE_DO)
+      ) {
         const preferred = origin.environmentId
           ? await resolveOwnerMachine(this.env, origin.userId, {
               environmentId: origin.environmentId,
@@ -4296,7 +4322,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           };
         }
       }
-      if (!targetMachine || !this.env.MACHINE_DO) return null;
+      if (!targetMachine || (!this.env.MACHINE_DO && !this.env.CLOUD_MACHINE_DO)) return null;
 
       // Re-check after awaiting machine resolution in case the workstream was archived, stopped, or taken over.
       const wsRow = this.getWorkstreamRowSync(wsId);
@@ -4308,8 +4334,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       )
         return null;
 
-      const machineStub = this.env.MACHINE_DO.getByName(targetMachine.machineId);
-      if (typeof machineStub.startWorkstreamCoordinator !== "function") return null;
+      const targetStub = machineStub(this.env, targetMachine.machineId);
+      if (typeof targetStub.startWorkstreamCoordinator !== "function") return null;
 
       const previous = parseStoredCoordinator(wsRow.coordinator_json);
       const avatarSeed = previous?.avatarSeed || workstreamCoordinatorAvatarSeed(wsId);
@@ -4385,9 +4411,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         | { readonly started: false }
         | null = null;
       try {
-        startResult = await machineStub.startWorkstreamCoordinator(origin.userId, {
+        const currentOrgId = this.getOrgId();
+        startResult = await targetStub.startWorkstreamCoordinator(origin.userId, {
           threadId,
           workstreamId: wsId,
+          ...(currentOrgId ? { orgId: currentOrgId } : {}),
           title: wsRow.title,
           goal: parseStoredPersistentAgent(wsRow.persistent_agent_json)?.description || wsRow.goal,
           projectRepos,
@@ -4416,7 +4444,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         this.provisionalRestoreMap.delete(threadId);
         await Promise.resolve()
           .then(() =>
-            machineStub.retireWorkstreamCoordinator(origin.userId, threadId, wsId, {
+            targetStub.retireWorkstreamCoordinator(origin.userId, threadId, wsId, {
               interrupt: true,
             }),
           )
@@ -4951,7 +4979,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   ) {
     if (!watching) {
       await this.watches.stop(workstream, who);
-      await this.env.MACHINE_DO.getByName(who.machine).recallWorkstreamNotice(
+      await machineStub(this.env, who.machine).recallWorkstreamNotice(
         who.owner,
         who.watcher,
         workstream,
@@ -5176,7 +5204,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
       if (directPrChanges.length > 0) {
         let targetMachineId = machineId?.trim() || null;
-        if (!targetMachineId && this.env.USER_PROFILE_DO && this.env.MACHINE_DO) {
+        if (
+          !targetMachineId &&
+          this.env.USER_PROFILE_DO &&
+          (this.env.MACHINE_DO || this.env.CLOUD_MACHINE_DO)
+        ) {
           const resolved = await resolveOwnerMachine(this.env, owner, {
             environmentId: primaryActiveLink.environment_id,
             threadId,
@@ -5797,7 +5829,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const removedTeamSet = new Set(
       current.participantTeamIds.filter((tid) => !nextTeamSet.has(tid)),
     );
-    if ((removedUserSet.size > 0 || removedTeamSet.size > 0) && this.env.MACHINE_DO) {
+    if (
+      (removedUserSet.size > 0 || removedTeamSet.size > 0) &&
+      (this.env.MACHINE_DO || this.env.CLOUD_MACHINE_DO)
+    ) {
       const linkedThreadIds = this.linkedThreadIdsSync(workstreamId);
       const linksByAffectedWorkstream = new Map<string, Array<WorkstreamThreadRow>>();
       for (const tid of linkedThreadIds) {
@@ -5830,7 +5865,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           if (!lostAccessToSharedThread) continue;
           recalls.push(
             Promise.resolve(
-              this.env.MACHINE_DO.getByName(w.machine).recallWorkstreamNotice(
+              machineStub(this.env, w.machine).recallWorkstreamNotice(
                 w.owner,
                 w.watcher,
                 affectedWsId,
@@ -9768,12 +9803,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       >();
 
       for (const machine of machines) {
-        const machineStub = this.env.MACHINE_DO.getByName(machine.id);
-        if (typeof machineStub.listThreadProjectBindings !== "function") {
+        const targetMachineStub = machineStub(this.env, machine.id);
+        if (typeof targetMachineStub.listThreadProjectBindings !== "function") {
           allMachinesChecked = false;
           continue;
         }
-        const result = await machineStub.listThreadProjectBindings(ownerUserId).catch(() => {
+        const result = await targetMachineStub.listThreadProjectBindings(ownerUserId).catch(() => {
           allMachinesChecked = false;
           return null;
         });
@@ -11698,8 +11733,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           }
           const machines = await userProfileStub(this.env, userId).machineList();
           await Promise.allSettled(
-            machines.map(({ id }) =>
-              this.env.MACHINE_DO.getByName(id).deliverCloudMemoryNotice({
+            machines.map(({ id }) => {
+              const target = machineStub(this.env, id) as unknown as {
+                deliverCloudMemoryNotice?: (
+                  input: Parameters<MachineDO["deliverCloudMemoryNotice"]>[0],
+                ) => Promise<unknown>;
+              };
+              if (typeof target.deliverCloudMemoryNotice !== "function") {
+                return Promise.resolve();
+              }
+              return target.deliverCloudMemoryNotice({
                 owner: userId,
                 memoryId: memory.id,
                 revision: memory.revision,
@@ -11710,8 +11753,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
                 allowedCheckouts,
                 repoCanonicalKeys: orgRepoKeys,
                 ...(memory.projectId === null ? { allowedThreadIds, orgForgeLogin } : {}),
-              }),
-            ),
+              });
+            }),
           );
         }),
       );
@@ -12090,16 +12133,24 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const deliver = async () => {
       const machines = await userProfileStub(this.env, ownerUserId).machineList();
       await Promise.allSettled(
-        machines.map(({ id }) =>
-          this.env.MACHINE_DO.getByName(id).deliverCloudReviewNotice({
+        machines.map(({ id }) => {
+          const target = machineStub(this.env, id) as unknown as {
+            deliverCloudReviewNotice?: (
+              input: Parameters<MachineDO["deliverCloudReviewNotice"]>[0],
+            ) => Promise<unknown>;
+          };
+          if (typeof target.deliverCloudReviewNotice !== "function") {
+            return Promise.resolve();
+          }
+          return target.deliverCloudReviewNotice({
             owner: ownerUserId,
             threadId,
             environmentId: review.environmentId ?? null,
             deliveryKey,
             summary,
             text,
-          }),
-        ),
+          });
+        }),
       );
     };
     this.ctx.waitUntil(deliver());

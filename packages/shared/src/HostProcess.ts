@@ -4,7 +4,18 @@ import * as Schema from "effect/Schema";
 import * as NodeDgram from "node:dgram";
 import * as NodeDns from "node:dns";
 import * as NodeOS from "node:os";
-import * as NodeSea from "node:sea";
+
+function detectIsSea(): boolean {
+  try {
+    const getBuiltin = (
+      process as unknown as { readonly getBuiltinModule?: (id: string) => unknown }
+    ).getBuiltinModule;
+    const sea = getBuiltin?.("node:sea") as { readonly isSea?: () => boolean } | undefined;
+    return sea?.isSea?.() ?? false;
+  } catch {
+    return false;
+  }
+}
 
 export const Platform = Context.Reference<NodeJS.Platform>("@t3tools/shared/HostProcess/Platform", {
   defaultValue: () => process.platform,
@@ -116,7 +127,7 @@ export const InvokedAs = Context.Reference<string>("@t3tools/shared/HostProcess/
 });
 
 export const IsExecutable = Context.Reference<boolean>("@t3tools/shared/HostProcess/IsExecutable", {
-  defaultValue: () => NodeSea.isSea(),
+  defaultValue: () => detectIsSea(),
 });
 
 export class HostnameLookupError extends Schema.TaggedError<HostnameLookupError>()(

@@ -11,11 +11,7 @@ import {
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
 } from "@t3tools/client-runtime/workstreams";
-import {
-  type EnvironmentId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
@@ -71,6 +67,10 @@ import {
   useLaunchOnTarget,
   type LaunchTarget,
 } from "./threadLaunchTarget";
+import {
+  useCoordinatorEnvironmentSelection,
+  WorkstreamCoordinatorEnvironmentSelect,
+} from "./WorkstreamCoordinatorLaunchControls";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 const coordinatorModelSaver = createWorkstreamCoordinatorModelSaver(
@@ -343,10 +343,16 @@ export function WorkstreamCoordinatorCard({
       : undefined;
   const isClosed = isClosedWorkstreamStatus(workstream.status);
 
-  const targetEnvironmentId =
+  const defaultEnvironmentId =
+    (openEnvironmentId ? EnvironmentId.make(openEnvironmentId) : null) ??
     (primaryEnvironmentId !== null && connectedEnvironmentIds.includes(primaryEnvironmentId)
       ? primaryEnvironmentId
-      : connectedEnvironmentIds[0]) ?? primaryEnvironmentId;
+      : connectedEnvironmentIds[0]) ??
+    primaryEnvironmentId;
+  const environmentSelection = useCoordinatorEnvironmentSelection({
+    preferredEnvironmentId: defaultEnvironmentId,
+  });
+  const targetEnvironmentId = environmentSelection.selectedEnvironmentId ?? defaultEnvironmentId;
   const launchTarget: LaunchTarget | null = targetEnvironmentId
     ? { kind: "scratch", environmentId: targetEnvironmentId }
     : null;
@@ -727,6 +733,12 @@ export function WorkstreamCoordinatorCard({
                 <BotIcon />
                 {persistentAgent ? <T>Roster settings</T> : <T>Publish agent</T>}
               </Button>
+            ) : null}
+            {canWrite ? (
+              <WorkstreamCoordinatorEnvironmentSelect
+                selection={environmentSelection}
+                disabled={busyAction !== null}
+              />
             ) : null}
             {canWrite &&
             coordinatorModelSelection &&

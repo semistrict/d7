@@ -14256,5 +14256,11 @@
   "e95b187e0ef64d6a": "Publicera som beständig agent",
   "72283fc968bcadbe": "Andra trådar i organisationen ser denna arbetsström och lägger uppgifter här för relaterade ärenden.",
   "d12c5666e71f45d6": "Listinställningar",
-  "63fb496cdaaf270c": "Publicera agent"
+  "63fb496cdaaf270c": "Publicera agent",
+  "ab1a8e62fddb2f63": "Körs fristående i Dockyard Cloud",
+  "78dc210841123fa9": "Fristående",
+  "3b974089fdf65c44": [["label"], " · Körs fristående i Dockyard Cloud"],
+  "c18773629c09dfd5": "Körs fristående i Dockyard Cloud. Förblir aktiv även när skrivbordsappen är stängd.",
+  "914d0a2b0cfc73e9": "Moln",
+  "f13418f97aa304b1": "Kör koordinator på"
 }

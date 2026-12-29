@@ -14772,5 +14772,11 @@
   "e95b187e0ef64d6a": "Als persistenten Agent veröffentlichen",
   "72283fc968bcadbe": "Andere Threads in deiner Organisation sehen diesen Workstream und legen bei verwandten Themen hier Aufgaben an.",
   "d12c5666e71f45d6": "Listen-Einstellungen",
-  "63fb496cdaaf270c": "Agent veröffentlichen"
+  "63fb496cdaaf270c": "Agent veröffentlichen",
+  "ab1a8e62fddb2f63": "Läuft eigenständig in Dockyard Cloud",
+  "78dc210841123fa9": "Eigenständig",
+  "3b974089fdf65c44": [["label"], " · Läuft eigenständig in Dockyard Cloud"],
+  "c18773629c09dfd5": "Läuft eigenständig in Dockyard Cloud. Bleibt auch bei geschlossener Desktop-App aktiv.",
+  "914d0a2b0cfc73e9": "Cloud",
+  "f13418f97aa304b1": "Koordinator ausführen auf"
 }

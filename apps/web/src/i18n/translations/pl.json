@@ -15401,5 +15401,11 @@
   "e95b187e0ef64d6a": "Opublikuj jako stałego agenta",
   "72283fc968bcadbe": "Inne wątki w organizacji widzą ten workstream i zgłaszają tu zadania dla powiązanych spraw.",
   "d12c5666e71f45d6": "Ustawienia listy",
-  "63fb496cdaaf270c": "Opublikuj agenta"
+  "63fb496cdaaf270c": "Opublikuj agenta",
+  "ab1a8e62fddb2f63": "Działa niezależnie w Dockyard Cloud",
+  "78dc210841123fa9": "Niezależny",
+  "3b974089fdf65c44": [["label"], " · Działa niezależnie w Dockyard Cloud"],
+  "c18773629c09dfd5": "Działa niezależnie w Dockyard Cloud. Pozostaje aktywny nawet po zamknięciu aplikacji na komputerze.",
+  "914d0a2b0cfc73e9": "Chmura",
+  "f13418f97aa304b1": "Uruchom koordynatora na"
 }

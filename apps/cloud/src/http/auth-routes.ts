@@ -7,7 +7,7 @@ import {
   type AppEnv,
 } from "../env.ts";
 import { evaluateForgeAccess } from "../lib/access-policy.ts";
-import { handleLocalBrowserAuth } from "./machines.ts";
+import { ensureDefaultCloudMachine, handleLocalBrowserAuth, machineStub } from "./machines.ts";
 import { renderForgeLoginPage, renderWaitlistPage } from "../lib/auth-pages.tsx";
 import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
 import { generatePkcePair, randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
@@ -81,12 +81,9 @@ async function endDockyardSession(env: AppEnv, session: CloudSession): Promise<v
     ...[...orgIds].map((orgId) =>
       orgStub(env, orgId).revokeSession(session.sessionId, session.userId),
     ),
-    ...(env.MACHINE_DO
+    ...(env.MACHINE_DO || env.CLOUD_MACHINE_DO
       ? machineIds.map((machineId) =>
-          env.MACHINE_DO.getByName(machineId).revokeCollabSessionSockets(
-            session.sessionId,
-            session.userId,
-          ),
+          machineStub(env, machineId).revokeCollabSessionSockets(session.sessionId, session.userId),
         )
       : []),
   ]);
@@ -386,6 +383,8 @@ export async function handleAuthRoutes(
         cookieDomain: hostInfo.cookieDomain,
       });
 
+      await ensureDefaultCloudMachine(env, user.userId).catch(() => null);
+
       const finalReturnTo = sanitizeReturnTo(storedState.returnTo, url.origin);
       return redirect(postLoginLocation(target.org.slug, finalReturnTo), [
         ...clearStateCookies,
@@ -602,6 +601,9 @@ export async function handleAuthRoutes(
       }),
       profileStub.setActiveOrgId(orgRecord.orgId),
     ]);
+
+    // Ensure the user's always-on CloudMachineDO exists so the D7 UI and desktop apps see it immediately.
+    await ensureDefaultCloudMachine(env, userId).catch(() => null);
 
     const sessionId = `ses_${randomToken(12)}`;
     const { cookie } = await sealSessionCookie(

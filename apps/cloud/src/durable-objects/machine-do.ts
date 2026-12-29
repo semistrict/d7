@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 
 const decodeCoordinatorModelSelection = Schema.decodeOption(ModelSelection);
 
+import { machineStub } from "../http/machines.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
@@ -632,6 +633,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     input: {
       readonly threadId: string;
       readonly workstreamId: string;
+      readonly orgId?: string;
       readonly title: string;
       readonly goal: string;
       readonly projectRepos: ReadonlyArray<string>;
@@ -875,7 +877,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     const machines = await userProfileStub(this.env, owner).machineList();
     const found = await Promise.all(
       machines.map(async ({ id }) => {
-        const environmentId = await this.env.MACHINE_DO.getByName(id).locate(owner, target);
+        const environmentId = await machineStub(this.env, id).locate(owner, target);
         return environmentId === null ? null : { machineId: id, environmentId };
       }),
     );

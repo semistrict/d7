@@ -348,8 +348,23 @@ export function setLocalDockyardLinkState(
   for (const listener of localDockyardLinkListeners) {
     listener();
   }
-  if (state?.status === "linked" && previous?.status !== "linked") {
-    void refreshDockyardContextNow();
+  if (state?.status === "linked") {
+    const accountChanged =
+      previous?.status === "linked" &&
+      (previous.account?.userId !== state.account?.userId || previous.origin !== state.origin);
+    if (previous?.status !== "linked" || accountChanged) {
+      void refreshDockyardContextNow();
+      if (!isDockyardCloud()) {
+        void import("~/cloud/dockyardRelay").then(
+          ({ startDesktopDockyardRelay, stopDesktopDockyardRelay }) => {
+            if (accountChanged) {
+              stopDesktopDockyardRelay();
+            }
+            return startDesktopDockyardRelay();
+          },
+        );
+      }
+    }
   } else if (
     previous?.status === "linked" ||
     state?.status === "signedOut" ||
@@ -357,6 +372,11 @@ export function setLocalDockyardLinkState(
     state?.status === "waiting"
   ) {
     clearDockyardContext();
+    if (!isDockyardCloud() && previous?.status === "linked") {
+      void import("~/cloud/dockyardRelay").then(({ stopDesktopDockyardRelay }) =>
+        stopDesktopDockyardRelay(),
+      );
+    }
   }
 }
 

@@ -14577,5 +14577,11 @@
   "e95b187e0ef64d6a": "Publier comme agent persistant",
   "72283fc968bcadbe": "Les autres fils de votre organisation voient ce workstream et y créent des tâches pour les sujets liés.",
   "d12c5666e71f45d6": "Paramètres de la liste",
-  "63fb496cdaaf270c": "Publier l'agent"
+  "63fb496cdaaf270c": "Publier l'agent",
+  "ab1a8e62fddb2f63": "S’exécute de manière autonome dans Dockyard Cloud",
+  "78dc210841123fa9": "Autonome",
+  "3b974089fdf65c44": [["label"], " · S’exécute de manière autonome dans Dockyard Cloud"],
+  "c18773629c09dfd5": "S’exécute de manière autonome dans Dockyard Cloud. Reste actif même lorsque votre application de bureau est fermée.",
+  "914d0a2b0cfc73e9": "Cloud",
+  "f13418f97aa304b1": "Exécuter le coordinateur sur"
 }

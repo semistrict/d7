@@ -44,6 +44,70 @@ const MACHINE_PROXY_BLOCKED_PATHS = new Set([
 
 const decodeCloudCall = Schema.decodeUnknownOption(Schema.fromJsonString(CloudCall));
 
+const CLOUD_MACHINE_ID_PREFIX = "cloud-";
+const CLOUD_MACHINE_ID_PATTERN = /^cloud-[a-f0-9]{42}$/;
+export const DEFAULT_CLOUD_MACHINE_LABEL = "Dockyard Cloud";
+
+export function isCloudMachineId(id: string): boolean {
+  return CLOUD_MACHINE_ID_PATTERN.test(id);
+}
+
+export function randomCloudMachineId(): string {
+  const bytes = new Uint8Array(21);
+  crypto.getRandomValues(bytes);
+  let hex = CLOUD_MACHINE_ID_PREFIX;
+  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
+  return hex;
+}
+
+export async function defaultCloudMachineId(owner: string): Promise<string> {
+  return `${CLOUD_MACHINE_ID_PREFIX}${(await sha256Hex(`cloud-do:${owner}`)).slice(0, 42)}`;
+}
+
+export function machineStub(env: AppEnv, id: string) {
+  return isCloudMachineId(id) && env.CLOUD_MACHINE_DO
+    ? env.CLOUD_MACHINE_DO.getByName(id)
+    : env.MACHINE_DO.getByName(id);
+}
+
+/**
+ * Ensures the user has an always-on `CloudMachineDO` registered on their account so both the
+ * Dockyard Cloud web app and every connected desktop app see the cloud environment automatically.
+ */
+export async function ensureDefaultCloudMachine(
+  env: AppEnv,
+  owner: string,
+): Promise<string | null> {
+  if (!env.CLOUD_MACHINE_DO) return null;
+  const profile = userProfileStub(env, owner);
+  const existing = await profile.machineList().catch(() => []);
+  const existingCloud = existing.find((row) => isCloudMachineId(row.id));
+  if (existingCloud) return existingCloud.id;
+
+  const prefs =
+    typeof profile.clientPreferences === "function"
+      ? await Promise.resolve(profile.clientPreferences({})).catch(() => null)
+      : null;
+  if (prefs && (prefs as Record<string, unknown>).cloud_machine_opt_out === true) {
+    return null;
+  }
+
+  const id = await defaultCloudMachineId(owner);
+  const stub = env.CLOUD_MACHINE_DO.getByName(id);
+  const described = await Promise.resolve(stub.describe(owner)).catch(() => null);
+  if (!described) {
+    const enrolled = await Promise.resolve(
+      stub.enroll(owner, DEFAULT_CLOUD_MACHINE_LABEL, undefined, id),
+    ).catch(() => false);
+    if (!enrolled) {
+      const retryDesc = await Promise.resolve(stub.describe(owner)).catch(() => null);
+      if (!retryDesc) return null;
+    }
+  }
+  await profile.addMachine(id).catch(() => false);
+  return id;
+}
+
 const denied = () => new Response(null, { status: 403 });
 const missing = () => new Response(null, { status: 404 });
 const json = (data: unknown) =>
@@ -234,6 +298,7 @@ export async function handleLocalBrowserAuth(
 }
 
 async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
+  await ensureDefaultCloudMachine(env, owner);
   const rows = await userProfileStub(env, owner).machineList();
   const baseDomain = requestUrl
     ? parseRequestOrgHost(requestUrl, env).baseDomain
@@ -244,7 +309,10 @@ async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
   const portSuffix = isLocalHttp && requestUrl?.port ? `:${requestUrl.port}` : "";
   return Promise.all(
     rows.map(async (row) => {
-      const machine = await env.MACHINE_DO.getByName(row.id).describe(owner);
+      const stub = isCloudMachineId(row.id)
+        ? env.CLOUD_MACHINE_DO.getByName(row.id)
+        : env.MACHINE_DO.getByName(row.id);
+      const machine = await stub.describe(owner);
       const host = `m-${row.id}.${baseDomain}${portSuffix}`;
       return {
         id: row.id,
@@ -285,6 +353,8 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     });
     return new Response(token, { headers: { "Cache-Control": "private, no-store" } });
   }
+  const machineStub = (id: string) =>
+    isCloudMachineId(id) ? env.CLOUD_MACHINE_DO.getByName(id) : env.MACHINE_DO.getByName(id);
   const profile = userProfileStub(env, owner);
   if (url.pathname.endsWith("/history")) {
     const matching = (await machines(env, owner, url)).filter(
@@ -293,7 +363,7 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     const machine = matching.find((item) => item.online) ?? matching[0];
     if (!machine) return missing();
     const thread = url.searchParams.get("thread");
-    const data = await env.MACHINE_DO.getByName(machine.id).history(
+    const data = await machineStub(machine.id).history(
       owner,
       thread ? "thread:" + thread : "shell",
     );
@@ -330,12 +400,42 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     }
     return json({ ok: true });
   }
+  if (action === "create-cloud") {
+    const body = (await request.json().catch(() => null)) as { label?: string } | null;
+    const label = (body?.label?.trim() || DEFAULT_CLOUD_MACHINE_LABEL).slice(0, 120);
+    const id = randomCloudMachineId();
+    const host = env.CLOUD_MACHINE_DO.getByName(id);
+    if (!(await host.enroll(owner, label, undefined, id))) return denied();
+    if (!(await profile.addMachine(id))) {
+      await host.revoke(owner);
+      return Response.json(
+        {
+          error:
+            "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
+        },
+        { status: 409 },
+      );
+    }
+    if (typeof profile.clientPreferences === "function") {
+      await Promise.resolve(profile.clientPreferences({ cloud_machine_opt_out: false })).catch(
+        () => {},
+      );
+    }
+    return json({ id, label, machines: await machines(env, owner, url) });
+  }
   if (action && action !== "unlink") return denied();
   if (action === "unlink") {
     const id = url.searchParams.get("id");
     if (!id || !(await profile.machineList()).some((row) => row.id === id)) return missing();
-    await env.MACHINE_DO.getByName(id).revoke(owner);
+    const isCloud = isCloudMachineId(id);
+    const stub = isCloud ? env.CLOUD_MACHINE_DO.getByName(id) : env.MACHINE_DO.getByName(id);
+    await stub.revoke(owner);
     await profile.removeMachine(id);
+    if (isCloud && typeof profile.clientPreferences === "function") {
+      await Promise.resolve(profile.clientPreferences({ cloud_machine_opt_out: true })).catch(
+        () => {},
+      );
+    }
   }
   return json(await machines(env, owner, url));
 }
@@ -1092,7 +1192,10 @@ export async function resolveOwnerMachine(
   });
 
   for (const row of rows) {
-    const desc = await env.MACHINE_DO.getByName(row.id).describe(ownerUserId);
+    const stub = isCloudMachineId(row.id)
+      ? env.CLOUD_MACHINE_DO.getByName(row.id)
+      : env.MACHINE_DO.getByName(row.id);
+    const desc = await stub.describe(ownerUserId);
     if (!desc) continue;
     const candidate = {
       machineId: row.id,
@@ -1114,9 +1217,10 @@ export async function resolveOwnerMachine(
     const historyKey = `thread:${cleanThreadId}`;
     let offlineWithHistory: (typeof candidates)[number] | null = null;
     for (const candidate of candidates) {
-      const data = await env.MACHINE_DO.getByName(candidate.machineId)
-        .history(ownerUserId, historyKey)
-        .catch(() => null);
+      const stub = isCloudMachineId(candidate.machineId)
+        ? env.CLOUD_MACHINE_DO.getByName(candidate.machineId)
+        : env.MACHINE_DO.getByName(candidate.machineId);
+      const data = await stub.history(ownerUserId, historyKey).catch(() => null);
       if (data) {
         if (candidate.online) return toPublic(candidate);
         offlineWithHistory ??= candidate;
@@ -1145,7 +1249,9 @@ export async function readOwnerThreadForkSource(
   const historyKey = `thread:${threadId}`;
 
   for (const row of rows) {
-    const machine = env.MACHINE_DO.getByName(row.id);
+    const machine = isCloudMachineId(row.id)
+      ? env.CLOUD_MACHINE_DO.getByName(row.id)
+      : env.MACHINE_DO.getByName(row.id);
     const desc = await machine.describe(ownerUserId);
     if (!desc) continue;
     if (cleanEnvId && desc.environmentId !== cleanEnvId) continue;
@@ -1159,7 +1265,33 @@ export async function readOwnerThreadForkSource(
   return null;
 }
 
+const RELAY_CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "authorization, content-type, dpop, traceparent, b3",
+};
+
+function withRelayCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(RELAY_CORS_HEADERS)) {
+    headers.set(key, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function relay(request: Request, env: AppEnv, url: URL) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: RELAY_CORS_HEADERS });
+  }
+  const res = await relayInner(request, env, url);
+  return withRelayCors(res);
+}
+
+async function relayInner(request: Request, env: AppEnv, url: URL) {
   const header = request.headers.get("Authorization") ?? "";
   const exchange = url.pathname === "/v1/client/dpop-token";
   const list = url.pathname === "/v1/environments";
@@ -1237,10 +1369,10 @@ async function relay(request: Request, env: AppEnv, url: URL) {
       status: machine.online ? "online" : "offline",
       checkedAt: DateTime.formatIso(DateTime.nowUnsafe()),
     });
-  const reply = await env.MACHINE_DO.getByName(machine.id).issueCredential(
-    grant.owner,
-    proof.thumbprint,
-  );
+  const targetStub = isCloudMachineId(machine.id)
+    ? env.CLOUD_MACHINE_DO.getByName(machine.id)
+    : env.MACHINE_DO.getByName(machine.id);
+  const reply = await targetStub.issueCredential(grant.owner, proof.thumbprint);
   if (!reply?.credential)
     return Response.json(
       {
@@ -1300,7 +1432,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
   const base = url.hostname.endsWith(".localhost")
     ? "localhost"
     : parseRequestOrgHost(url, env).baseDomain;
-  const id = /^m-([a-f0-9]{48})\./.exec(url.hostname)?.[1];
+  const id = /^m-(cloud-[a-f0-9]{42}|[a-f0-9]{48})\./.exec(url.hostname)?.[1];
   if (id && url.hostname === `m-${id}.${base}`) {
     if (url.pathname.startsWith(`${SIDE_PANEL_PAGE_ROUTE_PREFIX}/`)) {
       return sidePanelPage(request, env, id);
@@ -1351,7 +1483,9 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       return denied();
     const forwarded = new Request(request);
     forwarded.headers.delete("Cookie");
-    const response = await env.MACHINE_DO.getByName(id).fetch(forwarded);
+    const response = isCloudMachineId(id)
+      ? await env.CLOUD_MACHINE_DO.getByName(id).fetch(forwarded)
+      : await env.MACHINE_DO.getByName(id).fetch(forwarded);
     if (response.webSocket) return response;
     for (const key of [
       "content-type",
@@ -1550,6 +1684,24 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       keep,
     );
     return saved ? json({ ok: true }) : denied();
+  }
+  if (url.pathname === "/api/dockyard/desktop-relay-session" && request.method === "POST") {
+    const id = await requestingMachineId(request);
+    const environmentId = request.headers.get("X-D7-Environment-Id")?.trim();
+    if (!id || !environmentId) return denied();
+    const owner = await env.MACHINE_DO.getByName(id).linkedOwner(environmentId);
+    if (!owner) return denied();
+    await ensureDefaultCloudMachine(env, owner);
+    const token = await encryptJson(env.SESSION_SECRET, "d7-relay", {
+      owner,
+      origin: url.origin,
+      expires: DateTime.nowUnsafe().epochMilliseconds + 120_000,
+    });
+    return json({
+      relayUrl: url.origin,
+      accountId: owner,
+      token,
+    });
   }
   if (
     url.pathname === "/v1/environments" ||

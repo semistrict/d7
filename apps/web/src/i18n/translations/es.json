@@ -14526,5 +14526,11 @@
   "e95b187e0ef64d6a": "Publicar como agente persistente",
   "72283fc968bcadbe": "Otros hilos de tu organización ven este workstream y crean tareas aquí para problemas relacionados.",
   "d12c5666e71f45d6": "Ajustes del directorio",
-  "63fb496cdaaf270c": "Publicar agente"
+  "63fb496cdaaf270c": "Publicar agente",
+  "ab1a8e62fddb2f63": "Se ejecuta de forma independiente en Dockyard Cloud",
+  "78dc210841123fa9": "Independiente",
+  "3b974089fdf65c44": [["label"], " · Se ejecuta de forma independiente en Dockyard Cloud"],
+  "c18773629c09dfd5": "Se ejecuta de forma independiente en Dockyard Cloud. Permanece activo incluso cuando la app de escritorio está cerrada.",
+  "914d0a2b0cfc73e9": "Cloud",
+  "f13418f97aa304b1": "Ejecutar coordinador en"
 }

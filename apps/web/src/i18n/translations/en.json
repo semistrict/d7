@@ -13982,5 +13982,11 @@
   "e95b187e0ef64d6a": "Publish as persistent agent",
   "72283fc968bcadbe": "Other threads across your organization see this workstream and file tasks here for related issues.",
   "d12c5666e71f45d6": "Roster settings",
-  "63fb496cdaaf270c": "Publish agent"
+  "63fb496cdaaf270c": "Publish agent",
+  "ab1a8e62fddb2f63": "Runs independently in Dockyard Cloud",
+  "78dc210841123fa9": "Independent",
+  "3b974089fdf65c44": [["label"], " · Runs independently in Dockyard Cloud"],
+  "c18773629c09dfd5": "Runs independently in Dockyard Cloud. Stays active even when your desktop app is closed.",
+  "914d0a2b0cfc73e9": "Cloud",
+  "f13418f97aa304b1": "Run coordinator on"
 }
