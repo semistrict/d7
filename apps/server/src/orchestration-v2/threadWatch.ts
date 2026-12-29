@@ -936,6 +936,7 @@ export function formatThreadWatchWake(
     }
   }
 
+  const detail = lines.join("\n");
   lines.push("");
   lines.push(stillWatchingCount > 0 ? WATCH_ACTIVE_CLOSING : WATCH_ENDED_CLOSING);
 
@@ -967,6 +968,7 @@ export function formatThreadWatchWake(
       source: { kind: "monitor" },
       outcome,
       summary: fullSummary,
+      detail,
     },
     watchedThreadIds: reports.map((report) => report.threadId),
   };

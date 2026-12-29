@@ -49,9 +49,9 @@ import type {
   WorkstreamSummary,
 } from "./cloud/multiplayer/multiplayerApi";
 import { PeerAvatarStack } from "./cloud/multiplayer/PeerAvatarStack";
-import { RichMentionText } from "./cloud/multiplayer/RichMentionText";
 import { useBeginWorkstreamTask } from "./cloud/multiplayer/taskExecution";
 import { TaskProvenanceDetails } from "./cloud/multiplayer/TaskProvenanceDetails";
+import { WorkstreamMarkdown } from "./cloud/multiplayer/WorkstreamMarkdown";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -174,7 +174,7 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
         </div>
         {workstream.goal ? (
           <p className="line-clamp-2 text-2xs text-muted-foreground">
-            <RichMentionText text={workstream.goal} />
+            <WorkstreamMarkdown text={workstream.goal} inline inert />
           </p>
         ) : null}
       </div>
@@ -297,11 +297,11 @@ function OrgHubPickupTaskRow({
           ) : null}
         </div>
         <p className="font-medium text-foreground">
-          <RichMentionText text={task.item.title} />
+          <WorkstreamMarkdown text={task.item.title} inline />
         </p>
         {task.item.body ? (
           <p className="line-clamp-2 text-2xs text-muted-foreground">
-            <RichMentionText text={task.item.body} />
+            <WorkstreamMarkdown text={task.item.body} inline />
           </p>
         ) : null}
         {task.item.provenance ? (

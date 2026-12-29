@@ -33,6 +33,7 @@ import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import { workstreamCoordinatorAvatarSeed } from "@t3tools/contracts/workstreams";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { replaceHiddenModel } from "@t3tools/shared/listedModels";
+import { formatLegacyNotificationDetail } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
@@ -282,7 +283,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
               messageId: command.message.messageId,
               text: command.message.text,
               ...senderFields(command.message.sender),
-              ...notificationFields(command.message.notice),
+              ...notificationFields(command.message.notice, command.message.text),
             },
           }),
     });
@@ -300,10 +301,20 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
             },
           };
 
-  const notificationFields = (notice: Delivery["notice"]) =>
-    notice === undefined
-      ? {}
-      : { notification: { source: { kind: "system" as const }, ...notice } };
+  const notificationFields = (notice: Delivery["notice"], fallbackText?: string) => {
+    if (notice === undefined) return {};
+    const detail =
+      notice.detail?.trim() ||
+      (fallbackText ? formatLegacyNotificationDetail(fallbackText) : null) ||
+      undefined;
+    return {
+      notification: {
+        source: { kind: "system" as const },
+        ...notice,
+        ...(detail && detail !== notice.summary ? { detail } : {}),
+      },
+    };
+  };
 
   const expire = Effect.fn("DockyardThreads.expire")(
     function* (threadId: ThreadId, hold: ThreadHold) {
@@ -588,9 +599,11 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         }
         deliveryText = filtered.text;
         if (deliveryNotice) {
+          const filteredDetail = formatLegacyNotificationDetail(deliveryText);
           deliveryNotice = {
             ...deliveryNotice,
             outcome: filtered.hasFailure ? "failed" : "updated",
+            ...(filteredDetail ? { detail: filteredDetail } : {}),
           };
         }
       }
@@ -653,7 +666,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         threadId,
         text: deliveryText,
         ...senderFields(sender),
-        ...notificationFields(deliveryNotice),
+        ...notificationFields(deliveryNotice, deliveryText),
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
         context: { version: 1, author, records: [] },
@@ -670,7 +683,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         threadId,
         text: deliveryText,
         ...senderFields(sender),
-        ...notificationFields(deliveryNotice),
+        ...notificationFields(deliveryNotice, deliveryText),
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
         createdBy: "agent",
@@ -687,7 +700,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         messageId,
         text: deliveryText,
         ...senderFields(sender),
-        ...notificationFields(deliveryNotice),
+        ...notificationFields(deliveryNotice, deliveryText),
         attachments: [],
         mode,
         createdBy: "agent",

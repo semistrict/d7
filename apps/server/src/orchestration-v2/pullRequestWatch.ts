@@ -715,6 +715,9 @@ export function combinePullRequestWatchWakes(
     [`\n\n${WATCHING_CLOSING}`, WATCHING_CLOSING_PLURAL],
   ] as const;
   const outcomes = wakes.map((wake) => wake.notification.outcome);
+  const details = wakes
+    .map((wake) => wake.notification.detail?.trim())
+    .filter((detail): detail is string => Boolean(detail));
   return {
     text: [
       ...wakes.map(({ text }) => {
@@ -733,6 +736,7 @@ export function combinePullRequestWatchWakes(
           ? "completed"
           : "updated",
       summary: wakes.map((wake) => wake.notification.summary).join("; "),
+      ...(details.length > 0 ? { detail: details.join("\n\n") } : {}),
     },
   };
 }
@@ -751,15 +755,17 @@ export function pullRequestWatchEndMessage(input: {
         detail.mergeCommitSha ? ` as ${detail.mergeCommitSha.slice(0, 7)}` : "",
       ].join("")
     : "was closed without merging";
+  const body = [
+    `Pull request #${input.number} (${input.url}) ${how}, so T3 Code stopped watching it.`,
+    ...(merged ? [] : ["If it is reopened, call watch_pull_request to watch it again."]),
+  ].join(" ");
   return {
-    text: `${[
-      `Pull request #${input.number} (${input.url}) ${how}, so T3 Code stopped watching it.`,
-      ...(merged ? [] : ["If it is reopened, call watch_pull_request to watch it again."]),
-    ].join(" ")}\n\n${PULL_REQUEST_ENDED_CLOSING}`,
+    text: `${body}\n\n${PULL_REQUEST_ENDED_CLOSING}`,
     notification: {
       source: { kind: "monitor" },
       outcome: merged ? "completed" : "updated",
       summary: `#${input.number}: ${merged ? "merged" : "closed"}, stopped watching`,
+      detail: body,
     },
   };
 }
@@ -807,14 +813,15 @@ export function extendQueuedApproval(
       total: previous.approvalBatch.total + incoming.total,
       lines: [...previous.approvalBatch.lines, ...incoming.lines].slice(0, LISTED_ITEMS),
     };
+    const nextLines = approvalLines(batch, ` on ${stamp.headSha.slice(0, 7)}`);
     return {
       ...message,
-      text: watchText(
-        stamp.number,
-        link.url,
-        approvalLines(batch, ` on ${stamp.headSha.slice(0, 7)}`),
-      ),
-      notification: { ...message.notification, source: { ...previous, approvalBatch: batch } },
+      text: watchText(stamp.number, link.url, nextLines),
+      notification: {
+        ...message.notification,
+        source: { ...previous, approvalBatch: batch },
+        detail: [`Update on pull request #${stamp.number} (${link.url}):`, ...nextLines].join("\n"),
+      },
     };
   }
 }
@@ -857,6 +864,7 @@ export function pullRequestWatchMessage(input: {
           ? "completed"
           : "updated",
       summary: `#${input.number}: ${summary.join(", ")}`,
+      detail: [`Update on pull request #${input.number} (${input.url}):`, ...lines].join("\n"),
     },
   };
 }

@@ -15,7 +15,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
-import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  presentPendingBackgroundWork,
+  watchedThreadStatusSummary,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   subagentThreadTarget,
   type SubagentThreadTarget,
@@ -28,6 +31,8 @@ import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest
 import {
   isPullRequestWatchTask,
   pullRequestWatchTaskId,
+  watchedThreadDisplayTitle,
+  watchedThreadIdFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -164,8 +169,20 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     .sort((a, b) => a.priority - b.priority);
   const count = watches.length;
   const showRepository = new Set(watches.map(({ link }) => link?.repository)).size > 1;
+  const watchedThreads = items.flatMap((item) => {
+    const watchedThreadId = watchedThreadIdFromTask(item);
+    if (watchedThreadId === null) return [];
+    const pending = byTask.get(item.taskId);
+    return [
+      {
+        item,
+        watchedThreadId,
+        fallbackTitle: watchedThreadDisplayTitle(pending ?? item) ?? watchedThreadId,
+      },
+    ];
+  });
   const rows = items
-    .filter((item) => !isPullRequestWatchTask(item))
+    .filter((item) => !isPullRequestWatchTask(item) && watchedThreadIdFromTask(item) === null)
     .map((item) => {
       const pending = byTask.get(item.taskId);
       const itemKey = pending?.nativeItemId ?? item.taskId;
@@ -377,8 +394,38 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               })}
             </View>
           ) : null}
-          {count > 0 ? (
+          {watchedThreads.length > 0 ? (
             <View className={cn(rows.length > 0 && "border-t border-border pt-1")}>
+              <View className="min-h-11 flex-row items-center justify-between gap-2">
+                <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
+                  {gt`${plural({ count: watchedThreads.length }, { one: part`Watching ${{ count: watchedThreads.length }} thread`, other: part`Watching ${{ count: watchedThreads.length }} threads` })}`}
+                </Text>
+              </View>
+              {watchedThreads.map(({ item, watchedThreadId, fallbackTitle }) => (
+                <WatchedThreadRow
+                  key={item.taskId}
+                  environmentId={target.environmentId}
+                  watchedThreadId={watchedThreadId}
+                  fallbackTitle={fallbackTitle}
+                  onOpen={() => {
+                    void Haptics.selectionAsync();
+                    navigation.dispatch(
+                      StackActions.replace("Thread", {
+                        environmentId: target.environmentId,
+                        threadId: watchedThreadId,
+                      }),
+                    );
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+          {count > 0 ? (
+            <View
+              className={cn(
+                (rows.length > 0 || watchedThreads.length > 0) && "border-t border-border pt-1",
+              )}
+            >
               <View className="min-h-11 flex-row items-center justify-between gap-2">
                 <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
                   {gt`${plural({ count }, { one: part`Watching ${{ count }} pull request`, other: part`Watching ${{ count }} pull requests` })}`}
@@ -413,7 +460,12 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
             </View>
           ) : null}
           {hotbedCommands.length > 0 ? (
-            <View className={cn((rows.length > 0 || count > 0) && "border-t border-border pt-1")}>
+            <View
+              className={cn(
+                (rows.length > 0 || watchedThreads.length > 0 || count > 0) &&
+                  "border-t border-border pt-1",
+              )}
+            >
               <View className="min-h-11 flex-row items-center justify-between gap-2">
                 <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
                   {gt`Hotbed`}
@@ -498,6 +550,46 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
         </ScrollView>
       </ScreenContent>
     </View>
+  );
+}
+
+function WatchedThreadRow({
+  environmentId,
+  watchedThreadId,
+  fallbackTitle,
+  onOpen,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly watchedThreadId: ThreadId;
+  readonly fallbackTitle: string;
+  readonly onOpen: () => void;
+}) {
+  const m = useMessages();
+  const shell = useAtomValue(
+    environmentThreadShells.threadShellAtom(scopeThreadRef(environmentId, watchedThreadId)),
+  );
+  const title = shell?.title?.trim() || fallbackTitle;
+  const status = watchedThreadStatusSummary(shell, m);
+  return (
+    <Pressable
+      accessibilityRole="link"
+      onPress={onOpen}
+      className="min-h-14 flex-row items-center gap-2 py-1.5 active:opacity-60"
+    >
+      <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">
+        {title}
+      </Text>
+      {status ? (
+        <Text
+          className={cn(
+            "text-xs",
+            status.needsUser ? "text-adaptive-sky-600-400" : "text-foreground-muted",
+          )}
+        >
+          {status.label}
+        </Text>
+      ) : null}
+    </Pressable>
   );
 }
 

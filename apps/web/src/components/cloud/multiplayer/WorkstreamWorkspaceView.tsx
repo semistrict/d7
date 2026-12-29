@@ -131,9 +131,9 @@ import {
   useWorkstreamPeers,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
-import { RichMentionText } from "./RichMentionText";
 import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
+import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 import {
   getPrimaryProjectRepoSlug,
   matchLocalProjectByRepoSlug,
@@ -973,7 +973,7 @@ function WorkstreamTaskRow({
                   isDone && "line-through text-muted-foreground",
                 )}
               >
-                <RichMentionText text={item.title} />
+                <WorkstreamMarkdown text={item.title} inline />
               </p>
               <TaskScheduleBadge item={item} allTasks={allTasks} />
               {item.prompt?.trim() ? (
@@ -996,16 +996,20 @@ function WorkstreamTaskRow({
               ) : null}
             </div>
             {item.body ? (
-              <p className="text-xs whitespace-pre-wrap text-muted-foreground">
-                <RichMentionText text={item.body} />
-              </p>
+              <WorkstreamMarkdown
+                text={item.body}
+                className="text-xs leading-relaxed text-muted-foreground"
+              />
             ) : null}
             {isDone && item.outcomeSummary ? (
-              <p className="rounded bg-success/8 px-2 py-1 text-2xs text-success-foreground">
+              <div className="rounded bg-success/8 px-2 py-1 text-2xs text-success-foreground">
                 <T>
-                  Outcome: <Var>{item.outcomeSummary}</Var>
+                  Outcome:{" "}
+                  <Var>
+                    <WorkstreamMarkdown text={item.outcomeSummary} inline />
+                  </Var>
                 </T>
-              </p>
+              </div>
             ) : null}
             {item.provenance ? (
               <TaskProvenanceDetails provenance={item.provenance} compact />
@@ -1272,12 +1276,13 @@ function WorkstreamCheckRow({
         )}
         <div className="min-w-0 flex-1 space-y-1">
           <p className="text-sm font-medium text-foreground">
-            <RichMentionText text={item.title} />
+            <WorkstreamMarkdown text={item.title} inline />
           </p>
           {item.body ? (
-            <p className="text-xs whitespace-pre-wrap text-muted-foreground">
-              <RichMentionText text={item.body} />
-            </p>
+            <WorkstreamMarkdown
+              text={item.body}
+              className="text-xs leading-relaxed text-muted-foreground"
+            />
           ) : null}
           <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
             <DockyardMemberAvatar
@@ -1391,13 +1396,14 @@ function WorkstreamNoteRow({
           <div className="flex items-center gap-2">
             <StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <h3 className="text-sm font-medium text-foreground">
-              <RichMentionText text={item.title} />
+              <WorkstreamMarkdown text={item.title} inline />
             </h3>
           </div>
           {item.body ? (
-            <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground/90">
-              <RichMentionText text={item.body} />
-            </p>
+            <WorkstreamMarkdown
+              text={item.body}
+              className="text-sm leading-relaxed text-foreground/90"
+            />
           ) : null}
           <div className="flex items-center gap-1.5 pt-1 text-2xs text-muted-foreground">
             <DockyardMemberAvatar
@@ -2391,9 +2397,10 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
               ) : (
                 <div className="group flex items-start justify-between gap-2">
                   {workstream.goal ? (
-                    <p className="min-w-0 flex-1 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
-                      <RichMentionText text={workstream.goal} />
-                    </p>
+                    <WorkstreamMarkdown
+                      text={workstream.goal}
+                      className="min-w-0 flex-1 text-sm leading-relaxed text-muted-foreground"
+                    />
                   ) : (
                     <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">
                       <T>No goal yet.</T>

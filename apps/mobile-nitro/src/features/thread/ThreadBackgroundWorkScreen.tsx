@@ -23,6 +23,7 @@ import {
   type PendingBackgroundWorkItem,
   presentPendingBackgroundWork,
   splitPendingBackgroundWork,
+  watchedThreadStatusSummary,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   type SubagentThreadTarget,
@@ -39,6 +40,8 @@ import {
   isPullRequestWatchTask,
   type PendingBackgroundWorkTask,
   pullRequestWatchTaskId,
+  watchedThreadDisplayTitle,
+  watchedThreadIdFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatDuration, formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
@@ -152,8 +155,20 @@ function backgroundWorkSections(input: {
       };
     })
     .sort((left, right) => left.priority - right.priority);
+  const watchedThreads = input.items.flatMap((item) => {
+    const watchedThreadId = watchedThreadIdFromTask(item);
+    if (watchedThreadId === null) return [];
+    const pending = byTask.get(item.taskId);
+    return [
+      {
+        item,
+        watchedThreadId,
+        fallbackTitle: watchedThreadDisplayTitle(pending ?? item) ?? watchedThreadId,
+      },
+    ];
+  });
   const rows = input.items
-    .filter((item) => !isPullRequestWatchTask(item))
+    .filter((item) => !isPullRequestWatchTask(item) && watchedThreadIdFromTask(item) === null)
     .map((item) => {
       const pending = byTask.get(item.taskId);
       const itemKey = pending?.nativeItemId ?? item.taskId;
@@ -179,6 +194,7 @@ function backgroundWorkSections(input: {
       .filter((row) => row.item.kind === "subagent")
       .sort((left, right) => Number(!!right.request) - Number(!!left.request)),
     work: rows.filter((row) => row.item.kind !== "subagent"),
+    watchedThreads,
     watches,
     showRepository: new Set(watches.map(({ link }) => link?.repository)).size > 1,
   };
@@ -514,6 +530,53 @@ const WatchRow = memo(function WatchRow(props: {
   );
 });
 
+function WatchedThreadRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly watchedThreadId: ThreadId;
+  readonly fallbackTitle: string;
+  readonly onOpen: (threadId: ThreadId, title: string) => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const shell = useAtomValue(
+    environmentThreadShells.threadShellAtom({
+      environmentId: props.environmentId,
+      threadId: props.watchedThreadId,
+    }),
+  );
+  const title = shell?.title?.trim() || props.fallbackTitle;
+  const status = watchedThreadStatusSummary(shell, m);
+  return (
+    <Pressable onPress={() => props.onOpen(props.watchedThreadId, title)}>
+      <View
+        layout={{
+          minHeight: 56,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingTop: 6,
+          paddingBottom: 6,
+        }}
+      >
+        <Text
+          fontSize={14}
+          fontWeight="medium"
+          color={theme.foreground}
+          numberOfLines={1}
+          layout={{ flex: 1 }}
+        >
+          {title}
+        </Text>
+        {status ? (
+          <Text fontSize={12} color={status.needsUser ? theme.working : theme.muted}>
+            {status.label}
+          </Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
 function WatchedPullRequests(props: {
   readonly watches: Sections["watches"];
   readonly showRepository: boolean;
@@ -656,7 +719,7 @@ export function ThreadBackgroundWorkScreen() {
     },
     [environmentId, hotbedAtom, hotbedData?.sessionId, stoppingHotbedId],
   );
-  const { empty, agents, work, watches, showRepository } = useMemo(() => {
+  const { empty, agents, work, watchedThreads, watches, showRepository } = useMemo(() => {
     const items = presentPendingBackgroundWork(tasks, m)?.items;
     return {
       empty: items === undefined && hotbedCommands.length === 0 && !hotbedLoading && !hotbedFailed,
@@ -731,7 +794,8 @@ export function ThreadBackgroundWorkScreen() {
             {m(msg("Nothing running in the background."))}
           </Text>
         ) : null}
-        {agents.length + work.length + watches.length === 0 && hotbedLoading ? (
+        {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
+        hotbedLoading ? (
           <Text
             key="hotbed-loading"
             fontSize={14}
@@ -742,7 +806,7 @@ export function ThreadBackgroundWorkScreen() {
             {m(msg("Checking Hotbed…"))}
           </Text>
         ) : null}
-        {agents.length + work.length + watches.length === 0 &&
+        {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
         hotbedFailed &&
         hotbedCommands.length === 0 ? (
           <Text
@@ -794,12 +858,42 @@ export function ThreadBackgroundWorkScreen() {
             ))}
           </View>
         ) : null}
+        {watchedThreads.length > 0 ? (
+          <View key="watched-threads">
+            {agents.length + work.length > 0 ? (
+              <View layout={{ height: 1, marginBottom: 4 }} style={{ background: theme.border }} />
+            ) : null}
+            <View layout={{ minHeight: 44, justifyContent: "center" }}>
+              <SectionTitle
+                text={m(
+                  msg`${plural({ count: watchedThreads.length }, { one: part`Watching ${{ count: watchedThreads.length }} thread`, other: part`Watching ${{ count: watchedThreads.length }} threads` })}`,
+                )}
+              />
+            </View>
+            {watchedThreads.map(({ item, watchedThreadId, fallbackTitle }) => (
+              <WatchedThreadRow
+                key={item.taskId}
+                environmentId={environmentId}
+                watchedThreadId={watchedThreadId}
+                fallbackTitle={fallbackTitle}
+                onOpen={(threadId, title) =>
+                  navigation.replace("Thread", {
+                    environmentId,
+                    threadId,
+                    title,
+                    subtitle: "",
+                  })
+                }
+              />
+            ))}
+          </View>
+        ) : null}
         {watches.length > 0 ? (
           <WatchedPullRequests
             key="watches"
             watches={watches}
             showRepository={showRepository}
-            divided={agents.length + work.length > 0}
+            divided={agents.length + work.length + watchedThreads.length > 0}
             onOpen={openPullRequest}
           />
         ) : null}
@@ -808,11 +902,12 @@ export function ThreadBackgroundWorkScreen() {
             key="hotbed"
             layout={{
               gap: 6,
-              paddingTop: agents.length + work.length + watches.length > 0 ? 12 : 4,
+              paddingTop:
+                agents.length + work.length + watchedThreads.length + watches.length > 0 ? 12 : 4,
               paddingBottom: 12,
             }}
           >
-            {agents.length + work.length + watches.length > 0 ? (
+            {agents.length + work.length + watchedThreads.length + watches.length > 0 ? (
               <View layout={{ height: 1 }} style={{ background: theme.border }} />
             ) : null}
             <View

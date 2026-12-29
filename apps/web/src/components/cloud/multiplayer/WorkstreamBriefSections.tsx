@@ -43,6 +43,7 @@ import type {
   WorkstreamLinkedThread,
   WorkstreamSummary,
 } from "./multiplayerApi";
+import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 
 const toMillis = (at: string | number | undefined) =>
   typeof at === "string" ? Date.parse(at) : (at ?? 0);
@@ -224,7 +225,7 @@ function BriefLineList({
                   </Link>
                 ) : (
                   <span className="min-w-0 truncate text-foreground" dir={textDirection(title)}>
-                    {title}
+                    {source.type === "thread" ? title : <WorkstreamMarkdown text={title} inline />}
                   </span>
                 )}
                 {linkedThread?.accessMode === "private" ? (
@@ -257,12 +258,10 @@ function BriefLineList({
               ) : null}
             </div>
             {detail === null ? null : (
-              <p
-                className="leading-relaxed break-words text-muted-foreground"
-                dir={textDirection(detail)}
-              >
-                {detail}
-              </p>
+              <WorkstreamMarkdown
+                text={detail}
+                className="text-xs leading-relaxed text-muted-foreground"
+              />
             )}
           </li>
         );

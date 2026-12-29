@@ -101,6 +101,7 @@ export const Delivery = Schema.Struct({
     Schema.Struct({
       summary: TrimmedNonEmptyString,
       outcome: Schema.Literals(["updated", "failed"]),
+      detail: Schema.optional(Schema.String),
     }),
   ),
   /** The person who wrote it. Without one the message is an agent's, or Dockyard 7's own. */

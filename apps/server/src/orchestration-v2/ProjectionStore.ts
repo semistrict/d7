@@ -91,6 +91,10 @@ import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { MINI_ORB_THREAD_ID } from "@t3tools/contracts/realtimeVoice";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
+import {
+  formatLegacyNotificationDetail,
+  legacyNotificationMessageId,
+} from "@t3tools/shared/orchestrationV2NotificationDetail";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -10678,7 +10682,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : decodeTurnItemPayload(rows[0].payload_json),
         ),
         Effect.flatMap((item) => {
-          if (item?.type !== "notification" || item.detail?.trim() || item.runId === null) {
+          if (item?.type !== "notification" || item.detail?.trim()) {
+            return Effect.succeed(item);
+          }
+          const legacyMessageId = legacyNotificationMessageId(item);
+          if (legacyMessageId !== null) {
+            return sql<{ text: string | null }>`
+              SELECT json_extract(payload_json, '$.text') AS text
+              FROM orchestration_v2_projection_messages
+              WHERE thread_id = ${threadId} AND message_id = ${legacyMessageId}
+              LIMIT 1
+            `.pipe(
+              Effect.map((rows) => {
+                const detail = rows[0]?.text ? formatLegacyNotificationDetail(rows[0].text) : null;
+                return detail && detail !== item.summary ? { ...item, detail } : item;
+              }),
+            );
+          }
+          if (item.runId === null) {
             return Effect.succeed(item);
           }
           const prefix = truncatedCommandNotificationPrefix(item);

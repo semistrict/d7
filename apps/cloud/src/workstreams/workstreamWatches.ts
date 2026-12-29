@@ -4,6 +4,7 @@ import {
   WORKSTREAM_PR_PREFIX,
   WORKSTREAM_WATCH_PREFIX,
 } from "@t3tools/contracts/dockyardProtocol";
+import { formatWorkstreamWakeDetail } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import {
   WORKSTREAM_EVENT_DEBOUNCE_MS,
   WORKSTREAM_EVENT_MAX_WAIT_MS,
@@ -713,6 +714,11 @@ function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delive
           ...(change.failed ? { failed: true } : {}),
         },
   );
+  const detail = formatWorkstreamWakeDetail({
+    workstreamId: row.workstream,
+    changes: safeChanges,
+    outstandingLaunches: waiting,
+  });
   return {
     id,
     threadId: ThreadId.make(row.watcher),
@@ -720,6 +726,7 @@ function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delive
     notice: {
       summary: "Workstream update",
       outcome: failed ? "failed" : "updated",
+      ...(detail ? { detail } : {}),
     },
     text: [
       `D7 workstream update. Read d7_get_workstream (and d7_list_workstream_events for recent history) with workstreamId ${JSON.stringify(row.workstream)} for current tasks, notes, results, and blockers. Changes: ${JSON.stringify(safeChanges)}.`,
@@ -744,6 +751,7 @@ function prWake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Deli
     notice: {
       summary: "Pull request update",
       outcome: failed ? "failed" : "updated",
+      ...(lines ? { detail: lines } : {}),
     },
     text: [
       `Pull request update for workstream ${JSON.stringify(row.workstream)}:`,

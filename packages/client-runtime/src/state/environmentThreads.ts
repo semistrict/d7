@@ -19,6 +19,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
+import { hydrateSnapshotNotificationDetails } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -1146,7 +1147,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         item.historyCursor !== undefined ||
         item.hasMoreHistory !== undefined ||
         item.latestLocalTurnOrdinal !== undefined;
-      const projection = boundedSnapshotProjection(item);
+      const projection = hydrateSnapshotNotificationDetails(boundedSnapshotProjection(item));
       yield* setThread(
         projection,
         hasProgressiveHistory

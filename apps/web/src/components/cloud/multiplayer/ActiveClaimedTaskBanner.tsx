@@ -9,6 +9,7 @@ import { Input } from "../../ui/input";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { completeWorkstreamTask, releaseWorkstreamTask } from "./multiplayerApi";
+import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 import {
   applyTaskUpdated,
   applyWorkstreamItemUpserted,
@@ -103,7 +104,7 @@ function ActiveClaimedTaskBannerConnected({ threadId }: { readonly threadId: str
           <T>Claimed task</T>
         </Badge>
         <span className="max-w-56 truncate font-medium text-foreground">
-          {claimedTask.item.title}
+          <WorkstreamMarkdown text={claimedTask.item.title} inline />
         </span>
         <Link
           to="/workstreams/$workstreamId"

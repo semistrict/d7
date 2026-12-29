@@ -1156,6 +1156,8 @@ The guide gains a section called Failed checks.
       source: { kind: "monitor" },
       outcome: "failed",
       summary: "#1: removed from merge queue",
+      detail:
+        "Update on pull request #1 (https://github.com/o/r/pull/1):\n- It was removed from the merge queue without merging: Merge conflict.",
     });
     assert.deepEqual(evaluatePullRequestWatch(first.next, dropped, noRemarks).changes, []);
     // A read without queue news keeps the removal already told.
