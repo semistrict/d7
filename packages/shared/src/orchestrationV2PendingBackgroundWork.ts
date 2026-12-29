@@ -1,4 +1,4 @@
-import { RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type McpEventWatch,
   type OrchestrationV2PendingBackgroundTask,
@@ -123,12 +123,33 @@ function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind
 
 const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
 const THREAD_WATCH_TASK_ID = "thread-watch:";
+const THREAD_WATCH_THREAD_PREFIX = `${THREAD_WATCH_TASK_ID}thread:`;
 
 export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
 
 export const isThreadWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(THREAD_WATCH_TASK_ID);
+
+export function watchedThreadIdFromTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId">,
+): ThreadId | null {
+  if (!task.taskId.startsWith(THREAD_WATCH_THREAD_PREFIX)) return null;
+  const raw = task.taskId.slice(THREAD_WATCH_THREAD_PREFIX.length);
+  return raw.length > 0 ? ThreadId.make(raw) : null;
+}
+
+export function watchedThreadDisplayTitle(
+  task: Pick<PendingBackgroundWorkTask, "taskId" | "description">,
+): string | null {
+  const threadId = watchedThreadIdFromTask(task);
+  if (threadId === null) return null;
+  const description = task.description?.trim();
+  if (!description) return threadId;
+  return description.startsWith("Watching thread ")
+    ? description.slice("Watching thread ".length).trim() || threadId
+    : description;
+}
 
 /**
  * A monitor wakes the agent once per line, so a progress wake run's completion waits for the

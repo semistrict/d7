@@ -20,6 +20,7 @@ import {
   ComposerItalicExtension,
   ComposerStrikeExtension,
   ComposerTaskItemExtension,
+  endsWithDividerOrClosedCodeBlock,
   flatToMarkdown,
   flatToPm,
   markdownToFlat,
@@ -66,6 +67,10 @@ const schema = getSchemaByResolvedExtensions(
     stubAtom("composer-model", {
       instanceId: { default: "" },
       model: { default: "" },
+      source: { default: "" },
+    }),
+    stubAtom("composer-workstream", {
+      workstreamId: { default: "" },
       source: { default: "" },
     }),
     stubAtom("composer-citation", {
@@ -136,6 +141,10 @@ const plainSchema = getSchemaByResolvedExtensions(
     stubAtom("composer-model", {
       instanceId: { default: "" },
       model: { default: "" },
+      source: { default: "" },
+    }),
+    stubAtom("composer-workstream", {
+      workstreamId: { default: "" },
       source: { default: "" },
     }),
     stubAtom("composer-citation", {
@@ -267,6 +276,7 @@ describe("composer rich text document model", () => {
     '@"docs/My File.md" and $my-skill please',
     "snake_case stays literal",
     "@@ -20,3 +20,3 @@\n function cn() {\n-  return a;\n+  return b;\n }",
+    "@@ -1,5 +1,5 @@\n import a;\n\n function f() {\n-  return a;\n+  return b;\n }",
     "**bold** then @README.md then *italic*",
   ])("round-trips %s through a real ProseMirror document", (value) => {
     expect(roundTrip(value).value).toBe(value);
@@ -406,6 +416,15 @@ describe("composer rich text document model", () => {
     expect(roundTrip(hunk + "\n- item\nprose").value).toBe(hunk + "\n- item\n\nprose");
   });
 
+  it.each([
+    ["with room for it", "@@ -1,9 +1,9 @@\n fn\n\n- item\n- next", "bulletList"],
+    ["with no old lines", "@@ -0,0 +1,5 @@\n+foo\n\n- item\n- next", "bulletList"],
+    ["straddling the old range", "@@ -1,3 +1,5 @@\n fn\n\n- [ ] run\n- [ ] update", "taskList"],
+  ])("reads a list below a cut-off hunk %s", (_kind, value, type) => {
+    const { content } = buildDocJson(value, () => ({ label: "", description: null }));
+    expect(content.at(-1)).toMatchObject({ type, content: [{}, {}] });
+  });
+
   describe("a paragraph after a list", () => {
     const skillLabelFor = (name: string) => ({ label: name, description: null });
     it.each([
@@ -452,6 +471,16 @@ describe("composer rich text document model", () => {
     });
     const blocks = buildDocJson(prompt, skillLabelFor).content.map((node) => node.type);
     expect(blocks).toEqual(["horizontalRule", "paragraph"]);
+  });
+
+  it.each([
+    ["a divider", "text\n---", true],
+    ["a closed code block", "```ts\nx\n```", true],
+    ["a deleted line in a diff", "@@ -1 +1 @@\n---", false],
+    ["an indented fence, which is code", "```ts\nx\n  ```", false],
+    ["an opening fence", "text\n```", false],
+  ])("knows whether text appended after %s needs a new line", (_ending, value, expected) => {
+    expect(endsWithDividerOrClosedCodeBlock(value)).toBe(expected);
   });
 
   it.each([
@@ -550,6 +579,25 @@ describe("serializeSelection", () => {
   ])("omits the marker of a parent item whose text is not selected: %j", (value, first, copied) => {
     expect(copy(value, first, "five")).toBe(copied);
   });
+
+  it.each([
+    ["> Alpha\n\nBravo", "\n\nBravo"],
+    ["- [x] Alpha\n- [ ] Bravo", "\n- [ ] Bravo"],
+    ["- Alpha\n  - Bravo", "\n  - Bravo"],
+  ])(
+    "copies no marker of a block whose text ends where the selection starts: %j",
+    (value, copied) => {
+      const doc = ProseMirrorNode.fromJSON(
+        schema,
+        buildDocJson(value, (name) => ({ label: name, description: null })),
+      );
+      let from = -1;
+      doc.descendants((node, pos) => {
+        if (node.isText && node.text === "Alpha") from = pos + node.nodeSize;
+      });
+      expect(serializeSelection(doc, from, doc.content.size - 1)).toBe(copied);
+    },
+  );
 });
 
 describe("model mention chips", () => {
@@ -577,6 +625,55 @@ describe("model mention chips", () => {
     doc.check();
     expect(modelAttrs(doc)).toEqual(expected);
     expect(serializeEditorDoc(doc).value).toBe(value);
+  });
+});
+
+describe("workstream mention chips", () => {
+  const skillLabelFor = (name: string) => ({ label: name, description: null });
+  const isKnownWorkstream = (workstreamId: string) => workstreamId === "ws_HotbedFixer1234";
+  const workstreamAttrs = (doc: ProseMirrorNode) => {
+    const attrs: unknown[] = [];
+    doc.descendants((node) => {
+      if (node.type.name === "composer-workstream") attrs.push(node.attrs);
+    });
+    return attrs;
+  };
+  const chip = { workstreamId: "ws_HotbedFixer1234", source: "ws_HotbedFixer1234" };
+
+  it.each([
+    ["Add tasks to ws_HotbedFixer1234 please", [chip]],
+    ["Add tasks to ws_HotbedFixer1234", []],
+    ["Add tasks to ws_UnknownWorkstream please", []],
+  ])("chips only a known workstream id followed by whitespace: %s", (value, expected) => {
+    const doc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson(value, skillLabelFor, { isKnownWorkstream }),
+    );
+    doc.check();
+    expect(workstreamAttrs(doc)).toEqual(expected);
+    expect(serializeEditorDoc(doc).value).toBe(value);
+  });
+
+  it("reconciles workstream chips when known workstreams load or clear", () => {
+    const plainDoc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson("Add tasks to ws_HotbedFixer1234 please", skillLabelFor),
+    );
+    expect(workstreamAttrs(plainDoc)).toEqual([]);
+    const upgrades = skillChipReplacements(plainDoc, skillLabelFor, undefined, isKnownWorkstream);
+    expect(upgrades).toHaveLength(1);
+    expect(upgrades[0]?.node.type.name).toBe("composer-workstream");
+
+    const chippedDoc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson("Add tasks to ws_HotbedFixer1234 please", skillLabelFor, {
+        isKnownWorkstream,
+      }),
+    );
+    const downgrades = skillChipReplacements(chippedDoc, skillLabelFor, undefined, () => false);
+    expect(downgrades).toHaveLength(1);
+    expect(downgrades[0]?.node.isText).toBe(true);
+    expect(downgrades[0]?.node.text).toBe("ws_HotbedFixer1234");
   });
 });
 

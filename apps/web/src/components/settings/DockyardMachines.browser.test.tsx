@@ -7,14 +7,18 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { environmentSession } from "~/state/session";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { DockyardOrgSwitcher } from "../cloud/DockyardOrgSwitcher";
 import {
   SharedThreadsSidebarSection,
   WorkstreamsSidebarSection,
 } from "../cloud/multiplayer/WorkstreamsSidebarSection";
 import { SidebarProvider } from "../ui/sidebar";
-import { DockyardMachines, setLocalDockyardLinkState } from "./DockyardMachines";
+import {
+  DockyardMachines,
+  setLocalDockyardLinkState,
+  unlinkDockyardEnvironment,
+} from "./DockyardMachines";
 import "~/index.css";
 
 it("offers linking from the local app and identifies offline machines for removal", async () => {
@@ -33,6 +37,109 @@ it("offers linking from the local app and identifies offline machines for remova
       "/api/dockyard/machines",
       expect.objectContaining({ method: "POST", headers: { "X-D7-Account": "owner" } }),
     );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("disambiguates duplicate machine rows and only unlinks offline entries by environmentId", async () => {
+  vi.stubGlobal("__DOCKYARD_CLOUD__", true);
+  vi.stubGlobal("__D7_RELAY__", { accountId: "owner", relayUrl: "https://d7.example" });
+  const envOffline = EnvironmentId.make("env-aaaa1111");
+  const envOnline = EnvironmentId.make("env-bbbb2222");
+  const machines = [
+    {
+      id: "m-offline",
+      environmentId: envOffline,
+      label: "Ramon's MacBook Pro",
+      online: false,
+      linkedAt: "2026-12-20T00:00:00.000Z",
+    },
+    {
+      id: "m-online",
+      environmentId: envOnline,
+      label: "Ramon's MacBook Pro",
+      online: true,
+      linkedAt: "2026-12-28T00:00:00.000Z",
+    },
+  ];
+  const calls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      return Response.json(machines);
+    }),
+  );
+  try {
+    await using screen = await render(<DockyardMachines />);
+    await expect.element(screen.getByText("Ramon's MacBook Pro (aaaa)")).toBeVisible();
+    await expect.element(screen.getByText("Ramon's MacBook Pro (bbbb)")).toBeVisible();
+
+    // Online machines are never unlinked by unlinkDockyardEnvironment.
+    expect(await unlinkDockyardEnvironment(envOnline)).toBe(false);
+    expect(calls.some((url) => url.includes("action=unlink"))).toBe(false);
+
+    // Offline machines are unlinked by their machine id.
+    expect(await unlinkDockyardEnvironment(envOffline)).toBe(true);
+    expect(calls).toContain("/api/dockyard/machines?action=unlink&id=m-offline");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows relative last seen timestamps for offline machines and omits last seen for online and pending machines", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(new Date("2026-12-29T12:00:00.000Z"));
+  vi.stubGlobal("__DOCKYARD_CLOUD__", true);
+  vi.stubGlobal("__D7_RELAY__", { accountId: "owner", relayUrl: "https://d7.example" });
+  const fiveMinutesAgo = "2026-12-29T11:55:00.000Z";
+  const justNow = "2026-12-29T11:59:50.000Z";
+  const machines = [
+    {
+      id: "m-offline-seen",
+      environmentId: EnvironmentId.make("env-1111aaaa"),
+      label: "Studio Mac",
+      online: false,
+      linkedAt: "2026-12-20T00:00:00.000Z",
+      lastSeenAt: fiveMinutesAgo,
+    },
+    {
+      id: "m-offline-unknown",
+      environmentId: EnvironmentId.make("env-2222bbbb"),
+      label: "Legacy Mac",
+      online: false,
+      linkedAt: "2026-12-20T00:00:00.000Z",
+      lastSeenAt: null,
+    },
+    {
+      id: "m-pending",
+      online: false,
+      linkedAt: "2026-12-25T00:00:00.000Z",
+      lastSeenAt: null,
+    },
+    {
+      id: "m-online",
+      environmentId: EnvironmentId.make("env-3333cccc"),
+      label: "Active Mac",
+      online: true,
+      linkedAt: "2026-12-26T00:00:00.000Z",
+      lastSeenAt: justNow,
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(machines)),
+  );
+  try {
+    await using screen = await render(<DockyardMachines />);
+    await expect.element(screen.getByText(/Offline · Last seen 5m ago · Linked/)).toBeVisible();
+    await expect.element(screen.getByText(/Offline · Last seen unknown · Linked/)).toBeVisible();
+    await expect.element(screen.getByText(/^Online · Linked/)).toBeVisible();
+    await expect.element(screen.getByText(/^Pending · Linked/)).toBeVisible();
+    const timeEl = document.querySelector(`time[datetime="${fiveMinutesAgo}"]`);
+    expect(timeEl?.textContent).toBe("5m ago");
   } finally {
     vi.unstubAllGlobals();
   }
@@ -109,7 +216,19 @@ it("shows workstreams and shared threads as a way to sign in while signed out", 
   };
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => Response.json({ error: "Not linked" }, { status: 401 })),
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/.well-known/t3/environment")) {
+        return Response.json({
+          environmentId: owner,
+          label: "Office Mac",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.1",
+          capabilities: {},
+        });
+      }
+      return Response.json({ error: "Not linked" }, { status: 401 });
+    }),
   );
   try {
     await using screen = await render(
@@ -126,12 +245,17 @@ it("shows workstreams and shared threads as a way to sign in while signed out", 
       </RegistryProvider>,
     );
     await expect.element(screen.getByRole("button", { name: "Workstreams" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Shared Threads" })).toBeVisible();
+    const sharedThreadsToggle = screen.getByRole("button", { name: /Shared Threads/i });
+    await expect.element(sharedThreadsToggle).toBeVisible();
+    await expect.element(sharedThreadsToggle).toHaveAttribute("aria-expanded", "false");
     const links = screen.getByRole("link", { name: "Sign in to Dockyard 7" });
     await expect
       .element(links.first())
       .toHaveAttribute("href", "/settings/connections#d7-machines");
-    expect(links.elements()).toHaveLength(2);
+    expect(links.elements()).toHaveLength(1);
+    await userEvent.click(sharedThreadsToggle);
+    await expect.element(sharedThreadsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "Sign in to Dockyard 7" }).elements()).toHaveLength(2);
   } finally {
     vi.unstubAllGlobals();
   }

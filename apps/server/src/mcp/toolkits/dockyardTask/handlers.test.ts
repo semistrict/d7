@@ -22,6 +22,7 @@ import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DockyardLink from "../../../cloud/DockyardLink.ts";
+import { CallingThread } from "../../../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../../../cloud/DockyardTaskClient.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -184,6 +185,7 @@ const makeHandlerTestLayer = (options: {
   readonly threadShell?: OrchestrationV2ThreadShell | null;
   /** Other threads on this machine. When given, any id that is not listed is unknown. */
   readonly otherThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly dispatched?: Array<unknown>;
   readonly gitLayer?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
   readonly scope?: Partial<McpInvocationContext.McpInvocationScope>;
 }) => {
@@ -207,6 +209,11 @@ const makeHandlerTestLayer = (options: {
             ? shell
             : (options.otherThreads.find(({ id }) => id === threadId) ?? null),
         ),
+      dispatch: (command: unknown) =>
+        Effect.sync(() => {
+          options.dispatched?.push(command);
+          return { sequence: 1 };
+        }),
     } as unknown as Orchestrator.OrchestratorV2["Service"]),
   );
   const envLayer = Layer.succeed(
@@ -321,7 +328,7 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(6_500);
+  expect(totalBytes).toBeLessThan(9_000);
 });
 
 it.effect(
@@ -858,7 +865,15 @@ it.effect(
       const http = makeMockHttpClient((request) => {
         const parsed = new URL(request.url);
         if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "POST") {
-          return { status: 201, body: { workstream: { id: "ws_1", title: "Polish" } } };
+          return {
+            status: 201,
+            body: {
+              workstream: {
+                id: "ws_1",
+                title: "Polish",
+              },
+            },
+          };
         }
         if (parsed.pathname === "/api/dockyard/workstreams" && request.method === "GET") {
           return { status: 200, body: { workstreams: [{ id: "ws_1" }] } };
@@ -887,7 +902,10 @@ it.effect(
       const testLayer = makeHandlerTestLayer({
         credentials: makeCredentials(),
         httpLayer: http.layer,
-        threadShell: makeThreadShell({ providerInstanceId: codexInstanceId }),
+        threadShell: makeThreadShell({
+          providerInstanceId: codexInstanceId,
+          persistentIdentity: null,
+        }),
         scope: {
           thread: {
             threadId: TEST_THREAD_ID,
@@ -951,7 +969,7 @@ it.effect(
       ).toEqual([
         "POST /api/dockyard/workstreams",
         "GET /api/dockyard/workstreams?teamSlug=core-eng",
-        "GET /api/dockyard/workstreams/ws_1",
+        "GET /api/dockyard/workstreams/ws_1?acknowledgeObserved=1",
         "PATCH /api/dockyard/workstreams/ws_1",
         "POST /api/dockyard/workstreams/ws_1/items",
         "POST /api/dockyard/workstreams/ws_1/threads",
@@ -969,6 +987,53 @@ it.effect(
         threadId: TEST_THREAD_ID,
         environmentId: TEST_ENV_ID,
       });
+    }),
+);
+
+it.effect(
+  "d7_create_workstream links current thread only when linkCurrentThread is true without setting coordinator",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient(({ method, url }) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === "/api/dockyard/workstreams" && method === "POST") {
+          return {
+            status: 201,
+            body: { workstream: { id: "ws_linked", title: "Linked" } },
+          };
+        }
+        if (
+          parsed.pathname === "/api/dockyard/workstreams/ws_linked/threads" &&
+          method === "POST"
+        ) {
+          return { status: 200, body: { threads: [{ threadId: TEST_THREAD_ID }] } };
+        }
+        return { status: 404, body: { error: "not found" } };
+      });
+      const testLayer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+        },
+      });
+      const created = yield* callTool("d7_create_workstream", {
+        title: "Linked",
+        linkCurrentThread: true,
+      }).pipe(Effect.provide(testLayer));
+      expect(created).toEqual({
+        workstream: { id: "ws_linked", title: "Linked" },
+        linkedCurrentThread: true,
+      });
+      expect(http.requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+        "POST /api/dockyard/workstreams",
+        "POST /api/dockyard/workstreams/ws_linked/threads",
+      ]);
+      expect(http.requests[0]?.body).toEqual({ title: "Linked" });
     }),
 );
 
@@ -1048,4 +1113,362 @@ it.effect("organizes several threads at once, each under its own title, and repo
       writes.filter(({ method }) => method === "DELETE").map(({ url }) => new URL(url).pathname),
     ).toEqual([`/api/dockyard/workstreams/ws_old/threads/${localId}`]);
   }),
+);
+
+it.effect(
+  "d7_set_workstream_coordinator gives an ordinary thread the workstream coordinator persistent identity",
+  () =>
+    Effect.gen(function* () {
+      const dispatched: Array<Record<string, unknown>> = [];
+      const http = makeMockHttpClient(({ method, url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === "/api/dockyard/thread-tools" && method === "POST") {
+          return {
+            status: 200,
+            body: {
+              workstreamId: "ws_sec",
+              workstreamTitle: "Security Minder",
+              coordinator: {
+                threadId: TEST_THREAD_ID,
+                avatarSeed: "workstream-coordinator:ws_sec",
+              },
+              previousThreadId: "d7:coordinator:ws_sec:old",
+              handoff: null,
+            },
+          };
+        }
+        return { status: 404, body: { error: "not found" } };
+      });
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell: {
+          ...makeThreadShell(),
+          title: "Security Minder",
+          persistentIdentity: null,
+        },
+        dispatched,
+      });
+
+      yield* Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        yield* client.callThreadTool("d7_set_workstream_coordinator", {
+          workstreamId: "ws_sec",
+          active: true,
+        });
+      }).pipe(Effect.provideService(CallingThread, TEST_THREAD_ID), Effect.provide(layer));
+
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]).toMatchObject({
+        type: "thread.persistent-identity.set",
+        threadId: TEST_THREAD_ID,
+        persistentIdentity: {
+          name: "Security Minder",
+          description:
+            'Coordinates workstream "Security Minder" (ws_sec): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.',
+          avatarSeed: "workstream-coordinator:ws_sec",
+        },
+      });
+    }),
+);
+
+it.effect(
+  "d7_set_workstream_coordinator names untitled threads from the workstream and preserves existing persistent identities",
+  () =>
+    Effect.gen(function* () {
+      const untitledDispatched: Array<Record<string, unknown>> = [];
+      const http = makeMockHttpClient(({ method, url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === "/api/dockyard/thread-tools" && method === "POST") {
+          return {
+            status: 200,
+            body: {
+              workstreamId: "ws_sec",
+              coordinator: {
+                threadId: TEST_THREAD_ID,
+                avatarSeed: "workstream-coordinator:ws_sec",
+              },
+              previousThreadId: null,
+              handoff: null,
+            },
+          };
+        }
+        if (pathname === "/api/dockyard/workstreams/ws_sec" && method === "GET") {
+          return {
+            status: 200,
+            body: { workstream: { id: "ws_sec", title: "Security Minder" } },
+          };
+        }
+        return { status: 404, body: { error: "not found" } };
+      });
+
+      const untitledLayer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell: {
+          ...makeThreadShell(),
+          title: "New thread",
+          persistentIdentity: null,
+        },
+        dispatched: untitledDispatched,
+      });
+      yield* Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        yield* client.callThreadTool("d7_set_workstream_coordinator", {
+          workstreamId: "ws_sec",
+          active: true,
+        });
+      }).pipe(Effect.provideService(CallingThread, TEST_THREAD_ID), Effect.provide(untitledLayer));
+
+      expect(untitledDispatched).toHaveLength(1);
+      expect(untitledDispatched[0]).toMatchObject({
+        type: "thread.persistent-identity.set",
+        threadId: TEST_THREAD_ID,
+        persistentIdentity: {
+          name: "Security Minder Coordinator",
+          avatarSeed: "workstream-coordinator:ws_sec",
+        },
+      });
+
+      const existingIdentityDispatched: Array<Record<string, unknown>> = [];
+      const existingIdentityLayer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell: {
+          ...makeThreadShell(),
+          title: "Bouncer Fixer",
+          persistentIdentity: {
+            name: "Bouncer Fixer" as never,
+            description: "Owns Bouncer bugs." as never,
+            avatarSeed: "custom-bouncer-seed" as never,
+          },
+        },
+        dispatched: existingIdentityDispatched,
+      });
+      yield* Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        yield* client.callThreadTool("d7_set_workstream_coordinator", {
+          workstreamId: "ws_sec",
+          active: true,
+        });
+      }).pipe(
+        Effect.provideService(CallingThread, TEST_THREAD_ID),
+        Effect.provide(existingIdentityLayer),
+      );
+      expect(existingIdentityDispatched).toHaveLength(0);
+    }),
+);
+
+it.effect(
+  "forwards task priority and search filters across d7_add_workstream_item, d7_update_workstream_item, d7_suggest_task, and d7_list_tasks",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient(() => ({ status: 200, body: { ok: true, tasks: [] } }));
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "gpt-6.3-astra",
+          options: [{ id: "effort", value: "medium" }],
+        },
+      });
+      const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell,
+        gitLayer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: codexInstanceId,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        yield* callTool("d7_add_workstream_item", {
+          workstreamId: "ws_sec",
+          kind: "task",
+          title: "Patch SSRF",
+          priority: "urgent",
+        });
+        yield* callTool("d7_update_workstream_item", {
+          workstreamId: "ws_sec",
+          itemId: "wsi_1",
+          priority: "none",
+        });
+        yield* callTool("d7_suggest_task", {
+          title: "Follow up on CSP",
+          prompt: "Tighten CSP directives.",
+          priority: "high",
+        });
+        yield* callTool("d7_list_tasks", {
+          workstreamId: "ws_sec",
+          status: "review",
+          priority: "urgent",
+          search: "SSRF",
+        });
+      }).pipe(Effect.provide(layer));
+
+      expect(http.requests).toHaveLength(4);
+      expect(http.requests[0]?.body).toMatchObject({
+        kind: "task",
+        title: "Patch SSRF",
+        priority: "urgent",
+      });
+      expect(http.requests[1]?.body).toEqual({ priority: null });
+      expect(http.requests[2]?.body).toMatchObject({
+        title: "Follow up on CSP",
+        priority: "high",
+      });
+      const listUrl = new URL(http.requests[3]!.url);
+      expect(listUrl.pathname).toBe("/api/dockyard/tasks");
+      expect(listUrl.searchParams.get("workstreamId")).toBe("ws_sec");
+      expect(listUrl.searchParams.get("status")).toBe("review");
+      expect(listUrl.searchParams.get("priority")).toBe("urgent");
+      expect(listUrl.searchParams.get("search")).toBe("SSRF");
+    }),
+);
+
+it.effect(
+  "forwards task tags, projectRepos, tag/project filters, and d7_reorder_workstream_tasks",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient(() => ({ status: 200, body: { ok: true, tasks: [] } }));
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "gpt-6.3-astra",
+        },
+      });
+      const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell,
+        gitLayer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: codexInstanceId,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        yield* callTool("d7_add_workstream_item", {
+          workstreamId: "ws_sec",
+          kind: "task",
+          title: "Fix Linux read tool injection",
+          tags: ["security", "severity:high", "pr:9"],
+          projectRepos: ["semistrict/d7"],
+        });
+        yield* callTool("d7_update_workstream_item", {
+          workstreamId: "ws_sec",
+          itemId: "wsi_1",
+          tags: ["security", "severity:critical"],
+          projectRepos: ["semistrict/d7", "semistrict/hotbed"],
+        });
+        yield* callTool("d7_reorder_workstream_tasks", {
+          workstreamId: "ws_sec",
+          taskIds: ["wsi_2", "wsi_1"],
+          beforeTaskId: "wsi_3",
+        });
+        yield* callTool("d7_list_tasks", {
+          workstreamId: "ws_sec",
+          tags: ["security", "pr:*"],
+          projectRepo: "semistrict/d7",
+        });
+      }).pipe(Effect.provide(layer));
+
+      expect(http.requests).toHaveLength(4);
+      expect(http.requests[0]?.body).toMatchObject({
+        kind: "task",
+        tags: ["security", "severity:high", "pr:9"],
+        projectRepos: ["semistrict/d7"],
+      });
+      expect(http.requests[1]?.body).toEqual({
+        tags: ["security", "severity:critical"],
+        projectRepos: ["semistrict/d7", "semistrict/hotbed"],
+      });
+      expect(new URL(http.requests[2]!.url).pathname).toBe(
+        "/api/dockyard/workstreams/ws_sec/tasks/reorder",
+      );
+      expect(http.requests[2]?.body).toEqual({
+        taskIds: ["wsi_2", "wsi_1"],
+        beforeTaskId: "wsi_3",
+      });
+      const listUrl = new URL(http.requests[3]!.url);
+      expect(listUrl.searchParams.getAll("tag")).toEqual(["security", "pr:*"]);
+      expect(listUrl.searchParams.get("projectRepo")).toBe("semistrict/d7");
+    }),
+);
+
+it.effect(
+  "forwards coordinatorModelSelection through d7_create_workstream and d7_update_workstream",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient((req) =>
+        req.method === "POST"
+          ? { status: 201, body: { workstream: { id: "ws_coord" } } }
+          : { status: 200, body: { workstream: { id: "ws_coord" } } },
+      );
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "gpt-6.3-astra",
+        },
+      });
+      const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell,
+        gitLayer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: codexInstanceId,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        yield* callTool("d7_create_workstream", {
+          title: "Coordinator Model Test",
+          coordinatorModelSelection: {
+            instanceId: "codex",
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+          linkCurrentThread: false,
+        });
+        yield* callTool("d7_update_workstream", {
+          workstreamId: "ws_coord",
+          coordinatorModelSelection: null,
+        });
+      }).pipe(Effect.provide(layer));
+
+      expect(http.requests).toHaveLength(2);
+      expect(http.requests[0]?.body).toMatchObject({
+        title: "Coordinator Model Test",
+        coordinatorModelSelection: {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      });
+      expect(http.requests[1]?.body).toEqual({
+        coordinatorModelSelection: null,
+      });
+    }),
 );

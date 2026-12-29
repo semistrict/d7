@@ -36,7 +36,12 @@ function StackBody({
             <T>Retry stack refresh</T>
           </MenuItem>
         ) : null}
-        <PullRequestStackLayers stack={query.data} reference={reference} onSelect={onSelect} />
+        <PullRequestStackLayers
+          stack={query.data}
+          reference={reference}
+          environmentId={environmentId}
+          onSelect={onSelect}
+        />
       </>
     );
   }

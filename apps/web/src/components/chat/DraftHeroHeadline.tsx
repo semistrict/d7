@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { DraftId } from "~/composerDraftStore";
@@ -101,9 +102,7 @@ export function DraftHeroHeadline({
   const openProjectDraft = useNewThreadHandler();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
 
-  const environmentLabelById = new Map(
-    environments.map((environment) => [environment.environmentId, environment.label] as const),
-  );
+  const environmentLabelById = disambiguateEnvironmentLabels(environments);
   const projectGroups = useSortedProjectGroups(environmentLabelById);
   const pickableGroups = pickableProjectGroups(projectGroups);
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);

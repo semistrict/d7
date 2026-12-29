@@ -34,7 +34,7 @@ Ordinary coding tasks need no T3 tools.
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections.
+- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections. With \`d7_review_*\`, use native D7 reviews (not legacy Hotbed): call \`d7_review_request\`, delegate \`role:"review"\` (\`d7_review_start\`, \`d7_review_findings\`, \`d7_review_finish\`), then \`d7_review_triage\`.
 - User wants to keep working with a reviewer: \`t3_thread_send\` to the delegate's thread even after it ends. Native: the provider's follow-up tool, if any.
 - Give reviewers in separate worktrees a reachable commit or patch. Remote review of unpushed work: paste the complete local \`git diff --binary\` against their base into the task or follow-up, plus new files and uncommitted edits.
 - Fix small findings yourself. Asked for fewer delegates or none: \`task_cancel\` the extras, no replacements.
@@ -43,9 +43,9 @@ Ordinary coding tasks need no T3 tools.
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for one. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\` (without it: project root). Base: as asked; dependent or unpublished work: its local branch; else the default branch as \`remote/branch\` with \`startFromOrigin:true\`, or the local one with no remote. No setup in its prompt. A new thread shares your D7 workstream, made if you have none: set \`workstream.title\` and \`workstream.goal\` for the common work. Unrelated to yours: \`workstream.related:false\`.
 - "Create a new worktree and do X there" moves this thread: \`t3_worktree_handoff\`, not \`git worktree add\` (only if already in one or for an extra checkout).
 - Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. To settle a thread, this one too: \`t3_thread_organize\`.
-- Shared D7 launches wake you on blockers and results. For ongoing workstream events use \`d7_watch_workstream\`. For other threads or groups, use \`t3_thread_watch\`. Handle current results, then end your turn. Never poll. On wake, report within scope. Stop explicit watches when done.
+- Shared D7 launches wake you on blockers and results. For ongoing workstream, cross-machine, or cross-user thread/PR updates (PR merges/closes, thread settled/unsettled; optional \`threadIds\`/\`events\` filters), use \`d7_watch_workstream\` (link threads first if needed). For local threads or groups, use \`t3_thread_watch\`. Handle current results, then end your turn. Never poll. On wake, report within scope. Stop explicit watches when done.
 - Need another thread's answer: \`t3_thread_ask\`, then end your turn; T3 wakes you with it. Asked a question by another thread: \`t3_thread_answer\` before your turn ends, or with \`dismissed:true\` and why.
-- Asked to make a thread a persistent agent (or update/remove its identity): \`t3_thread_identity\`. Only invoke when the user asks.
+- Persistent agents: workstreams with \`persistentAgent\` and \`d7_set_workstream_coordinator\`. Only change when asked.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - In replies, mention a thread by its \`link\`, verbatim, never a title or bare id.
@@ -104,7 +104,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `d7_review_*`, `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.

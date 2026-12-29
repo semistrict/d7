@@ -209,6 +209,7 @@ function LinkRowImpl({
       onBlur={(event) => {
         if (!event.currentTarget.matches(":hover")) onIntent(null);
       }}
+      data-touch-menu
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();

@@ -49,6 +49,7 @@ const LOGIN_SHELL_ENV_NAMES = [
   "__MISE_DIFF",
   "FNM_MULTISHELL_PATH",
   "JAVA_HOME",
+  "HOTBED_CONTROLLER",
   "T3CODE_FEATURE_FLAGS",
 ] as const;
 const LOGIN_SHELL_TIMEOUT = Duration.seconds(5);
@@ -99,6 +100,9 @@ function applyLoginShellEnvironment(
   // is only reachable through the JAVA_HOME the shell profile sets.
   if (!env.JAVA_HOME && shellEnvironment.JAVA_HOME) {
     env.JAVA_HOME = shellEnvironment.JAVA_HOME;
+  }
+  if (!env.HOTBED_CONTROLLER && shellEnvironment.HOTBED_CONTROLLER) {
+    env.HOTBED_CONTROLLER = shellEnvironment.HOTBED_CONTROLLER;
   }
   // A headless server (systemd, launchd) reads no profile, yet flags belong where users export them.
   if (env.T3CODE_FEATURE_FLAGS === undefined && shellEnvironment.T3CODE_FEATURE_FLAGS) {

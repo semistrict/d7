@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { errorDisplayMessage, gitCommandErrorDetail } from "@t3tools/client-runtime/errors";
 import { Button } from "../../components/ui/Button";
@@ -209,6 +210,12 @@ export function NewTaskEnvironmentPickerRouteScreen() {
   const { onSetEnvironmentPinned } = useRemoteConnections();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const displayLabelById = disambiguateEnvironmentLabels(
+    flow.environments.map((environment) => ({
+      environmentId: environment.environmentId,
+      label: environment.environmentLabel,
+    })),
+  );
   const pinnedEnvironments = flow.environments.filter((environment) => environment.isPinned);
   const otherEnvironments = flow.environments.filter((environment) => !environment.isPinned);
   const renderRows = (environments: typeof flow.environments) => (
@@ -223,7 +230,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           onPress={() => {
             void Haptics.selectionAsync();
             void flow.switchEnvironment(environment.environmentId).then((switched) => {
-              if (switched) navigation.goBack();
+              if (switched && navigation.isFocused()) navigation.goBack();
             });
           }}
           onTogglePinned={() => {
@@ -231,7 +238,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
             void onSetEnvironmentPinned(environment.environmentId, !environment.isPinned);
           }}
           selected={flow.selectedEnvironmentId === environment.environmentId}
-          title={environment.environmentLabel}
+          title={displayLabelById.get(environment.environmentId) ?? environment.environmentLabel}
         />
       ))}
     </PickerSurface>

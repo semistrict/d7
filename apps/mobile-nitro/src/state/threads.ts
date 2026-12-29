@@ -18,8 +18,10 @@ import {
   createEnvironmentThreadStateAtoms,
   startIdleThreadPageSaver,
   createOlderSettledThreadAtoms,
+  createProjectHasThreadsAtom,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
+  quietThreadShellList,
   resolveListedAncestorThreadRef,
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
@@ -146,6 +148,10 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
+export const projectHasThreadsAtom = createProjectHasThreadsAtom({
+  threadRefsByProject: environmentThreadShells.environmentThreadRefsByProjectAtom,
+  olderSettled: olderSettledThreads.olderSettledAtom,
+});
 
 // Kept outside the atom, so a rebuild of it does not look like a return to the steady rows.
 let foregroundReturns = 0;
@@ -249,6 +255,11 @@ const sidebarRowThreadKeyAtom = Atom.family((openThreadKey: string) =>
 );
 
 /** An open subagent, side chat or delegated task has no row; its listed ancestor's row is selected. */
+/** Visible thread shells held through streaming ticks so PR rows avoid per-tick re-renders. */
+export const quietVisibleThreadShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+);
+
 export function useSidebarRowThreadKey(openThreadKey: string | null): string | null {
   return useAtomValue(
     openThreadKey === null ? NULL_ROW_KEY_ATOM : sidebarRowThreadKeyAtom(openThreadKey),
@@ -310,6 +321,11 @@ function updateComposerSettings(
 ) {
   const atom = composerSettingsAtom(ref);
   appAtomRegistry.set(atom, patch(appAtomRegistry.get(atom)));
+}
+
+/** Stores a composer pick without applying it to the live thread. */
+export function setComposerModelSelection(ref: ThreadRef, modelSelection: ModelSelection) {
+  updateComposerSettings(ref, (current) => ({ ...current, modelSelection: { ...modelSelection } }));
 }
 
 /**
@@ -382,6 +398,11 @@ const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
   "running",
   "waiting",
 ]);
+
+/** How many messages are on their way into a thread, before the server has taken them. */
+export const threadSendsInFlightAtom = Atom.family((_key: string) =>
+  Atom.make(0).pipe(Atom.keepAlive),
+);
 
 /**
  * Sends `text` into an existing thread with the composer's picks, else the thread's own; a busy
@@ -470,18 +491,22 @@ export function sendMessage(
         ...(input.onSent ? { waitForSession: true, onSent: input.onSent } : {}),
       },
     });
+  const inFlight = threadSendsInFlightAtom(scopedThreadKey(input));
+  appAtomRegistry.update(inFlight, (count) => count + 1);
   return (
     compaction === null
       ? send()
       : compaction.then((result) => (result._tag === "Success" ? send() : result))
-  ).then((result) => {
-    if (result._tag === "Success" && pick !== undefined) {
-      updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
-        current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
-      );
-    }
-    return result;
-  });
+  )
+    .then((result) => {
+      if (result._tag === "Success" && pick !== undefined) {
+        updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
+          current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
+        );
+      }
+      return result;
+    })
+    .finally(() => appAtomRegistry.update(inFlight, (count) => count - 1));
 }
 
 /** Marks the thread seen so its row stops showing an unseen completion. */

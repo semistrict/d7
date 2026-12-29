@@ -34,7 +34,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import * as Struct from "effect/Struct";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -45,6 +44,7 @@ import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
+import { importableContext } from "../../orchestration-v2/importedHistory.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -149,6 +149,9 @@ const MAX_SUBAGENT_REPORT_CHARS = 8_000;
 const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
 const MAX_SUBAGENT_LISTING_CHARS = 190_000;
 
+const CONTEXT_LEFT_NOTICE =
+  " Context attached to earlier messages, such as review comments and terminal excerpts, did not arrive because T3 Code on this machine is older. Ask the user for it if you need it.";
+
 /** A branch name there for a subagent's work, distinct per move and per subagent checkout. */
 const movedBranch = (handoffId: string, index: number, from: string | null) => {
   const slug = (from ?? "")
@@ -158,7 +161,7 @@ const movedBranch = (handoffId: string, index: number, from: string | null) => {
   return `${HandoffGit.MOVED_BRANCH_PREFIX}${handoffId.slice(0, 8)}/${index + 1}-${slug || "subagent"}`;
 };
 
-// An older peer can omit the group or pin, but must not silently lose the branches.
+// An older peer can omit the group, pin or message context, but must not silently lose the branches.
 const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
   failure.code === "invalid_request" &&
   /^Invalid parameters for tool 't3_thread_import': Unknown arguments? (.+?)\. Accepted arguments: /
@@ -549,10 +552,12 @@ const make = Effect.gen(function* () {
           item.text.trim() === ""
         )
           continue;
+        const context = item.type === "user_message" ? importableContext(item.context) : undefined;
         newestFirst.push({
           role: item.type === "user_message" ? ("user" as const) : ("assistant" as const),
           text: item.text.slice(0, 200_000),
           createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+          ...(context ? { context } : {}),
         });
       }
       if (!page.hasEarlier) break;
@@ -561,37 +566,45 @@ const make = Effect.gen(function* () {
     return newestFirst;
   });
 
+  /** Picks the messages a move carries. Without context, its room goes to older messages. */
   const conversation = (threadId: ThreadId, reports: ReadonlyArray<string>) =>
     shownMessages(threadId).pipe(
-      Effect.flatMap((items) =>
-        DateTime.now.pipe(
-          Effect.map((now) => {
-            const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
-              role: "assistant",
-              text,
-              createdAt: DateTime.formatIso(now),
-            }));
-            const messages: Array<OrchestratorMcpImportedMessage> = [];
-            let bytes = chunks.reduce(
-              (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
-              0,
-            );
-            for (const imported of items) {
-              if (messages.length + chunks.length === 2_000) break;
-              bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
-              if (bytes > 4 * 1024 * 1024) break;
-              messages.push(imported);
-            }
-            if (chunks.length > 0) {
-              // Both import budgets favor recent messages. Keep the last exchange after the reports.
-              const user = messages.findIndex((message) => message.role === "user");
-              const assistant = messages.findIndex((message) => message.role === "assistant");
-              messages.splice(Math.max(user, assistant) + 1, 0, ...chunks);
-            }
-            return messages.reverse();
-          }),
-        ),
-      ),
+      Effect.zipWith(DateTime.now, (items, now) => (withContext: boolean) => {
+        const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
+          role: "assistant",
+          text,
+          createdAt: DateTime.formatIso(now),
+        }));
+        const sizeOf = (message: OrchestratorMcpImportedMessage) =>
+          Buffer.byteLength(JSON.stringify(message)) + 1;
+        let room = 4 * 1024 * 1024 - chunks.reduce((sum, message) => sum + sizeOf(message), 0);
+        // Newest first, so recent context outlasts old messages. The cap keeps it from
+        // taking the whole conversation's place.
+        let contextRoom = 2 * 1024 * 1024;
+        const messages: Array<OrchestratorMcpImportedMessage> = [];
+        for (const item of items) {
+          if (messages.length + chunks.length === 2_000) break;
+          const { context, ...textOnly } = item;
+          const textBytes = sizeOf(textOnly);
+          if (textBytes > room) break;
+          room -= textBytes;
+          const contextBytes = context === undefined ? 0 : sizeOf(item) - textBytes;
+          if (!withContext || contextBytes > Math.min(room, contextRoom)) {
+            messages.push(textOnly);
+            continue;
+          }
+          room -= contextBytes;
+          contextRoom -= contextBytes;
+          messages.push(item);
+        }
+        if (chunks.length > 0) {
+          // Both import budgets favor recent messages. Keep the last exchange after the reports.
+          const user = messages.findIndex((message) => message.role === "user");
+          const assistant = messages.findIndex((message) => message.role === "assistant");
+          messages.splice(Math.max(user, assistant) + 1, 0, ...chunks);
+        }
+        return messages.reverse();
+      }),
       Effect.mapError(
         (cause) =>
           new ThreadHandoffError({
@@ -872,6 +885,9 @@ const make = Effect.gen(function* () {
           : extras.some((extra) => extra.commit !== null && extra.lfs)
             ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
             : "";
+      const promptWith = (notice: string) =>
+        continuation.slice(0, 120_000 - notice.length) + notice;
+      const messagesToMove = yield* conversation(threadId, subagentReports(subagents, extras));
       const importArgs = {
         source: {
           environmentId: hereId,
@@ -883,21 +899,25 @@ const make = Effect.gen(function* () {
         modelSelection: thread.modelSelection,
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
-        messages: yield* conversation(threadId, subagentReports(subagents, extras)),
-        continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
+        messages: messagesToMove(true),
+        continuationPrompt: promptWith(lfsNotice),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };
       // An older receiver refuses these by name. The thread can arrive without them.
       const pages = flamingoSidePanels(thread.sidePanels ?? []);
-      const placement: Pick<OrchestratorMcpThreadImportInput, "group" | "pin" | "sidePanels"> = {
+      const optional: Pick<
+        OrchestratorMcpThreadImportInput,
+        "group" | "pin" | "sidePanels" | "messageContext"
+      > = {
         ...(thread.group ? { group: thread.group } : {}),
         ...(thread.pinnedAt
           ? { pin: { pinnedAt: thread.pinnedAt, orderKey: thread.pinOrderKey ?? null } }
           : {}),
         ...(pages.length > 0 ? { sidePanels: pages } : {}),
+        ...(importArgs.messages.some((message) => message.context) ? { messageContext: true } : {}),
       };
-      const importWith = (args: typeof importArgs & typeof placement) =>
+      const importWith = (args: typeof importArgs & typeof optional) =>
         Effect.suspend(() =>
           forwarding.call(
             scope,
@@ -906,14 +926,31 @@ const make = Effect.gen(function* () {
             scratch === undefined ? args : { ...args, scratch },
           ),
         );
-      const refusedOptional = (error: OrchestratorMcpFailure) =>
-        (["group", "pin", "sidePanels"] as const).filter((name) => refusesArgument(error, name));
-      const sendImport = importWith({ ...importArgs, ...placement }).pipe(
+      const sendImport = importWith({ ...importArgs, ...optional }).pipe(
         Effect.catchIf(
           (error) =>
-            refusedOptional(error).length > 0 && !refusesArgument(error, "subagentBranches"),
-          (error) =>
-            importWith({ ...importArgs, ...Struct.omit(placement, refusedOptional(error)) }),
+            (refusesArgument(error, "group") ||
+              refusesArgument(error, "pin") ||
+              refusesArgument(error, "sidePanels") ||
+              refusesArgument(error, "messageContext")) &&
+            !refusesArgument(error, "subagentBranches"),
+          (error) => {
+            const { group, pin, sidePanels, messageContext } = optional;
+            return importWith({
+              ...importArgs,
+              ...(group && !refusesArgument(error, "group") ? { group } : {}),
+              ...(pin && !refusesArgument(error, "pin") ? { pin } : {}),
+              ...(sidePanels && !refusesArgument(error, "sidePanels") ? { sidePanels } : {}),
+              ...(refusesArgument(error, "messageContext")
+                ? {
+                    messages: messagesToMove(false),
+                    continuationPrompt: promptWith(lfsNotice + CONTEXT_LEFT_NOTICE),
+                  }
+                : messageContext
+                  ? { messageContext }
+                  : {}),
+            });
+          },
         ),
       );
       // Older importers treated a failed shell lookup as absence. Their workspace

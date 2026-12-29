@@ -7,6 +7,8 @@ import {
   deriveRunningSubagentCount,
   isThreadWatchTask,
   monitorHoldsWakeCompletion,
+  watchedThreadDisplayTitle,
+  watchedThreadIdFromTask,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
 describe("backgroundWorkHoldsCompletion", () => {
@@ -699,6 +701,10 @@ describe("deriveRunningSubagentCount", () => {
         },
       ]);
       expect(tasks.every(isThreadWatchTask)).toBe(true);
+      expect(watchedThreadIdFromTask(tasks[0]!)).toBe("thread-a");
+      expect(watchedThreadDisplayTitle(tasks[0]!)).toBe("Fix auth");
+      expect(watchedThreadIdFromTask(tasks[1]!)).toBeNull();
+      expect(watchedThreadDisplayTitle(tasks[1]!)).toBeNull();
       expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
       expect(
         monitorHoldsWakeCompletion({

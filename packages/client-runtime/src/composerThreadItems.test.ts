@@ -5,9 +5,12 @@ import {
   matchComposerEnvironmentItems,
   matchComposerProjectItems,
   matchComposerThreadItems,
+  matchComposerWorkstreamItems,
   type ComposerProjectCandidate,
   type ComposerThreadCandidate,
+  type ComposerWorkstreamCandidate,
 } from "./composerThreadItems.ts";
+import { settleComposerSearch } from "./composerEditor/triggerContinuation.ts";
 import { makeThreadOpenLedger } from "./state/threadSearch.ts";
 
 const environmentId = EnvironmentId.make("env-composer");
@@ -164,6 +167,31 @@ it("also offers threads on linked machines, naming the machine, but no other mac
   ]);
 });
 
+it("offers a thread found by a typo only when no other result holds the typed text", () => {
+  const offered = (query: string, others: ReadonlyArray<{ label: string; path?: string }>) => {
+    const threads = matchComposerThreadItems({
+      threadOpens: makeThreadOpenLedger(),
+      shells: [shell("attract", "Trial attract demos"), shell("remodel", "Remodel settings")],
+      environmentId,
+      linkedEnvironments: new Map(),
+      excludeThreadId: null,
+      query,
+      now: Date.parse("2026-10-23T00:00:00.000Z"),
+    });
+    return settleComposerSearch({
+      trigger: { kind: "path", query, rangeStart: 0, rangeEnd: query.length + 1 },
+      results: [...threads, ...others],
+      isPending: false,
+    }).items.map((item) => item.label);
+  };
+  const file = { label: "index.ts", path: "src/astra/index.ts" };
+  const unrelated = { label: "aStreamReader.ts", path: "src/aStreamReader.ts" };
+  expect(offered("astra", [file])).toEqual(["index.ts"]);
+  expect(offered("astra", [unrelated])).toEqual(["Trial attract demos", "aStreamReader.ts"]);
+  // The typo pass also finds text inside a word, which is a real match.
+  expect(offered("model", [{ label: "model.ts" }])).toEqual(["Remodel settings", "model.ts"]);
+});
+
 describe("matchComposerEnvironmentItems", () => {
   const environments = [
     { environmentId: EnvironmentId.make("env-here"), label: "Laptop", machine: "laptop" },
@@ -250,6 +278,113 @@ it("matches persistent identity threads by name and description and exposes thei
         description: "Handles incoming dependency issues for Project B.",
         avatarSeed: "triage-seed",
       },
+      matchedByTypo: false,
     },
   ]);
+});
+
+describe("matchComposerWorkstreamItems", () => {
+  function workstream(
+    id: string,
+    title: string,
+    overrides: Partial<ComposerWorkstreamCandidate> = {},
+  ): ComposerWorkstreamCandidate {
+    return {
+      id,
+      title,
+      status: "active",
+      teamSlug: null,
+      persistentAgent: null,
+      updatedAt: "2026-10-20T00:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  it("matches open workstreams by title, persistent agent slug, ws_ id prefix, team, and description while leaving out closed ones", () => {
+    const workstreams = [
+      workstream("ws_archived", "Hotbed Legacy", { status: "archived" }),
+      workstream("ws_completed", "Hotbed Migration", { status: "completed" }),
+      workstream("ws_paused", "Hotbed Staging", { status: "paused" }),
+      workstream("ws_AT5apX6ZJq0C2Su1", "Hotbed Fixer", {
+        persistentAgent: { slug: "hotbed-fixer", description: "Owns fleet incidents" },
+      }),
+      workstream("ws_Billing9999", "Billing Cleanup", {
+        teamSlug: "infra",
+      }),
+    ];
+
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "Hotbed" }).map((item) => ({
+        id: item.id,
+        label: item.label,
+        description: item.description,
+      })),
+    ).toEqual([
+      { id: "workstream:ws_AT5apX6ZJq0C2Su1", label: "Hotbed Fixer", description: "Workstream" },
+      { id: "workstream:ws_paused", label: "Hotbed Staging", description: "Workstream · Paused" },
+    ]);
+
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "hotbed-fixer" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_AT5apX6ZJq0C2Su1"]);
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "ws_AT5" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_AT5apX6ZJq0C2Su1"]);
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "incidents" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_AT5apX6ZJq0C2Su1"]);
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "infra" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_Billing9999"]);
+    expect(matchComposerWorkstreamItems({ workstreams, query: "" })).toEqual([]);
+  });
+
+  it("does not match random workstream id characters on short or non-ws_ queries", () => {
+    const workstreams = [
+      workstream("ws_AT5apX6ZJq0C2Su1", "Billing"),
+      workstream("ws_TJ9t4WBwAv8m5De4", "Alpha"),
+    ];
+    for (const query of ["w", "s", "ws", "ws_", "su", "at5", "tj9"]) {
+      expect(matchComposerWorkstreamItems({ workstreams, query }), `query=${query}`).toEqual([]);
+    }
+    expect(
+      matchComposerWorkstreamItems({ workstreams, query: "ws_at5" }).map(
+        (item) => item.workstream.id,
+      ),
+    ).toEqual(["ws_AT5apX6ZJq0C2Su1"]);
+  });
+
+  it("ranks match quality ahead of active vs paused status", () => {
+    const workstreams = [
+      workstream("ws_paused_exact", "Hotbed", { status: "paused" }),
+      ...["ws_desc_1", "ws_desc_2", "ws_desc_3", "ws_desc_4", "ws_desc_5"].map((id, index) =>
+        workstream(id, `Other ${index + 1}`, {
+          persistentAgent: { slug: `other-${index + 1}`, description: "Mentions hotbed" },
+        }),
+      ),
+    ];
+    expect(matchComposerWorkstreamItems({ workstreams, query: "Hotbed" })[0]?.workstream.id).toBe(
+      "ws_paused_exact",
+    );
+  });
+
+  it("keeps multi-word workstream queries open across spaces with settleComposerSearch", () => {
+    const workstreams = [workstream("ws_fixer", "Hotbed Fixer")];
+    const results = matchComposerWorkstreamItems({ workstreams, query: "Hotbed F" });
+    const settled = settleComposerSearch({
+      trigger: { kind: "path", query: "Hotbed F", rangeStart: 0, rangeEnd: 9 },
+      results,
+      isPending: false,
+    });
+    expect(settled.trigger).not.toBeNull();
+    expect(settled.items.map((item) => item.label)).toEqual(["Hotbed Fixer"]);
+  });
 });

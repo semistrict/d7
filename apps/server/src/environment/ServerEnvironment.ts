@@ -300,6 +300,7 @@ export const make = Effect.gen(function* () {
       threadWorkspaceMoves: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       ...((yield* resolveHotbedCommand) !== undefined ? { hotbedCommands: true } : {}),
+      cloudReviews: true,
       previewTunnelSetting: true,
       environmentIcon: true,
       environmentName: true,

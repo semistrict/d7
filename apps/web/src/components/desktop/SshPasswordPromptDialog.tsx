@@ -8,6 +8,7 @@ import { useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
+import { blurSecureInputElement, useBlurSecureInputOnUnmount } from "../../lib/secureInput";
 
 import { Button } from "../ui/button";
 import {
@@ -98,8 +99,10 @@ function ActiveSshPasswordPrompt({
   const [isResponding, setIsResponding] = useState(false);
   const [responseError, setResponseError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  useBlurSecureInputOnUnmount(inputRef);
   const isRespondingRef = useRef(false);
   const formId = useId();
+  const promptId = useId();
 
   const expiresAtMs = Date.parse(request.expiresAt);
   const now = useNowSecond();
@@ -127,6 +130,7 @@ function ActiveSshPasswordPrompt({
       return;
     }
 
+    blurSecureInputElement(inputRef.current);
     isRespondingRef.current = true;
     setIsResponding(true);
     setResponseError(null);
@@ -143,6 +147,7 @@ function ActiveSshPasswordPrompt({
   };
 
   const dismissExpiredPrompt = () => {
+    blurSecureInputElement(inputRef.current);
     removeSshPasswordPrompt(request.requestId);
   };
 
@@ -192,7 +197,9 @@ function ActiveSshPasswordPrompt({
           >
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-sm font-medium text-foreground">{request.prompt}</p>
+                <label htmlFor={promptId} className="text-sm font-medium text-foreground">
+                  {request.prompt}
+                </label>
                 {remainingLabel ? (
                   <span
                     className={
@@ -209,6 +216,7 @@ function ActiveSshPasswordPrompt({
                 ref={inputRef}
                 autoComplete="current-password"
                 disabled={isResponding || isExpired}
+                id={promptId}
                 name="ssh-password"
                 type="password"
                 value={password}
@@ -216,7 +224,10 @@ function ActiveSshPasswordPrompt({
               />
             </div>
             {visibleResponseError ? (
-              <p className="text-sm text-destructive">{visibleResponseError}</p>
+              // The key gives the error its own element, so it is announced as a new alert.
+              <p key="error" role="alert" className="text-sm text-destructive">
+                {visibleResponseError}
+              </p>
             ) : (
               <p className="text-sm text-muted-foreground">
                 <T>

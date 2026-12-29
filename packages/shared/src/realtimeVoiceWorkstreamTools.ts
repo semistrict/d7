@@ -1,3 +1,5 @@
+import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
+
 export interface RealtimeFunctionToolDefinition {
   readonly type: "function";
   readonly name: string;
@@ -19,11 +21,57 @@ const WORKSTREAM_ID = text("Workstream id.");
 const ITEM_ID = text("Id of the task, check, or note.");
 const THREAD_IDS = list("Thread ids. Defaults to the active thread.");
 const PROJECT_REPOS = list("Repo slugs (e.g. 'owner/repo'); first is primary.");
+const TASK_TAGS = list(
+  "Freeform tags (e.g. 'security') or key:value tags (e.g. 'severity:high', 'pr:9').",
+);
+const TASK_PROJECT_REPOS = list("Associated project repo slugs (e.g. 'owner/repo').");
+const COORDINATOR_MODEL_SELECTION = {
+  type: "object",
+  description:
+    "Default provider instance, model, and options for the workstream coordinator (pass null on update to clear).",
+  properties: {
+    instanceId: text("Provider instance id (e.g. 'codex', 'claudeAgent')."),
+    model: text("Model slug."),
+    options: {
+      type: "object",
+      description: "Optional model traits such as reasoningEffort or serviceTier.",
+      additionalProperties: { anyOf: [{ type: "string" }, { type: "boolean" }] },
+    },
+  },
+  required: ["instanceId", "model"],
+};
 const RELEVANT_PATHS = list("Relevant file paths or path:line refs.");
+const PRIORITY = choice(WORKSTREAM_TASK_PRIORITIES, "Task priority: urgent, high, medium, or low.");
+const PRIORITY_OR_CLEAR = choice(
+  [...WORKSTREAM_TASK_PRIORITIES, "none"],
+  "Task priority: urgent, high, medium, low, or 'none' to clear.",
+);
 const TEMPLATE = choice(
   ["feature", "migration", "bug_sweep", "research", "custom"],
   "Workstream template.",
 );
+const PERSISTENT_AGENT_CREATE = {
+  type: "object",
+  description:
+    "Publish this workstream to every org thread's persistent-agent roster so its coordinator acts as the domain persistent agent.",
+  properties: {
+    slug: text("Lowercase kebab-case handle (defaults to slugified title)."),
+    description: text(
+      "Domain ownership and when other threads should file tasks here (defaults to goal).",
+    ),
+  },
+};
+const PERSISTENT_AGENT_UPDATE = {
+  type: ["object", "null"],
+  description:
+    "Publish or update this workstream's persistent-agent roster entry, or pass null to remove it from the roster.",
+  properties: {
+    slug: text("Lowercase kebab-case handle (defaults to slugified title)."),
+    description: text(
+      "Domain ownership and when other threads should file tasks here (defaults to goal).",
+    ),
+  },
+};
 
 const TIMING = {
   avoidWeekends: flag("Shift weekend due times to Monday morning."),
@@ -72,6 +120,8 @@ const TOOLS = {
       teamSlug: text("Team slug to associate with the workstream."),
       teamId: text("Team id to associate with the workstream."),
       projectRepos: PROJECT_REPOS,
+      coordinatorModelSelection: COORDINATOR_MODEL_SELECTION,
+      persistentAgent: PERSISTENT_AGENT_CREATE,
       linkCurrentThread: flag("Link the active thread to this workstream immediately."),
     },
     required: ["title"],
@@ -86,8 +136,19 @@ const TOOLS = {
   d7_watch_workstream: {
     status: "Watching workstream…",
     description:
-      "Wake the active thread on workstream changes without sharing it. Returns the current workstream.",
-    properties: { workstreamId: WORKSTREAM_ID },
+      "Wake the active thread on cross-user and cross-machine workstream changes (PR opened/merged/closed/ready, plus checks/reviews once the owning thread settles; thread settled/unsettled/archived/deleted; run results, notes, tasks, checks) without sharing it. Optionally filter by threadIds and/or events. Returns the current workstream.",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      threadIds: list(
+        "Optional linked thread ids in this workstream to watch. Omit for all visible threads and workstream items.",
+      ),
+      events: {
+        type: "array",
+        items: { type: "string", enum: ["pr", "lifecycle", "status", "items"] },
+        description:
+          "Optional event categories to wake on (pr: opened/merged/closed/ready and settled-thread checks/reviews; lifecycle; status; items). Omit for all.",
+      },
+    },
     required: ["workstreamId"],
   },
   d7_unwatch_workstream: {
@@ -118,7 +179,7 @@ const TOOLS = {
   d7_update_workstream: {
     status: "Updating workstream…",
     description:
-      "Update a Dockyard 7 workstream's title, goal, status, template, team, or project repos. Status 'archived' retires it and keeps its history.",
+      "Update a Dockyard 7 workstream's title, goal, status, template, team, project repos, or persistentAgent roster settings (pass null to unpublish). Status 'archived' retires it and keeps its history.",
     properties: {
       workstreamId: WORKSTREAM_ID,
       title: text("New workstream title."),
@@ -128,6 +189,8 @@ const TOOLS = {
       teamSlug: text("Team slug (pass empty string to clear)."),
       teamId: text("Team id (pass empty string to clear)."),
       projectRepos: PROJECT_REPOS,
+      coordinatorModelSelection: COORDINATOR_MODEL_SELECTION,
+      persistentAgent: PERSISTENT_AGENT_UPDATE,
     },
     required: ["workstreamId"],
   },
@@ -167,6 +230,9 @@ const TOOLS = {
       status: text(
         "Initial status. Task: todo, in_progress, review, done. Check: pending, passing, failing.",
       ),
+      priority: PRIORITY,
+      tags: TASK_TAGS,
+      projectRepos: TASK_PROJECT_REPOS,
       prompt: text("Self-contained executable prompt for a task."),
       schedule: SCHEDULE,
       relevantPaths: RELEVANT_PATHS,
@@ -183,10 +249,26 @@ const TOOLS = {
       title: text("New title."),
       body: text("New details or note body."),
       status: text("Task: todo, in_progress, review, done. Check: pending, passing, failing."),
+      priority: PRIORITY_OR_CLEAR,
+      tags: TASK_TAGS,
+      projectRepos: TASK_PROJECT_REPOS,
       prompt: text("New executable prompt for a task."),
       schedule: SCHEDULE,
     },
     required: ["workstreamId", "itemId"],
+  },
+  d7_reorder_workstream_tasks: {
+    status: "Reordering tasks…",
+    description:
+      "Force-order open tasks in a Dockyard 7 workstream. Pass taskIds in top-to-bottom rank order, optionally with beforeTaskId, afterTaskId, or position ('top' or 'bottom').",
+    properties: {
+      workstreamId: WORKSTREAM_ID,
+      taskIds: list("Open task ids in desired top-to-bottom order."),
+      beforeTaskId: text("Place taskIds immediately before this open task id."),
+      afterTaskId: text("Place taskIds immediately after this open task id."),
+      position: choice(["top", "bottom"], "Place taskIds at 'top' (default) or 'bottom'."),
+    },
+    required: ["workstreamId", "taskIds"],
   },
   d7_delete_workstream_item: {
     status: "Deleting workstream item…",
@@ -220,6 +302,9 @@ const TOOLS = {
       title: text("Concise task title."),
       summary: text("Context and why this matters."),
       prompt: text("Self-contained instructions for whoever begins this task."),
+      priority: PRIORITY,
+      tags: TASK_TAGS,
+      projectRepos: TASK_PROJECT_REPOS,
       workstreamId: text(
         "Target workstream id. Omit for the active thread's linked workstream or team backlog.",
       ),
@@ -246,6 +331,9 @@ const TOOLS = {
             title: text("Stage title (e.g. 'Roll out to 10%')."),
             prompt: text("Self-contained instructions for executing this stage."),
             summary: text("Short summary."),
+            priority: PRIORITY,
+            tags: TASK_TAGS,
+            projectRepos: TASK_PROJECT_REPOS,
             scheduledAtIso: text("ISO-8601 timestamp when this stage becomes due."),
             delayHoursAfterPrevious: count(
               "Hours after the previous stage completes before this stage becomes due (stage 2+).",
@@ -266,9 +354,18 @@ const TOOLS = {
     properties: {
       workstreamId: text("Workstream id filter."),
       status: choice(
-        ["ready", "scheduled", "claimed", "todo", "done", "all"],
+        ["ready", "scheduled", "claimed", "todo", "in_progress", "review", "done", "all"],
         "Task status filter.",
       ),
+      priority: choice(
+        [...WORKSTREAM_TASK_PRIORITIES, "none"],
+        "Task priority filter ('none' for unprioritized tasks).",
+      ),
+      tags: list(
+        "Filter by tags: freeform ('security'), key:value ('severity:high'), or key wildcard ('pr:*').",
+      ),
+      projectRepo: text("Filter by associated project repo slug (e.g. 'owner/repo') or 'none'."),
+      search: text("Search text matching task title, body, prompt, tags, projects, or assignee."),
     },
   },
   d7_task_action: {

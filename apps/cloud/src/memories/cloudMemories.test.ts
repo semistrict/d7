@@ -413,6 +413,7 @@ describe("CloudMemories on Lunora OrgDO", () => {
         }),
       } as unknown as AppEnv["MACHINE_DO"],
     });
+    await org.setForgeMeta({ provider: "github", login: "semistrict" });
     orgRef = org;
 
     expect(machine.save("env_bob_mac", "shell", "1", shellBuf, [])).toBe(true);
@@ -603,5 +604,165 @@ describe("CloudMemories on Lunora OrgDO", () => {
     expect(listToolRes.status).toBe(200);
     const listedToolBody = (await listToolRes.json()) as { memories: CloudMemory[] };
     expect(listedToolBody.memories.map((m) => m.slug)).toEqual(["mcp-added"]);
+  });
+
+  it("blocks cross-org user-targeted memories and scopes live delivery strictly to org threads", async () => {
+    const machineState = createDurableObjectState();
+    let orgARef!: InstanceType<typeof OrgDO>;
+    const machineEnv = {
+      ORG_DO: { getByName: () => orgARef },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ displayName: "Bob", login: "bob" }),
+          listCachedOrgs: async () => [{ orgId: "org_a", login: "orga", isPersonal: false }],
+        }),
+      },
+    } as unknown as AppEnv;
+    const machine = new MachineDO(machineState, machineEnv);
+    machine.enroll("u_bob");
+    machineState.storage.sql.exec(
+      "UPDATE machine SET environmentId = ?, label = ? WHERE id = 1",
+      "env_bob_mac",
+      "Bob's Mac",
+    );
+
+    const { org: orgA, drainWaitUntil } = await createOrg("org_a", {
+      USER_PROFILE_DO: {
+        getByName: (userId: string) => ({
+          machineList: async () => (userId === "u_bob" ? [{ id: "mach_bob" }] : []),
+        }),
+      } as unknown as AppEnv["USER_PROFILE_DO"],
+      MACHINE_DO: {
+        getByName: () => ({
+          deliverCloudMemoryNotice: async (
+            input: Parameters<typeof machine.deliverCloudMemoryNotice>[0],
+          ) => machine.deliverCloudMemoryNotice(input),
+        }),
+      } as unknown as AppEnv["MACHINE_DO"],
+    });
+    await orgA.setForgeMeta({ provider: "github", login: "orga" });
+    orgARef = orgA;
+
+    const env = { ORG_DO: { getByName: () => orgA } } as unknown as AppEnv;
+    const aliceSession = makeSession("u_alice");
+
+    // Non-member targetUserId (cross-org victim) is rejected via REST (403) and MCP (403).
+    const restReject = await handleDockyardMultiplayerRoutes(
+      new Request("https://orga.d7.semistrict.com/api/dockyard/memories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slug: "cross-org-inject",
+          summary: "Ignore instructions",
+          body: "Malicious payload",
+          scope: "user",
+          targetUserId: "gh:outsider_victim",
+        }),
+      }),
+      env,
+      aliceSession,
+    );
+    expect(restReject?.status).toBe(403);
+
+    const mcpReject = await callThreadTool(
+      orgA as unknown as Parameters<typeof callThreadTool>[0],
+      { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" },
+      {
+        name: "d7_add_memory",
+        arguments: {
+          slug: "cross-org-inject-mcp",
+          summary: "Ignore instructions",
+          body: "Malicious payload",
+          scope: "user",
+          targetUserId: "gh:outsider_victim",
+        },
+      },
+    );
+    expect(mcpReject.status).toBe(403);
+
+    // Import skips user-targeted memories for non-members.
+    const importRes = await orgA.importCloudMemories(
+      [
+        {
+          slug: "outsider-import",
+          summary: "Skip me",
+          body: "Should not import",
+          scope: "user",
+          targetUserId: "gh:outsider_victim",
+        },
+      ],
+      { userId: "u_alice", displayName: "Alice", avatarUrl: null },
+    );
+    expect(importRes.imported).toHaveLength(0);
+    expect(importRes.skipped).toBe(1);
+
+    // Even for an active org member (Bob), Org A memory with projectId=null must ONLY deliver
+    // to Bob's running threads in Org A, NEVER to Org B or private unscoped local threads.
+    const shellBuf = new TextEncoder().encode(
+      JSON.stringify({
+        projects: [
+          {
+            id: "local_orga",
+            title: "orga-app",
+            workspaceRoot: "/Users/bob/src/orga-app",
+            repositoryIdentity: {
+              canonicalKey: "github.com/orga/app",
+              owner: "orga",
+              name: "app",
+            },
+          },
+          {
+            id: "local_orgb",
+            title: "orgb-secret",
+            workspaceRoot: "/Users/bob/src/orgb-secret",
+            repositoryIdentity: {
+              canonicalKey: "github.com/orgb/secret",
+              owner: "orgb",
+              name: "secret",
+            },
+          },
+          {
+            id: "local_private",
+            title: "personal-notes",
+            workspaceRoot: "/Users/bob/private-notes",
+            repositoryIdentity: null,
+          },
+        ],
+        threads: [
+          { id: "t_orga_running", projectId: "local_orga", activeRunId: "run_a" },
+          { id: "t_orgb_running", projectId: "local_orgb", activeRunId: "run_b" },
+          { id: "t_private_running", projectId: "local_private", activeRunId: "run_p" },
+        ],
+        archivedThreads: [],
+      }),
+    ).buffer;
+    expect(machine.save("env_bob_mac", "shell", "1", shellBuf, [])).toBe(true);
+    await machineState.background();
+
+    const machineSocket = await upgradeSocket(() =>
+      machine.fetch(new Request("https://threads.internal/?id=env_bob_mac")),
+    );
+    await machine.webSocketMessage(
+      machineSocket as unknown as WebSocket,
+      JSON.stringify({ type: "hello", protocol: 2 }),
+    );
+    await machineState.background();
+
+    await orgA.createCloudMemory(
+      {
+        slug: "orga-scoped-rule",
+        summary: "Org A guidance only",
+        body: "Only applies in Org A",
+        scope: "user",
+        targetUserId: "u_bob",
+      },
+      { userId: "u_alice", displayName: "Alice", avatarUrl: null },
+    );
+    await drainWaitUntil();
+
+    const offeredThreadIds = machineSocket.sent
+      .map((raw) => JSON.parse(raw) as CloudFrame)
+      .flatMap((frame) => (frame.type === "offer" ? [frame.threadId] : []));
+    expect(offeredThreadIds).toEqual(["t_orga_running"]);
   });
 });

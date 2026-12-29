@@ -2,6 +2,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   getProjectFaviconResourceKey,
   isProjectFaviconFallbackUrl,
+  normalizeProjectFaviconDataUrl,
 } from "@t3tools/shared/projectFavicon";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
@@ -326,4 +327,80 @@ export function ThreadGroupIcon(props: { icon: ThreadGroup["icon"]; className: s
   ) : (
     <ListTreeIcon className={props.className} />
   );
+}
+
+function RemoteProjectFaviconImage({
+  src,
+  className,
+  projectTitle,
+}: {
+  readonly src: string;
+  readonly className?: string | undefined;
+  readonly projectTitle?: string | null | undefined;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  if (failedSrc === src) {
+    return (
+      <ProjectFaviconFallback
+        className={className}
+        icon={FolderCodeIcon}
+        projectName={projectTitle ?? undefined}
+      />
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      className={cn("size-3.5 shrink-0 rounded-[25%] object-contain", className)}
+      onError={() => setFailedSrc(src)}
+    />
+  );
+}
+
+export function RemoteProjectIcon({
+  projectIcon,
+  faviconDataUrl,
+  localProject,
+  projectTitle,
+  className,
+}: {
+  readonly projectIcon?: ProjectIconOverride | null | undefined;
+  readonly faviconDataUrl?: string | null | undefined;
+  readonly localProject?: ProjectFaviconProject | null | undefined;
+  readonly projectTitle?: string | null | undefined;
+  readonly className?: string | undefined;
+}) {
+  const explicit = renderExplicitProjectIcon(projectIcon, className);
+  if (explicit !== null) return explicit;
+  const safeFavicon = normalizeProjectFaviconDataUrl(faviconDataUrl);
+  if (safeFavicon !== null) {
+    return (
+      <RemoteProjectFaviconImage
+        src={safeFavicon}
+        className={className}
+        projectTitle={projectTitle}
+      />
+    );
+  }
+  if (localProject) {
+    return (
+      <ProjectFavicon
+        project={localProject}
+        className={className}
+        monogramTitle={projectTitle ?? localProject.title}
+        defer
+      />
+    );
+  }
+  if (projectTitle && projectTitle.trim().length > 0) {
+    return (
+      <ProjectFaviconFallback
+        className={className}
+        icon={FolderCodeIcon}
+        projectName={projectTitle}
+      />
+    );
+  }
+  return null;
 }

@@ -73,6 +73,7 @@ describe("thread details items", () => {
       "repositories",
       "servers",
       "hotbed",
+      "reviews",
       "automations",
     ]);
   });

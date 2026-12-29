@@ -48,6 +48,17 @@
   }
 }
 
+/* Keep Safari's link preview and text loupe off controls with their own hold action. */
+[data-touch-menu] {
+  -webkit-touch-callout: none;
+}
+
+@media (pointer: coarse) {
+  [data-touch-menu] {
+    user-select: none;
+  }
+}
+
 /* On mobile, morph the expanded hero composer into the compact docked
    composer while it moves; the rest of the app remains visually stationary. */
 html[data-mobile-composer-route-transition="true"]::view-transition-old(root),

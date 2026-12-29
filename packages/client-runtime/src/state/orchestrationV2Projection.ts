@@ -15,6 +15,7 @@ import {
   restoreTurnItemBodies,
   type DedupedBodySource,
 } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import { hydrateLegacyNotificationDetail } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import {
   createOrchestrationV2TurnItemVisibility,
   isOrchestrationV2TurnItemVisible,
@@ -566,7 +567,11 @@ export function applyOrchestrationV2ProjectionEvent(
     case "plan.updated":
       return { ...base, plans: upsertEntity(base.plans, event.payload) };
     case "turn-item.updated": {
-      let payload = restoreTurnItemBodies(event.payload, latestBodies(projection));
+      const bodies = latestBodies(projection);
+      let payload = hydrateLegacyNotificationDetail(
+        restoreTurnItemBodies(event.payload, bodies),
+        bodies.messageText,
+      );
       const itemIndex = findLastIdIndex(projection.turnItems, payload.id);
       const previous = itemIndex === -1 ? undefined : projection.turnItems[itemIndex];
       const deferredWork = previous?.deferredWork;

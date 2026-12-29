@@ -63,13 +63,16 @@ import { markdownMathRanges } from "./markdownMath.ts";
 export type SkillMeta = { label: string; description: string | null };
 
 export type IsKnownModel = (instanceId: string, model: string) => boolean;
+export type IsKnownWorkstream = (workstreamId: string) => boolean;
 
 interface ChipResolver {
   skill: (name: string) => SkillMeta | null;
   model: IsKnownModel;
+  workstream: IsKnownWorkstream;
 }
 
 const NO_MODELS: IsKnownModel = () => false;
+const NO_WORKSTREAMS: IsKnownWorkstream = () => false;
 
 const MARK_NESTING_ORDER: RichTextMark[] = ["strike", "bold", "italic", "code"];
 
@@ -633,43 +636,78 @@ type ListLinePrefix =
   | ({ kind: "task" } & TaskLinePrefix)
   | { kind: "bullet" | "ordered"; indent: string; marker: string; space: string };
 
-function trackDiffHunk() {
+function trackDiffHunk(lineAt: (index: number) => string | undefined) {
   // Context consumes a line from both ranges. Additions and deletions consume one.
-  let remaining = 0;
-  const consume = (line: string) => {
-    const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: |$)/.exec(line);
-    if (header) remaining = Number(header[1] ?? 1) + Number(header[2] ?? 1);
-    else if (remaining <= 0) return false;
-    else if (line.startsWith(" ")) remaining -= 2;
-    else if (/^[+-]/.test(line)) remaining -= 1;
-    else if (!line.startsWith("\\ ")) remaining = -1;
-    return remaining >= 0;
+  let oldLeft = 0;
+  let newLeft = 0;
+  let blankIsContext = false;
+  const take = (line: string) => {
+    if (line === "" || line.startsWith(" ")) {
+      oldLeft -= 1;
+      newLeft -= 1;
+    } else if (line.startsWith("-")) oldLeft -= 1;
+    else if (line.startsWith("+")) newLeft -= 1;
+    else return line.startsWith("\\ ");
+    return true;
   };
-  return (source: string) => {
-    if (!source.includes("\n")) return consume(source);
+  // Git reads an empty line as context, because copying often drops its only space. One also
+  // follows a cut-off hunk, so it is context only when the lines from it use up both ranges exactly.
+  const completesFrom = (start: number) => {
+    const left = [oldLeft, newLeft] as const;
+    let fits = true;
+    for (let index = start; fits && (oldLeft > 0 || newLeft > 0); index += 1) {
+      const source = lineAt(index);
+      fits =
+        source !== undefined &&
+        (source.includes("\n") ? source.split("\n").every(take) : take(source)) &&
+        oldLeft >= 0 &&
+        newLeft >= 0;
+    }
+    [oldLeft, newLeft] = left;
+    return fits;
+  };
+  const consume = (line: string, index: number, alone: boolean) => {
+    const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: |$)/.exec(line);
+    if (header) {
+      oldLeft = Number(header[1] ?? 1);
+      newLeft = Number(header[2] ?? 1);
+      blankIsContext = false;
+      return true;
+    }
+    if (oldLeft + newLeft <= 0) return false;
+    if (line === "" && !blankIsContext) blankIsContext = alone && completesFrom(index);
+    if ((line === "" && !blankIsContext) || !take(line)) oldLeft = newLeft = 0;
+    else if (oldLeft + newLeft >= 0) return true;
+    return false;
+  };
+  return (index: number) => {
+    const source = lineAt(index);
+    if (source === undefined) return false;
+    if (!source.includes("\n")) return consume(source, index, true);
     // Editable math can hold several patch lines in a single paragraph.
-    return source.split("\n").every(consume);
+    return source.split("\n").every((line) => consume(line, index, false));
   };
 }
 
-/** Reads only the diff-like lines around each position, so typing a list marker never walks the draft. */
+/** Reads only the empty and diff-like lines around each position, so typing a list marker never walks the draft. */
 function dropDiffHunkLines(doc: ProseMirrorNode, positions: Set<number>): void {
+  // Any other block ends a hunk.
   const lineAt = (index: number) => {
     const node = doc.maybeChild(index);
-    return node?.type.name === "paragraph" ? paragraphText(node) : "";
+    return node?.type.name === "paragraph" ? paragraphText(node) : undefined;
   };
   let scanned = 0;
   for (const pos of [...positions].sort((a, b) => a - b)) {
     const $pos = doc.resolve(pos);
     if ($pos.depth !== 0 || $pos.index() < scanned) continue;
     let header = $pos.index() - 1;
-    while (header >= scanned && /^[ +\-\\]/.test(lineAt(header))) header -= 1;
+    while (header >= scanned && /^(?:$|[ +\-\\])/.test(lineAt(header) ?? ".")) header -= 1;
     scanned = $pos.index() + 1;
-    if (header < 0 || !lineAt(header).startsWith("@@ ")) continue;
-    const inHunk = trackDiffHunk();
+    if (header < 0 || !lineAt(header)?.startsWith("@@ ")) continue;
+    const inHunk = trackDiffHunk(lineAt);
     let index = header;
     let linePos = $pos.posAtIndex(header);
-    while (inHunk(lineAt(index))) {
+    while (inHunk(index)) {
       positions.delete(linePos);
       linePos += doc.child(index).nodeSize;
       index += 1;
@@ -836,7 +874,7 @@ function paragraphText(node: ProseMirrorNode): string {
 }
 
 /** Rebuilding from Markdown merges adjacent lists of one type whose markers share a delimiter. */
-function joinCompatibleLists(tr: Transaction, pos: number): void {
+export function joinCompatibleLists(tr: Transaction, pos: number): void {
   const $pos = tr.doc.resolve(pos);
   const before = $pos.nodeBefore;
   const after = $pos.nodeAfter;
@@ -898,6 +936,13 @@ function atomJsonForSegment(
     return {
       type: "composer-model",
       attrs: { instanceId: segment.instanceId, model: segment.model, source: segment.source },
+    };
+  }
+  if (segment.type === "workstream") {
+    if (!chips.workstream(segment.workstreamId)) return null;
+    return {
+      type: "composer-workstream",
+      attrs: { workstreamId: segment.workstreamId, source: segment.source },
     };
   }
   if (segment.type === "citation") {
@@ -984,9 +1029,14 @@ export function buildTiptapContent(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    isKnownWorkstream?: IsKnownWorkstream;
   },
 ): Record<string, unknown>[] {
-  const chips = { skill: skillLabelFor, model: options?.isKnownModel ?? NO_MODELS };
+  const chips = {
+    skill: skillLabelFor,
+    model: options?.isKnownModel ?? NO_MODELS,
+    workstream: options?.isKnownWorkstream ?? NO_WORKSTREAMS,
+  };
   if (options?.literalText) {
     return value.split("\n").map((line) => ({
       type: "paragraph",
@@ -1068,15 +1118,19 @@ export function buildTiptapContent(
     | { quote: { prefix: string; inline: InlineJson[] } }
     | { line: DocLine }
   )[] = [];
-  const restoreSources = (line: string, advance = true) => {
-    if (!line.includes(sentinel)) return line;
-    let cursor = atomIndex;
-    const source = line.replaceAll(sentinel, () => atomSources[cursor++]!);
-    if (advance) atomIndex = cursor;
-    return source;
-  };
+  const restoreSources = (line: string) =>
+    line.includes(sentinel) ? line.replaceAll(sentinel, () => atomSources[atomIndex++]!) : line;
 
-  const inHunk = trackDiffHunk();
+  // A hunk looks ahead of the line being built, so its lines get their atom sources up front.
+  let sourceIndex = 0;
+  const lineSources = blockSyntax
+    ? sourceLines.map((line) =>
+        line.includes(sentinel)
+          ? line.replaceAll(sentinel, () => atomSources[sourceIndex++]!)
+          : line,
+      )
+    : sourceLines;
+  const inHunk = trackDiffHunk((index) => lineSources[index]);
   for (let index = 0; index < sourceLines.length; index += 1) {
     const line = sourceLines[index]!;
     if (index === 0 && literal) {
@@ -1085,7 +1139,7 @@ export function buildTiptapContent(
       });
       continue;
     }
-    if (blockSyntax && inHunk(restoreSources(line, false))) {
+    if (blockSyntax && inHunk(index)) {
       entries.push({ line: { list: null, inline: buildInline(line) } });
       continue;
     }
@@ -1261,10 +1315,27 @@ export function buildTiptapContent(
   return blocks;
 }
 
+/** Text appended to such a value belongs on the next line, or it breaks the divider or reopens the block. */
+export function endsWithDividerOrClosedCodeBlock(value: string): boolean {
+  const lastLine = value.slice(value.lastIndexOf("\n") + 1);
+  if (!RULE_LINE.test(lastLine) && !isClosingFence(lastLine, lastLine.slice(0, 3))) return false;
+  // Only the whole document tells them from a deleted `---` in a diff or a line of code.
+  const last = buildTiptapContent(value, () => null).at(-1);
+  return (
+    last?.type === "horizontalRule" ||
+    (last?.type === "codeBlock" && (last.attrs as { close: string }).close !== "")
+  );
+}
+
 export function buildDocJson(
   value: string,
   skillLabelFor: (name: string) => SkillMeta | null,
-  options?: { styling?: boolean; literalText?: boolean; isKnownModel?: IsKnownModel },
+  options?: {
+    styling?: boolean;
+    literalText?: boolean;
+    isKnownModel?: IsKnownModel;
+    isKnownWorkstream?: IsKnownWorkstream;
+  },
 ) {
   const content = buildTiptapContent(value, skillLabelFor, options);
   if (content.at(-1)?.type === "horizontalRule") content.push({ type: "paragraph" });
@@ -1301,6 +1372,7 @@ function readAtomSource(node: ProseMirrorNode): string {
     case "composer-secret":
     case "composer-mention":
     case "composer-model":
+    case "composer-workstream":
     case "composer-citation":
     case "composer-context-reference":
       return typeof attrs.source === "string" ? attrs.source : "";
@@ -1554,8 +1626,8 @@ function appendInlineRuns(
   }
 }
 
-const LIST_NODE_NAMES = new Set(["taskList", "bulletList", "orderedList"]);
-const LIST_ITEM_NODE_NAMES = new Set(["taskItem", "listItem"]);
+export const LIST_NODE_NAMES = new Set(["taskList", "bulletList", "orderedList"]);
+export const LIST_ITEM_NODE_NAMES = new Set(["taskItem", "listItem"]);
 
 // Tiptap leaves indent and marker attributes unchanged when moving items; rebuilding would undo the move.
 function alignListItemWithSiblings(tr: Transaction, itemType: string): void {
@@ -1939,7 +2011,23 @@ export function serializeSelection(doc: ProseMirrorNode, from: number, to: numbe
       depth -= 1;
     }
   }
-  return serializeEditorDoc(doc.type.create(null, content)).value;
+  const { runs, value } = serializeEditorDoc(doc.type.create(null, content));
+  // Nothing of the first block is selected when the selection starts at its end, so skip its markers.
+  const { parent, parentOffset } = $from;
+  const start =
+    parent.isTextblock && parentOffset > 0 && parentOffset === parent.content.size
+      ? (runs.find((run) => run.kind === "break")?.mdStart ?? 0)
+      : 0;
+  if (!endsBeforeMarkedText(doc.resolve(to))) return value.slice(start);
+  // Nothing of the last block is selected, so keep the line break before it but not its markers.
+  const lineBreak = runs.findLast((run) => run.kind === "break");
+  return value.slice(start, lineBreak ? lineBreak.mdStart + lineBreak.mdLen : undefined);
+}
+
+function endsBeforeMarkedText($to: ResolvedPos): boolean {
+  const { parent } = $to;
+  if (!parent.isTextblock || parent.content.size === 0 || $to.parentOffset > 0) return false;
+  return $to.depth > 1 || parent.type.name !== "paragraph";
 }
 
 // Docs are immutable, and one keystroke serializes the same doc from the marker
@@ -2029,11 +2117,12 @@ export interface SkillChipReplacement {
 }
 
 function isStaleChip(node: ProseMirrorNode, chips: ChipResolver): boolean {
-  const { skillName, instanceId, model } = node.attrs as Record<string, unknown>;
+  const { skillName, instanceId, model, workstreamId } = node.attrs as Record<string, unknown>;
   if (node.type.name === "composer-skill") {
     return typeof skillName === "string" && skillName !== "" && !chips.skill(skillName);
   }
   if (node.type.name === "composer-model") return !chips.model(String(instanceId), String(model));
+  if (node.type.name === "composer-workstream") return !chips.workstream(String(workstreamId));
   return false;
 }
 
@@ -2045,8 +2134,9 @@ export function skillChipReplacements(
   doc: ProseMirrorNode,
   skillLabelFor: (name: string) => SkillMeta | null,
   isKnownModel: IsKnownModel = NO_MODELS,
+  isKnownWorkstream: IsKnownWorkstream = NO_WORKSTREAMS,
 ): SkillChipReplacement[] {
-  const chips = { skill: skillLabelFor, model: isKnownModel };
+  const chips = { skill: skillLabelFor, model: isKnownModel, workstream: isKnownWorkstream };
   const schema = doc.type.schema;
   const replacements: SkillChipReplacement[] = [];
   doc.descendants((node, pos) => {
@@ -2063,7 +2153,9 @@ export function skillChipReplacements(
   for (const segment of splitPromptIntoComposerSegments(map.value, map.contextReferences)) {
     const start = end;
     end += segment.type === "text" ? segment.text.length : segment.source.length;
-    if (segment.type !== "skill" && segment.type !== "model") continue;
+    if (segment.type !== "skill" && segment.type !== "model" && segment.type !== "workstream") {
+      continue;
+    }
     const atom = atomJsonForSegment(segment, chips);
     const type = atom && schema.nodes[atom.type];
     if (!atom || !type) continue;

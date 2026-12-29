@@ -46,6 +46,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -378,6 +379,27 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   const dockyardTaskClient = yield* Effect.serviceOption(DockyardTaskClient.DockyardTaskClient);
   const dockyardLink = yield* Effect.serviceOption(DockyardLink.DockyardLink);
+  const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  // The descriptor reads files, and every forwarded call passes here.
+  const environmentLabel = yield* Effect.cachedWithTTL(
+    Option.isNone(environment)
+      ? Effect.undefined
+      : Effect.map(environment.value.getDescriptor, ({ label }) => label),
+    "1 minute",
+  );
+  /** Names this environment to the agent that gets the linked thread's message. */
+  const withReceiverLabel = Effect.fnUntraced(function* (
+    invocation: McpInvocationContext.McpInvocationScope,
+  ) {
+    const client = invocation.client;
+    if (client?.senderThread === undefined) return invocation;
+    const receiverLabel = yield* environmentLabel;
+    if (receiverLabel === undefined) return invocation;
+    return {
+      ...invocation,
+      client: { ...client, senderThread: { ...client.senderThread, receiverLabel } },
+    };
+  });
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -492,7 +514,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       });
     }
     const asked = withModeLimit(
-      withLinkLabel(withSenderThread(invocation, request), request),
+      withLinkLabel(yield* withReceiverLabel(withSenderThread(invocation, request)), request),
       request,
     );
     if (asked === undefined) return invalidModeLimit;
@@ -1716,22 +1738,28 @@ const layerTerminalToolkit = servedToolkitRegistration(
   TerminalHandlers.layer,
 ).pipe(Layer.provide(ThreadTerminals.layer));
 
+const SUBAGENT_CLOUD_TOOL_PREFIX = "d7_review_";
+
 const cloudThread = Effect.gen(function* () {
   const scope = Option.getOrUndefined(
     yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
   );
-  return scope?.dockyardLinked && scope.capabilities.has("orchestration") && !scope.thread?.subagent
-    ? scope.thread
+  return scope?.dockyardLinked && scope.capabilities.has("orchestration") && scope.thread
+    ? { thread: scope.thread, isSubagent: scope.thread.subagent === true }
     : undefined;
 });
 
 const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
 ) {
-  const thread = yield* cloudThread;
-  if (!thread) return [];
-  const tools = yield* client.listThreadTools(thread.threadId);
-  return tools.filter(({ name }) => !Object.hasOwn(DockyardTaskToolkit.tools, name));
+  const caller = yield* cloudThread;
+  if (!caller) return [];
+  const tools = yield* client.listThreadTools(caller.thread.threadId);
+  return tools.filter(
+    ({ name }) =>
+      !Object.hasOwn(DockyardTaskToolkit.tools, name) &&
+      (!caller.isSubagent || name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX)),
+  );
 });
 
 const registerCloudTools = Effect.gen(function* () {
@@ -1751,14 +1779,19 @@ const registerCloudTools = Effect.gen(function* () {
       ),
     ),
     call: Effect.fn("McpHttpServer.callCloudTool")(function* (name, payload) {
-      const thread = yield* cloudThread;
-      if (!thread) return yield* new Cause.NoSuchElementError();
+      const caller = yield* cloudThread;
+      if (!caller) return yield* new Cause.NoSuchElementError();
       const tool = (yield* list).find((candidate) => candidate.name === name);
       if (!tool) return yield* new Cause.NoSuchElementError();
-      const args = withoutUndeclaredToolSummary(payload, tool.inputSchema);
+      const rawArgs = withoutUndeclaredToolSummary(payload, tool.inputSchema);
+      // Delegated reviewer subagents must never impersonate the user via asUser.
+      const args =
+        caller.isSubagent && name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX) && "asUser" in rawArgs
+          ? Object.fromEntries(Object.entries(rawArgs).filter(([key]) => key !== "asUser"))
+          : rawArgs;
       return yield* McpToolAccess.checkCloudThreadTool.pipe(
         Effect.andThen(client.callThreadTool(name, args)),
-        Effect.provideService(CallingThread, thread.threadId),
+        Effect.provideService(CallingThread, caller.thread.threadId),
         Effect.match({
           onSuccess: (result) =>
             new McpSchema.CallToolResult({

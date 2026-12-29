@@ -32,6 +32,7 @@ import {
   pullRequestStatus,
 } from "./pullRequestStatus";
 import { PullRequestGlyph } from "./pullRequestGlyphs";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton";
 
 /** A label as list rows show it: small, tinted by its color, truncating. */
 export function ListRowLabel(props: {
@@ -108,146 +109,170 @@ export const PullRequestListRow = memo(
           actions={props.getActions(item)}
           onPressAction={({ nativeEvent }) => props.onAction(item, nativeEvent.event)}
         >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: props.selected, busy: props.busy }}
-            accessibilityLabel={[
-              gt`${select(
-                {
-                  term: changeRequestTermKind(
-                    sourceControlClients.get(item.provider).changeRequest,
-                  ),
-                },
-                {
-                  mr: "Merge request",
-                  cr: "Change request",
-                  other: "Pull request",
-                },
-              )} ${{ number: item.number }}`,
-              item.title,
-              status.label,
-              item.visibility === "private" ? gt`Private` : null,
-              conflict ? conflict.label.toLowerCase() : null,
-              gt`by ${{ author: item.author?.login ?? gt`unknown author` }}`,
-              review ? review.accessibleLabel : null,
-              checksSpoken,
-              item.stack
-                ? gt`stack ${{ position: item.stack.position }} of ${{ size: item.stack.size }}`
-                : null,
-              item.labels.length ? item.labels.map((label) => label.name).join(", ") : null,
-              pullRequestListDiffStatsLabel(item, m),
-            ]
-              .filter((part) => part !== null)
-              .join(", ")}
-            accessibilityHint={gt`Double tap to open. Touch and hold for quick actions.`}
-            onPress={() => props.onSelect(item)}
-            disabled={props.busy}
+          <View
             style={props.sidebar ? THREAD_LIST_SIDEBAR_ROW_STYLE : undefined}
             className={cn(
-              "flex-row gap-3 overflow-hidden",
-              !props.sidebar && "px-4 active:bg-row-hover",
+              "flex-row items-center overflow-hidden",
+              !props.sidebar && "px-4",
               props.sidebar && "bg-drawer",
-              props.sidebar && !props.selected && "active:bg-thread-hover",
               props.selected && "bg-thread-selected",
               props.busy && "opacity-50",
             )}
           >
-            <View className={cn("self-start", props.sidebar ? "pt-0.5" : "pt-2.5")}>
-              <SymbolView name={status.icon} size={20} tintColorClassName={status.tint} />
-              {conflict ? (
-                <PullRequestConflictBadge
-                  surfaceClassName={
-                    props.selected
-                      ? "text-thread-selected"
-                      : props.sidebar
-                        ? "text-drawer"
-                        : "text-screen"
-                  }
-                />
-              ) : null}
-            </View>
-            <View
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: props.selected, busy: props.busy }}
+              accessibilityLabel={[
+                gt`${select(
+                  {
+                    term: changeRequestTermKind(
+                      sourceControlClients.get(item.provider).changeRequest,
+                    ),
+                  },
+                  {
+                    mr: "Merge request",
+                    cr: "Change request",
+                    other: "Pull request",
+                  },
+                )} ${{ number: item.number }}`,
+                item.title,
+                status.label,
+                item.visibility === "private" ? gt`Private` : null,
+                conflict ? conflict.label.toLowerCase() : null,
+                gt`by ${{ author: item.author?.login ?? gt`unknown author` }}`,
+                review ? review.accessibleLabel : null,
+                checksSpoken,
+                item.stack
+                  ? gt`stack ${{ position: item.stack.position }} of ${{ size: item.stack.size }}`
+                  : null,
+                item.labels.length ? item.labels.map((label) => label.name).join(", ") : null,
+                pullRequestListDiffStatsLabel(item, m),
+              ]
+                .filter((part) => part !== null)
+                .join(", ")}
+              accessibilityHint={gt`Double tap to open. Touch and hold for quick actions.`}
+              onPress={() => props.onSelect(item)}
+              disabled={props.busy}
               className={cn(
-                "min-w-0 flex-1 gap-1",
-                !props.sidebar && "border-b border-border-subtle py-2.5",
+                "min-w-0 flex-1 flex-row gap-3",
+                !props.sidebar && "active:bg-row-hover",
+                props.sidebar && !props.selected && "active:bg-thread-hover",
               )}
             >
-              <View className="flex-row items-center gap-1.5">
-                <PullRequestAvatar actor={item.author} size={16} />
-                <Text className={cn("min-w-0 flex-1 text-xs", mutedForeground)} numberOfLines={1}>
-                  {item.repository} <Text className={tertiaryForeground}>#{item.number}</Text>
-                </Text>
-                {item.visibility === "private" ? (
-                  <View>
-                    <SymbolView
-                      name={PullRequestGlyph.private}
-                      size={11}
-                      tintColorClassName={
-                        props.sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
-                      }
-                    />
-                  </View>
-                ) : null}
-                {item.stack ? (
-                  <View className="flex-row items-center gap-1">
-                    <SymbolView
-                      name={PullRequestGlyph.stack}
-                      size={12}
-                      tintColorClassName={
-                        props.selected
-                          ? selectedThreadRowColors.mutedIconTintClassName
-                          : props.sidebar
-                            ? "accent-drawer-foreground-muted"
-                            : "accent-foreground-muted"
-                      }
-                    />
-                    <Text className={cn("text-2xs tabular-nums", mutedForeground)}>
-                      {item.stack.position}/{item.stack.size}
-                    </Text>
-                  </View>
-                ) : null}
-                <Text className={cn("text-2xs tabular-nums", tertiaryForeground)}>
-                  <RelativeTime timestamp={item.updatedAt} />
-                </Text>
-              </View>
-              <Text
-                className={cn("text-base leading-5 font-t3-medium", foreground)}
-                numberOfLines={2}
-                ellipsizeMode="tail"
-              >
-                {item.title}
-              </Text>
-              <View className="min-h-[20px] flex-row items-center gap-1.5">
-                <View className="min-w-0 flex-1 flex-row items-center gap-1">
-                  {item.labels.slice(0, 2).map((label) => (
-                    <ListRowLabel key={label.name} label={label} textClassName={mutedForeground} />
-                  ))}
-                  {item.labels.length > 2 ? (
-                    <Text className={cn("shrink-0 text-2xs", tertiaryForeground)}>
-                      +{item.labels.length - 2}
-                    </Text>
-                  ) : null}
-                </View>
-                {checks ? (
-                  <View className="shrink-0" accessibilityLabel={checksLabel}>
-                    <SymbolView name={checks.icon} size={13} tintColorClassName={checks.tint} />
-                  </View>
-                ) : null}
-                {review ? (
-                  <View className="shrink-0" accessibilityLabel={review.accessibleLabel}>
-                    <SymbolView name={review.icon} size={13} tintColorClassName={review.tint} />
-                  </View>
-                ) : null}
-                {item.additions || item.deletions ? (
-                  <PullRequestDiffStats
-                    additions={item.additions}
-                    deletions={item.deletions}
-                    compact
+              <View className={cn("self-start", props.sidebar ? "pt-0.5" : "pt-2.5")}>
+                <SymbolView name={status.icon} size={20} tintColorClassName={status.tint} />
+                {conflict ? (
+                  <PullRequestConflictBadge
+                    surfaceClassName={
+                      props.selected
+                        ? "text-thread-selected"
+                        : props.sidebar
+                          ? "text-drawer"
+                          : "text-screen"
+                    }
                   />
                 ) : null}
               </View>
-            </View>
-          </Pressable>
+              <View
+                className={cn(
+                  "min-w-0 flex-1 gap-1",
+                  !props.sidebar && "border-b border-border-subtle py-2.5",
+                )}
+              >
+                <View className="flex-row items-center gap-1.5">
+                  <PullRequestAvatar actor={item.author} size={16} />
+                  <Text className={cn("min-w-0 flex-1 text-xs", mutedForeground)} numberOfLines={1}>
+                    {item.repository} <Text className={tertiaryForeground}>#{item.number}</Text>
+                  </Text>
+                  {item.visibility === "private" ? (
+                    <View>
+                      <SymbolView
+                        name={PullRequestGlyph.private}
+                        size={11}
+                        tintColorClassName={
+                          props.sidebar
+                            ? "accent-drawer-foreground-muted"
+                            : "accent-foreground-muted"
+                        }
+                      />
+                    </View>
+                  ) : null}
+                  {item.stack ? (
+                    <View className="flex-row items-center gap-1">
+                      <SymbolView
+                        name={PullRequestGlyph.stack}
+                        size={12}
+                        tintColorClassName={
+                          props.selected
+                            ? selectedThreadRowColors.mutedIconTintClassName
+                            : props.sidebar
+                              ? "accent-drawer-foreground-muted"
+                              : "accent-foreground-muted"
+                        }
+                      />
+                      <Text className={cn("text-2xs tabular-nums", mutedForeground)}>
+                        {item.stack.position}/{item.stack.size}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <Text className={cn("text-2xs tabular-nums", tertiaryForeground)}>
+                    <RelativeTime timestamp={item.updatedAt} />
+                  </Text>
+                </View>
+                <Text
+                  className={cn("text-base leading-5 font-t3-medium", foreground)}
+                  numberOfLines={2}
+                  ellipsizeMode="tail"
+                >
+                  {item.title}
+                </Text>
+                <View className="min-h-[20px] flex-row items-center gap-1.5">
+                  <View className="min-w-0 flex-1 flex-row items-center gap-1">
+                    {item.labels.slice(0, 2).map((label) => (
+                      <ListRowLabel
+                        key={label.name}
+                        label={label}
+                        textClassName={mutedForeground}
+                      />
+                    ))}
+                    {item.labels.length > 2 ? (
+                      <Text className={cn("shrink-0 text-2xs", tertiaryForeground)}>
+                        +{item.labels.length - 2}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {checks ? (
+                    <View className="shrink-0" accessibilityLabel={checksLabel}>
+                      <SymbolView name={checks.icon} size={13} tintColorClassName={checks.tint} />
+                    </View>
+                  ) : null}
+                  {review ? (
+                    <View className="shrink-0" accessibilityLabel={review.accessibleLabel}>
+                      <SymbolView name={review.icon} size={13} tintColorClassName={review.tint} />
+                    </View>
+                  ) : null}
+                  {item.additions || item.deletions ? (
+                    <PullRequestDiffStats
+                      additions={item.additions}
+                      deletions={item.deletions}
+                      compact
+                    />
+                  ) : null}
+                </View>
+              </View>
+            </Pressable>
+            <PullRequestOpenThreadButton
+              target={item}
+              tintColorClassName={
+                props.selected
+                  ? selectedThreadRowColors.mutedIconTintClassName
+                  : props.sidebar
+                    ? "accent-drawer-foreground-muted"
+                    : "accent-foreground-muted"
+              }
+              textClassName={mutedForeground}
+            />
+          </View>
         </Menu>
       </View>
     );

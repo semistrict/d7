@@ -156,6 +156,9 @@ export async function syncUserForgeOrgs(params: {
   const synced: SyncedForgeOrg[] = [];
   const normalizedOrgs: ForgeOrg[] = [];
 
+  const profileStub = userProfileStub(params.env, params.user.userId);
+  const previousCachedOrgs = await profileStub.listCachedOrgs().catch(() => [] as Array<ForgeOrg>);
+
   for (const forgeOrg of forgeOrgs) {
     const org = await registry.upsertOrgMapping({
       orgId: forgeOrg.orgId,
@@ -202,9 +205,17 @@ export async function syncUserForgeOrgs(params: {
     synced.push({ forgeOrg: effectiveForgeOrg, org });
   }
 
-  await userProfileStub(params.env, params.user.userId)
-    .replaceCachedOrgs(normalizedOrgs)
-    .catch(() => {});
+  await profileStub.replaceCachedOrgs(normalizedOrgs).catch(() => {});
+
+  const currentOrgIds = new Set(normalizedOrgs.map((org) => org.orgId));
+  const droppedOrgs = previousCachedOrgs.filter((org) => !currentOrgIds.has(org.orgId));
+  if (droppedOrgs.length > 0) {
+    await Promise.allSettled(
+      droppedOrgs.map((org) =>
+        orgStub(params.env, org.orgId).setMemberStatus(params.user.userId, "removed"),
+      ),
+    );
+  }
 
   return { orgs: synced };
 }
@@ -297,14 +308,15 @@ export async function syncOrgDirectoryFromForge(params: {
 
   const isDomainMappedOrg = isDomainMappedOrgLogin(params.env, params.orgLogin);
   const preserveExisting = Boolean(
-    params.preserveExisting || isDomainMappedOrg || !fetchedMembers || fetchedMembers.length === 0,
+    params.preserveExisting || !fetchedMembers || fetchedMembers.length === 0,
   );
+  const memberFetchComplete = Boolean(fetchedMembers && fetchedMembers.length < 5000);
 
   const [members, teams] = await Promise.all([
     orgDo.syncMembersFromForge(fetchedMembers ?? [], {
-      preserveUserId: params.currentUser?.userId ?? null,
-      complete: Boolean(fetchedMembers && fetchedMembers.length < 100),
+      complete: memberFetchComplete,
       preserveExisting,
+      ...(isDomainMappedOrg ? { domainMappedOrgLogin: params.orgLogin } : {}),
     }),
     fetchedTeams !== null ? orgDo.syncTeamsFromForge(enrichedTeams) : orgDo.listTeams(),
   ]);
@@ -339,8 +351,13 @@ export async function enterForgeOrg(params: {
   const roles = [role];
   const permissions = permissionsForRole(role);
 
+  const sessionId = params.sessionId ?? `ses_${randomToken(12)}`;
+  const profileStub = userProfileStub(params.env, params.user.userId);
   await Promise.all([
-    userProfileStub(params.env, params.user.userId).setActiveOrgId(params.org.orgId),
+    profileStub.setActiveOrgId(params.org.orgId),
+    typeof profileStub.recordSessionOrg === "function"
+      ? profileStub.recordSessionOrg(sessionId, params.org.orgId).catch(() => {})
+      : Promise.resolve(),
     orgStub(params.env, params.org.orgId).upsertMember({
       userId: params.user.userId,
       githubLogin: params.user.login,
@@ -357,7 +374,7 @@ export async function enterForgeOrg(params: {
   return sealSessionCookie(
     params.env,
     {
-      sessionId: params.sessionId ?? `ses_${randomToken(12)}`,
+      sessionId,
       userId: params.user.userId,
       orgId: params.org.orgId,
       orgSlug: params.org.slug,

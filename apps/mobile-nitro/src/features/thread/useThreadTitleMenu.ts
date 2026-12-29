@@ -26,7 +26,7 @@ export function useThreadTitleMenu(
   const listNow = useThreadListNow(thread ? [thread] : []);
   const gateNow = useNowAfter(threadTitleDeadline(thread));
   const now = new Date(Math.max(Date.parse(listNow), gateNow)).toISOString();
-  if (!thread || denied || !config) return undefined;
+  if (!thread || denied) return undefined;
   const menu = threadTitleActions(thread, now);
   if (!menu) return undefined;
   const pin = {
@@ -46,14 +46,14 @@ export function useThreadTitleMenu(
           : m(msg({ context: "verb, thread action" })`Settle`),
   };
   const snooze = { id: "snooze", title: m(msg("Snooze until")) };
-  const items = menu.snooze ? [pin, snooze, primary] : [pin, primary];
+  const items = [...(config ? [pin] : []), ...(menu.snooze ? [snooze] : []), primary];
   return {
     items: items.map(({ id, title }) => ({ id, title, group: "thread", on: false })),
     onSelect: async (id: string) => {
       if (id === pin.id) return void Actions[pin.id](thread);
       if (id === primary.id) return void Actions[primary.id](thread);
       if (id !== snooze.id || !menu.snooze) return;
-      const choices = threadTitleSnoozes(new Date(), config.settings.snoozePresets, m);
+      const choices = threadTitleSnoozes(new Date(), config?.settings.snoozePresets, m);
       const index = await chooseOption(snooze.title, [
         ...choices.map(({ title, subtitle }) => ({
           title: [title, subtitle].filter(Boolean).join(" · "),

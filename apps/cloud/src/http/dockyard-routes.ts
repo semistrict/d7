@@ -146,6 +146,7 @@ export async function handleDockyardRoutes(
   if (
     pathname === DOCKYARD_THREAD_TOOLS_PATH ||
     pathname === "/api/dockyard/live/ws" ||
+    pathname === "/api/dockyard/machines/status" ||
     pathname === "/api/dockyard/tasks" ||
     pathname.startsWith("/api/dockyard/tasks/") ||
     pathname === "/api/dockyard/catch-up" ||
@@ -157,7 +158,13 @@ export async function handleDockyardRoutes(
     pathname === "/api/dockyard/access-requests" ||
     pathname.startsWith("/api/dockyard/access-requests/") ||
     pathname === "/api/dockyard/prompt-suggestions" ||
-    pathname.startsWith("/api/dockyard/prompt-suggestions/")
+    pathname.startsWith("/api/dockyard/prompt-suggestions/") ||
+    pathname === "/api/dockyard/projects" ||
+    pathname.startsWith("/api/dockyard/projects/") ||
+    pathname === "/api/dockyard/memories" ||
+    pathname.startsWith("/api/dockyard/memories/") ||
+    pathname === "/api/dockyard/reviews" ||
+    pathname.startsWith("/api/dockyard/reviews/")
   ) {
     return handleDockyardMultiplayerRoutes(request, env, session);
   }
@@ -255,12 +262,16 @@ export async function handleDockyardRoutes(
       }
     }
 
-    const [orgMembers, savedProfile, forgeMeta, cachedOrgs] = await Promise.all([
+    const [orgMembers, savedProfile, forgeMeta, cachedOrgs, stillActive] = await Promise.all([
       orgDo.listMembers(),
       profileStub.getProfile().catch(() => null),
       orgDo.getForgeMeta().catch(() => null),
       profileStub.listCachedOrgs().catch(() => []),
+      orgDo.isActiveMember(session.userId).catch(() => true),
     ]);
+    if (!stillActive) {
+      return json({ error: "You are no longer an active member of this organization." }, 403);
+    }
 
     const currentOrgMember = orgMembers.find((m) => m.userId === session.userId) ?? null;
     const login =
@@ -466,6 +477,10 @@ export async function handleDockyardRoutes(
         accessToken: forgeToken.accessToken,
         currentUser,
       });
+
+      if (!activeEntry && !(await orgDo.isActiveMember(session.userId))) {
+        return json({ error: "You are no longer an active member of this organization." }, 403);
+      }
 
       return json({
         syncedAt: directory.syncedAt,

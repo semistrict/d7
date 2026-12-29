@@ -1,4 +1,5 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { recordThreadInteraction } from "../../connection/background-activity";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -36,9 +37,8 @@ import { useAppActive } from "../../lib/appState";
 import {
   effectiveSnoozed,
   threadWokeAt,
-  isIndefiniteSnooze,
   isThreadWokeUnseen,
-  snoozeWakeLabel,
+  snoozeRemainingLabel,
 } from "@t3tools/client-runtime/state/thread-settled";
 import type { WorktreeSetupCardProps } from "./worktree-setup-card";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -814,8 +814,7 @@ function ThreadDetailBody(
       return () => clearInterval(timer);
     }, []),
   );
-  const configLoaded = props.serverConfig !== null;
-  const snoozed = configLoaded && effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
+  const snoozed = effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
   const snoozedUntil = props.selectedThread.snoozedUntil;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- arms a timer that refreshes the lifecycle clock when the thread's snooze expires
   useEffect(() => {
@@ -830,8 +829,8 @@ function ThreadDetailBody(
   // The usage-limit recovery card shows this snooze and its Wake now.
   const lifecycleSnoozed =
     snoozed && !threadLimitRecoveryOwnsSnooze(props.selectedThread, Date.parse(lifecycleNow));
-  const settled = configLoaded && props.selectedThread.settledOverride === "settled";
-  const wokeAt = configLoaded ? threadWokeAt(props.selectedThread, { now: lifecycleNow }) : null;
+  const settled = props.selectedThread.settledOverride === "settled";
+  const wokeAt = threadWokeAt(props.selectedThread, { now: lifecycleNow });
   const woke = isThreadWokeUnseen({
     wokeAt,
     settled,
@@ -956,20 +955,12 @@ function ThreadDetailBody(
       : settled
         ? gt({ context: "verb, thread action" })`Un-settle`
         : gt`Dismiss`;
-    const wake =
-      lifecycleSnoozed &&
-      snoozedUntil !== null &&
-      !isIndefiniteSnooze(snoozedUntil) &&
-      Date.parse(snoozedUntil) > Date.parse(lifecycleNow)
-        ? snoozeWakeLabel(snoozedUntil, { now: lifecycleNow }, messages)
-        : null;
     return {
       key: "lifecycle",
       icon: settled && !lifecycleSnoozed ? "checkmark.circle" : "alarm",
       label: lifecycleSnoozed
-        ? wake === null
-          ? gt({ context: "thread state" })`Snoozed`
-          : gt`Snoozed, ${{ time: wake }} left`
+        ? (snoozeRemainingLabel(snoozedUntil, { now: lifecycleNow }, messages) ??
+          gt({ context: "thread state" })`Snoozed`)
         : settled
           ? gt({ context: "thread state" })`Settled`
           : gt`Woke from snooze`,
@@ -1915,7 +1906,11 @@ function ThreadDetailBody(
   } satisfies Omit<ComponentProps<typeof ThreadFeed>, "feed">;
 
   return (
-    <View className="flex-1" onLayout={handleScreenLayout}>
+    <View
+      className="flex-1"
+      onLayout={handleScreenLayout}
+      onTouchStart={() => recordThreadInteraction(props.selectedThreadDetailRef)}
+    >
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (

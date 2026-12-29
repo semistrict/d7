@@ -1,4 +1,5 @@
 import { BackgroundActivity } from "@t3tools/client-runtime/rpc";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
@@ -33,6 +34,13 @@ const activity = BackgroundActivity.makeBackgroundActivity({
   }),
   appState: { current: currentAppState, onChange: onAppStateChange },
 });
+
+export function recordThreadInteraction(
+  ref: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null | undefined,
+): void {
+  if (!ref) return;
+  activity.recordInteraction(ref);
+}
 
 export const layerObserver = activity.layerObserver;
 export const layerReporter = activity.layerReporter;

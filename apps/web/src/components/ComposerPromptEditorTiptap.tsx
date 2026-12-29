@@ -83,6 +83,7 @@ import {
   caretLineDirection,
   ComposerTextDirectionExtension,
 } from "@t3tools/client-runtime/composer-editor/text-direction";
+import { listToPaste, pasteList } from "@t3tools/client-runtime/composer-editor/list-paste";
 import {
   collapseShownMarkdownSource,
   ComposerMarkdownSourceExtension,
@@ -112,7 +113,6 @@ import {
   flatToPm,
   markdownToFlat,
   pmToFlat,
-  renumberFollowingItems,
   serializeEditorDoc,
   serializedMarkdownOffset,
   serializeSelection,
@@ -121,6 +121,7 @@ import {
   surroundSelectionWithMark,
   stepCaretAcrossStyledEdge,
   type IsKnownModel,
+  type IsKnownWorkstream,
   type RichDocMap,
   type RichRun,
   type SkillMeta,
@@ -164,6 +165,8 @@ import {
 } from "@t3tools/client-runtime/composer-editor/draft-history";
 import type { ComposerEditorMode } from "@t3tools/client-runtime/composer-editor/draft-history-cache";
 import { ModelMentionChip, modelMentionKey, modelMentionKeysAtom } from "./chat/ModelMentionChip";
+import { useKnownWorkstreamIds } from "./cloud/multiplayer/multiplayerLiveStore";
+import { WorkstreamContextChip } from "./cloud/multiplayer/WorkstreamContextChip";
 import {
   getTimelinePageScrollKey,
   isTimelineScrollKey,
@@ -533,6 +536,51 @@ const ComposerModelExtension = Node.create({
   },
   addNodeView() {
     return ReactNodeViewRenderer(ComposerModelNodeView);
+  },
+});
+
+function ComposerWorkstreamNodeView({ node }: NodeViewProps) {
+  const actions = use(ComposerContextActionsContext);
+  const workstreamId = String(node.attrs.workstreamId);
+  const source = String(node.attrs.source);
+  return (
+    <NodeViewWrapper
+      as="span"
+      className={CHIP_NODE_SELECTION_CLASS_NAME}
+      contentEditable={false}
+      spellCheck={false}
+      data-composer-workstream-chip={workstreamId}
+    >
+      <WorkstreamContextChip
+        workstreamId={workstreamId}
+        environmentId={actions.environmentId}
+        fallback={source}
+      />
+    </NodeViewWrapper>
+  );
+}
+
+/** `ws_…` from the `@` menu or pasted text; `source` is the exact prompt text. */
+const ComposerWorkstreamExtension = Node.create({
+  name: "composer-workstream",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      workstreamId: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-workstream]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-workstream": "", ...HTMLAttributes }];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerWorkstreamNodeView);
   },
 });
 
@@ -1309,6 +1357,7 @@ function createComposerExtensions(richText: boolean) {
     ComposerSecretExtension,
     ComposerSkillExtension,
     ComposerModelExtension,
+    ComposerWorkstreamExtension,
     ComposerCitationExtension,
     ComposerContextReferenceExtension,
     ComposerChipSelectionExtension,
@@ -1456,10 +1505,14 @@ function ComposerPromptEditorTiptapInner(
 
   const { environmentId } = use(ComposerContextActionsContext);
   const modelKeys = useAtomValue(modelMentionKeysAtom(environmentId ?? ""));
-  // Stable so a skills or models refresh does not rerun the controlled-value effect.
+  const knownWorkstreamIds = useKnownWorkstreamIds();
+  // Stable so a skills, models, or workstreams refresh does not rerun the controlled-value effect.
   const skillLabelFor = useStableCallback((name: string) => composerSkillMeta(skills, name));
   const isKnownModel = useStableCallback((instanceId: string, model: string) =>
     modelKeys.has(modelMentionKey(instanceId, model)),
+  );
+  const isKnownWorkstream = useStableCallback((workstreamId: string) =>
+    knownWorkstreamIds.has(workstreamId),
   );
 
   const initialExpandedCursor = Math.max(0, Math.min(value.length, props.initialExpandedCursor));
@@ -1667,7 +1720,8 @@ function ComposerPromptEditorTiptapInner(
       token?.type === "secret" ||
       token?.type === "mention" ||
       (token?.type === "skill" && skillLabelFor(token.value) !== null) ||
-      (token?.type === "model" && isKnownModel(token.instanceId, token.model));
+      (token?.type === "model" && isKnownModel(token.instanceId, token.model)) ||
+      (token?.type === "workstream" && isKnownWorkstream(token.workstreamId));
     const lastToken = tokens.at(-1);
     if (isChip(lastToken) && lastToken?.end === text.length) {
       text += " ";
@@ -1690,7 +1744,13 @@ function ComposerPromptEditorTiptapInner(
       const nested = ["listItem", "taskItem", "blockquote"].some((name) =>
         hasAncestor($paste, name),
       );
-      const options = { styling: richText, literalText, literalLength, isKnownModel };
+      const options = {
+        styling: richText,
+        literalText,
+        literalLength,
+        isKnownModel,
+        isKnownWorkstream,
+      };
       const pastedList =
         !onNewLine &&
         $paste.parentOffset === 0 &&
@@ -1710,7 +1770,14 @@ function ComposerPromptEditorTiptapInner(
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        {
+          styling: richText,
+          blocks: !nested,
+          literalText,
+          literalLength,
+          isKnownModel,
+          isKnownWorkstream,
+        },
         (content) => {
           editorInstance
             .chain()
@@ -1726,16 +1793,7 @@ function ComposerPromptEditorTiptapInner(
             .command(collapseShownMarkdownSource)
             .command(({ tr, commands }) => {
               if (pastedList) {
-                // Open edges join the first item to the caret's item and the last to the rest of it.
-                const $at = tr.selection.$from;
-                const listPos = $at.before(-2);
-                const list = tr.doc.type.schema.nodeFromJSON(pastedList);
-                tr.replaceSelection(Slice.maxOpen(Fragment.from(list)));
-                if (list.type.name === "orderedList") {
-                  // Number pasted items too: a wider marker (`10.`) moves their nested items.
-                  const marker = String($at.node(-1).attrs.marker);
-                  renumberFollowingItems(tr, listPos, $at.index(-2), marker);
-                }
+                pasteList(tr, pastedList);
                 return true;
               }
               if (pastedCode) {
@@ -2206,12 +2264,13 @@ function ComposerPromptEditorTiptapInner(
         },
       },
       onUpdate: ({ editor: updated, transaction }) => {
-        // Undo can restore a chip for a skill or model the environment no longer offers.
+        // Undo can restore a chip for a skill, model, or workstream that is no longer available.
         if (!literalText && isHistoryTransaction(transaction)) {
           const stale = skillChipReplacements(
             updated.state.doc,
             skillLabelFor,
             isKnownModel,
+            isKnownWorkstream,
           ).filter(({ node }) => node.isText);
           if (stale.length > 0) {
             replaceSkillChips(updated, stale);
@@ -2412,7 +2471,12 @@ function ComposerPromptEditorTiptapInner(
       editor.view.updateState(restoredState);
       // Edits from another draft or answer were grouped last, so the next edit starts its own step.
       editor.view.dispatch(closeHistory(editor.state.tr));
-      const replacements = skillChipReplacements(editor.state.doc, skillLabelFor, isKnownModel);
+      const replacements = skillChipReplacements(
+        editor.state.doc,
+        skillLabelFor,
+        isKnownModel,
+        isKnownWorkstream,
+      );
       if (replacements.length > 0) replaceSkillChips(editor, replacements);
     };
 
@@ -2449,6 +2513,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                isKnownWorkstream,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2468,6 +2533,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                isKnownWorkstream,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2477,7 +2543,12 @@ function ComposerPromptEditorTiptapInner(
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value, draftKey);
       editor.commands.setContent(
-        buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+        buildDocJson(value, skillLabelFor, {
+          styling: richText,
+          literalText,
+          isKnownModel,
+          isKnownWorkstream,
+        }),
         {
           emitUpdate: false,
         },
@@ -2528,6 +2599,7 @@ function ComposerPromptEditorTiptapInner(
     richText,
     skillLabelFor,
     isKnownModel,
+    isKnownWorkstream,
     value,
   ]);
 
@@ -2570,17 +2642,18 @@ function ComposerPromptEditorTiptapInner(
     [editor],
   );
 
-  // Reconcile loaded or switched provider skills and models without rebuilding citation node views.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- replaces skill and model chip nodes in the Tiptap document when the provider skill or model list loads or changes
+  // Reconcile loaded or switched provider skills, models, and workstreams without rebuilding citation node views.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- replaces skill, model, and workstream chip nodes in the Tiptap document when the available lists load or change
   useEffect(() => {
     if (!editor || literalText) return;
     const replacements = skillChipReplacements(
       editor.state.doc,
       (name) => composerSkillMeta(skills, name),
       (instanceId, model) => modelKeys.has(modelMentionKey(instanceId, model)),
+      (workstreamId) => knownWorkstreamIds.has(workstreamId),
     );
     if (replacements.length > 0) replaceSkillChips(editor, replacements);
-  }, [editor, literalText, modelKeys, skills]);
+  }, [editor, knownWorkstreamIds, literalText, modelKeys, skills]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
   useLayoutEffect(() => {
@@ -2845,6 +2918,7 @@ function insertMarkdownParagraphs(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    isKnownWorkstream?: IsKnownWorkstream;
   },
   insertContent: (content: JSONContent[] | JSONContent) => void,
 ): void {
@@ -2856,56 +2930,6 @@ function insertMarkdownParagraphs(
     return;
   }
   insertContent(blocks as JSONContent[]);
-}
-
-/**
- * Several lines pasted at the start of a list item continue its list: a pasted list of the same
- * kind gives its items, and plain lines become one item each. Single lines stay inline edits.
- */
-function listToPaste(
-  blocks: JSONContent[],
-  list: ProseMirrorNode,
-  item: ProseMirrorNode,
-): JSONContent | undefined {
-  const lineItem = (paragraph: JSONContent, index: number): JSONContent => ({
-    type: item.type.name,
-    attrs:
-      index > 0 && item.type.name === "taskItem" ? { ...item.attrs, checked: false } : item.attrs,
-    content: [paragraph],
-  });
-  const [first, ...lines] = blocks;
-  let pasted: JSONContent | undefined;
-  // Final newlines parse as empty lines after the list; each becomes an item, as after plain lines.
-  if (
-    first?.type === list.type.name &&
-    lines.every((line) => line.type === "paragraph" && !line.content?.length)
-  ) {
-    const items = indentListItems(first, String(item.attrs.indent ?? "")).content ?? [];
-    pasted = { ...first, content: [...items, ...lines.map((line, i) => lineItem(line, i + 1))] };
-  } else if (blocks.every((block) => block.type === "paragraph")) {
-    pasted = { type: list.type.name, content: blocks.map(lineItem) };
-  }
-  if (!pasted?.content || pasted.content.length < 2) return undefined;
-  if (list.type.name !== "orderedList") return pasted;
-  // The first item joins the caret's item; the paste numbers the rest and moves their nested items.
-  const [head, ...rest] = pasted.content;
-  return {
-    ...pasted,
-    content: [{ ...head, attrs: { ...head?.attrs, marker: item.attrs.marker } }, ...rest],
-  };
-}
-
-/** Item indents are absolute source whitespace, so items pasted into a nested list take its indent. */
-function indentListItems(node: JSONContent, indent: string): JSONContent {
-  if (!indent) return node;
-  const isItem = node.type === "listItem" || node.type === "taskItem";
-  return {
-    ...node,
-    ...(isItem ? { attrs: { ...node.attrs, indent: `${indent}${node.attrs?.indent ?? ""}` } } : {}),
-    ...(node.content
-      ? { content: node.content.map((child) => indentListItems(child, indent)) }
-      : {}),
-  };
 }
 
 /** Placing the caret can show Markdown markers, so place it again in the shown source. */

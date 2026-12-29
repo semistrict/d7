@@ -75,7 +75,7 @@ import {
 import { pullRequestReferenceHostTarget } from "@t3tools/client-runtime/change-request-links";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { workflowRunsAboutPullRequest } from "@t3tools/client-runtime/workflows";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   pullRequestConversationThreads,
   type PullRequestDetail,
@@ -167,6 +167,7 @@ import {
   sourceControlClients,
 } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
+import { MobilePullRequestCloudReviewsSection } from "../threads/MobileCloudReviews";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 
 function usePullRequestActivityRows(
@@ -376,6 +377,7 @@ function PullRequestOverview(props: {
   readonly description: ReturnType<typeof usePullRequestDescription>;
   readonly params: PullRequestParams;
   readonly stack: PullRequestStackState;
+  readonly linkedThreadIds: ReadonlyArray<ThreadId>;
   readonly onDescriptionLayout: (y: number) => void;
   readonly onDescriptionCollapse: () => void;
   readonly descriptionExpanded: boolean;
@@ -421,6 +423,14 @@ function PullRequestOverview(props: {
           },
           pr.url,
         )}
+      />
+      <MobilePullRequestCloudReviewsSection
+        environmentId={EnvironmentId.make(props.params.environmentId)}
+        host={props.params.host}
+        repository={props.params.repository}
+        headRepository={pr.headRepositoryNameWithOwner}
+        headBranch={pr.headBranch}
+        linkedThreadIds={props.linkedThreadIds}
       />
     </View>
   );
@@ -955,6 +965,8 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
         : []),
     ],
   };
+  const pullRequestThreads = usePullRequestThreads(params, pr);
+  const linkedThreadIds = pullRequestThreads.threads.map((thread) => thread.id);
   // Built outside the tab map: an update that leaves a tab's body as it was hands its list the
   // same element, so the list skips re-rendering the body.
   const overviewBody = (
@@ -973,6 +985,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
               description={description}
               params={params}
               stack={stack}
+              linkedThreadIds={linkedThreadIds}
               descriptionExpanded={descriptionExpanded}
               onDescriptionExpandedChange={setDescriptionExpanded}
               onDescriptionLayout={(y) => {
@@ -1031,7 +1044,6 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
     guide: guideBody,
     activity: activityBody,
   };
-  const pullRequestThreads = usePullRequestThreads(params, pr);
   return (
     <PullRequestMarkdownRepository
       params={params}

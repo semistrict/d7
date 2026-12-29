@@ -48,6 +48,7 @@ import {
 import { RichMentionText } from "./RichMentionText";
 import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProvenanceBadge } from "./TaskProvenanceDetails";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 type InboxTab = "unread" | "all";
 
@@ -282,7 +283,11 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                           {task.item.title}
                         </span>
                         <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
-                          <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+                          <WorkstreamAvatar
+                            workstreamId={task.workstreamId}
+                            size={12}
+                            className="size-3"
+                          />
                           <span className="truncate">{task.workstreamTitle}</span>
                         </span>
                       </button>
@@ -632,7 +637,15 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
                       </div>
                       <div className="flex items-center gap-1 text-2xs text-muted-foreground">
                         {mention.targetKind === "workstream" ? (
-                          <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+                          mention.workstreamId ? (
+                            <WorkstreamAvatar
+                              workstreamId={mention.workstreamId}
+                              size={12}
+                              className="size-3"
+                            />
+                          ) : (
+                            <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+                          )
                         ) : (
                           <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
                         )}

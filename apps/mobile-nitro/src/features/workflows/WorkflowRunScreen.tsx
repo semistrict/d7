@@ -7,6 +7,7 @@ import {
   readWorkflowQuestion,
   workflowAnswer,
   workflowPausedBeat,
+  workflowReferencePullRequest,
   workflowResultLines,
   workflowRunState,
   type WorkflowBeat,
@@ -23,6 +24,7 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { PullRequestOpenThreadButton } from "../pull-requests/PullRequestOpenThreadButton.tsx";
 import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -340,21 +342,38 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             layout={{ flexShrink: 1 }}
           />
         </View>
-        {run.subject === undefined ? null : (
-          <Pressable
-            onPress={() => openSubject?.()}
-            layout={{ alignSelf: "flex-start", paddingTop: 4 }}
-          >
-            <Text
-              fontSize={14}
-              color={openSubject === null ? theme.secondary : theme.primaryText}
-              numberOfLines={1}
-              iosRenderer="label"
-            >
-              {workflowSubjectLine(run.subject)}
-            </Text>
-          </Pressable>
-        )}
+        {run.subject === undefined
+          ? null
+          : (() => {
+              const subjectPr = workflowReferencePullRequest(run.subject);
+              return (
+                <View
+                  layout={{ flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 4 }}
+                >
+                  <Pressable onPress={() => openSubject?.()} layout={{ flexShrink: 1 }}>
+                    <Text
+                      fontSize={14}
+                      color={openSubject === null ? theme.secondary : theme.primaryText}
+                      numberOfLines={1}
+                      iosRenderer="label"
+                    >
+                      {workflowSubjectLine(run.subject)}
+                    </Text>
+                  </Pressable>
+                  {subjectPr ? (
+                    <PullRequestOpenThreadButton
+                      target={{
+                        url: run.subject.url,
+                        host: subjectPr.host,
+                        repository: subjectPr.repository,
+                        number: subjectPr.number,
+                        environmentId,
+                      }}
+                    />
+                  ) : null}
+                </View>
+              );
+            })()}
       </View>
       {feed === null ? (
         <>

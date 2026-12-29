@@ -59,6 +59,18 @@ export function isProviderRunnable(
   );
 }
 
+/**
+ * Whether a provider snapshot is usable for coordinator selection: rejects disabled,
+ * unavailable, unauthenticated, and error/missing-CLI providers while keeping placeholders
+ * still awaiting their first probe (`status === "warning"`).
+ */
+export function isCoordinatorProviderUsable(provider: ServerProvider): boolean {
+  if (!provider.enabled || provider.availability === "unavailable") return false;
+  if (provider.status === "disabled" || provider.status === "error") return false;
+  if (provider.auth.status === "unauthenticated") return false;
+  return provider.installed || provider.status === "warning";
+}
+
 /** The first model the picker lists, a provider's default first; `preferred` is tried before the rest. */
 export function firstListedModel(
   source: ModelListSource,

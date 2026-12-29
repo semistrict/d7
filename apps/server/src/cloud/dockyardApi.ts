@@ -15,6 +15,11 @@ export const CallingThread = Context.Reference<string | undefined>(
   { defaultValue: () => undefined },
 );
 
+export const CallingLocalProject = Context.Reference<string | undefined>(
+  "t3/cloud/DockyardApi/CallingLocalProject",
+  { defaultValue: () => undefined },
+);
+
 const DOCKYARD_HTTP_TIMEOUT = Duration.seconds(30);
 
 type DockyardMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -106,12 +111,14 @@ export const makeDockyardApi = Effect.gen(function* () {
       });
     }
     const threadId = yield* CallingThread;
+    const localProjectId = yield* CallingLocalProject;
     const url = `${creds.origin}${pathnameAndQuery}`;
     const baseRequest = HttpClientRequest.make(method)(url).pipe(
       HttpClientRequest.setHeaders({
         Authorization: `D7-Machine ${creds.key}`,
         "X-D7-Environment-Id": creds.environmentId,
         ...(threadId ? { "X-D7-Thread-Id": threadId } : {}),
+        ...(localProjectId ? { "X-D7-Local-Project-Id": localProjectId } : {}),
         Origin: creds.origin,
         Accept: "application/json",
       }),
@@ -138,7 +145,7 @@ export const makeDockyardApi = Effect.gen(function* () {
         ),
       );
     const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-    return { status: response.status, text };
+    return { status: response.status, text, headers: response.headers };
   });
 
   const requestJson = Effect.fn("DockyardApi.requestJson")(function* (
@@ -149,5 +156,15 @@ export const makeDockyardApi = Effect.gen(function* () {
     return yield* parseReply(yield* request(method, pathnameAndQuery, body));
   });
 
-  return { credentials, request, requestJson };
+  const requestJsonWithHeaders = Effect.fn("DockyardApi.requestJsonWithHeaders")(function* (
+    method: DockyardMethod,
+    pathnameAndQuery: string,
+    body?: unknown,
+  ) {
+    const reply = yield* request(method, pathnameAndQuery, body);
+    const data = yield* parseReply(reply);
+    return { data, headers: reply.headers };
+  });
+
+  return { credentials, request, requestJson, requestJsonWithHeaders };
 });

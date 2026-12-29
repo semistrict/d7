@@ -1,9 +1,12 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import {
+  connectedPairingEndpoints,
   delegatableScopes,
   endpointDefaultPreferenceKey,
   environmentAccessLists,
   isTailscaleHttpsEndpoint,
+  resolveCurrentOriginPairingUrl,
   selectPairingEndpoint,
 } from "@t3tools/client-runtime/environment-access";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -342,6 +345,7 @@ function ConnectionsSettingsContent({
   const listedEnvironments = savedEnvironments.filter(
     (environment) => !isDesktopLocalConnectionTarget(environment.entry.target),
   );
+  const environmentDisplayLabelById = disambiguateEnvironmentLabels(environments);
   const hasPinnedListedEnvironments = listedEnvironments.some((environment) => environment.pinned);
   const savedUpdateStates = useAtomValue(
     environmentUpdateStatesAtom(
@@ -700,8 +704,10 @@ function ConnectionsSettingsContent({
       setPendingT3ConnectRemoval(environment);
       return;
     }
+    const displayLabel =
+      environmentDisplayLabelById.get(environment.environmentId) ?? environment.label;
     const confirmed = await requestConfirmDialog(
-      gt`Remove ${{ environment: environment.label }} from this device?
+      gt`Remove ${{ environment: displayLabel }} from this device?
 This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.`,
       { variant: "destructive" },
     );
@@ -729,6 +735,25 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
   const defaultDesktopAdvertisedEndpointKey = defaultDesktopAdvertisedEndpoint
     ? endpointDefaultPreferenceKey(defaultDesktopAdvertisedEndpoint)
     : null;
+  // With T3 Connect on, this machine's server listens on its network addresses even when the
+  // desktop's network access is off, so the desktop has none to offer while the server reports them.
+  const usesReportedAddresses =
+    isPrimaryAccess &&
+    visibleDesktopAdvertisedEndpoints.every((endpoint) => endpoint.status === "unavailable") &&
+    !desktopServerExposureState?.endpointUrl &&
+    resolveCurrentOriginPairingUrl("", window.location.href) === null;
+  const pairingEndpoints =
+    usesReportedAddresses && accessEnvironment
+      ? connectedPairingEndpoints(
+          {
+            entry: accessEnvironment.entry,
+            directEndpoints: accessEnvironment.serverConfig?.directEndpoints,
+            prepared: null,
+            connectHttpBaseUrl: undefined,
+          },
+          m,
+        )
+      : visibleDesktopAdvertisedEndpoints;
   const handleSetDefaultAdvertisedEndpoint = (endpoint: AdvertisedEndpoint) => {
     setDefaultAdvertisedEndpointKey(endpointDefaultPreferenceKey(endpoint));
   };
@@ -1149,8 +1174,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               credentials: createdPairingCredentials,
               servedByEnvironment: isPrimaryAccess,
               endpointUrl: desktopServerExposureState?.endpointUrl,
-              endpoints: visibleDesktopAdvertisedEndpoints,
+              endpoints: pairingEndpoints,
               defaultEndpointKey: defaultDesktopAdvertisedEndpointKey,
+              canEnableNetworkAccess:
+                desktopServerExposureState?.mode === "local-only" &&
+                remoteClientsDenial === undefined,
             },
           })}
           {UPSTREAM_CONNECT_ENABLED && canReadAccess && connectDeviceRequests.length > 0 ? (
@@ -1699,6 +1727,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 <SavedBackendListRow
                   key={environment.environmentId}
                   environment={environment}
+                  displayLabel={environmentDisplayLabelById.get(environment.environmentId)}
                   initialRoutesOpen
                   removingEnvironmentId={removingSavedEnvironmentId}
                   onSetEnabled={handleSetSavedBackendEnabled}
@@ -1737,6 +1766,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   ) : null}
                   <SavedBackendListRow
                     environment={environment}
+                    displayLabel={environmentDisplayLabelById.get(environment.environmentId)}
                     removingEnvironmentId={removingSavedEnvironmentId}
                     onSetEnabled={handleSetSavedBackendEnabled}
                     onSetPinned={handleSetEnvironmentPinned}
@@ -1755,7 +1785,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       </SettingsSection>
       {hasCloudPublicConfig() ? (
         <RemoveT3ConnectEnvironmentDialog
-          environmentLabel={pendingT3ConnectRemoval?.label ?? null}
+          environmentLabel={
+            pendingT3ConnectRemoval
+              ? (environmentDisplayLabelById.get(pendingT3ConnectRemoval.environmentId) ??
+                pendingT3ConnectRemoval.label)
+              : null
+          }
           environmentId={pendingT3ConnectRemoval?.environmentId ?? null}
           onCancel={() => setPendingT3ConnectRemoval(null)}
           onConfirm={() => {

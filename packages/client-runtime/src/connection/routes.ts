@@ -34,7 +34,7 @@ export type ConnectionRouteKind =
   | "public"
   | "ssh";
 
-const RELAY_ROUTE_ID = "relay";
+export const RELAY_ROUTE_ID = "relay";
 
 export function connectionRouteId(target: ConnectionTarget): string {
   switch (target._tag) {
@@ -324,6 +324,14 @@ export function hasRelayRoute(
 ): boolean {
   return [entry.target, ...(entry.alternateRoutes ?? []).map((route) => route.target)].some(
     (target) => target._tag === "RelayConnectionTarget",
+  );
+}
+
+/** True when every route of `entry` is the relay itself or an address learned through it. */
+export function isRelayOnlyEntry(entry: ConnectionCatalogEntry): boolean {
+  if (!hasRelayRoute(entry)) return false;
+  return connectionRoutes(entry).every(
+    (route) => route.target._tag === "RelayConnectionTarget" || isRelayLearnedRoute(route),
   );
 }
 

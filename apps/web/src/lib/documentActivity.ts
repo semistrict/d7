@@ -129,6 +129,113 @@ const subscribeVisibility =
 export const subscribeWindowInView = subscribeVisibility(windowListeners);
 export const subscribePageInView = subscribeVisibility(pageListeners);
 
+interface PageViewEpochState {
+  readonly listeners: Set<() => void>;
+  inView: boolean;
+  returnedSinceHide: boolean;
+  epoch: number;
+  snapshot: number | null;
+  stopWatchingView?: () => void;
+  readonly onVisibilityChange: () => void;
+  readonly onPageHide: () => void;
+  readonly onPageShow: (event: PageTransitionEvent) => void;
+}
+
+const pageViewEpochStates = new WeakMap<Window, PageViewEpochState>();
+
+function notifyPageViewEpoch(state: PageViewEpochState) {
+  for (const listener of state.listeners) listener();
+}
+
+function pageViewEpochState(view: Window): PageViewEpochState {
+  const existing = pageViewEpochStates.get(view);
+  if (existing) return existing;
+  const initialInView = isPageInView(view);
+  const state: PageViewEpochState = {
+    listeners: new Set(),
+    inView: initialInView,
+    returnedSinceHide: false,
+    epoch: 1,
+    snapshot: initialInView ? 1 : null,
+    onVisibilityChange: () => {
+      const inView = isPageInView(view);
+      if (!inView) {
+        state.returnedSinceHide = false;
+        if (!state.inView) return;
+        state.inView = false;
+        state.snapshot = null;
+        notifyPageViewEpoch(state);
+        return;
+      }
+      if (!state.inView) {
+        state.inView = true;
+        state.returnedSinceHide = true;
+        state.epoch += 1;
+        state.snapshot = state.epoch;
+        notifyPageViewEpoch(state);
+      }
+    },
+    onPageHide: () => {
+      state.returnedSinceHide = false;
+      if (!state.inView) return;
+      state.inView = false;
+      state.snapshot = null;
+      notifyPageViewEpoch(state);
+    },
+    onPageShow: (event) => {
+      if (!isPageInView(view)) return;
+      if (!state.inView || (event.persisted && !state.returnedSinceHide)) {
+        state.inView = true;
+        state.returnedSinceHide = true;
+        state.epoch += 1;
+        state.snapshot = state.epoch;
+        notifyPageViewEpoch(state);
+      }
+    },
+  };
+  pageViewEpochStates.set(view, state);
+  return state;
+}
+
+/**
+ * Current visibility session for `view`: `null` while hidden, or a monotonically increasing
+ * positive integer that increments on every return to view (including BFCache restore).
+ */
+export function getPageViewEpoch(view?: Window): number | null {
+  const target = view ?? (typeof window === "undefined" ? undefined : window);
+  if (target?.document === undefined) return 1;
+  const state = pageViewEpochState(target);
+  if (state.listeners.size === 0) {
+    const inView = isPageInView(target);
+    state.inView = inView;
+    state.snapshot = inView ? state.epoch : null;
+  }
+  return state.snapshot;
+}
+
+/** Subscribes to `getPageViewEpoch(view)` changes across visibility and pagehide/pageshow events. */
+export function subscribePageViewEpoch(listener: () => void, view?: Window): () => void {
+  const target = view ?? (typeof window === "undefined" ? undefined : window);
+  if (target?.document === undefined) return () => {};
+  const state = pageViewEpochState(target);
+  if (state.listeners.size === 0) {
+    const inView = isPageInView(target);
+    state.inView = inView;
+    state.returnedSinceHide = false;
+    state.snapshot = inView ? state.epoch : null;
+    state.stopWatchingView = subscribePageInView(state.onVisibilityChange, target);
+    target.addEventListener("pagehide", state.onPageHide);
+    target.addEventListener("pageshow", state.onPageShow);
+  }
+  state.listeners.add(listener);
+  return () => {
+    if (!state.listeners.delete(listener) || state.listeners.size > 0) return;
+    state.stopWatchingView?.();
+    target.removeEventListener("pagehide", state.onPageHide);
+    target.removeEventListener("pageshow", state.onPageShow);
+  };
+}
+
 /** Fires each time the main window's page comes back into view. */
 export function subscribePageReturn(listener: () => void): () => void {
   return subscribePageInView(() => {

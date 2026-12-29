@@ -12,6 +12,7 @@ import { translatableDetail } from "@t3tools/client-runtime/errors";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { EnvironmentRpcRequestObserver, layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -58,21 +59,42 @@ const layerConnectivity = Connectivity.layer({
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
-      Stream.callback<"application-active-probe">((queue) =>
+      Stream.callback<Wakeups.WebPageReturnWakeup>((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() => {
-            const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active-probe");
-              }
+          Effect.gen(function* () {
+            const tracker = Wakeups.createWebPageReturnTracker({
+              initiallyVisible: document.visibilityState === "visible",
+              initialNowMs: yield* Clock.currentTimeMillis,
+              mobile: true,
+            });
+            const offer = (reason: Wakeups.WebPageReturnWakeup | null) => {
+              if (reason !== null) Queue.offerUnsafe(queue, reason);
             };
-            document.addEventListener("visibilitychange", listener);
-            return listener;
+            const onVisibilityChange = () => {
+              offer(tracker.onVisibilityChange(document.visibilityState === "visible", Date.now()));
+            };
+            const onPageHide = (event: PageTransitionEvent) => {
+              tracker.onPageHide(Date.now(), event.persisted);
+            };
+            const onPageShow = (event: PageTransitionEvent) => {
+              offer(
+                tracker.onPageShow(
+                  document.visibilityState === "visible",
+                  Date.now(),
+                  event.persisted,
+                ),
+              );
+            };
+            document.addEventListener("visibilitychange", onVisibilityChange);
+            window.addEventListener("pagehide", onPageHide);
+            window.addEventListener("pageshow", onPageShow);
+            return () => {
+              document.removeEventListener("visibilitychange", onVisibilityChange);
+              window.removeEventListener("pagehide", onPageHide);
+              window.removeEventListener("pageshow", onPageShow);
+            };
           }),
-          (listener) =>
-            Effect.sync(() => {
-              document.removeEventListener("visibilitychange", listener);
-            }),
+          (unsubscribe) => Effect.sync(() => unsubscribe()),
         ).pipe(Effect.asVoid),
       ),
       managedRelayAccountChanges(appAtomRegistry).pipe(

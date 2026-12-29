@@ -51,7 +51,7 @@ export function ThreadHoverCard({
       <div className="flex min-w-0 items-center gap-2">
         {leading}
         <div
-          className="min-w-0 truncate text-xs leading-tight font-medium text-foreground"
+          className="min-w-0 line-clamp-2 wrap-break-word text-xs leading-tight font-medium text-foreground"
           dir={textDirection(title)}
         >
           {title}

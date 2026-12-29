@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/cloudProjects";
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ProjectIconOverride, ProjectScript } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { orgStub, type AppEnv } from "../env.ts";
 import { formatOrgMemberLabel } from "../lib/message-author.ts";
 import { hasDockyardPermission } from "../lib/permissions.ts";
@@ -77,6 +78,19 @@ function parseOptionalIcon(body: Record<string, unknown>): {
     }
   }
   return { present: true, error: "projectIcon must be a valid project icon or null." };
+}
+
+function parseOptionalFaviconDataUrl(body: Record<string, unknown>): {
+  readonly present: boolean;
+  readonly value?: string | null;
+  readonly error?: string;
+} {
+  if (!("faviconDataUrl" in body) || body.faviconDataUrl === undefined) return { present: false };
+  const value = body.faviconDataUrl;
+  if (value === null) return { present: true, value: null };
+  const normalized = normalizeProjectFaviconDataUrl(value);
+  if (normalized !== null) return { present: true, value: normalized };
+  return { present: true, error: "faviconDataUrl must be a valid image data URL or null." };
 }
 
 function parseOptionalScripts(body: Record<string, unknown>): {
@@ -160,6 +174,7 @@ export async function handleDockyardProjectRoutes(
       const remoteUrl = parseOptionalNullableString(body, "remoteUrl");
       const envMode = parseOptionalEnvMode(body);
       const icon = parseOptionalIcon(body);
+      const faviconDataUrl = parseOptionalFaviconDataUrl(body);
       const scripts = parseOptionalScripts(body);
       const firstError =
         repoCanonicalKey.error ??
@@ -168,6 +183,7 @@ export async function handleDockyardProjectRoutes(
         remoteUrl.error ??
         envMode.error ??
         icon.error ??
+        faviconDataUrl.error ??
         scripts.error;
       if (firstError) return json({ error: firstError }, 400);
 
@@ -180,6 +196,7 @@ export async function handleDockyardProjectRoutes(
         ...(remoteUrl.present ? { remoteUrl: remoteUrl.value } : {}),
         ...(envMode.present ? { defaultThreadEnvMode: envMode.value } : {}),
         ...(icon.present ? { projectIcon: icon.value } : {}),
+        ...(faviconDataUrl.present ? { faviconDataUrl: faviconDataUrl.value } : {}),
         ...(scripts.present ? { scripts: scripts.value } : {}),
       };
       try {
@@ -322,6 +339,7 @@ export async function handleDockyardProjectRoutes(
       const remoteUrl = parseOptionalNullableString(body, "remoteUrl");
       const envMode = parseOptionalEnvMode(body);
       const icon = parseOptionalIcon(body);
+      const faviconDataUrl = parseOptionalFaviconDataUrl(body);
       const scripts = parseOptionalScripts(body);
       const firstError =
         repoCanonicalKey.error ??
@@ -330,6 +348,7 @@ export async function handleDockyardProjectRoutes(
         remoteUrl.error ??
         envMode.error ??
         icon.error ??
+        faviconDataUrl.error ??
         scripts.error;
       if (firstError) return json({ error: firstError }, 400);
 
@@ -343,6 +362,7 @@ export async function handleDockyardProjectRoutes(
         ...(remoteUrl.present ? { remoteUrl: remoteUrl.value } : {}),
         ...(envMode.present ? { defaultThreadEnvMode: envMode.value } : {}),
         ...(icon.present ? { projectIcon: icon.value } : {}),
+        ...(faviconDataUrl.present ? { faviconDataUrl: faviconDataUrl.value } : {}),
         ...(scripts.present ? { scripts: scripts.value } : {}),
       };
       try {

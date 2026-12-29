@@ -4,7 +4,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
-export const PERSISTENT_AGENT_COALESCE_KEY_PREFIX = "persistent-agent:";
+const PERSISTENT_AGENT_COALESCE_KEY_PREFIX = "persistent-agent:";
 
 export function isPersistentAgentNextTurnMessage(
   message: Pick<OrchestrationV2NextTurnMessage, "coalesceKey">,

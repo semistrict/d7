@@ -1,7 +1,7 @@
 import type { AuthEnvironmentScope, ServerAuthSessionMethod } from "@t3tools/contracts/auth";
 import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dpop";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
-import { orgStub, type AppEnv } from "../env.ts";
+import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson } from "./crypto.ts";
 import { isDockyardOrgAdmin } from "./permissions.ts";
 
@@ -43,6 +43,8 @@ export interface CloudSession {
   readonly expiresAt: number;
   readonly sessionMethod?: ServerAuthSessionMethod | "machine-proxy";
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+  /** Runtime-only: orgId sealed inside the incoming browser cookie before host-org binding. */
+  readonly cookieOrgId?: string;
 }
 
 export function parseCookies(cookieHeader: string | null): Record<string, string> {
@@ -121,7 +123,8 @@ export async function sealSessionCookie(
   secure: boolean,
   cookieDomain?: string | null,
 ): Promise<{ readonly cookie: string; readonly session: CloudSession }> {
-  const full = normalizeLegacySessionFields(session);
+  const { cookieOrgId: _cookieOrgId, ...sealable } = session;
+  const full = normalizeLegacySessionFields(sealable);
   const sealed = await encryptJson(env.SESSION_SECRET, "dockyard7-session", full);
   return {
     cookie: serializeCookie(SESSION_COOKIE_NAME, sealed, {
@@ -235,11 +238,17 @@ export async function readSessionFromRequest(
   if (decoded.expiresAt <= Date.now()) return null;
   if (!decoded.userId || !decoded.orgId || !decoded.sessionId) return null;
   const effectiveOrgId = hostOrg?.orgId ?? decoded.orgId;
-  const check = await orgStub(env, effectiveOrgId).validateActiveSession({
-    sessionId: decoded.sessionId,
-    userId: decoded.userId,
-  });
-  if (!check.valid) return null;
+  const profileStub = env.USER_PROFILE_DO ? userProfileStub(env, decoded.userId) : null;
+  const [check, globallyRevoked] = await Promise.all([
+    orgStub(env, effectiveOrgId).validateActiveSession({
+      sessionId: decoded.sessionId,
+      userId: decoded.userId,
+    }),
+    profileStub && typeof profileStub.isSessionRevoked === "function"
+      ? profileStub.isSessionRevoked(decoded.sessionId).catch(() => false)
+      : Promise.resolve(false),
+  ]);
+  if (!check.valid || globallyRevoked) return null;
   return {
     ...decoded,
     orgId: effectiveOrgId,
@@ -250,5 +259,6 @@ export async function readSessionFromRequest(
     permissions: check.permissions,
     isAdmin: check.isAdmin,
     sessionMethod: "browser-session-cookie",
+    cookieOrgId: decoded.orgId,
   };
 }

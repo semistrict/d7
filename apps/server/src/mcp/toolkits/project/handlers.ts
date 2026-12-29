@@ -432,16 +432,16 @@ const launchesThread = McpToolAccess.startsThreads(
                 (settings) => resolveProjectSettings(settings, projectId, project).settings,
               ),
             );
+      // The thread runs in this folder, whose own provider config can add models and options.
+      const cwd =
+        workspaceStrategy?.type === "existing_worktree"
+          ? workspaceStrategy.worktreePath
+          : project?.workspaceRoot;
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
-        // The thread runs in this folder, whose own provider config can add models and options.
-        const cwd =
-          workspaceStrategy?.type === "existing_worktree"
-            ? workspaceStrategy.worktreePath
-            : project?.workspaceRoot;
         const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
           providers: ReadonlyArray<ServerProvider>,
         ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
@@ -547,7 +547,7 @@ const launchesThread = McpToolAccess.startsThreads(
           Effect.flatMap((registry) => registry.getProviders),
         ),
       };
-      const modelSelection =
+      const resolvedSelection =
         launchedModel ??
         validatedModelSelection ??
         caller?.modelSelection ??
@@ -569,12 +569,23 @@ const launchesThread = McpToolAccess.startsThreads(
             }).selection
           : null) ??
         undefined;
-      if (modelSelection === undefined)
+      if (resolvedSelection === undefined)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
+      // A caller's own selection is inherited as it is, like a delegated task's.
+      const modelSelection =
+        !replaying &&
+        OrchestrationMcp.isAgentCaller(scope) &&
+        (validatedModelSelection !== undefined || caller === undefined)
+          ? OrchestrationMcp.agentStartedSelection(
+              resolvedSelection,
+              yield* (yield* ProviderRegistry.ProviderRegistry).getProviders,
+              cwd,
+            )
+          : resolvedSelection;
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -592,7 +603,7 @@ const launchesThread = McpToolAccess.startsThreads(
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
       const startsRun = Boolean(input.message?.trim()) || attachments.length > 0;
-      const result = yield* ThreadMessageIntake.launchThread({
+      const launch = ThreadMessageIntake.launchThread({
         commandId,
         threadId,
         projectId,
@@ -632,7 +643,17 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined || input.workflowRun === undefined
           ? {}
           : { workflowRun: input.workflowRun }),
-      }).pipe(
+      });
+      const result = yield* (
+        caller === undefined
+          ? launch
+          : SpawnGroup.besideLinkedLaunches(
+              context.threads,
+              caller.id,
+              launch,
+              (launched) => launched.projection.thread.group,
+            )
+      ).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
             return new OrchestratorMcpFailure({
@@ -658,20 +679,27 @@ const launchesThread = McpToolAccess.startsThreads(
       );
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
-      // A retry leaves the thread's group to the user. One that raced the first call only
+      // A retry leaves workstream sharing to the user. One that raced the first call only
       // shows as resumed.
       let spawned: SpawnWorkstreams.Spawned = {};
-      if (caller !== undefined && !replaying && !result.resumed) {
-        yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
-          SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
-        );
-        spawned = yield* SpawnWorkstreams.shareWorkstream({
-          scope,
-          parent: caller,
-          child: { threadId: thread.id },
-          request: input.workstream,
-          followLaunch: startsRun && input.notifyOnCompletion === undefined,
-        });
+      if (!replaying && !result.resumed) {
+        const canShareWorkstream =
+          caller !== undefined ||
+          (scope.client?.linked !== true &&
+            !(linkOrigin !== undefined && linkOriginIsFenced(linkOrigin)) &&
+            input.delegatedFrom === undefined &&
+            input.workflowRun === undefined &&
+            input.workstream?.workstreamId !== undefined);
+        if (canShareWorkstream) {
+          spawned = yield* SpawnWorkstreams.shareWorkstream({
+            scope,
+            ...(caller === undefined ? {} : { parent: caller }),
+            child: { threadId: thread.id },
+            request: input.workstream,
+            followLaunch:
+              caller !== undefined && startsRun && input.notifyOnCompletion === undefined,
+          });
+        }
       }
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
       if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
@@ -715,31 +743,40 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         // A task or a workflow step there belongs to its run here, not to a group.
         if (
-          caller === undefined ||
           Option.isNone(forwarding) ||
           input.delegatedFrom !== undefined ||
           input.workflowRun !== undefined
         )
           return launched;
-        // The machine there refuses while its Thread groups is off, and an older one has no such tool.
-        yield* SpawnGroup.groupSpawnedThread(
-          scope,
-          threads,
-          caller.id,
-          (group) =>
-            forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
-              threadId: launched.threadId,
-              action: "group",
-              group,
-            }),
-          `${environmentId}:${launched.threadId}`,
-        );
+        if (caller !== undefined) {
+          // The machine there refuses while its Thread groups is off, and an older one has no such tool.
+          yield* SpawnGroup.groupSpawnedThread(
+            scope,
+            threads,
+            caller.id,
+            (group) =>
+              forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
+                threadId: launched.threadId,
+                action: "group",
+                group,
+              }),
+            `${environmentId}:${launched.threadId}`,
+          );
+        }
+        if (
+          caller === undefined &&
+          (scope.client?.linked === true || input.workstream?.workstreamId === undefined)
+        )
+          return launched;
         const spawned = yield* SpawnWorkstreams.shareWorkstream({
           scope,
-          parent: caller,
+          ...(caller === undefined ? {} : { parent: caller }),
           child: { threadId: launched.threadId, environmentId, title: input.title },
           request: input.workstream,
-          followLaunch: launched.runId !== null && input.notifyOnCompletion === undefined,
+          followLaunch:
+            caller !== undefined &&
+            launched.runId !== null &&
+            input.notifyOnCompletion === undefined,
         });
         return { ...launched, ...spawned };
       }).pipe(Effect.orElseSucceed(() => launched)),

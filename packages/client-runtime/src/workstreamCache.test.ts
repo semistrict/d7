@@ -1,11 +1,23 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createInMemoryQueryCache } from "@lunora/client";
 import { expect, it, vi } from "vite-plus/test";
-import { WorkstreamCache } from "./workstreamCache.ts";
 import {
+  WorkstreamCache,
+  evictStaleDockyardQueryCaches,
+  purgeAllDockyardQueryCaches,
+} from "./workstreamCache.ts";
+import {
+  applyRelativeTaskReorder,
   buildWorkstreamCoordinatorPrompt,
+  collectWorkstreamTaskProjectFacets,
+  collectWorkstreamTaskTagFacets,
+  filterWorkstreamTasks,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
+  planRelativeTaskDragReorder,
+  planRelativeTaskMenuMove,
+  resolveWorkstreamCoordinatorAvatarSeed,
+  resolveWorkstreamThreadIds,
   type LocalWorkstreamThreadShell,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
@@ -506,4 +518,514 @@ it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent h
   expect(prompt).toContain("CI checks started on PR #99.");
   expect(prompt).toContain('#5 [task.created] Task created: "Verify canary"');
   expect(prompt).toContain("d7_save_coordinator_state");
+});
+
+it("evicts removed-org entries and purges all Dockyard query cache databases on lost access", async () => {
+  const storage = createInMemoryQueryCache();
+  await storage.put(JSON.stringify(["u_alice", "org_kept"]), {
+    identity: JSON.stringify(["u_alice", "org_kept"]),
+    version: "1",
+    ts: 1,
+    value: [workstream],
+  });
+  await storage.put(JSON.stringify(["u_alice", "org_removed"]), {
+    identity: JSON.stringify(["u_alice", "org_removed"]),
+    version: "1",
+    ts: 1,
+    value: [workstream],
+  });
+
+  const deletedDbs: string[] = [];
+  const existingDbs = [
+    { name: "d7:workstreams:u_alice" },
+    { name: "d7:projects:u_alice" },
+    { name: "d7:workstreams:u_other" },
+    { name: "unrelated-db" },
+  ];
+  const fakeIndexedDb = {
+    databases: async () => existingDbs,
+    deleteDatabase: (name: string) => {
+      deletedDbs.push(name);
+      const req: { onsuccess?: () => void } = {};
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  };
+  const originalIndexedDb = globalThis.indexedDB;
+  Object.defineProperty(globalThis, "indexedDB", {
+    value: fakeIndexedDb,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    await evictStaleDockyardQueryCaches({
+      activeUserId: "u_alice",
+      allowedOrgIds: new Set(["org_kept"]),
+      storages: [storage],
+    });
+    const remaining = await storage.load();
+    expect(remaining.map((r) => r.key)).toEqual([JSON.stringify(["u_alice", "org_kept"])]);
+    expect(deletedDbs).toEqual(["d7:workstreams:u_other"]);
+
+    deletedDbs.length = 0;
+    // Simulates expired/revoked session on reload with no signed-in userId loaded.
+    await purgeAllDockyardQueryCaches();
+    expect(deletedDbs.sort()).toEqual([
+      "d7:projects:u_alice",
+      "d7:workstreams:u_alice",
+      "d7:workstreams:u_other",
+    ]);
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", {
+      value: originalIndexedDb,
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+
+it("resolves workstream thread ids from detail, coordinator, pending drafts, and access fallback", () => {
+  const fromDetail = resolveWorkstreamThreadIds({
+    workstreamId: "ws_1",
+    workstream: {
+      id: "ws_1",
+      coordinator: {
+        avatarSeed: "custom-seed",
+        threadId: "thr_coord",
+        environmentId: "env_1",
+        ownerUserId: "u1",
+        ownerDisplayName: "Alice",
+        ownerAvatarUrl: null,
+        assignedAt: 1,
+        leaseState: "active",
+      },
+    },
+    detail: {
+      threads: [
+        { threadId: "thr_a", environmentId: "env_1", title: "A", branch: null },
+        { threadId: "thr_b", environmentId: "env_2", title: "B", branch: null },
+      ],
+    },
+    threadAccessList: [{ threadId: "thr_stale", linkedWorkstreams: [{ id: "ws_1" }] }],
+    pendingDraftWorkstreams: new Map([
+      ["draft_1", { id: "ws_1" }],
+      ["draft_other", { id: "ws_2" }],
+    ]),
+  });
+
+  expect([...fromDetail].sort()).toEqual(["draft_1", "thr_a", "thr_b", "thr_coord"]);
+
+  const whileLoading = resolveWorkstreamThreadIds({
+    workstreamId: "ws_1",
+    workstream: {
+      id: "ws_1",
+      coordinator: {
+        avatarSeed: " ",
+        threadId: "thr_released",
+        environmentId: "env_1",
+        ownerUserId: "u1",
+        ownerDisplayName: "Alice",
+        ownerAvatarUrl: null,
+        assignedAt: 1,
+        leaseState: "released",
+      },
+    },
+    detail: null,
+    threadAccessList: [
+      { threadId: "thr_shared", linkedWorkstreams: [{ id: "ws_1" }] },
+      { threadId: "thr_other", linkedWorkstreams: [{ id: "ws_2" }] },
+    ],
+  });
+
+  expect([...whileLoading]).toEqual(["thr_shared"]);
+  expect(resolveWorkstreamCoordinatorAvatarSeed({ id: "ws_1" })).toBe(
+    "workstream-coordinator:ws_1",
+  );
+  expect(
+    resolveWorkstreamCoordinatorAvatarSeed({
+      id: "ws_1",
+      coordinator: { avatarSeed: "custom-seed" },
+    }),
+  ).toBe("custom-seed");
+});
+
+it("filters workstream tasks by search, priority, and status and orders active tasks by priority", () => {
+  const makeTask = (
+    overrides: Partial<WorkstreamItemRecord> & { id: string },
+  ): WorkstreamItemRecord => ({
+    kind: "task",
+    title: "Task",
+    body: "",
+    status: "todo",
+    priority: null,
+    author: { userId: "u1", displayName: "Alice" },
+    createdAt: 100,
+    ...overrides,
+  });
+
+  const tasks: ReadonlyArray<WorkstreamItemRecord> = [
+    makeTask({ id: "t_none", title: "Docs cleanup", priority: null, createdAt: 400 }),
+    makeTask({
+      id: "t_high",
+      title: "Fix command injection",
+      body: "Escape absPath in read tool",
+      priority: "high",
+      status: "todo",
+      createdAt: 200,
+    }),
+    makeTask({
+      id: "t_urgent",
+      title: "Block SSRF schemes",
+      priority: "urgent",
+      status: "todo",
+      createdAt: 100,
+    }),
+    makeTask({
+      id: "t_in_prog_low",
+      title: "Refactor preview banner",
+      priority: "low",
+      status: "in_progress",
+      createdAt: 150,
+    }),
+    makeTask({
+      id: "t_done_high",
+      title: "Validate token scope",
+      priority: "high",
+      status: "done",
+      completedAt: 500,
+    }),
+  ];
+
+  // Partition keeps in_progress ahead of todo, and within todo ranks urgent -> high -> unprioritized.
+  const partitioned = partitionWorkstreamTasks(tasks);
+  expect(partitioned.active.map((t) => t.id)).toEqual([
+    "t_in_prog_low",
+    "t_urgent",
+    "t_high",
+    "t_none",
+  ]);
+  expect(partitioned.done.map((t) => t.id)).toEqual(["t_done_high"]);
+
+  expect(filterWorkstreamTasks(tasks, { searchQuery: "abspath escape" }).map((t) => t.id)).toEqual([
+    "t_high",
+  ]);
+  expect(
+    filterWorkstreamTasks(tasks, { priorities: new Set(["high", "none"]) }).map((t) => t.id),
+  ).toEqual(["t_none", "t_high", "t_done_high"]);
+  expect(
+    filterWorkstreamTasks(tasks, {
+      statuses: new Set(["todo", "in_progress"]),
+      priorities: new Set(["urgent", "high"]),
+    }).map((t) => t.id),
+  ).toEqual(["t_high", "t_urgent"]);
+  expect(
+    filterWorkstreamTasks(tasks, {
+      statuses: new Set(["done"]),
+      priorities: new Set(["high"]),
+      searchQuery: "token",
+    }).map((t) => t.id),
+  ).toEqual(["t_done_high"]);
+});
+
+it("updates coordinatorThread live without inserting the coordinator into member threads", async () => {
+  const coordThread = {
+    threadId: "thr_coord",
+    environmentId: "env_1",
+    title: "Workstream Coordinator",
+    branch: null,
+    myRole: "owner" as const,
+    ownerUserId: "u1",
+    report: { status: "idle" as const, finishedAt: 1, pullRequests: [], recap: null },
+  };
+  const memberThread = {
+    threadId: "thr_member",
+    environmentId: "env_1",
+    title: "Member work",
+    branch: "feat/a",
+    myRole: "owner" as const,
+    ownerUserId: "u1",
+    report: { status: "working" as const, finishedAt: null, pullRequests: [], recap: null },
+  };
+  const summary = {
+    ...workstream,
+    syncRevision: 2,
+    threadCount: 1,
+    coordinator: {
+      avatarSeed: "workstream-coordinator:ws_1",
+      threadId: "thr_coord",
+      environmentId: "env_1",
+      ownerUserId: "u1",
+      ownerDisplayName: "Alice",
+      ownerAvatarUrl: null,
+      assignedAt: 1,
+      leaseState: "active" as const,
+    },
+  };
+  const cache = new WorkstreamCache({
+    userId: "u1",
+    orgId: "o1",
+    fetchDetail: vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        workstream: summary,
+        items: [],
+        threads: [memberThread],
+        coordinatorThread: coordThread,
+      },
+    })),
+    notify: vi.fn(),
+  });
+
+  await cache.load(workstream.id);
+  cache.thread(workstream.id, {
+    ...coordThread,
+    report: { status: "working", finishedAt: null, pullRequests: [], recap: null },
+  });
+
+  const current = cache.details.get(workstream.id)?.detail;
+  expect(current?.threads.map((t) => t.threadId)).toEqual(["thr_member"]);
+  expect(current?.coordinatorThread?.report?.status).toBe("working");
+
+  cache.revoke("thr_coord");
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread).toBeNull();
+  expect(cache.details.get(workstream.id)?.detail?.threads.map((t) => t.threadId)).toEqual([
+    "thr_member",
+  ]);
+});
+
+it("drops revoked collaborator coordinatorThread on reconnect snapshot and sanitizes legacy persisted records on restore", async () => {
+  const sharedCoord = {
+    threadId: "thr_bob_coord",
+    environmentId: "env_bob",
+    title: "Bob Coordinator",
+    branch: null,
+    myRole: "view" as const,
+    ownerUserId: "u2",
+    report: { status: "working" as const, finishedAt: null, pullRequests: [], recap: null },
+  };
+  const summary = {
+    ...workstream,
+    syncRevision: 3,
+    threadCount: 0,
+    coordinator: {
+      avatarSeed: "workstream-coordinator:ws_1",
+      threadId: "thr_bob_coord",
+      environmentId: "env_bob",
+      ownerUserId: "u2",
+      ownerDisplayName: "Bob",
+      ownerAvatarUrl: null,
+      assignedAt: 1,
+      leaseState: "active" as const,
+    },
+  };
+  const storage = createInMemoryQueryCache();
+  await storage.put(JSON.stringify(["o1", "list"]), {
+    identity: '["u1","o1"]',
+    version: "1",
+    ts: 1,
+    value: [summary],
+  });
+  await storage.put(JSON.stringify(["o1", workstream.id]), {
+    identity: '["u1","o1"]',
+    version: "1",
+    ts: 1,
+    value: {
+      workstream: summary,
+      items: [],
+      threads: [],
+      coordinatorThread: sharedCoord,
+    },
+  });
+
+  const cache = new WorkstreamCache({
+    userId: "u1",
+    orgId: "o1",
+    storage,
+    fetchDetail: vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        workstream: summary,
+        items: [],
+        threads: [],
+        coordinatorThread: sharedCoord,
+      },
+    })),
+    notify: vi.fn(),
+  });
+
+  // Restore sanitizes collaborator coordinatorThread saved by an older client build.
+  await vi.waitFor(() => {
+    expect(cache.details.get(workstream.id)?.detail).toBeDefined();
+  });
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread).toBeNull();
+
+  // After loading fresh detail, a reconnect snapshot without thr_bob_coord in access clears coordinatorThread.
+  await cache.load(workstream.id, true);
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread?.threadId).toBe(
+    "thr_bob_coord",
+  );
+  cache.snapshot([summary], new Set(), new Set());
+  expect(cache.details.get(workstream.id)?.detail?.coordinatorThread).toBeNull();
+});
+
+it("force-orders tasks by sortOrder, reorders across filtered views, and filters by tags and projectRepos", async () => {
+  const makeTask = (
+    overrides: Partial<WorkstreamItemRecord> & { readonly id: string; readonly title: string },
+  ): WorkstreamItemRecord => ({
+    kind: "task",
+    body: "",
+    status: "todo",
+    priority: null,
+    sortOrder: null,
+    tags: [],
+    projectRepos: [],
+    author: { userId: "u1", displayName: "Alice" },
+    createdAt: 100,
+    updatedAt: 100,
+    ...overrides,
+  });
+
+  const t1 = makeTask({
+    id: "t1",
+    title: "Fix command injection",
+    priority: "high",
+    sortOrder: 2,
+    tags: ["security", "severity:high", "pr:9"],
+    projectRepos: ["semistrict/d7"],
+  });
+  const t2 = makeTask({
+    id: "t2",
+    title: "Sandbox guest JS",
+    priority: "low",
+    status: "todo",
+    sortOrder: 0,
+    tags: ["security", "severity:critical"],
+    projectRepos: ["semistrict/rekernel", "semistrict/unkernel"],
+  });
+  const t3 = makeTask({
+    id: "t3",
+    title: "Audit preview URLs",
+    status: "in_progress",
+    priority: "urgent",
+    sortOrder: 1,
+    tags: ["severity:medium", "pr:12"],
+    projectRepos: ["semistrict/d7"],
+  });
+  const t4 = makeTask({
+    id: "t4",
+    title: "Unordered backlog item",
+    priority: "urgent",
+    sortOrder: null,
+    tags: ["cleanup"],
+    projectRepos: [],
+  });
+
+  // Explicit sortOrder overrides status/priority; unordered items fall after ordered items.
+  const partitioned = partitionWorkstreamTasks([t1, t2, t3, t4]);
+  expect(partitioned.active.map((entry) => entry.id)).toEqual(["t2", "t3", "t1", "t4"]);
+
+  // Relative drag & menu moves anchor cleanly and preserve hidden items when filtered.
+  const dragMove = planRelativeTaskDragReorder(["t3", "t1"], "t1", "t3");
+  expect(dragMove).toEqual({ taskIds: ["t1"], beforeTaskId: "t3" });
+  expect(applyRelativeTaskReorder(["t2", "t3", "t1", "t4"], dragMove!)).toEqual([
+    "t2",
+    "t1",
+    "t3",
+    "t4",
+  ]);
+  expect(planRelativeTaskMenuMove(["t2", "t3", "t1", "t4"], "t1", "top", false)).toEqual({
+    taskIds: ["t1"],
+    position: "top",
+  });
+  expect(planRelativeTaskMenuMove(["t3", "t1"], "t1", "up", true)).toEqual({
+    taskIds: ["t1"],
+    beforeTaskId: "t3",
+  });
+  expect(
+    applyRelativeTaskReorder(
+      ["t2", "t3", "t1", "t4"],
+      planRelativeTaskMenuMove(["t2", "t3", "t1", "t4"], "t2", "bottom", false)!,
+    ),
+  ).toEqual(["t3", "t1", "t4", "t2"]);
+
+  // Freeform + key:value + key:* wildcard + projectRepo filters.
+  const all = [t1, t2, t3, t4];
+  expect(filterWorkstreamTasks(all, { tags: new Set(["security"]) }).map((t) => t.id)).toEqual([
+    "t1",
+    "t2",
+  ]);
+  // OR within same key (severity:high OR severity:critical).
+  expect(
+    filterWorkstreamTasks(all, { tags: new Set(["severity:high", "severity:critical"]) }).map(
+      (t) => t.id,
+    ),
+  ).toEqual(["t1", "t2"]);
+  // AND across distinct keys / freeform tags.
+  expect(
+    filterWorkstreamTasks(all, { tags: new Set(["security", "pr:*"]) }).map((t) => t.id),
+  ).toEqual(["t1"]);
+  // Project filter including "none" and short repo name.
+  expect(
+    filterWorkstreamTasks(all, { projectRepos: new Set(["semistrict/d7"]) }).map((t) => t.id),
+  ).toEqual(["t1", "t3"]);
+  expect(filterWorkstreamTasks(all, { projectRepos: new Set(["none"]) }).map((t) => t.id)).toEqual([
+    "t4",
+  ]);
+  // Search matches tags and projectRepos.
+  expect(filterWorkstreamTasks(all, { searchQuery: "rekernel critical" }).map((t) => t.id)).toEqual(
+    ["t2"],
+  );
+
+  // Facets group freeform vs key:value and list workstream projects first.
+  const tagFacets = collectWorkstreamTaskTagFacets(all);
+  expect(tagFacets.freeform).toEqual([
+    { tag: "security", count: 2 },
+    { tag: "cleanup", count: 1 },
+  ]);
+  expect(tagFacets.keyGroups.map((g) => [g.key, g.count])).toEqual([
+    ["pr", 2],
+    ["severity", 3],
+  ]);
+  const projectFacets = collectWorkstreamTaskProjectFacets(all, [
+    "semistrict/hotbed",
+    "semistrict/d7",
+  ]);
+  expect(projectFacets.projects).toEqual([
+    { repo: "semistrict/hotbed", count: 0, inWorkstream: true },
+    { repo: "semistrict/d7", count: 2, inWorkstream: true },
+    { repo: "semistrict/rekernel", count: 1, inWorkstream: false },
+    { repo: "semistrict/unkernel", count: 1, inWorkstream: false },
+  ]);
+  expect(projectFacets.unassignedCount).toBe(1);
+
+  // WorkstreamCache.reorderItems updates sortOrder + updatedAt so stale task replies cannot revert it.
+  const cache = new WorkstreamCache({
+    userId: "u1",
+    orgId: "o1",
+    fetchDetail: vi.fn(async () => ({
+      ok: true as const,
+      data: { workstream, items: [t1, t2, t3], threads: [] },
+    })),
+    notify: vi.fn(),
+  });
+  await cache.load(workstream.id);
+  const accepted = cache.reorderItems(
+    workstream.id,
+    [
+      { id: "t1", sortOrder: 0 },
+      { id: "t2", sortOrder: 1 },
+      { id: "t3", sortOrder: 2 },
+    ],
+    { ...workstream, updatedAt: "2026-12-29T20:00:00.000Z" },
+    500,
+  );
+  expect(accepted).toBe(true);
+  cache.item(workstream.id, "t1", { ...t1, sortOrder: 2, updatedAt: 200 });
+  const items = cache.details.get(workstream.id)?.detail?.items ?? [];
+  expect(partitionWorkstreamTasks(items).active.map((entry) => entry.id)).toEqual([
+    "t1",
+    "t2",
+    "t3",
+  ]);
 });

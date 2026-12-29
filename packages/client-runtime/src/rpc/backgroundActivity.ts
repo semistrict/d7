@@ -1,5 +1,5 @@
 import type { BackgroundScope, ClientActivityReportInput } from "@t3tools/contracts/background";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -31,7 +31,69 @@ const LEASE_TTL_MS = 120_000;
 // Unchanged re-sends within 15s skip. Worst-case renewal + retry dispatch (15s skip + 75s cadence
 // + 2s lookup + 15s RPC timeout + 2s retry delay + 2s retry lookup = 111s < 120s) fits the lease.
 const UNCHANGED_SKIP_WINDOW_NANOS = 15_000_000_000n;
+const INTERACTION_PRESENCE_THROTTLE_MS = 15_000;
+const MAX_THREAD_INTERACTIONS_PER_REPORT = 16;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
+
+interface ThreadInteractionRecord {
+  readonly threadId: ThreadId;
+  readonly atMs: number;
+}
+
+interface InteractionSnapshot {
+  readonly lastInteractionAtMs: number | undefined;
+  readonly threadInteractions: ReadonlyArray<ThreadInteractionRecord>;
+}
+
+function collectPendingThreadInteractions(
+  pendingByThread: ReadonlyMap<ThreadId, number> | undefined,
+): ReadonlyArray<ThreadInteractionRecord> {
+  if (pendingByThread === undefined || pendingByThread.size === 0) return [];
+  const entries: Array<ThreadInteractionRecord> = [];
+  for (const [threadId, atMs] of pendingByThread) {
+    entries.push({ threadId, atMs });
+  }
+  entries.sort((a, b) => b.atMs - a.atMs);
+  return entries.slice(0, MAX_THREAD_INTERACTIONS_PER_REPORT);
+}
+
+function hasNewerThreadInteractions(
+  sent: ReadonlyArray<ThreadInteractionRecord>,
+  current: ReadonlyArray<ThreadInteractionRecord>,
+  throttleMs: number,
+): boolean {
+  if (current.length === 0) return false;
+  const sentByThread = new Map<ThreadId, number>();
+  for (const entry of sent) {
+    sentByThread.set(entry.threadId, entry.atMs);
+  }
+  for (const entry of current) {
+    const sentAt = sentByThread.get(entry.threadId);
+    if (sentAt === undefined || entry.atMs - sentAt >= throttleMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnsentFreshInteraction(
+  sent: InteractionSnapshot,
+  current: InteractionSnapshot,
+  throttleMs: number,
+): boolean {
+  if (
+    current.lastInteractionAtMs !== undefined &&
+    (sent.lastInteractionAtMs === undefined ||
+      current.lastInteractionAtMs - sent.lastInteractionAtMs >= throttleMs)
+  ) {
+    return true;
+  }
+  return hasNewerThreadInteractions(
+    sent.threadInteractions,
+    current.threadInteractions,
+    throttleMs,
+  );
+}
 
 interface ReportStateKey {
   readonly entry: unknown;
@@ -41,11 +103,11 @@ interface ReportStateKey {
   readonly fingerprint: string;
 }
 
-interface LastSentReport extends ReportStateKey {
+interface LastSentReport extends ReportStateKey, InteractionSnapshot {
   readonly sentAtNanos: bigint;
 }
 
-interface ReportAttempt extends ReportStateKey {
+interface ReportAttempt extends ReportStateKey, InteractionSnapshot {
   readonly attemptSeq: number;
   readonly isRetry: boolean;
 }
@@ -137,6 +199,12 @@ export function makeBackgroundActivity<R>(options: {
   }
   const retained = new Map<string, RetainedScope>();
   const listeners = new Set<() => void>();
+  let lastInteractionAtMs: number | undefined;
+  let lastGlobalInteractionRequestAtMs: number | undefined;
+  const lastInteractionRequestAtByScope = new Map<string, number>();
+  const pendingThreadInteractionsByEnv = new Map<EnvironmentId, Map<ThreadId, number>>();
+  let activeClock: Clock.Clock | undefined;
+  const interactionListeners = new Set<() => void>();
   const notify = () => {
     for (const listener of listeners) {
       try {
@@ -144,6 +212,50 @@ export function makeBackgroundActivity<R>(options: {
       } catch {}
     }
   };
+  const recordInteraction = (target?: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+  }) => {
+    if (activeClock === undefined) return;
+    const observedAtMs = activeClock.currentTimeMillisUnsafe();
+    lastInteractionAtMs = observedAtMs;
+    let shouldRequest =
+      lastGlobalInteractionRequestAtMs === undefined ||
+      observedAtMs - lastGlobalInteractionRequestAtMs >= INTERACTION_PRESENCE_THROTTLE_MS;
+    if (shouldRequest) {
+      lastGlobalInteractionRequestAtMs = observedAtMs;
+    }
+    if (target !== undefined) {
+      let pendingForEnv = pendingThreadInteractionsByEnv.get(target.environmentId);
+      if (pendingForEnv === undefined) {
+        pendingForEnv = new Map();
+        pendingThreadInteractionsByEnv.set(target.environmentId, pendingForEnv);
+      }
+      pendingForEnv.set(target.threadId, observedAtMs);
+      const scopeKey = `${target.environmentId}:${target.threadId}`;
+      const lastScopeRequestAt = lastInteractionRequestAtByScope.get(scopeKey);
+      if (
+        lastScopeRequestAt === undefined ||
+        observedAtMs - lastScopeRequestAt >= INTERACTION_PRESENCE_THROTTLE_MS
+      ) {
+        lastInteractionRequestAtByScope.set(scopeKey, observedAtMs);
+        shouldRequest = true;
+      }
+    }
+    if (shouldRequest) {
+      for (const listener of interactionListeners) {
+        try {
+          listener();
+        } catch {}
+      }
+    }
+  };
+  const currentInteractionSnapshot = (environmentId: EnvironmentId): InteractionSnapshot => ({
+    lastInteractionAtMs,
+    threadInteractions: collectPendingThreadInteractions(
+      pendingThreadInteractionsByEnv.get(environmentId),
+    ),
+  });
 
   const retainedScopes = (environmentId: EnvironmentId): ReadonlyArray<BackgroundScope> => {
     const matchedKeys: string[] = [];
@@ -205,6 +317,7 @@ export function makeBackgroundActivity<R>(options: {
   const layerReporter = Layer.effectDiscard(
     Effect.gen(function* () {
       const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const clock = yield* Clock.Clock;
       const layerScope = yield* Effect.scope;
       const getClientId = yield* Effect.cached(options.clientId);
       const reportRequests = yield* Queue.sliding<void>(1);
@@ -453,6 +566,7 @@ export function makeBackgroundActivity<R>(options: {
             }
             const observedAtMs = yield* Clock.currentTimeMillis;
             const observedAtNanos = yield* Clock.monotonicTimeNanos;
+            const payloadInteraction = currentInteractionSnapshot(environmentId);
             const payload: ClientActivityReportInput = {
               environmentId,
               clientId,
@@ -464,6 +578,19 @@ export function makeBackgroundActivity<R>(options: {
               scopes: [...BASELINE_SCOPES, ...retainedScopes(environmentId)],
               ttlMs: LEASE_TTL_MS,
               observedAt: DateTime.makeUnsafe(observedAtMs),
+              ...(payloadInteraction.lastInteractionAtMs === undefined
+                ? {}
+                : {
+                    lastInteractionAt: DateTime.makeUnsafe(payloadInteraction.lastInteractionAtMs),
+                  }),
+              ...(payloadInteraction.threadInteractions.length === 0
+                ? {}
+                : {
+                    threadInteractions: payloadInteraction.threadInteractions.map((entry) => ({
+                      threadId: entry.threadId,
+                      at: DateTime.makeUnsafe(entry.atMs),
+                    })),
+                  }),
             };
             const fingerprint = reportFingerprint(payload);
             const previous = lastSentByEnvironment.get(environmentId);
@@ -474,8 +601,16 @@ export function makeBackgroundActivity<R>(options: {
               previous.lifecycleVersion === attemptLifecycleVersion &&
               previous.reassertEpoch === attemptReassertEpoch &&
               previous.fingerprint === fingerprint;
+            const hasFreshInteraction =
+              previous !== undefined &&
+              hasUnsentFreshInteraction(
+                previous,
+                payloadInteraction,
+                INTERACTION_PRESENCE_THROTTLE_MS,
+              );
             if (
               unchanged &&
+              !hasFreshInteraction &&
               (!foreground ||
                 (observedAtNanos >= previous.sentAtNanos &&
                   observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS))
@@ -489,7 +624,12 @@ export function makeBackgroundActivity<R>(options: {
               inFlight.generation === generation &&
               inFlight.lifecycleVersion === attemptLifecycleVersion &&
               inFlight.reassertEpoch === attemptReassertEpoch &&
-              inFlight.fingerprint === fingerprint;
+              inFlight.fingerprint === fingerprint &&
+              !hasUnsentFreshInteraction(
+                inFlight,
+                payloadInteraction,
+                INTERACTION_PRESENCE_THROTTLE_MS,
+              );
             if (sameInFlight) {
               return;
             }
@@ -503,6 +643,8 @@ export function makeBackgroundActivity<R>(options: {
               reassertEpoch: attemptReassertEpoch,
               fingerprint,
               isRetry: attemptIsRetry,
+              lastInteractionAtMs: payloadInteraction.lastInteractionAtMs,
+              threadInteractions: payloadInteraction.threadInteractions,
             };
             latestAttemptByEnvironment.set(environmentId, attempt);
             lastSentByEnvironment.delete(environmentId);
@@ -518,6 +660,19 @@ export function makeBackgroundActivity<R>(options: {
                 Effect.gen(function* () {
                   if (inFlightByEnvironment.get(environmentId)?.attemptSeq === attemptSeq) {
                     inFlightByEnvironment.delete(environmentId);
+                  }
+                  if (Exit.isSuccess(exit)) {
+                    const pending = pendingThreadInteractionsByEnv.get(environmentId);
+                    if (pending !== undefined) {
+                      for (const sent of payloadInteraction.threadInteractions) {
+                        if (pending.get(sent.threadId) === sent.atMs) {
+                          pending.delete(sent.threadId);
+                        }
+                      }
+                      if (pending.size === 0) {
+                        pendingThreadInteractionsByEnv.delete(environmentId);
+                      }
+                    }
                   }
                   const latest = latestAttemptByEnvironment.get(environmentId);
                   if (latest === undefined) return;
@@ -567,7 +722,18 @@ export function makeBackgroundActivity<R>(options: {
                       reassertEpoch: attemptReassertEpoch,
                       fingerprint,
                       sentAtNanos: observedAtNanos,
+                      lastInteractionAtMs: payloadInteraction.lastInteractionAtMs,
+                      threadInteractions: payloadInteraction.threadInteractions,
                     });
+                    if (
+                      hasUnsentFreshInteraction(
+                        attempt,
+                        currentInteractionSnapshot(environmentId),
+                        INTERACTION_PRESENCE_THROTTLE_MS,
+                      )
+                    ) {
+                      scheduleCurrentStateReport();
+                    }
                   }
                 }),
               ),
@@ -595,6 +761,8 @@ export function makeBackgroundActivity<R>(options: {
 
       yield* Effect.acquireRelease(
         Effect.sync(() => {
+          activeClock = clock;
+          interactionListeners.add(scheduleCurrentStateReport);
           const removeScopeListener = onRetainedScopesChange(scheduleCurrentStateReport);
           const removeAppStateListener = options.appState.onChange((nextState) => {
             const changed = isForeground(appState) !== isForeground(nextState);
@@ -608,6 +776,8 @@ export function makeBackgroundActivity<R>(options: {
           });
           return () => {
             disposed = true;
+            if (activeClock === clock) activeClock = undefined;
+            interactionListeners.delete(scheduleCurrentStateReport);
             cancelAllPendingRetries();
             for (const environmentId of lookupInFlightByEnvironment.keys()) {
               cancelPendingLookup(environmentId);
@@ -646,5 +816,6 @@ export function makeBackgroundActivity<R>(options: {
     observeSubscription,
     retainedScopes,
     onRetainedScopesChange,
+    recordInteraction,
   };
 }

@@ -1,7 +1,9 @@
-import { useGT } from "gt-react";
+import { buildWorkstreamShareUrl } from "@t3tools/client-runtime/dockyard-references";
+import { msg, useGT } from "gt-react";
 import {
+  CheckIcon,
+  CopyIcon,
   EllipsisIcon,
-  LayersIcon,
   MergeIcon,
   MessageSquarePlusIcon,
   SlidersHorizontalIcon,
@@ -10,6 +12,10 @@ import {
 import { useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useLocalDockyardLinkState } from "../../settings/DockyardMachines";
+import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Button } from "../../ui/button";
 import {
   Menu,
@@ -26,6 +32,8 @@ import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { mergeWorkstreams, type WorkstreamSummary } from "./multiplayerApi";
 import { applyWorkstreamMerged, useWorkstreams } from "./multiplayerLiveStore";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
+import { resolveDockyardShareOrigin } from "./WorkstreamContextChip";
 
 export function WorkstreamActionsMenu({
   workstream,
@@ -39,8 +47,22 @@ export function WorkstreamActionsMenu({
   readonly onDelete: () => void;
 }) {
   const gt = useGT();
+  const context = useDockyardContext();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const linkState = useLocalDockyardLinkState(primaryEnvironmentId);
   const others = useWorkstreams().filter(({ id }) => id !== workstream.id);
   const [merging, setMerging] = useState(false);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    target: {
+      target: "workstream link",
+      unavailableMessage: msg("Clipboard API is unavailable while copying workstream link."),
+      failureMessage: msg("Failed to copy workstream link to the clipboard."),
+    },
+  });
+  const shareUrl = buildWorkstreamShareUrl({
+    workstreamId: workstream.id,
+    origin: resolveDockyardShareOrigin(context, linkState?.origin),
+  });
 
   const handleMerge = async (other: WorkstreamSummary) => {
     const confirmed = await requestConfirmDialog(
@@ -80,6 +102,10 @@ export function WorkstreamActionsMenu({
         }
       />
       <MenuPopup align="end">
+        <MenuItem onClick={() => copyToClipboard(shareUrl, undefined)}>
+          {isCopied ? <CheckIcon /> : <CopyIcon />}
+          {isCopied ? gt`Copied link` : gt`Copy link`}
+        </MenuItem>
         {onOpenThreadDefaults ? (
           <MenuItem onClick={onOpenThreadDefaults}>
             <SlidersHorizontalIcon />
@@ -92,7 +118,7 @@ export function WorkstreamActionsMenu({
             {gt`Open full thread composer`}
           </MenuItem>
         ) : null}
-        {onOpenThreadDefaults || onOpenFullNewThread ? <MenuSeparator /> : null}
+        <MenuSeparator />
         {others.length > 0 ? (
           <MenuSub>
             <MenuSubTrigger>
@@ -102,7 +128,7 @@ export function WorkstreamActionsMenu({
             <MenuSubPopup className="max-w-72">
               {others.map((other) => (
                 <MenuItem key={other.id} onClick={() => void handleMerge(other)}>
-                  <LayersIcon />
+                  <WorkstreamAvatar workstream={other} size={16} className="size-4" />
                   <MenuItemLabel>{other.title}</MenuItemLabel>
                 </MenuItem>
               ))}

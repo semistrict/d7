@@ -115,6 +115,7 @@ import {
   citeSelection,
   openQuoteAssistantMessageSheet,
 } from "./AssistantCitationSheet.tsx";
+import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { ForkButton } from "./ForkButton.tsx";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle.tsx";
 import { MessageMarkdown, useThreadLinkPress } from "./MessageMarkdown.tsx";
@@ -146,6 +147,8 @@ import {
   isMediaAttachment,
   UserMessageMedia,
 } from "./MessageAttachments.tsx";
+import * as DateTime from "effect/DateTime";
+import { NitroSubagentCloudReviewCard } from "./NitroCloudReviews.tsx";
 import { SubagentProviderMark, useSubagentProvider, SubagentStatusDot } from "./SubagentMeta.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
@@ -1056,7 +1059,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   return (
     <View layout={props.showMeta ? ASSISTANT_OUTER_META : ASSISTANT_OUTER_COMPACT}>
       {hasText ? (
-        <MessageMarkdown
+        <AssistantMarkdown
           threadRef={threadRef}
           workspaceRoot={workspaceRoot}
           text={shownText}
@@ -1537,7 +1540,7 @@ function WorkRowDetail(props: {
     return (
       <View layout={{ paddingLeft: 28, paddingTop: 4, paddingBottom: 4, gap: 6 }}>
         {text ? (
-          <MessageMarkdown
+          <AssistantMarkdown
             threadRef={threadRef}
             workspaceRoot={workspaceRoot}
             text={text}
@@ -2016,7 +2019,7 @@ function ProposedPlan(props: { readonly planId: string; readonly markdown: strin
             </Pressable>
           ) : null}
         </View>
-        <MessageMarkdown
+        <AssistantMarkdown
           threadRef={threadRef}
           workspaceRoot={workspaceRoot}
           onCite={onCite}
@@ -2081,31 +2084,40 @@ function Subagents({
         );
         const presentation = resolveSubagentRowPresentation(agent, target !== null, m);
         return (
-          <Pressable
-            key={agent.id}
-            onPress={() => {
-              if (target) openAgentThread(target, presentation.title);
-            }}
-            layout={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6 }}
-          >
-            <View layout={ICON_SLOT}>
-              <AgentMark item={agent} />
-            </View>
-            <Text
-              fontSize={14}
-              fontWeight="medium"
-              color={theme.foreground}
-              numberOfLines={1}
-              iosRenderer="label"
-              layout={{ flex: 1 }}
+          <View key={agent.id}>
+            <Pressable
+              onPress={() => {
+                if (target) openAgentThread(target, presentation.title);
+              }}
+              layout={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6 }}
             >
-              {presentation.title}
-            </Text>
-            <Text fontSize={12} color={theme.muted} numberOfLines={1} iosRenderer="label">
-              {presentation.statusLabel}
-            </Text>
-            <SubagentStatusDot tone={presentation.tone} />
-          </Pressable>
+              <View layout={ICON_SLOT}>
+                <AgentMark item={agent} />
+              </View>
+              <Text
+                fontSize={14}
+                fontWeight="medium"
+                color={theme.foreground}
+                numberOfLines={1}
+                iosRenderer="label"
+                layout={{ flex: 1 }}
+              >
+                {presentation.title}
+              </Text>
+              <Text fontSize={12} color={theme.muted} numberOfLines={1} iosRenderer="label">
+                {presentation.statusLabel}
+              </Text>
+              <SubagentStatusDot tone={presentation.tone} />
+            </Pressable>
+            <NitroSubagentCloudReviewCard
+              environmentId={threadRef.environmentId}
+              threadId={threadRef.threadId}
+              childThreadId={agent.childThreadId ?? target?.threadId ?? null}
+              subagentTitle={agent.title}
+              startedAtMs={agent.startedAt ? DateTime.toEpochMillis(agent.startedAt) : null}
+              completedAtMs={agent.completedAt ? DateTime.toEpochMillis(agent.completedAt) : null}
+            />
+          </View>
         );
       })}
       {toggle ? (
@@ -2280,7 +2292,7 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
   const hasText = props.text.trim().length > 0;
   return (
     <View layout={SENT_MESSAGE_OUTER}>
-      <MessageMarkdown
+      <AssistantMarkdown
         threadRef={threadRef}
         workspaceRoot={workspaceRoot}
         onCite={onCite}

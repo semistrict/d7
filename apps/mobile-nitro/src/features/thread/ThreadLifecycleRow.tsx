@@ -9,9 +9,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { threadLimitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
 import {
   effectiveSnoozed,
-  isIndefiniteSnooze,
   isThreadWokeUnseen,
-  snoozeWakeLabel,
+  snoozeRemainingLabel,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -23,11 +22,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/server.ts";
-import {
-  environmentServerConfigsAtom,
-  useNowAfter,
-  useThreadListNow,
-} from "../../state/threadList.ts";
+import { useNowAfter, useThreadListNow } from "../../state/threadList.ts";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -62,12 +57,7 @@ export function useThreadLifecycle(threadRef: ScopedThreadRef): ThreadLifecycle 
     shell?.snoozedUntil ? Date.parse(shell.snoozedUntil) : Number.NaN,
   );
   const nowMs = useNowAfter(Number.isNaN(wakeMs) ? null : wakeMs);
-  const configLoaded = useAtomValue(environmentServerConfigsAtom, (configs) =>
-    configs.has(threadRef.environmentId),
-  );
-  return useAtomValue(shellAtom, (shell) =>
-    shell && configLoaded ? threadLifecycle(shell, nowMs) : null,
-  );
+  return useAtomValue(shellAtom, (shell) => (shell ? threadLifecycle(shell, nowMs) : null));
 }
 
 const ROW_LAYOUT = {
@@ -130,18 +120,10 @@ export function ThreadLifecycleRow(props: {
     setPending(false);
   };
 
-  const wake =
-    lifecycle === "snoozed" &&
-    snoozedUntil !== null &&
-    !isIndefiniteSnooze(snoozedUntil) &&
-    Date.parse(snoozedUntil) > Date.parse(now)
-      ? snoozeWakeLabel(snoozedUntil, { now }, m)
-      : null;
   const label =
     lifecycle === "snoozed"
-      ? wake === null
-        ? m(msg({ context: "thread state" })`Snoozed`)
-        : m(msg`Snoozed, ${{ time: wake }} left`)
+      ? (snoozeRemainingLabel(snoozedUntil, { now }, m) ??
+        m(msg({ context: "thread state" })`Snoozed`))
       : lifecycle === "settled"
         ? m(msg({ context: "thread state" })`Settled`)
         : m(msg("Woke from snooze"));

@@ -33,7 +33,10 @@ import { confirmAction, copyText, showAlert } from "../../ui/uikit.ts";
 import { singlePullRequestMergeAllowed } from "@t3tools/client-runtime/pull-request-stack";
 import { labelColor, TextButton } from "../forge/ForgeUI.tsx";
 import { updatedAgo } from "@t3tools/client-runtime/relative-time";
+import { NitroPullRequestCloudReviewsSection } from "../thread/NitroCloudReviews.tsx";
+import { usePullRequestAgent } from "./pullRequestAgent.ts";
 import { PullRequestBody, PullRequestBodyToggle } from "./PullRequestBody.tsx";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton.tsx";
 import {
   changeRequestTermKind,
   PR_ACTION_ICONS,
@@ -944,31 +947,47 @@ export function PullRequestStackCard(props: { readonly number: number }) {
                 isDraft: layer.isDraft === true,
               });
               return (
-                <CardRow
+                <View
                   key={`layer:${layer.number}`}
-                  title={layer.title ?? layer.headBranch}
-                  icon={status.icon}
-                  tint={toneColor(theme, status.tone)}
-                  value={
-                    selected ? m(msg({ context: "current stack layer" })`Current`) : m(status.label)
-                  }
-                  detail={`#${layer.number} · ${m(
-                    msg`${{ position: index + 1 }} of ${{ total: stack.layers.length }}`,
-                  )}`}
-                  {...(selected
-                    ? {}
-                    : {
-                        onPress: () =>
-                          navigation.push("PullRequest", {
-                            environmentId: params.environmentId,
-                            projectId: params.projectId,
-                            ...(params.host ? { host: params.host } : {}),
-                            repository: params.repository,
-                            number: layer.number,
-                            title: layer.title ?? `#${layer.number}`,
-                          }),
-                      })}
-                />
+                  layout={{ flexDirection: "row", alignItems: "center", paddingRight: 8 }}
+                >
+                  <View layout={{ flex: 1 }}>
+                    <CardRow
+                      title={layer.title ?? layer.headBranch}
+                      icon={status.icon}
+                      tint={toneColor(theme, status.tone)}
+                      value={
+                        selected
+                          ? m(msg({ context: "current stack layer" })`Current`)
+                          : m(status.label)
+                      }
+                      detail={`#${layer.number} · ${m(
+                        msg`${{ position: index + 1 }} of ${{ total: stack.layers.length }}`,
+                      )}`}
+                      {...(selected
+                        ? {}
+                        : {
+                            onPress: () =>
+                              navigation.push("PullRequest", {
+                                environmentId: params.environmentId,
+                                projectId: params.projectId,
+                                ...(params.host ? { host: params.host } : {}),
+                                repository: params.repository,
+                                number: layer.number,
+                                title: layer.title ?? `#${layer.number}`,
+                              }),
+                          })}
+                    />
+                  </View>
+                  <PullRequestOpenThreadButton
+                    target={{
+                      host: params.host,
+                      repository: params.repository,
+                      number: layer.number,
+                      environmentId: params.environmentId,
+                    }}
+                  />
+                </View>
               );
             })
           : null}
@@ -995,6 +1014,9 @@ export function PullRequestStatusCard(props: {
   readonly pr: PullRequestDetail;
   readonly activity: PullRequestActivity | null;
 }) {
+  const { params } = useOverview();
+  const agent = usePullRequestAgent(params, props.pr);
+  const linkedThreadIds = agent.threads.map((thread) => thread.id);
   return (
     <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 20 }}>
       <CardGroup>
@@ -1003,6 +1025,14 @@ export function PullRequestStatusCard(props: {
         <BranchRow key="branch" pr={props.pr} />
         <MergeControls key="merge" pr={props.pr} />
       </CardGroup>
+      <NitroPullRequestCloudReviewsSection
+        environmentId={params.environmentId}
+        host={params.host}
+        repository={params.repository}
+        headRepository={props.pr.headRepositoryNameWithOwner}
+        headBranch={props.pr.headBranch}
+        linkedThreadIds={linkedThreadIds}
+      />
     </View>
   );
 }

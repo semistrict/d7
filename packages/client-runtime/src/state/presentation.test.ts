@@ -6,7 +6,13 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
-import { AVAILABLE_CONNECTION_STATE, PrimaryConnectionTarget } from "../connection/model.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  NO_REFUSED_ROUTES,
+  PrimaryConnectionTarget,
+  RelayConnectionTarget,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
 import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
@@ -193,6 +199,81 @@ describe("connection subscriptions", () => {
     } finally {
       stop();
       h.registry.dispose();
+    }
+  });
+
+  it("maps relay-only reconnecting state to hostOffline when server reports machine offline", () => {
+    const RELAY = EnvironmentId.make("relay-mac");
+    const relayEntry: ConnectionCatalogEntry = {
+      target: new RelayConnectionTarget({ environmentId: RELAY, label: "MacBook Pro" }),
+      enabled: true,
+      profile: Option.none(),
+    };
+    const catalog = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [RELAY, relayEntry],
+        [FIRST, entry(FIRST)],
+      ]),
+    });
+    const configs = Atom.family((_id: EnvironmentId) => Atom.make<ServerConfig | null>(config()));
+    const states = Atom.family((_id: EnvironmentId) =>
+      Atom.make(
+        AsyncResult.success<SupervisorConnectionState>({
+          desired: true,
+          network: "online",
+          phase: "backoff",
+          stage: null,
+          attempt: 3,
+          generation: 1,
+          lastFailure: null,
+          retryAt: 10_000,
+          refusedRouteIds: NO_REFUSED_ROUTES,
+        }),
+      ),
+    );
+    const serverOnline = Atom.family((_id: EnvironmentId) => Atom.make<boolean | undefined>(false));
+    const full = createEnvironmentPresentationAtoms({
+      catalogValueAtom: catalog,
+      stateAtom: states,
+      serverConfigValueAtom: configs,
+      serverMachineOnlineAtom: serverOnline,
+    });
+    const registry = AtomRegistry.make();
+    try {
+      // Relay-only environment shows hostOffline instead of Reconnecting when server reports offline.
+      expect(registry.get(full.connectionAtom(RELAY))).toEqual({
+        phase: "offline",
+        error: null,
+        traceId: null,
+        hostOffline: true,
+      });
+      // Direct primary route is unaffected by relay server offline state.
+      expect(registry.get(full.connectionAtom(FIRST))?.phase).toBe("reconnecting");
+
+      // Once server reports the machine online again, it shows reconnecting while dialing.
+      registry.set(serverOnline(RELAY), true);
+      expect(registry.get(full.connectionAtom(RELAY))?.phase).toBe("reconnecting");
+
+      // Connected always wins even if server status briefly lags behind.
+      registry.set(serverOnline(RELAY), false);
+      registry.set(
+        states(RELAY),
+        AsyncResult.success<SupervisorConnectionState>({
+          desired: true,
+          network: "online",
+          phase: "connected",
+          stage: null,
+          attempt: 1,
+          generation: 2,
+          lastFailure: null,
+          retryAt: null,
+          refusedRouteIds: NO_REFUSED_ROUTES,
+        }),
+      );
+      expect(registry.get(full.connectionAtom(RELAY))?.phase).toBe("connected");
+    } finally {
+      registry.dispose();
     }
   });
 });

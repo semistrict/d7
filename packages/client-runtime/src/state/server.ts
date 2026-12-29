@@ -1312,6 +1312,17 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:providers:${environmentId}`),
     ),
   );
+  // A server picks an instance's installer when it is watched. Only Codex on a ChatGPT connection,
+  // which runs a download of T3 Code's own, reports its folders.
+  const providerInstallerAtom = Atom.family((key: string) => {
+    const [environmentId, instanceId] = JSON.parse(key) as [EnvironmentId, string];
+    return Atom.make((get) => {
+      const provider = get(providersValueAtom(environmentId))?.find(
+        (candidate) => candidate.instanceId === instanceId,
+      );
+      return provider && provider.runtimePaths !== undefined;
+    });
+  });
   // Changes only when what `tools.list` reads does: MCP/skill settings or providers' skill scans.
   const toolsListInputs = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
@@ -1693,6 +1704,8 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:install-state",
       tag: WS_METHODS.providerInstallSubscribe,
       idleTtlMs: 0,
+      restartTrigger: ({ environmentId, input }) =>
+        providerInstallerAtom(JSON.stringify([environmentId, input.instanceId])),
     }),
     startProviderInstall: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider:install-start",
@@ -1754,6 +1767,42 @@ export function createServerEnvironmentAtoms<R, E>(
       refreshIntervalMs: 10_000,
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetThreadCommands>) =>
         request(WS_METHODS.hotbedGetThreadCommands, input).pipe(Effect.timeout("8 seconds")),
+    }),
+    /** Dockyard 7 cloud code reviews associated with a thread (and optionally its active repo/branch). */
+    cloudThreadReviews: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-thread-reviews",
+      idleTtlMs: 30_000,
+      staleTimeMs: 15_000,
+      refreshIntervalMs: 30_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetThreadReviews>) =>
+        request(WS_METHODS.reviewsGetThreadReviews, input).pipe(Effect.timeout("10 seconds")),
+    }),
+    /** Dockyard 7 cloud code reviews associated with a pull request's repository and head branch. */
+    cloudPullRequestReviews: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-pr-reviews",
+      idleTtlMs: 30_000,
+      staleTimeMs: 30_000,
+      refreshIntervalMs: 60_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetPullRequestReviews>) =>
+        request(WS_METHODS.reviewsGetPullRequestReviews, input).pipe(Effect.timeout("10 seconds")),
+    }),
+    /** Organization-wide list of Dockyard 7 cloud reviews. */
+    cloudReviewsList: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-reviews-list",
+      idleTtlMs: 30_000,
+      staleTimeMs: 15_000,
+      refreshIntervalMs: 30_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsList>) =>
+        request(WS_METHODS.reviewsList, input).pipe(Effect.timeout("10 seconds")),
+    }),
+    /** Full detail of a single Dockyard 7 cloud review (responses, walkthrough, event history). */
+    cloudReviewDetail: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-review-detail",
+      idleTtlMs: 30_000,
+      staleTimeMs: 10_000,
+      refreshIntervalMs: 20_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetDetail>) =>
+        request(WS_METHODS.reviewsGetDetail, input).pipe(Effect.timeout("10 seconds")),
     }),
     processResourceHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-resource-history",
@@ -1904,6 +1953,7 @@ export function createServerEnvironmentAtoms<R, E>(
         Option.isSome(saved) &&
         saved.value.fromThreads !== 1 &&
         saved.value.namesRetired === 1 &&
+        saved.value.countsPaths === 1 &&
         saved.value.spend?.byDay !== undefined &&
         saved.value.spend.items.every(({ d }) => d !== undefined)
           ? Effect.succeed(saved.value)
@@ -2434,6 +2484,22 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) => `${environmentId}:${input.commandId}`,
       },
+    }),
+    triageCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-triage",
+      tag: WS_METHODS.reviewsTriage,
+    }),
+    respondCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-respond",
+      tag: WS_METHODS.reviewsRespond,
+    }),
+    submitCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-submit",
+      tag: WS_METHODS.reviewsSubmit,
+    }),
+    lifecycleCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-lifecycle",
+      tag: WS_METHODS.reviewsLifecycle,
     }),
   };
 }

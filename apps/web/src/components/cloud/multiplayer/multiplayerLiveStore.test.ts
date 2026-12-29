@@ -1,3 +1,4 @@
+import { createWorkstreamCoordinatorModelSaver } from "@t3tools/client-runtime/workstreams";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   clearDockyardContext,
@@ -66,6 +67,10 @@ import {
   subscribeTaskDue,
 } from "./multiplayerLiveStore";
 import { buildTaskHandoffPrompt, matchProjectForTask } from "./taskExecution";
+import {
+  resolveCoordinatorModelSelection,
+  resolveWorkstreamProjectOrScratchTarget,
+} from "./threadLaunchTarget";
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -759,9 +764,9 @@ describe("multiplayerLiveStore", () => {
       expect(onlinePeers[0]?.workstreamId).toBe("ws_1");
       expect(getOnlineOrgPeersSnapshot()).toBe(onlinePeers);
 
-      // Shared threads excludes private unshared owned threads & none-role threads, ordered updatedAt DESC
+      // Shared threads excludes own threads, private unshared threads & none-role threads, ordered updatedAt DESC
       const sharedThreads = getSharedThreadsSnapshot();
-      expect(sharedThreads.map((t) => t.threadId)).toEqual(["thr_shared_new", "thr_shared_old"]);
+      expect(sharedThreads.map((t) => t.threadId)).toEqual(["thr_shared_old"]);
       expect(getSharedThreadsSnapshot()).toBe(sharedThreads);
 
       // Access requests hydrated cleanly
@@ -806,7 +811,6 @@ describe("multiplayerLiveStore", () => {
       });
       expect(getSharedThreadsSnapshot().map((t) => t.threadId)).toEqual([
         "thr_bob_private",
-        "thr_shared_new",
         "thr_shared_old",
       ]);
 
@@ -1461,6 +1465,53 @@ describe("multiplayerLiveStore", () => {
       kind: "scratch",
       environmentId: "env_local",
     });
+
+    const unrelatedProject = {
+      id: "proj_lnx",
+      environmentId: "env_local",
+      title: "lnx",
+      workspaceRoot: "/Users/ramon/src/lnx",
+      archivedAt: null,
+      isScratch: false,
+      repositoryIdentity: {
+        owner: "ramon",
+        name: "lnx",
+        displayName: "ramon/lnx",
+        canonicalKey: "github.com/ramon/lnx",
+        locator: { remoteUrl: "https://github.com/ramon/lnx.git" },
+        origin: null,
+      },
+    } as never;
+    expect(matchProjectForTask(sampleTask, [unrelatedProject], "env_local" as never)).toEqual({
+      kind: "scratch",
+      environmentId: "env_local",
+    });
+    expect(
+      resolveWorkstreamProjectOrScratchTarget([], [unrelatedProject], "env_local" as never),
+    ).toEqual({
+      kind: "scratch",
+      environmentId: "env_local",
+    });
+    expect(
+      resolveWorkstreamProjectOrScratchTarget(
+        ["semistrict/d7"],
+        [unrelatedProject],
+        "env_local" as never,
+      ),
+    ).toEqual({
+      kind: "scratch",
+      environmentId: "env_local",
+    });
+    expect(
+      resolveWorkstreamProjectOrScratchTarget(
+        ["ramon/lnx"],
+        [unrelatedProject],
+        "env_local" as never,
+      ),
+    ).toEqual({
+      kind: "project",
+      project: unrelatedProject,
+    });
   });
 
   it("defaults pending draft access mode to org_collaborate and tracks per-thread overrides", () => {
@@ -1476,5 +1527,218 @@ describe("multiplayerLiveStore", () => {
 
     clearPendingDraftAccessMode("thr_draft_1");
     expect(getPendingDraftAccessMode("thr_draft_1")).toBe("org_collaborate");
+  });
+
+  it("prefers the workstream's remembered coordinator model and options over global settings", () => {
+    const providers = [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "gpt-6.3-astra", name: "6.3 Astra", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        displayName: "Claude",
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "claude-opus-4-6", name: "Opus 4.6", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+    ] as never;
+    const serverConfig = {
+      settings: {
+        workstreamCoordinatorModelSelection: {
+          instanceId: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+      },
+    } as never;
+
+    expect(
+      resolveCoordinatorModelSelection(
+        providers,
+        serverConfig,
+        null,
+        null,
+        {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+          options: [
+            { id: "reasoningEffort", value: "high" },
+            { id: "serviceTier", value: "standard" },
+          ],
+        },
+        {
+          instanceId: "claudeAgent" as never,
+          model: "claude-opus-4-6" as never,
+        },
+      ),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "serviceTier", value: "standard" },
+      ],
+    });
+
+    // When the workstream has not saved a model yet, prefer the active coordinator's model.
+    expect(
+      resolveCoordinatorModelSelection(providers, serverConfig, null, null, null, {
+        instanceId: "codex" as never,
+        model: "gpt-6.3-astra" as never,
+        options: [{ id: "reasoningEffort", value: "xhigh" as never }],
+      }),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    });
+
+    // When the workstream's saved provider instance is unavailable on this machine, fall back to server setting.
+    expect(
+      resolveCoordinatorModelSelection(providers, serverConfig, null, null, {
+        instanceId: "missing-provider",
+        model: "custom-model",
+      }),
+    ).toEqual({
+      instanceId: "claudeAgent",
+      model: "claude-opus-4-6",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    });
+
+    // Reject a provider whose CLI is definitively missing (installed=false, status=error),
+    // while still allowing a provider still awaiting its first probe (status=warning).
+    const providersWithMissingCli = [
+      {
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        displayName: "Claude",
+        enabled: true,
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unknown" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "claude-opus-4-6", name: "Opus 4.6", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "gpt-6.3-astra", name: "6.3 Astra", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+    ] as never;
+    const codexDefaultConfig = {
+      settings: {
+        workstreamCoordinatorModelSelection: {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+        },
+      },
+    } as never;
+    expect(
+      resolveCoordinatorModelSelection(providersWithMissingCli, codexDefaultConfig, null, null, {
+        instanceId: "claudeAgent",
+        model: "claude-opus-4-6",
+      }),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+    });
+  });
+
+  it("serializes and coalesces rapid coordinator model saves per workstream", async () => {
+    const dispatched: Array<{
+      readonly selection: unknown;
+      readonly resolve: (result: { readonly ok: true }) => void;
+    }> = [];
+    const settled: Array<{ readonly model: string; readonly isLatest: boolean }> = [];
+    const saver = createWorkstreamCoordinatorModelSaver(
+      (_workstreamId, selection) =>
+        new Promise<{ readonly ok: true }>((resolve) => {
+          dispatched.push({ selection, resolve });
+        }),
+    );
+
+    saver.enqueue("ws_1", { instanceId: "codex", model: "model-1" }, (_result, isLatest) =>
+      settled.push({ model: "model-1", isLatest }),
+    );
+    saver.enqueue(
+      "ws_1",
+      {
+        instanceId: "codex",
+        model: "model-2",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      },
+      (_result, isLatest) => settled.push({ model: "model-2", isLatest }),
+    );
+    saver.enqueue(
+      "ws_1",
+      {
+        instanceId: "codex",
+        model: "model-2",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "fast" },
+        ],
+      },
+      (_result, isLatest) => settled.push({ model: "model-2-final", isLatest }),
+    );
+
+    // Only the first save is dispatched immediately; the next two coalesce until it finishes.
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.selection).toEqual({ instanceId: "codex", model: "model-1" });
+
+    dispatched[0]!.resolve({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[1]?.selection).toEqual({
+      instanceId: "codex",
+      model: "model-2",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "serviceTier", value: "fast" },
+      ],
+    });
+    expect(settled).toEqual([{ model: "model-1", isLatest: false }]);
+
+    const flushPromise = saver.flush("ws_1");
+    dispatched[1]!.resolve({ ok: true });
+    await flushPromise;
+
+    expect(settled).toEqual([
+      { model: "model-1", isLatest: false },
+      { model: "model-2-final", isLatest: true },
+    ]);
+    expect(saver.hasPendingOrInFlight("ws_1")).toBe(false);
   });
 });

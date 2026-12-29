@@ -6,6 +6,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
 
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useClientSettings } from "../hooks/useSettings";
 import {
@@ -75,25 +76,23 @@ const environmentLocationSourcesAtom = Atom.make((get) =>
 export function useEnvironmentLookups() {
   const gt = useGT();
   const sources = useAtomValue(environmentLocationSourcesAtom);
-  const environmentLabelById = new Map(
-    sources.map((source) => [source.environmentId, source.label] as const),
-  );
+  const environmentLabelById = disambiguateEnvironmentLabels(sources);
   const projectEnvironmentLocationById = new Map(
-    sources.map(
-      (source) =>
-        [
-          source.environmentId,
-          {
-            kind: source.isLocal ? "local" : "remote",
-            label: source.isPrimary
-              ? gt({ context: "machine location" })`Local`
-              : source.isLocal
-                ? gt`${{ label: source.label }} (Local)`
-                : source.label,
-            machine: source.machine,
-          },
-        ] as const,
-    ),
+    sources.map((source) => {
+      const displayLabel = environmentLabelById.get(source.environmentId) ?? source.label;
+      return [
+        source.environmentId,
+        {
+          kind: source.isLocal ? "local" : "remote",
+          label: source.isPrimary
+            ? gt({ context: "machine location" })`Local`
+            : source.isLocal
+              ? gt`${{ label: displayLabel }} (Local)`
+              : displayLabel,
+          machine: source.machine,
+        },
+      ] as const;
+    }),
   );
   return { environmentLabelById, projectEnvironmentLocationById };
 }

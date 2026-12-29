@@ -559,8 +559,26 @@ export function usePendingThreadRequests(input: {
     if (!activePendingUserInput) {
       return false;
     }
-    // The option replaces the custom answer. Anything typed there is the user's text, so it
-    // goes back to the thread draft instead of vanishing, with what was attached to it.
+    const question = activePendingUserInput.questions.find((entry) => entry.id === questionId);
+    if (!question) {
+      return false;
+    }
+    if (question.multiSelect) {
+      setPendingUserInputAnswersByRequestId((existing) => ({
+        ...existing,
+        [activePendingRequestKey]: {
+          ...existing[activePendingRequestKey],
+          [questionId]: togglePendingUserInputOptionSelection(
+            question,
+            existing[activePendingRequestKey]?.[questionId],
+            optionValue,
+          ),
+        },
+      }));
+      return true;
+    }
+    // Single-select replaces the custom answer. Move typed text and attachments back to the
+    // thread draft instead of dropping them.
     const displacedAnswer =
       readPendingUserInputDraft(draftScope).activePendingDraftAnswers[questionId]?.customAnswer;
     const currentPrompt =

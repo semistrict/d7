@@ -30,6 +30,8 @@ export interface EnvironmentConnectionPresentation {
    */
   readonly awaitingApproval?: true;
   readonly signInMissing?: true;
+  /** True when the server reports this remote host is offline (as opposed to this device losing network). */
+  readonly hostOffline?: true;
 }
 
 /**
@@ -202,6 +204,54 @@ function mcpUrlFromBase(httpBaseUrl: string): string | null {
   url.search = "";
   url.hash = "";
   return url.toString();
+}
+
+const ENVIRONMENT_ID_PREFIX = /^env[-_]/i;
+
+/** Short stable identifier used to distinguish environments that share a display name. */
+function shortEnvironmentId(environmentId: string, length = 4): string {
+  const stripped = environmentId.replace(ENVIRONMENT_ID_PREFIX, "").trim();
+  const compact = stripped.replaceAll(/[^a-zA-Z0-9]/g, "");
+  const source = compact.length > 0 ? compact : environmentId.trim();
+  return source.slice(0, length);
+}
+
+/**
+ * Returns a display label per environment, appending a short ID suffix only when
+ * two or more environments share the same label (case-insensitive).
+ */
+export function disambiguateEnvironmentLabels<TId extends string>(
+  environments: ReadonlyArray<{ readonly environmentId: TId; readonly label: string }>,
+): ReadonlyMap<TId, string> {
+  const groups = new Map<string, Array<{ readonly environmentId: TId; readonly label: string }>>();
+  for (const environment of environments) {
+    const key = environment.label.trim().toLowerCase();
+    const bucket = groups.get(key);
+    if (bucket === undefined) groups.set(key, [environment]);
+    else bucket.push(environment);
+  }
+  const result = new Map<TId, string>();
+  for (const bucket of groups.values()) {
+    if (bucket.length <= 1) {
+      const only = bucket[0]!;
+      result.set(only.environmentId, only.label);
+      continue;
+    }
+    const maxLength = Math.max(...bucket.map((entry) => entry.environmentId.length));
+    let tags: ReadonlyArray<string> = [];
+    for (let length = 4; length <= maxLength; length += 2) {
+      tags = bucket.map((entry) => shortEnvironmentId(entry.environmentId, length));
+      if (new Set(tags).size === bucket.length) break;
+    }
+    if (new Set(tags).size < bucket.length) {
+      tags = bucket.map((entry) => entry.environmentId);
+    }
+    for (let index = 0; index < bucket.length; index += 1) {
+      const entry = bucket[index]!;
+      result.set(entry.environmentId, `${entry.label} (${tags[index]!})`);
+    }
+  }
+  return result;
 }
 
 export function connectionCatalogDisplayUrl(entry: ConnectionCatalogEntry): string | null {

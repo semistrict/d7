@@ -45,6 +45,7 @@ import {
   useServerConfigEnvironmentIds,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
+import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useEnvironmentIdentities } from "../state/environments";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
@@ -54,6 +55,11 @@ import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
+import {
+  applyWorkstreamUpserted,
+  resetMultiplayerLiveStoreForTests,
+} from "./cloud/multiplayer/multiplayerLiveStore";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 import { SidebarProvider } from "./ui/sidebar";
@@ -73,6 +79,7 @@ vi.mock("./sidebar/SidebarThreadRow", { spy: true });
 vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
+vi.mock("./cloud/DockyardOrgSwitcher", { spy: true });
 vi.mock("../state/terminalSessions", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -239,6 +246,267 @@ it("offers a way back when the environment filter hides every thread", async () 
   await screen.getByRole("button", { name: "Show all environments" }).click();
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
+});
+
+function setupWorkstreamScopeTest(stack: DisposableStack) {
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  stack.defer(() => resetMultiplayerLiveStoreForTests());
+  resetMultiplayerLiveStoreForTests();
+
+  const web = project("web");
+  const api = project("api");
+  const inWorkstream = threadShell(web.id, 0);
+  const outsideWorkstream = threadShell(api.id, 1);
+  applyWorkstreamUpserted({
+    id: "ws_alpha",
+    title: "Alpha launch",
+    goal: "Ship alpha",
+    status: "active",
+    teamId: null,
+    teamSlug: null,
+    coordinator: {
+      threadId: inWorkstream.id,
+      environmentId: inWorkstream.environmentId,
+      ownerUserId: "u1",
+      ownerDisplayName: "Ramon",
+      ownerAvatarUrl: null,
+      avatarSeed: "ws-alpha-avatar",
+      assignedAt: 1,
+      leaseState: "active",
+      leaseExpiresAt: null,
+    },
+  });
+
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [],
+    sidebarWorkstreamScopeId: null,
+  });
+  vi.mocked(useDockyardContext).mockReturnValue({
+    forge: {
+      kind: "github",
+      displayName: "GitHub",
+      host: "github.com",
+      orgUrl: "https://github.com/semistrict",
+      membersUrl: "https://github.com/orgs/semistrict/people",
+      teamsUrl: "https://github.com/orgs/semistrict/teams",
+    },
+    user: {
+      userId: "u1",
+      login: "ramon",
+      username: "ramon",
+      githubLogin: "ramon",
+      displayName: "Ramon",
+      avatarUrl: null,
+      profileUrl: "https://github.com/ramon",
+      githubConnected: true,
+      myTeamIds: [],
+      myTeamSlugs: [],
+    },
+    activeOrg: {
+      orgId: "org1",
+      slug: "semistrict",
+      login: "semistrict",
+      name: "semistrict",
+      avatarUrl: null,
+      htmlUrl: "https://github.com/semistrict",
+      isPersonal: false,
+      role: "owner",
+      roles: ["owner"],
+      permissions: [],
+      isAdmin: true,
+    },
+    orgs: [],
+    members: [],
+    teams: [],
+  });
+  vi.mocked(useProjects).mockReturnValue([web, api]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([inWorkstream, outsideWorkstream]);
+  stack.defer(() => vi.mocked(useDockyardContext).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+}
+
+it("filters and clears threads by workstream from the sidebar scope menu", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+
+  await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
+  await expect.element(page.getByPlaceholder("Search workstreams and projects...")).toBeVisible();
+  await page.getByRole("option", { name: "Alpha launch" }).click();
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe("ws_alpha");
+
+  await screen.getByRole("combobox", { name: "Workstream: Alpha launch", exact: true }).click();
+  await page.getByRole("option", { name: "Alpha launch" }).click();
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+});
+
+it("clears the workstream filter pill while staying on the workstream route", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+
+  const routeReveal = { observedKey: null, pendingKey: null };
+  const root = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={routeReveal} />
+      </SidebarProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute: () => root, path: "/" }),
+      createRoute({ getParentRoute: () => root, path: "/workstreams/$workstreamId" }),
+    ]),
+    history: createMemoryHistory({ initialEntries: ["/workstreams/ws_alpha"] }),
+    disableGlobalCatchBoundary: true,
+  });
+
+  await using screen = await render(
+    <I18nProvider>
+      <RouterProvider router={router} />
+    </I18nProvider>,
+    { router: false },
+  );
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe("ws_alpha");
+
+  await screen.getByTestId("sidebar-workstream-scope-pill").click();
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+});
+
+it("hides completed workstreams from the sidebar list until searched and supports right-click actions", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+  applyWorkstreamUpserted({
+    id: "ws_done",
+    title: "Finished cleanup",
+    goal: "All done",
+    status: "completed",
+    teamId: null,
+    teamSlug: null,
+    coordinator: null,
+  });
+
+  const { readLocalApi } = await import("../localApi");
+  const localApi = readLocalApi();
+  expect(localApi).toBeDefined();
+  let nextMenuChoice: string | null = null;
+  let capturedMenuIds: string[] = [];
+  const showSpy = vi.spyOn(localApi!.contextMenu, "show").mockImplementation(async (items) => {
+    capturedMenuIds = items.map((item) => item.id);
+    return nextMenuChoice as never;
+  });
+  stack.defer(() => showSpy.mockRestore());
+
+  const patchBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+  using _fetchStub = stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (init?.method === "PATCH" && url.includes("/api/dockyard/workstreams/")) {
+        patchBodies.push({ url, body });
+        const id = url.split("/").at(-1) ?? "ws_alpha";
+        return Response.json({
+          workstream: {
+            id,
+            title: typeof body.title === "string" ? body.title : "Alpha launch",
+            goal: "Ship alpha",
+            status: typeof body.status === "string" ? body.status : "active",
+            teamId: null,
+            teamSlug: null,
+            coordinator: body.status === "completed" ? null : undefined,
+          },
+        });
+      }
+      return Response.json({ error: "Not found" }, { status: 404 });
+    }),
+  );
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  // Active workstream is shown, completed workstream does not stick around.
+  await expect.element(screen.getByRole("link", { name: /Alpha launch/ })).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: /Finished cleanup/ }))
+    .not.toBeInTheDocument();
+
+  // Searching reveals completed workstreams with their status label.
+  const searchInput = screen.getByPlaceholder("Search");
+  await userEvent.fill(searchInput, "Finished");
+  await expect.element(screen.getByRole("link", { name: /Finished cleanup/ })).toBeVisible();
+  await userEvent.clear(searchInput);
+  await expect
+    .element(screen.getByRole("link", { name: /Finished cleanup/ }))
+    .not.toBeInTheDocument();
+
+  // Right-clicking an active workstream offers workstream actions and inline rename works.
+  nextMenuChoice = "rename";
+  const alphaRow = screen.getByRole("link", { name: /Alpha launch/ });
+  alphaRow
+    .element()
+    .dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 }),
+    );
+  await expect.element(screen.getByRole("textbox", { name: "Workstream title" })).toBeVisible();
+  expect(capturedMenuIds).toEqual([
+    "filter-toggle",
+    "status:completed",
+    "status:paused",
+    "rename",
+    "open-coordinator",
+    "stop-coordinator",
+    "copy-link",
+    "copy-id",
+    "status:archived",
+    "delete",
+  ]);
+  const renameInput = screen.getByRole("textbox", { name: "Workstream title" });
+  await userEvent.fill(renameInput, "Alpha renamed");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("link", { name: /Alpha renamed/ })).toBeVisible();
+  expect(patchBodies.at(-1)?.body).toEqual({ title: "Alpha renamed" });
+
+  // Right-clicking and marking completed removes it from the active list and clears scope.
+  useUiStateStore.getState().setSidebarWorkstreamScopeId("ws_alpha");
+  nextMenuChoice = "status:completed";
+  screen
+    .getByRole("link", { name: /Alpha renamed/ })
+    .element()
+    .dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 }),
+    );
+  await expect.element(screen.getByRole("link", { name: /Alpha renamed/ })).not.toBeInTheDocument();
+  expect(patchBodies.at(-1)?.body).toEqual({ status: "completed" });
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
 });
 
 // regression: #33251 opening a thread outside the project filter reset it to All projects
@@ -921,6 +1189,78 @@ describe("sidebar thread click", () => {
     expect(navigate).toHaveBeenCalledWith(
       expect.objectContaining({ params: expect.objectContaining({ threadId: "thread-1" }) }),
     );
+  });
+});
+
+describe("sidebar rename", () => {
+  it("keeps the row while it is renamed, and ends the rename when the row leaves", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const proj = project("t3code");
+    const idle = threadShell(proj.id, 0);
+    const other = threadShell(proj.id, 1);
+    const running: EnvironmentThreadShell = {
+      ...idle,
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-active"),
+        providerInstanceId: idle.providerInstanceId,
+        providerName: null,
+        lastError: null,
+        updatedAt: "2026-01-01T00:05:00.000Z",
+      },
+    };
+    for (const scope of [vi.mocked(readEnvironmentScope), vi.mocked(useEnvironmentScope)]) {
+      scope.mockReturnValue(true);
+      stack.defer(() => scope.mockRestore());
+    }
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    const show = (...threads: EnvironmentThreadShell[]) => {
+      vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+      return (
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      );
+    };
+    await using screen = await render(show(idle, other));
+    const row = (thread: EnvironmentThreadShell) =>
+      screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${thread.id}"]`);
+    const title = screen.getByRole("textbox", { name: "Thread title" });
+    const rename = async (thread: EnvironmentThreadShell) => {
+      await vi.waitFor(() => expect(row(thread)).not.toBeNull());
+      await act(() => row(thread)!.focus());
+      await userEvent.keyboard("{F2}");
+      await expect.element(title).toHaveFocus();
+    };
+
+    await rename(idle);
+    await userEvent.keyboard("New");
+    await screen.rerender(show(running, other));
+    await userEvent.keyboard("er");
+    await expect.element(title).toHaveValue("Newer");
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(row(idle)).toBeNull());
+
+    await rename(other);
+    await screen.rerender(show(running, { ...other, archivedAt: "2026-01-02T00:00:00.000Z" }));
+    await vi.waitFor(() => expect(row(other)).toBeNull());
+    await screen.rerender(show(running, other));
+    await vi.waitFor(() => expect(row(other)).not.toBeNull());
+    expect(title.query()).toBeNull();
   });
 });
 
@@ -1760,6 +2100,124 @@ describe("sidebar thread hover card", () => {
       );
     await expect.poll(() => cardLine()?.getAttribute("dir")).toBe("rtl");
   });
+
+  it("shows a workstream summary hover card when hovering a sidebar workstream row", async () => {
+    using stack = new DisposableStack();
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    stack.defer(() => resetMultiplayerLiveStoreForTests());
+    resetMultiplayerLiveStoreForTests();
+
+    applyWorkstreamUpserted({
+      id: "ws_security_minder",
+      title: "Security Minder",
+      goal: "Track and drive resolution of open High security findings across all repos.",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      projectRepos: [
+        "semistrict/hotbed",
+        "semistrict/d7",
+        "semistrict/cladefs",
+        "semistrict/falsim",
+      ],
+      taskCount: 19,
+      doneTaskCount: 0,
+      readyTaskCount: 19,
+      checkCount: 2,
+      passingCheckCount: 2,
+      failingCheckCount: 0,
+      threadCount: 4,
+      coordinator: {
+        avatarSeed: "workstream-coordinator:ws_security_minder",
+        threadId: "coord_sec",
+        environmentId: null,
+        ownerUserId: "u1",
+        ownerDisplayName: "Ramon",
+        ownerAvatarUrl: null,
+        assignedAt: 1000,
+        leaseState: "active",
+        checkpoint: {
+          summary: "19 findings filed.",
+          currentFocus: "Watching for task claims and fix evidence across all 19 findings.",
+          nextSteps: [],
+          openQuestions: [],
+          updatedAt: 1000,
+          updatedByThreadId: "coord_sec",
+        },
+      },
+    });
+
+    vi.mocked(useDockyardContext).mockReturnValue({
+      forge: {
+        kind: "github",
+        displayName: "GitHub",
+        host: "github.com",
+        orgUrl: "https://github.com/semistrict",
+        membersUrl: "https://github.com/orgs/semistrict/people",
+        teamsUrl: "https://github.com/orgs/semistrict/teams",
+      },
+      user: {
+        userId: "u1",
+        login: "ramon",
+        username: "ramon",
+        githubLogin: "ramon",
+        displayName: "Ramon",
+        avatarUrl: null,
+        profileUrl: "https://github.com/ramon",
+        githubConnected: true,
+        myTeamIds: [],
+        myTeamSlugs: [],
+      },
+      activeOrg: {
+        orgId: "org1",
+        slug: "semistrict",
+        login: "semistrict",
+        name: "semistrict",
+        avatarUrl: null,
+        htmlUrl: "https://github.com/semistrict",
+        isPersonal: false,
+        role: "owner",
+        roles: ["owner"],
+        permissions: [],
+        isAdmin: true,
+      },
+      orgs: [],
+      members: [],
+      teams: [],
+    });
+    stack.defer(() => vi.mocked(useDockyardContext).mockRestore());
+
+    await using screen = await render(
+      <SharedTooltipProvider>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </SharedTooltipProvider>,
+    );
+
+    const row = screen.getByRole("link", { name: /Security Minder/ });
+    await userEvent.hover(row);
+
+    await expect
+      .element(
+        page.getByText(
+          "Track and drive resolution of open High security findings across all repos.",
+        ),
+      )
+      .toBeVisible();
+    const popup = document.querySelector('[data-slot="tooltip-popup"]');
+    expect(popup).not.toBeNull();
+    expect(popup?.textContent).toContain("Active");
+    expect(popup?.textContent).toContain("hotbed · d7 · cladefs +1");
+    expect(popup?.textContent).toContain("0/19 tasks · 19 ready");
+    expect(popup?.textContent).toContain("2/2 checks passing");
+    expect(popup?.textContent).toContain("4 threads");
+    expect(popup?.textContent).toContain("Coordinator watching · Ramon");
+    expect(popup?.textContent).toContain(
+      "Watching for task claims and fix evidence across all 19 findings.",
+    );
+  });
 });
 
 describe("sidebar thread project name", () => {
@@ -1802,5 +2260,79 @@ describe("sidebar thread project name", () => {
     await expect
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
+  });
+
+  it("places a persistent agent avatar in the projectIcon slot on card rows, falling back to the title line when hidden", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+
+    const scratchProject: Project = {
+      ...project("scratch"),
+      title: "No project",
+      isScratch: true,
+    };
+    const coordinatorThread = makeThreadFixture({
+      environmentId: scratchProject.environmentId,
+      projectId: scratchProject.id,
+      id: ThreadId.make("coord-thread"),
+      title: "Rollout Coordinator",
+      hasPendingUserInput: true,
+      persistentIdentity: {
+        name: "Rollout Coordinator",
+        description: "Coordinates rollout",
+        avatarSeed: "workstream-coordinator:ws_rollout",
+      },
+    });
+    vi.mocked(useProjects).mockReturnValue([scratchProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([coordinatorThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+
+    {
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+
+      const card = () =>
+        screen.container.querySelector<HTMLElement>('[data-testid="sidebar-row-card"]');
+      await expect.poll(card).not.toBeNull();
+      const lines = Array.from(card()!.firstElementChild!.children) as Array<HTMLElement>;
+
+      // Default layout: avatar replaces projectIcon on the top line, not duplicated on the title line.
+      expect(
+        lines[0]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).not.toBeNull();
+      expect(
+        lines[1]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).toBeNull();
+    }
+
+    // When projectIcon is hidden, the avatar falls back to the title line.
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: { hidden: ["projectIcon"] },
+    });
+    {
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+
+      const card = () =>
+        screen.container.querySelector<HTMLElement>('[data-testid="sidebar-row-card"]');
+      await expect.poll(card).not.toBeNull();
+      const lines = Array.from(card()!.firstElementChild!.children) as Array<HTMLElement>;
+
+      expect(
+        lines[0]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).toBeNull();
+      expect(
+        lines[1]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).not.toBeNull();
+    }
   });
 });

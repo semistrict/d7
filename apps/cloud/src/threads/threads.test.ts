@@ -11,6 +11,8 @@ import {
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import { buildWorkstreamWatchHold } from "@t3tools/contracts/workstreams";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -63,6 +65,14 @@ function createCloud() {
   function createOrg(id: string) {
     const org = {
       linked: [] as Array<string>,
+      watchHolds: [] as Array<{ readonly threadId: string; readonly hold: ThreadHold }>,
+      releasedWatchHolds: [] as Array<{
+        readonly workstreamId: string;
+        readonly owner: string;
+        readonly machineId: string;
+        readonly threadId: string;
+        readonly holdGen: string;
+      }>,
       reachable: true,
       news: new Map<string, WorkstreamThreadNews>(),
       async workstreamThreadsOf() {
@@ -72,6 +82,27 @@ function createCloud() {
           recap: org.news.get(threadId)?.about?.recap ?? null,
           reported: org.news.has(threadId),
         }));
+      },
+      async workstreamWatchHoldsOf() {
+        if (!org.reachable) throw new Error("Unreachable");
+        return org.watchHolds;
+      },
+      async releaseWorkstreamWatchHold(
+        workstreamId: string,
+        owner: string,
+        machineId: string,
+        threadId: string,
+        holdGen: string,
+      ) {
+        if (!org.reachable) throw new Error("Unreachable");
+        org.releasedWatchHolds.push({ workstreamId, owner, machineId, threadId, holdGen });
+        org.watchHolds = org.watchHolds.filter(
+          (entry) =>
+            !(
+              entry.threadId === threadId &&
+              entry.hold.id === `workstream-watch:${workstreamId}:${holdGen}`
+            ),
+        );
       },
       async recordWorkstreamThread(_owner: string, threadId: string, news: WorkstreamThreadNews) {
         if (!org.reachable) throw new Error("Unreachable");
@@ -146,7 +177,11 @@ function createCloud() {
       offers: () => frames().filter((f) => f.type === "offer"),
       async connect(protocol = 1) {
         socket = await upgradeSocket(() =>
-          record.fetch(new Request(`https://threads.internal/?id=env-${id}`)),
+          record.fetch(
+            new Request(`https://threads.internal/?id=env-${id}`, {
+              headers: { "X-D7-Machine-Id": id },
+            }),
+          ),
         );
         say({ type: "hello", protocol });
         await state.background();
@@ -191,7 +226,12 @@ function createCloud() {
           });
         }
       },
-      report(threadId: string, threadState: ThreadState, about?: ThreadAbout) {
+      report(
+        threadId: string,
+        threadState: ThreadState,
+        about?: ThreadAbout,
+        lifecycleActorThreadId?: string,
+      ) {
         sequence += 1;
         say({
           type: "report",
@@ -199,6 +239,9 @@ function createCloud() {
           sequence,
           state: threadState,
           ...(about === undefined ? {} : { about }),
+          ...(lifecycleActorThreadId === undefined
+            ? {}
+            : { lifecycleActorThreadId: ThreadId.make(lifecycleActorThreadId) }),
         });
       },
       async call(call: CloudCall): Promise<CloudCallResult> {
@@ -547,6 +590,57 @@ describe("threads in workstreams", () => {
     await machine.record.workstreamsChanged(OWNER);
     await vi.waitFor(() => expect(beta.news.get("t")).toMatchObject({ about: { recap } }));
 
+    // Local thread-watch turns carry fromWatch: true without a Dockyard deliveryId.
+    machine.report(
+      "t",
+      {
+        type: "idle",
+        lastTurn: {
+          id: "run-2",
+          outcome: "completed",
+          endedAt: "2026-12-25T12:05:00.000Z",
+          fromWatch: true,
+        },
+      },
+      about,
+    );
+    await vi.waitFor(() =>
+      expect(acme.news.get("t")).toMatchObject({
+        status: "idle",
+        fromWatch: true,
+        finishedAt: Date.parse("2026-12-25T12:05:00.000Z"),
+      }),
+    );
+
+    // Self-initiated settle and interrupt actor ids are forwarded in WorkstreamThreadNews.
+    machine.report(
+      "t",
+      {
+        type: "idle",
+        lastTurn: {
+          id: "run-3",
+          outcome: "stopped",
+          endedAt: "2026-12-25T12:06:00.000Z",
+          stoppedByThreadId: ThreadId.make("coord-1"),
+        },
+      },
+      about,
+    );
+    await vi.waitFor(() =>
+      expect(acme.news.get("t")).toMatchObject({
+        status: "idle",
+        stoppedByThreadId: "coord-1",
+      }),
+    );
+
+    machine.report("t", { type: "gone", reason: "settled" }, about, "coord-1");
+    await vi.waitFor(() =>
+      expect(acme.news.get("t")).toMatchObject({
+        status: "settled",
+        lifecycleActorThreadId: "coord-1",
+      }),
+    );
+
     acme.linked = [];
     beta.linked = [];
     await machine.record.workstreamsChanged(OWNER);
@@ -667,9 +761,18 @@ describe("Hotbed deliveries", () => {
       clientId: "https://hotbed.semistrict.com",
       organizationId: "hotbed-org",
     });
-    const start = await send(api + "/links", { method: "POST", headers });
+    const start = await send(api + "/links", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ organizationName: "Semistrict Hotbed", requestedBy: "alice" }),
+    });
     expect(start.status).toBe(201);
-    const { id, approvalUrl } = (await start.json()) as { id: string; approvalUrl: string };
+    const { id, approvalUrl, confirmationCode } = (await start.json()) as {
+      id: string;
+      approvalUrl: string;
+      confirmationCode: string;
+    };
+    expect(confirmationCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     const { cookie } = await sealSessionCookie(
       cloud.env,
       {
@@ -689,15 +792,25 @@ describe("Hotbed deliveries", () => {
     );
     expect((await send(approvalUrl + "wrong", { headers: { cookie } })).status).toBe(404);
     const read = await send(approvalUrl, { headers: { cookie } });
-    const form = (await read.text())
+    const html = await read.text();
+    expect(html).toContain("Semistrict Hotbed");
+    expect(html).toContain("hotbed-org");
+    expect(html).toContain("alice");
+    const form = html
       .match(/<form\b(?=[^>]*\bmethod="post")[^>]*\baction="([^"]+)"/)?.[1]
       ?.replaceAll("&amp;", "&");
     if (!form) throw new Error("Missing consent form");
-    const approve = (from: string) =>
-      send(form, { method: "POST", headers: { Origin: from, cookie } });
-    expect((await approve("https://other.d7.semistrict.com")).status).toBe(403);
-    expect((await approve(origin)).status).toBe(303);
-    expect((await approve(origin)).status).toBe(409);
+    const approve = (from: string, confirm?: string) => {
+      const body = new FormData();
+      if (confirm !== undefined) body.set("confirm", confirm);
+      return send(form, { method: "POST", headers: { Origin: from, cookie }, body });
+    };
+    expect((await approve("https://other.d7.semistrict.com", confirmationCode)).status).toBe(403);
+    // Missing or wrong confirmation is rejected without activating the link.
+    expect((await approve(origin)).status).toBe(400);
+    expect((await approve(origin, "WRONG-CODE")).status).toBe(400);
+    expect((await approve(origin, confirmationCode)).status).toBe(303);
+    expect((await approve(origin, confirmationCode)).status).toBe(409);
     const thread = api + "/threads/reviewed";
     const linkHeaders = { ...headers, "D7-Link-Id": id, "Idempotency-Key": "batch" };
     expect(
@@ -715,27 +828,53 @@ describe("Hotbed deliveries", () => {
       });
     return { cloud, machine, send, thread, linkHeaders, api, headers, id, enable };
   }
-  it("binds review submissions to the consenting administrator and Hotbed organization", async () => {
-    const { cloud, machine, send, thread, linkHeaders, api, headers, id } = await approvedLink();
+  it("binds integration submissions to the consenting administrator and Hotbed organization", async () => {
+    const { cloud, machine, send, thread, linkHeaders, api, headers, id, enable } =
+      await approvedLink();
+    expect((await enable("notifications")).status).toBe(303);
     const post = () =>
       send(thread + "/messages", {
         method: "POST",
         headers: linkHeaders,
-        body: JSON.stringify({ kind: "notice", mode: "queue", wake: "always", text: "review" }),
+        body: JSON.stringify({
+          kind: "notice",
+          mode: "queue",
+          event: "agent_message",
+          wake: "always",
+          text: "hello",
+        }),
       });
     const first = await post();
     expect(first.status).toBe(202);
     const queued = (await first.json()) as { id: string };
     expect(await (await post()).json()).toEqual(queued);
     await cloud.integration.alarm();
-    await machine.connect();
-    expect(machine.take("reviewed")).toMatchObject([{ text: "review" }]);
+    await machine.connect(2);
+    await machine.availability(true);
+    expect(machine.take("reviewed")).toMatchObject([{ text: "hello" }]);
     await machine.state.background();
     expect(
       await (await send(api + "/deliveries/" + queued.id, { headers: linkHeaders })).json(),
     ).toEqual({ id: queued.id, status: "accepted" });
     expect((await send(api + "/links/" + id, { headers, method: "DELETE" })).status).toBe(200);
     expect((await post()).status).toBe(403);
+  });
+
+  it("cancels legacy Hotbed review notices instead of dispatching them", async () => {
+    const { cloud, machine, send, thread, linkHeaders } = await approvedLink();
+    await machine.connect(2);
+    const response = await send(thread + "/messages", {
+      method: "POST",
+      headers: { ...linkHeaders, "Idempotency-Key": "review:legacy:1" },
+      body: JSON.stringify({ kind: "notice", mode: "queue", wake: "always", text: "review" }),
+    });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      status: "cancelled",
+      reason: "Replaced by native Dockyard 7 Cloud reviews",
+    });
+    await cloud.integration.alarm();
+    expect(machine.deliveries()).toEqual([]);
   });
   it("keeps answers queued on older or busy desktops and validates before dispatch", async () => {
     const { cloud, machine, send, thread, linkHeaders, api, enable } = await approvedLink();
@@ -892,6 +1031,7 @@ describe("Hotbed deliveries", () => {
   });
 
   const address = { threadId: "reviewed" };
+  const agentPolicy = { event: "agent_message" } as const;
   async function linked() {
     const cloud = createCloud();
     const machine = await cloud.link("a");
@@ -899,11 +1039,19 @@ describe("Hotbed deliveries", () => {
     machine.disconnect();
     const link = cloud.integration;
     link.propose("link", "hotbed-org", "proof");
-    expect(link.approve("wrong", { orgId: "org", owner: OWNER })).toBe(false);
-    expect(link.approve("proof", { orgId: "org", owner: OWNER })).toBe(true);
-    expect(link.approve("proof", { orgId: "other", owner: "other" })).toBe(false);
-    const result = await link.submit("batch", address, "review");
-    if (typeof result === "number") throw new Error("Review rejected " + result);
+    expect(
+      link.approve("wrong", { orgId: "org", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("conflict");
+    expect(link.approve("proof", { orgId: "org", owner: OWNER })).toBe("invalid_confirmation");
+    expect(
+      link.approve("proof", { orgId: "org", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("approved");
+    expect(
+      link.approve("proof", { orgId: "other", owner: "other" }, { confirmText: "hotbed-org" }),
+    ).toBe("conflict");
+    link.enable({ owner: OWNER, orgId: "org" }, "notifications");
+    const result = await link.submit("batch", address, "notice", agentPolicy);
+    if (typeof result === "number") throw new Error("Notice rejected " + result);
     await link.alarm();
     return { cloud, link, machine, id: result.id };
   }
@@ -911,7 +1059,6 @@ describe("Hotbed deliveries", () => {
   it("requires fresh confirmation after sleep and drops a superseded answer before dispatch", async () => {
     const { link, machine, cloud, id } = await linked();
     link.delivery(id, true);
-    link.enable({ owner: OWNER, orgId: "org" }, "notifications");
     const answer = await link.submit("question", address, "answer", { event: "question" });
     if (typeof answer === "number") throw new Error("Question rejected");
     await link.alarm();
@@ -928,34 +1075,44 @@ describe("Hotbed deliveries", () => {
   });
   it("keeps the receipt across HTTP retries, lost acknowledgements and later batches", async () => {
     const { machine, link, id } = await linked();
-    expect(await link.submit("batch", address, "different")).toBe(409);
-    expect(await link.submit("batch", address, "review")).toEqual({ id, status: "queued" });
-    await link.submit("next", address, "next review");
-    await machine.connect();
+    expect(await link.submit("batch", address, "different", agentPolicy)).toBe(409);
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toEqual({
+      id,
+      status: "queued",
+    });
+    await link.submit("next", address, "next notice", agentPolicy);
+    await machine.connect(2);
+    await machine.availability(true);
     const first = machine.deliveries();
     expect(first).toMatchObject([
-      { text: "review", notice: { summary: "Hotbed review" }, mode: "queue" },
+      { text: "notice", policy: { event: "agent_message" }, mode: "queue" },
     ]);
     expect(link.delivery(id, true)).toBe(409);
     machine.disconnect();
-    await machine.connect();
+    await machine.connect(2);
+    await machine.availability(true);
     expect(machine.take("reviewed")).toEqual(first);
     await machine.state.background();
-    expect(await link.submit("batch", address, "review")).toEqual({ id, status: "accepted" });
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toEqual({
+      id,
+      status: "accepted",
+    });
     await link.alarm();
+    await machine.availability(true);
     await machine.state.background();
-    expect(machine.take("reviewed")).toMatchObject([{ text: "next review" }]);
+    expect(machine.take("reviewed")).toMatchObject([{ text: "next notice" }]);
     await machine.state.background();
   });
 
   it.each(["cancel", "revoke", "lose access"])(
-    "never dispatches waiting reviews after %s",
+    "never dispatches waiting notices after %s",
     async (action) => {
       const { machine, link, id, cloud } = await linked();
       if (action === "cancel") expect(link.delivery(id, true)).toEqual({ id, status: "cancelled" });
       if (action === "revoke") link.revoke();
       if (action === "lose access") cloud.removeAdmin();
-      await machine.connect();
+      await machine.connect(2);
+      await machine.availability(true);
       expect(machine.deliveries()).toEqual([]);
       expect(link.delivery(id, false)).toMatchObject({
         status: action === "lose access" ? "failed" : "cancelled",
@@ -971,17 +1128,23 @@ describe("Hotbed deliveries", () => {
     machine.disconnect();
     const link = cloud.integration;
     link.propose("link", "hotbed-org", "proof");
-    link.approve("proof", { orgId: "team", owner: OWNER });
-    expect(await link.submit("batch", address, "review")).toBe(403);
+    expect(
+      link.approve("proof", { orgId: "team", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("approved");
+    link.enable({ owner: OWNER, orgId: "team" }, "notifications");
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toBe(403);
     team.linked.push("reviewed");
-    expect(await link.submit("batch", address, "review")).toMatchObject({ status: "queued" });
+    expect(await link.submit("batch", address, "notice", agentPolicy)).toMatchObject({
+      status: "queued",
+    });
     await link.alarm();
     team.linked.length = 0;
-    await machine.connect();
+    await machine.connect(2);
+    await machine.availability(true);
     expect(machine.deliveries()).toEqual([]);
   });
 
-  it("releases a waiting review if the desktop was unlinked while offline", async () => {
+  it("releases a waiting notice if the desktop was unlinked while offline", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const { link, machine, id } = await linked();
@@ -997,18 +1160,124 @@ describe("Hotbed deliveries", () => {
   it("refuses ambiguous addresses and follows a confirmed move under the same delivery id", async () => {
     const { machine, link, id, cloud } = await linked();
     const other = await cloud.link("b");
+    other.disconnect();
+    await other.connect(2);
     other.record.save(other.environmentId, "thread:reviewed", "1", new ArrayBuffer(1));
-    expect(await link.submit("collision", address, "new")).toBe(409);
-    await machine.connect();
+    expect(await link.submit("collision", address, "new", agentPolicy)).toBe(409);
+    await machine.connect(2);
+    await machine.availability(true);
     const [original] = machine.take("reviewed", {
       environmentId: other.environmentId,
       threadId: ThreadId.make("reviewed"),
     });
     await machine.state.background();
     await link.alarm();
+    await other.availability(true);
     await other.state.background();
     expect(other.take("reviewed")).toEqual([original]);
     await other.state.background();
     expect(link.delivery(id, false)).toEqual({ id, status: "accepted" });
+  });
+
+  it("syncs workstream watch holds to protocol v4 machines, hides them from older machines, and scopes Stop releases by generation", async () => {
+    const cloud = createCloud();
+    const org = cloud.org("org");
+    const hold = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      holdGen: "gen1",
+      title: "Falsim coverage",
+      ongoing: true,
+      filterThreadIds: ["t1", "t2"],
+      openedAt: "2026-01-01T00:00:00.000Z",
+    });
+    org.watchHolds.push({ threadId: "watcher", hold });
+
+    const machine = await cloud.link("a");
+    // Older protocol v3 machines never see workstream holds in welcome or sync-holds.
+    await machine.connect(3);
+    expect(machine.welcome().syncHolds).toBeUndefined();
+    expect(machine.welcome().holds).toEqual([]);
+    expect(machine.frames().some((frame) => frame.type === "sync-holds")).toBe(false);
+
+    // Protocol v4 machines receive cached syncHolds + seq on welcome and live sync-holds updates.
+    await machine.connect(4);
+    expect(machine.welcome().syncHolds).toEqual([
+      { threadId: ThreadId.make("watcher"), holds: [hold] },
+    ]);
+    expect(machine.welcome().syncHoldsSeq).toBeGreaterThan(0);
+    expect(machine.welcome().holds).toEqual([
+      { threadId: ThreadId.make("watcher"), holdIds: [hold.id] },
+    ]);
+
+    const updatedHold = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      holdGen: "gen1",
+      title: "Falsim coverage",
+      ongoing: true,
+      openedAt: "2026-01-01T00:00:00.000Z",
+    });
+    org.watchHolds = [{ threadId: "watcher", hold: updatedHold }];
+    const syncResult = await machine.record.workstreamWatchesChanged(OWNER, "a");
+    expect(syncResult).toEqual({
+      ok: true,
+      seq: expect.any(Number),
+      holds: [{ threadId: "watcher", holds: [updatedHold] }],
+    });
+    const syncFrame = machine.frames().findLast((frame) => frame.type === "sync-holds");
+    expect(syncFrame).toMatchObject({
+      type: "sync-holds",
+      seq: syncResult.ok ? syncResult.seq : -1,
+      holds: [{ threadId: ThreadId.make("watcher"), holds: [updatedHold] }],
+    });
+
+    // A failed refresh reports { ok: false, retry: false } (MachineDO owns its own refresh retry) instead of a stale sequence.
+    org.reachable = false;
+    expect(await machine.record.workstreamWatchesChanged(OWNER, "a")).toEqual({
+      ok: false,
+      retry: false,
+    });
+
+    // Releasing a watch hold also recalls queued wakes tagged with that hold generation.
+    machine.record.queueWorkstreamNotice(OWNER, "ws_other", {
+      id: "workstream-watch:ws_other:in-flight",
+      threadId: ThreadId.make("watcher"),
+      mode: "auto",
+      text: "Unrelated in-flight notice",
+    });
+    machine.record.queueWorkstreamNotice(OWNER, "ws_sync", {
+      id: "workstream-watch:ws_sync:queued-1",
+      threadId: ThreadId.make("watcher"),
+      mode: "auto",
+      holdId: updatedHold.id,
+      text: "Update from stopped watch",
+    });
+    machine.release("watcher", hold.id);
+    await machine.state.background();
+    expect(machine.take("watcher").map((delivery) => delivery.id)).toEqual([
+      "workstream-watch:ws_other:in-flight",
+    ]);
+    expect(machine.deliveries().map((delivery) => delivery.id)).not.toContain(
+      "workstream-watch:ws_sync:queued-1",
+    );
+    const holdGen2 = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      holdGen: "gen2",
+      title: "Falsim coverage",
+      ongoing: true,
+      openedAt: "2026-01-02T00:00:00.000Z",
+    });
+    org.watchHolds = [{ threadId: "watcher", hold: holdGen2 }];
+    org.reachable = true;
+    await machine.record.workstreamWatchesChanged(OWNER, "a");
+    expect(org.releasedWatchHolds).toEqual([
+      {
+        workstreamId: "ws_sync",
+        owner: OWNER,
+        machineId: "a",
+        threadId: "watcher",
+        holdGen: "gen1",
+      },
+    ]);
+    expect(org.watchHolds).toEqual([{ threadId: "watcher", hold: holdGen2 }]);
   });
 });

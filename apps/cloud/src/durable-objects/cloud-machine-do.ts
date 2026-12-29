@@ -222,6 +222,7 @@ interface CollabSocketAttachment {
   readonly threadId: string;
   readonly userId: string;
   readonly orgId: string;
+  readonly sessionId?: string;
   readonly role: CollabRole;
   readonly ownerUserId: string;
   readonly ownerDisplayName: string;
@@ -738,7 +739,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           environmentId: machine.environment_id,
           label: machine.label,
           online: true,
+          lastSeenAt: new Date().toISOString(),
           protocol: DOCKYARD_PROTOCOL_VERSION,
+          statusSeq: 1,
         }
       : null;
   }
@@ -889,7 +892,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     );
   }
 
-  async workstreamsChanged(owner: string): Promise<void> {
+  async workstreamsChanged(owner: string, _machineId?: string): Promise<void> {
     const machine = this.#machine;
     if (!machine || machine.owner !== owner) return;
     const cachedOrgs = await userProfileStub(this.env, owner)
@@ -2687,6 +2690,33 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return false;
   }
 
+  async listThreadProjectBindings(owner: string): Promise<{
+    readonly environmentId: string | null;
+    readonly bindings: ReadonlyArray<{
+      readonly threadId: string;
+      readonly localProjectId: string | null;
+      readonly repoCanonicalKey: string | null;
+      readonly repoFullName: string | null;
+    }>;
+  } | null> {
+    const machine = this.#machine;
+    if (!machine || machine.owner !== owner) return null;
+    return { environmentId: machine.environment_id, bindings: [] };
+  }
+
+  revokeCollabSessionSockets(sessionId: string, userId: string): void {
+    for (const ws of this.ctx.getWebSockets(`collab-session:${sessionId}`)) {
+      const att: unknown = ws.deserializeAttachment();
+      if (!isCollabAttachment(att)) continue;
+      if (userId && att.userId !== userId) continue;
+      try {
+        ws.close(4401, "Session revoked");
+      } catch {
+        // Ignore close errors on already-closing sockets.
+      }
+    }
+  }
+
   revokeCollabThreadAccess(input: {
     ownerUserId: string;
     threadId: string;
@@ -3177,6 +3207,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       const rawRole = request.headers.get("X-D7-Role")?.trim() ?? "";
       const userId = request.headers.get("X-D7-User-Id")?.trim() ?? "";
       const orgId = request.headers.get("X-D7-Org-Id")?.trim() ?? "";
+      const sessionId = request.headers.get("X-D7-Session-Id")?.trim() || undefined;
       if (!threadId || !ownerUserId || !userId || !orgId || !isCollabRole(rawRole)) {
         return new Response(null, { status: 400 });
       }
@@ -3194,11 +3225,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         threadId,
         userId,
         orgId,
+        ...(sessionId ? { sessionId } : {}),
         role: rawRole,
         ownerUserId,
         ownerDisplayName,
       };
-      this.ctx.acceptWebSocket(pair[1], ["collab", collabId, `collab-thread:${threadId}`]);
+      const tags = ["collab", collabId, `collab-thread:${threadId}`];
+      if (sessionId) tags.push(`collab-session:${sessionId}`);
+      this.ctx.acceptWebSocket(pair[1], tags);
       pair[1].serializeAttachment(attachment);
       pair[1].send(
         JSON.stringify({

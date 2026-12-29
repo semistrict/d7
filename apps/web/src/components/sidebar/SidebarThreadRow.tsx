@@ -1614,6 +1614,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   );
   // Components are created here rather than in itemNode, where the compiler cannot cache them:
   // a fresh element would re-render each one whenever the row does.
+  const persistentAgentAvatar =
+    thread.persistentIdentity != null ? (
+      <PersistentAgentAvatar
+        seed={resolvePersistentAgentAvatarSeed(thread)}
+        name={thread.persistentIdentity.name}
+        size={16}
+      />
+    ) : null;
   const projectFavicon = props.project ? (
     <ProjectFavicon
       project={props.project}
@@ -1712,10 +1720,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : topStatus ? (
     <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
   ) : null;
+  const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
       case "projectIcon":
-        return projectFavicon;
+        return persistentAgentAvatar ?? projectFavicon;
       case "projectName":
         return props.projectDisplayName ? (
           <span
@@ -1794,13 +1803,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
-            {thread.persistentIdentity != null ? (
-              <PersistentAgentAvatar
-                seed={resolvePersistentAgentAvatarSeed(thread)}
-                name={thread.persistentIdentity.name}
-                size={18}
-              />
-            ) : null}
+            {!shows("projectIcon") ? persistentAgentAvatar : null}
             {title}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
@@ -1946,7 +1949,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
-  const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
   if (variant !== "card") {
     const outline = variant === "outline";
@@ -2048,18 +2050,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               onPointerDown={intentPrefetch.onPointerDown}
               onDoubleClick={handleDoubleClick}
               onKeyDown={handleKeyDown}
+              data-touch-menu
               onContextMenu={handleContextMenu}
             />
           }
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : thread.persistentIdentity != null ? (
-              <PersistentAgentAvatar
-                seed={resolvePersistentAgentAvatarSeed(thread)}
-                name={thread.persistentIdentity.name}
-                size={16}
-              />
+            {inFolder ? null : persistentAgentAvatar !== null ? (
+              persistentAgentAvatar
             ) : !shows("projectIcon") ? null : (
               <span
                 className={cn(
@@ -2077,7 +2076,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : null}
               </span>
             )}
-            {outline && shows("projectIcon") ? projectFavicon : null}
+            {outline && shows("projectIcon") ? (persistentAgentAvatar ?? projectFavicon) : null}
+            {inFolder && (!outline || !shows("projectIcon")) ? persistentAgentAvatar : null}
             {questionBadgeIndicator}
             {draftIndicator}
             {title}
@@ -2282,6 +2282,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             onPointerDown={intentPrefetch.onPointerDown}
             onDoubleClick={handleDoubleClick}
             onKeyDown={handleKeyDown}
+            data-touch-menu
             onContextMenu={handleContextMenu}
           />
         }
@@ -2590,6 +2591,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               event.preventDefault();
             }}
             onClick={() => props.onSelect(props.thread)}
+            data-touch-menu
             onContextMenu={(event) => {
               event.preventDefault();
               props.onContextMenu(

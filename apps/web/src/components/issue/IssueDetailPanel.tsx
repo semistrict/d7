@@ -3,7 +3,7 @@ import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/is
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
 import { workflowRunsAboutIssue } from "@t3tools/client-runtime/workflows";
 import {
-  issueAssigneeHeld,
+  issueAssigneeSelection,
   issueAssigneeSearchView,
   issueAssigneesAfterPicks,
   issueLabelsAfterPicks,
@@ -14,6 +14,7 @@ import {
   noIssuePicks,
 } from "@t3tools/client-runtime/issue-selection";
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -77,6 +78,7 @@ import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
 import { PullRequestDetailTitleRow } from "../pullRequest/PullRequestDetailLayout";
+import { PullRequestOpenThreadButton } from "../pullRequest/PullRequestOpenThreadButton";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
 import {
   PullRequestMarkdown,
@@ -281,7 +283,8 @@ function IssueAssigneePicker({
       : null,
   );
   const view = issueAssigneeSearchView({
-    loaded: candidatesQuery.data?.assignees ?? [],
+    detail,
+    loaded: candidatesQuery.data?.assignees ?? null,
     searchable,
     query,
     debouncedQuery,
@@ -289,6 +292,7 @@ function IssueAssigneePicker({
   });
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const candidates = view.candidates;
+  const selection = issueAssigneeSelection(detail, draft);
   const onOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
@@ -343,19 +347,14 @@ function IssueAssigneePicker({
       onSelect={(candidate) =>
         setPicks({
           ...current,
-          draft: toggleSelection(
-            draft,
-            candidate.id,
-            candidate,
-            issueAssigneeHeld(detail, candidate),
-          ),
+          draft: selection.toggle(candidate),
         })
       }
     >
       {(candidate) => (
         <>
           <PullRequestActorLabel actor={candidate} tooltip={false} className="min-w-0 flex-1" />
-          {isSelected(draft, candidate.id, issueAssigneeHeld(detail, candidate)) ? (
+          {selection.selected(candidate) ? (
             <CheckIcon
               aria-label={gt({ context: "person is assigned to the issue" })`Assigned`}
               className="size-3.5 shrink-0"
@@ -374,11 +373,15 @@ type TimelineItem =
 function LinkedPullRequestRow({
   link,
   scope,
+  environmentId,
+  host,
   onSelect,
 }: {
   link: IssueLinkedPullRequest;
   /** The issue's own repository, left off a pull request that lives in it. */
   scope: string;
+  environmentId: EnvironmentId;
+  host?: string | undefined;
   onSelect: (() => void) | null;
 }) {
   const body = (
@@ -401,21 +404,35 @@ function LinkedPullRequestRow({
     </>
   );
   const className =
-    "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent";
-  return onSelect ? (
-    <button
-      type="button"
-      className={className}
-      onPointerEnter={preloadPullRequestDetailPanel}
-      onFocus={preloadPullRequestDetailPanel}
-      onClick={onSelect}
-    >
-      {body}
-    </button>
-  ) : (
-    <a href={link.url} target="_blank" rel="noopener noreferrer" className={className}>
-      {body}
-    </a>
+    "flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent";
+  return (
+    <div className="flex items-center gap-1">
+      {onSelect ? (
+        <button
+          type="button"
+          className={className}
+          onPointerEnter={preloadPullRequestDetailPanel}
+          onFocus={preloadPullRequestDetailPanel}
+          onClick={onSelect}
+        >
+          {body}
+        </button>
+      ) : (
+        <a href={link.url} target="_blank" rel="noopener noreferrer" className={className}>
+          {body}
+        </a>
+      )}
+      <PullRequestOpenThreadButton
+        target={{
+          url: link.url,
+          host,
+          repository: link.repository,
+          number: link.number,
+          environmentId,
+        }}
+        stopPropagation
+      />
+    </div>
   );
 }
 
@@ -498,7 +515,7 @@ export function IssueDetailPanel({
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
   const openLink = useOpenLink(threadRef);
-  const [editing, setEditing] = useState<"title" | "body" | null>(null);
+  const [editing, setEditing] = useState<{ readonly field: "title" | "body" } | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [changingState, setChangingState] = useState(false);
@@ -631,6 +648,7 @@ export function IssueDetailPanel({
   };
 
   const save = async (patch: { title?: string; body?: string }) => {
+    const titleForm = titleFormRef.current;
     setSaving(true);
     const result = await update({ environmentId, input: { ...reference, ...patch } });
     setSaving(false);
@@ -646,11 +664,20 @@ export function IssueDetailPanel({
       return;
     }
     refreshIssueLists(environmentId);
+    // A title editor reopened during the save started from the title it replaced.
+    const savedTitle = patch.title;
+    if (savedTitle !== undefined) {
+      setTitleDraft((current) => (current === detail.title ? savedTitle : current));
+    }
     // The disabled input drops focus to body while saving; don't steal it if the user moved on.
     const active = document.activeElement;
-    const focusHeld = active === document.body || titleFormRef.current?.contains(active) === true;
-    if (patch.title !== undefined && focusHeld) cancelEditing("title");
-    else setEditing(null);
+    const focusHeld = active === document.body || titleForm?.contains(active) === true;
+    if (titleForm !== null && titleFormRef.current === titleForm && focusHeld) {
+      cancelEditing("title");
+    } else {
+      // Every opening is a new object, so an editor opened during the save stays open.
+      setEditing((current) => (current === editing ? null : current));
+    }
   };
 
   const moveTo = async (state: string) => {
@@ -797,7 +824,7 @@ export function IssueDetailPanel({
             </div>
           ) : null}
 
-          {editing === "title" ? (
+          {editing?.field === "title" ? (
             <form
               ref={titleFormRef}
               className="mt-1 flex items-center gap-2"
@@ -849,7 +876,7 @@ export function IssueDetailPanel({
                   aria-label={gt`Edit title`}
                   onClick={() => {
                     setTitleDraft(detail.title);
-                    setEditing("title");
+                    setEditing({ field: "title" });
                   }}
                 />
               ) : null}
@@ -886,18 +913,18 @@ export function IssueDetailPanel({
           title={gt`Description`}
           keepMounted
           actions={
-            canEdit && editing !== "body" ? (
+            canEdit && editing?.field !== "body" ? (
               <PullRequestEditButton
                 ref={editDescriptionButtonRef}
                 aria-label={gt`Edit description`}
-                onClick={() => setEditing("body")}
+                onClick={() => setEditing({ field: "body" })}
               />
             ) : null
           }
         >
           <div className="flex flex-col gap-2">
             <PullRequestMarkdownContext value={markdownContext}>
-              {editing === "body" ? (
+              {editing?.field === "body" ? (
                 <PullRequestMarkdownEditor
                   value={detail.body}
                   cwd={cwd}
@@ -1002,8 +1029,11 @@ export function IssueDetailPanel({
                   key={`${link.repository}#${link.number}`}
                   link={link}
                   scope={detail.scope}
+                  environmentId={environmentId}
+                  host={reference.host}
                   onSelect={
-                    onSelectPullRequest
+                    // Only a git host's tracker shares its host with the change request it links.
+                    onSelectPullRequest && sourceControlClients.find(reference.tracker)
                       ? () =>
                           onSelectPullRequest({
                             projectId: reference.projectId,

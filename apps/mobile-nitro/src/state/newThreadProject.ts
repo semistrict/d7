@@ -9,7 +9,7 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
-import { environmentCatalog } from "./environments.ts";
+import { environmentCatalog, environmentPresentations } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import {
@@ -37,6 +37,7 @@ export function readNewThreadProject(project: EnvironmentProject): EnvironmentPr
           operateScopes.get(environmentId)?.canOperate === true,
         configs.get(environmentId),
         id,
+        appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId)),
       ),
   });
 }

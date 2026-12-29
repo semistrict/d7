@@ -12,6 +12,10 @@ import {
   collectAssistantCitations,
 } from "@t3tools/shared/assistantCitations";
 import { collectModelMentionsOutsideCodeBlocks } from "@t3tools/client-runtime/composer-model-mentions";
+import {
+  collectInlineDockyardReferencesOutsideCodeBlocks,
+  dockyardReferencesToPlainText,
+} from "@t3tools/client-runtime/dockyard-references";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -59,6 +63,8 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
 import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
+import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
+import { DockyardInlineEntityChip } from "../cloud/multiplayer/WorkstreamContextChip";
 import { ModelMentionChip } from "./ModelMentionChip";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
@@ -585,6 +591,20 @@ function QueuedMessageText(props: {
       ),
     });
   }
+  for (const reference of collectInlineDockyardReferencesOutsideCodeBlocks(text)) {
+    chips.push({
+      start: reference.start,
+      end: reference.end,
+      node: (
+        <DockyardInlineEntityChip
+          key={`${reference.start}:${reference.id}`}
+          reference={reference}
+          environmentId={props.environmentId}
+          fallback={reference.rawText}
+        />
+      ),
+    });
+  }
   const parts: ReactNode[] = [];
   let cursor = 0;
   for (const chip of chips.toSorted((left, right) => left.start - right.start)) {
@@ -623,9 +643,14 @@ function QueuedMessage(props: {
   const [expanded, setExpanded] = useState(false);
   const taskTitle = useScheduledTaskTitle(props.environmentId, scheduledTaskId);
   const senderTitle = useThreadTitle(senderRef, props.environmentId) || sender?.title?.trim();
+  const workstreamTitles = useWorkstreamTitles();
   const summaryText =
     attribution === "automation" || attribution === "agent"
-      ? assistantCitationsToPlainText(props.previewText).trim()
+      ? dockyardReferencesToPlainText(
+          assistantCitationsToPlainText(props.previewText),
+          (reference) =>
+            reference.kind === "workstream" ? workstreamTitles.get(reference.id) : undefined,
+        ).trim()
       : "";
   const fold =
     attribution === "automation"

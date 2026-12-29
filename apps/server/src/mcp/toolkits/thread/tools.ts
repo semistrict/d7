@@ -12,14 +12,9 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  McpEventDefinitions,
   OrchestrationV2ContextTransfer,
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2ThreadForkSourcePoint,
-  PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH,
-  PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH,
-  PERSISTENT_THREAD_NAME_MAX_LENGTH,
-  PersistentThreadIdentity,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -329,45 +324,9 @@ const McpEventsTool = Tool.make("t3_mcp_events", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-const ThreadIdentityTool = Tool.make("t3_thread_identity", {
-  description:
-    "Give a thread a persistent agent identity with a name and description (injected into all other threads across every project like skills so agents can route work to it with `t3_thread_send`), update it, or remove it with `clear: true`. ONLY invoke this when the user explicitly asks to make, update, or remove a persistent agent. Omit `threadId` for this thread. Optional `avatarSeed` customizes its profile picture. `eventSubscriptions` replaces the role’s recurring MCP events ([] clears). `assumeFromThreadId` moves the identity and subscriptions to an unassigned thread in this environment.",
-  parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
-    threadId: Schema.optional(ThreadId),
-    name: Schema.optional(
-      TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_NAME_MAX_LENGTH)),
-    ),
-    description: Schema.optional(
-      TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH)),
-    ),
-    avatarSeed: Schema.optional(
-      TrimmedNonEmptyString.check(Schema.isMaxLength(PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH)),
-    ),
-    eventSubscriptions: Schema.optional(McpEventDefinitions),
-    assumeFromThreadId: Schema.optional(ThreadId),
-    clear: Schema.optional(Schema.Boolean),
-  }),
-  success: Schema.Struct({
-    sequence: NonNegativeInt,
-    threadId: ThreadId,
-    persistentIdentity: Schema.NullOr(PersistentThreadIdentity),
-  }),
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    SecureRandom.SecureRandom,
-  ],
-})
-  .annotate(Tool.Title, "Set persistent agent identity")
-  .annotate(Tool.Strict, true)
-  .annotate(Tool.Destructive, true);
-
 const ThreadWatchTool = Tool.make("t3_thread_watch", {
   description:
-    "Watch threads or a group for failures, stops, completions, questions, approvals, PRs or stalls (stallAfterMinutes). Act on current results, then yield. No polling. Unwatch when done.",
+    "Watch local threads or a group on this machine for failures, stops, completions, questions, approvals, PR links/state changes (merged, closed, ready), settled/unsettled, or stalls (stallAfterMinutes). For cross-machine or cross-user threads, link them to a workstream and use `d7_watch_workstream`. Act on current results, then yield. No polling. Unwatch when done.",
   parameters: OrchestratorMcpThreadWatchInput,
   success: OrchestratorMcpThreadWatchResult,
   failure: OrchestratorMcpFailure,
@@ -449,7 +408,6 @@ export const ThreadToolkit = Toolkit.make(
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
-  ThreadIdentityTool,
   McpEventsTool,
   ThreadGroupTool,
   ThreadWatchTool,

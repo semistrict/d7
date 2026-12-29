@@ -1,11 +1,29 @@
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  isClosedWorkstreamStatus,
+  parseWorkstreamCoordinatorModelSelectionInput,
+  parseWorkstreamWatchFilter,
   sanitizeWorkstreamThreadDefaults,
+  validateWorkstreamPersistentAgentInput,
   WORKSTREAM_SYNC_BATCH,
+  type WorkstreamCoordinatorModelSelection,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
   type WorkstreamThreadDefaults,
+  type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
-import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
+import {
+  isWorkstreamPersistentAgentConflictError,
+  isWorkstreamPersistentAgentInvalidError,
+  stripWorkstreamPersistentAgentErrorPrefix,
+} from "../durable-objects/org-do.ts";
+import {
+  DOCKYARD_THREAD_TOOLS_PATH,
+  DOCKYARD_WATCH_HOLD_HEADER,
+} from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { orgStub, type AppEnv } from "../env.ts";
 import { formatCollaboratorPromptText, formatOrgMemberLabel } from "../lib/message-author.ts";
 import {
@@ -14,9 +32,14 @@ import {
   isThreadAccessRequestedRole,
   isWorkstreamItemKind,
   isWorkstreamStatus,
+  isWorkstreamTaskPriority,
   isWorkstreamTemplate,
+  validateWorkstreamItemPriority,
+  validateWorkstreamItemProjectRepos,
   validateWorkstreamItemStatus,
+  validateWorkstreamItemTags,
   validateWorkstreamTaskSchedulePatch,
+  WORKSTREAM_TASK_PRIORITIES,
   type WorkstreamTaskSchedulePatch,
 } from "../lib/multiplayer.ts";
 import type {
@@ -25,6 +48,7 @@ import type {
   ThreadAccessSummary,
   WorkstreamCheckStatus,
   WorkstreamStatus,
+  WorkstreamTaskPriority,
   WorkstreamTaskStatus,
   WorkstreamTemplate,
 } from "../lib/multiplayer-types.ts";
@@ -32,6 +56,7 @@ import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
 import { handleDockyardMemoryRoutes } from "./dockyard-memory-routes.ts";
 import { handleDockyardProjectRoutes } from "./dockyard-project-routes.ts";
+import { handleDockyardReviewRoutes } from "./dockyard-review-routes.ts";
 import {
   machineStub,
   requestingMachineId,
@@ -68,15 +93,48 @@ async function readOptionalJsonObject(request: Request): Promise<Record<string, 
   }
 }
 
-function parseOptionalTaskFields(body: Record<string, unknown>):
+function parseOptionalTaskFields(
+  body: Record<string, unknown>,
+  kind: "task" | "check" | "note" = "task",
+):
   | {
       readonly ok: true;
+      readonly priority?: WorkstreamTaskPriority | null;
+      readonly tags?: ReadonlyArray<string> | null;
+      readonly projectRepos?: ReadonlyArray<string> | null;
       readonly prompt?: string | null;
       readonly provenance?: unknown;
       readonly schedule?: WorkstreamTaskSchedulePatch | null;
       readonly autoFileAfterMs?: number | null;
     }
   | { readonly ok: false; readonly error: string } {
+  let priority: WorkstreamTaskPriority | null | undefined;
+  if (body.priority !== undefined) {
+    const checked = validateWorkstreamItemPriority(kind, body.priority);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    priority = checked.priority;
+  }
+
+  let tags: ReadonlyArray<string> | null | undefined;
+  if (body.tags !== undefined) {
+    const checked = validateWorkstreamItemTags(kind, body.tags);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    tags = checked.tags;
+  }
+
+  let projectRepos: ReadonlyArray<string> | null | undefined;
+  if (body.projectRepos !== undefined) {
+    const checked = validateWorkstreamItemProjectRepos(kind, body.projectRepos);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    projectRepos = checked.projectRepos;
+  }
+
   let prompt: string | null | undefined;
   if (body.prompt !== undefined) {
     if (body.prompt !== null && typeof body.prompt !== "string") {
@@ -127,6 +185,9 @@ function parseOptionalTaskFields(body: Record<string, unknown>):
 
   return {
     ok: true,
+    ...(priority !== undefined ? { priority } : {}),
+    ...(tags !== undefined ? { tags } : {}),
+    ...(projectRepos !== undefined ? { projectRepos } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(hasProvenance ? { provenance } : {}),
     ...(schedule !== undefined ? { schedule } : {}),
@@ -149,6 +210,9 @@ export async function handleDockyardMultiplayerRoutes(
     githubLogin: session.githubLogin,
   });
   const orgDo = orgStub(env, session.orgId);
+
+  const reviewResponse = await handleDockyardReviewRoutes(request, env, session);
+  if (reviewResponse) return reviewResponse;
 
   const projectResponse = await handleDockyardProjectRoutes(request, env, session);
   if (projectResponse) return projectResponse;
@@ -180,7 +244,11 @@ export async function handleDockyardMultiplayerRoutes(
       return json({ error: "A thread on a linked machine with write access is required." }, 403);
     if (method === "GET") return json({ tools: threadToolCatalog });
     if (method === "POST")
-      return callThreadTool(orgDo, source, await readOptionalJsonObject(request));
+      return callThreadTool(orgDo, source, await readOptionalJsonObject(request), {
+        environmentId: triggeringEnvironmentId,
+        displayName,
+        avatarUrl: session.avatarUrl,
+      });
     return json({ error: "Method not allowed." }, 405);
   }
 
@@ -189,12 +257,32 @@ export async function handleDockyardMultiplayerRoutes(
     if (method !== "PUT" && method !== "DELETE") return json({ error: "Method not allowed." }, 405);
     if (!canWrite || !source)
       return json({ error: "A thread on a linked machine with write access is required." }, 403);
-    const result = await orgDo.setWorkstreamWatch(
-      decodeURIComponent(watchMatch[1]),
-      source,
-      method === "PUT",
+    let filter: WorkstreamWatchFilter | undefined;
+    if (method === "PUT") {
+      const body = await readOptionalJsonObject(request);
+      if (body === null) {
+        return json({ error: "Expected a JSON object body." }, 400);
+      }
+      const parsed = parseWorkstreamWatchFilter(body);
+      if (!parsed.ok) return json({ error: parsed.error }, 400);
+      filter = parsed.filter;
+    }
+    const wsId = decodeURIComponent(watchMatch[1]);
+    const result = await orgDo.setWorkstreamWatch(wsId, source, method === "PUT", filter);
+    if (!result) return json({ error: "Active workstream not found." }, 404);
+    const syncHeader = await orgDo.syncMachineWatchHolds(
+      source.owner,
+      source.machine,
+      source.watcher,
     );
-    return result ? json(result) : json({ error: "Active workstream not found." }, 404);
+    const response = json(result);
+    if (syncHeader !== null) {
+      response.headers.set(
+        DOCKYARD_WATCH_HOLD_HEADER,
+        encodeURIComponent(JSON.stringify(syncHeader)),
+      );
+    }
+    return response;
   }
 
   // GET /api/dockyard/workstreams/:id/events
@@ -255,6 +343,15 @@ export async function handleDockyardMultiplayerRoutes(
     const rawBranch = typeof body?.branch === "string" ? body.branch.trim() || null : null;
     const rawAvatarSeed =
       typeof body?.avatarSeed === "string" ? body.avatarSeed.trim() || null : null;
+    let modelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
+    if (body?.modelSelection !== undefined) {
+      const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+        body.modelSelection,
+        "modelSelection",
+      );
+      if (!parsed.ok) return json({ error: parsed.error }, 400);
+      modelSelection = parsed.value;
+    }
 
     const existingAccess = await orgDo
       .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
@@ -263,7 +360,7 @@ export async function handleDockyardMultiplayerRoutes(
       return json({ error: "Only the thread owner can assign it as coordinator." }, 403);
     }
     const wsDetail = await orgDo.getWorkstream(wsId, viewer);
-    if (!wsDetail || wsDetail.workstream.status === "archived") {
+    if (!wsDetail || isClosedWorkstreamStatus(wsDetail.workstream.status)) {
       return json({ error: "Active workstream not found." }, 404);
     }
 
@@ -301,6 +398,7 @@ export async function handleDockyardMultiplayerRoutes(
         ...(rawTitle ? { title: rawTitle } : {}),
         branch: rawBranch,
         avatarSeed: rawAvatarSeed,
+        ...(modelSelection !== undefined ? { modelSelection } : {}),
         ownerUserId: session.userId,
         ownerDisplayName: displayName,
         ownerAvatarUrl: session.avatarUrl,
@@ -311,6 +409,18 @@ export async function handleDockyardMultiplayerRoutes(
       source,
     );
     return assigned ? json(assigned, 200) : json({ error: "Active workstream not found." }, 404);
+  }
+
+  // GET /api/dockyard/machines/status — server-side org machine online/offline statuses
+  if (pathname === "/api/dockyard/machines/status") {
+    if (method !== "GET") {
+      return json({ error: "Method not allowed." }, 405);
+    }
+    const machines = await orgDo.listMachineStatuses(session.userId);
+    if (machines === null) {
+      return json({ error: "Forbidden." }, 403);
+    }
+    return json({ machines }, 200);
   }
 
   // GET /api/dockyard/live/ws — live org presence + workstream/ACL push WebSocket
@@ -339,18 +449,55 @@ export async function handleDockyardMultiplayerRoutes(
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const workstreamIdParam = url.searchParams.get("workstreamId")?.trim() || null;
     const statusParam = url.searchParams.get("status")?.trim() || null;
-    const VALID_TASK_FILTERS = new Set(["ready", "scheduled", "claimed", "todo", "done", "all"]);
+    const priorityParam = url.searchParams.get("priority")?.trim() || null;
+    const tagParams = url.searchParams
+      .getAll("tag")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+      .slice(0, 20);
+    const projectRepoParam =
+      (url.searchParams.get("projectRepo") ?? url.searchParams.get("project"))?.trim() || null;
+    const rawSearchParam =
+      (url.searchParams.get("search") ?? url.searchParams.get("q"))?.trim() || null;
+    const searchParam = rawSearchParam ? rawSearchParam.slice(0, 200) : null;
+    const VALID_TASK_FILTERS = new Set([
+      "ready",
+      "scheduled",
+      "claimed",
+      "todo",
+      "in_progress",
+      "review",
+      "done",
+      "all",
+    ]);
     if (statusParam !== null && !VALID_TASK_FILTERS.has(statusParam)) {
       return json(
         {
           error:
-            "Invalid status filter. Expected one of: ready, scheduled, claimed, todo, done, all.",
+            "Invalid status filter. Expected one of: ready, scheduled, claimed, todo, in_progress, review, done, all.",
+        },
+        400,
+      );
+    }
+    if (
+      priorityParam !== null &&
+      priorityParam !== "none" &&
+      !isWorkstreamTaskPriority(priorityParam)
+    ) {
+      return json(
+        {
+          error: `Invalid priority filter. Expected one of: ${WORKSTREAM_TASK_PRIORITIES.join(", ")}, none.`,
         },
         400,
       );
     }
     const filters =
-      workstreamIdParam !== null || statusParam !== null
+      workstreamIdParam !== null ||
+      statusParam !== null ||
+      priorityParam !== null ||
+      tagParams.length > 0 ||
+      projectRepoParam !== null ||
+      searchParam !== null
         ? {
             ...(workstreamIdParam !== null ? { workstreamId: workstreamIdParam } : {}),
             ...(statusParam !== null
@@ -360,10 +507,18 @@ export async function handleDockyardMultiplayerRoutes(
                     | "scheduled"
                     | "claimed"
                     | "todo"
+                    | "in_progress"
+                    | "review"
                     | "done"
                     | "all",
                 }
               : {}),
+            ...(priorityParam !== null
+              ? { priority: priorityParam as WorkstreamTaskPriority | "none" }
+              : {}),
+            ...(tagParams.length > 0 ? { tags: tagParams } : {}),
+            ...(projectRepoParam !== null ? { projectRepo: projectRepoParam } : {}),
+            ...(searchParam !== null ? { search: searchParam } : {}),
           }
         : undefined;
     const result = await orgDo.listOrgTasks(session.userId, filters);
@@ -414,6 +569,11 @@ export async function handleDockyardMultiplayerRoutes(
             : {}),
           title: rawTitle,
           ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
+          ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
+          ...(taskFields.tags !== undefined ? { tags: taskFields.tags } : {}),
+          ...(taskFields.projectRepos !== undefined
+            ? { projectRepos: taskFields.projectRepos }
+            : {}),
           ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
           ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
           ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
@@ -567,21 +727,55 @@ export async function handleDockyardMultiplayerRoutes(
             ? null
             : sanitizeWorkstreamThreadDefaults(body.threadDefaults);
       }
+      let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
+      if (body.coordinatorModelSelection !== undefined) {
+        const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+          body.coordinatorModelSelection,
+          "coordinatorModelSelection",
+        );
+        if (!parsed.ok) return json({ error: parsed.error }, 400);
+        coordinatorModelSelection = parsed.value;
+      }
+      let persistentAgent: WorkstreamPersistentAgent | null | undefined;
+      let persistentAgentExplicitSlug = false;
+      if (body.persistentAgent !== undefined) {
+        const checked = validateWorkstreamPersistentAgentInput(body.persistentAgent, {
+          title: body.title,
+          goal: typeof body.goal === "string" ? body.goal : "",
+        });
+        if (!checked.ok) {
+          return json({ error: checked.error }, 400);
+        }
+        persistentAgent = checked.value;
+        persistentAgentExplicitSlug = checked.explicitSlug;
+      }
 
-      const workstream = await orgDo.createWorkstream({
-        title: body.title,
-        ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
-        ...(status !== undefined ? { status } : {}),
-        ...(template !== undefined ? { template } : {}),
-        ...(teamId !== undefined ? { teamId } : {}),
-        ...(teamSlug !== undefined ? { teamSlug } : {}),
-        ...(projectRepos !== undefined ? { projectRepos } : {}),
-        ...(threadDefaults !== undefined ? { threadDefaults } : {}),
-        ...(participantUserIds !== undefined ? { participantUserIds } : {}),
-        ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
-        createdByUserId: session.userId,
-      });
-      return json({ workstream }, 201);
+      try {
+        const workstream = await orgDo.createWorkstream({
+          title: body.title,
+          ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
+          ...(status !== undefined ? { status } : {}),
+          ...(template !== undefined ? { template } : {}),
+          ...(teamId !== undefined ? { teamId } : {}),
+          ...(teamSlug !== undefined ? { teamSlug } : {}),
+          ...(projectRepos !== undefined ? { projectRepos } : {}),
+          ...(threadDefaults !== undefined ? { threadDefaults } : {}),
+          ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
+          ...(persistentAgent !== undefined
+            ? { persistentAgent, persistentAgentExplicitSlug }
+            : {}),
+          ...(participantUserIds !== undefined ? { participantUserIds } : {}),
+          ...(participantTeamIds !== undefined ? { participantTeamIds } : {}),
+          createdByUserId: session.userId,
+        });
+
+        return json({ workstream }, 201);
+      } catch (err) {
+        if (isWorkstreamPersistentAgentConflictError(err)) {
+          return json({ error: stripWorkstreamPersistentAgentErrorPrefix(err) }, 409);
+        }
+        throw err;
+      }
     }
     return json({ error: "Method not allowed." }, 405);
   }
@@ -623,6 +817,80 @@ export async function handleDockyardMultiplayerRoutes(
     return json({ workstream }, 200);
   }
 
+  // POST /api/dockyard/workstreams/:id/tasks/reorder
+  const wsReorderTasksMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/tasks\/reorder$/.exec(
+    pathname,
+  );
+  if (wsReorderTasksMatch?.[1]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(wsReorderTasksMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ error: "Invalid JSON body." }, 400);
+    }
+    const taskIds = parseStringArray(body.taskIds);
+    if (!taskIds || taskIds.length === 0) {
+      return json({ error: "taskIds must be a non-empty array of strings." }, 400);
+    }
+    if (
+      body.beforeTaskId !== undefined &&
+      body.beforeTaskId !== null &&
+      typeof body.beforeTaskId !== "string"
+    ) {
+      return json({ error: "beforeTaskId must be a string or null." }, 400);
+    }
+    if (
+      body.afterTaskId !== undefined &&
+      body.afterTaskId !== null &&
+      typeof body.afterTaskId !== "string"
+    ) {
+      return json({ error: "afterTaskId must be a string or null." }, 400);
+    }
+    if (
+      body.position !== undefined &&
+      body.position !== null &&
+      body.position !== "top" &&
+      body.position !== "bottom"
+    ) {
+      return json({ error: 'position must be "top" or "bottom".' }, 400);
+    }
+    const result = await orgDo.reorderWorkstreamTasks(
+      wsId,
+      {
+        taskIds,
+        ...(body.beforeTaskId !== undefined
+          ? { beforeTaskId: body.beforeTaskId as string | null }
+          : {}),
+        ...(body.afterTaskId !== undefined
+          ? { afterTaskId: body.afterTaskId as string | null }
+          : {}),
+        ...(body.position !== undefined
+          ? { position: body.position as "top" | "bottom" | null }
+          : {}),
+      },
+      {
+        userId: session.userId,
+        displayName,
+        avatarUrl: session.avatarUrl,
+      },
+      source,
+      eventOrigin,
+    );
+    if (!result.ok) {
+      return json({ error: result.error }, result.status);
+    }
+    return json(
+      {
+        workstream: result.workstream,
+        taskIds: result.taskIds,
+        itemOrders: result.itemOrders,
+        updatedAt: result.updatedAt,
+      },
+      200,
+    );
+  }
+
   // POST /api/dockyard/workstreams/:id/items
   const wsItemsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/items$/.exec(pathname);
   if (wsItemsMatch?.[1]) {
@@ -654,7 +922,7 @@ export async function handleDockyardMultiplayerRoutes(
     if (!statusCheck.ok) {
       return json({ error: statusCheck.error }, 400);
     }
-    const taskFields = parseOptionalTaskFields(body);
+    const taskFields = parseOptionalTaskFields(body, body.kind);
     if (!taskFields.ok) {
       return json({ error: taskFields.error }, 400);
     }
@@ -668,6 +936,11 @@ export async function handleDockyardMultiplayerRoutes(
           title: rawTitle,
           body: rawBody,
           status: statusCheck.status,
+          ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
+          ...(taskFields.tags !== undefined ? { tags: taskFields.tags } : {}),
+          ...(taskFields.projectRepos !== undefined
+            ? { projectRepos: taskFields.projectRepos }
+            : {}),
           ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
           ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
           ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
@@ -939,6 +1212,11 @@ export async function handleDockyardMultiplayerRoutes(
             ...(body.status !== undefined
               ? { status: body.status as WorkstreamTaskStatus | WorkstreamCheckStatus | null }
               : {}),
+            ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
+            ...(taskFields.tags !== undefined ? { tags: taskFields.tags } : {}),
+            ...(taskFields.projectRepos !== undefined
+              ? { projectRepos: taskFields.projectRepos }
+              : {}),
             ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
             ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
             ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
@@ -1137,7 +1415,21 @@ export async function handleDockyardMultiplayerRoutes(
           .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
           .catch(() => null)) ?? sharedAccess;
     }
-    return json({ ...linked, ...(sharedAccess ? { access: sharedAccess } : {}) }, 200);
+    const response = json({ ...linked, ...(sharedAccess ? { access: sharedAccess } : {}) }, 200);
+    if (body.followLaunch === true && source) {
+      const syncHeader = await orgDo.syncMachineWatchHolds(
+        source.owner,
+        source.machine,
+        source.watcher,
+      );
+      if (syncHeader !== null) {
+        response.headers.set(
+          DOCKYARD_WATCH_HOLD_HEADER,
+          encodeURIComponent(JSON.stringify(syncHeader)),
+        );
+      }
+    }
+    return response;
   }
 
   // DELETE /api/dockyard/workstreams/:id/threads/:threadId
@@ -1200,6 +1492,7 @@ export async function handleDockyardMultiplayerRoutes(
   if (wsMatch?.[1]) {
     const wsId = decodeURIComponent(wsMatch[1]);
     if (method === "GET") {
+      const acknowledgeObserved = url.searchParams.get("acknowledgeObserved") === "1";
       const detail = await orgDo.getWorkstream(
         wsId,
         {
@@ -1208,6 +1501,7 @@ export async function handleDockyardMultiplayerRoutes(
           canWrite,
         },
         source,
+        acknowledgeObserved ? { acknowledgeObserved: true } : undefined,
       );
       if (!detail) return json({ error: "Workstream not found." }, 404);
       return json(detail, 200);
@@ -1251,26 +1545,59 @@ export async function handleDockyardMultiplayerRoutes(
             ? null
             : sanitizeWorkstreamThreadDefaults(body.threadDefaults);
       }
-      const updated = await orgDo.updateWorkstream(
-        wsId,
-        {
-          ...(typeof body.title === "string" ? { title: body.title } : {}),
-          ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
-          ...(isWorkstreamStatus(body.status) ? { status: body.status } : {}),
-          ...(isWorkstreamTemplate(body.template) ? { template: body.template } : {}),
-          ...(projectRepos !== undefined ? { projectRepos } : {}),
-          ...(threadDefaults !== undefined ? { threadDefaults } : {}),
-          ...(body.teamId !== undefined
-            ? { teamId: typeof body.teamId === "string" ? body.teamId : null }
-            : {}),
-          ...(body.teamSlug !== undefined
-            ? { teamSlug: typeof body.teamSlug === "string" ? body.teamSlug : null }
-            : {}),
-        },
-        source,
-      );
-      if (!updated) return json({ error: "Workstream not found." }, 404);
-      return json({ workstream: updated }, 200);
+      let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
+      if (body.coordinatorModelSelection !== undefined) {
+        const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+          body.coordinatorModelSelection,
+          "coordinatorModelSelection",
+        );
+        if (!parsed.ok) return json({ error: parsed.error }, 400);
+        coordinatorModelSelection = parsed.value;
+      }
+      let persistentAgentPatch: WorkstreamPersistentAgentInput | null | undefined;
+      if (body.persistentAgent !== undefined) {
+        if (
+          body.persistentAgent !== null &&
+          (typeof body.persistentAgent !== "object" || Array.isArray(body.persistentAgent))
+        ) {
+          return json({ error: "persistentAgent must be an object or null." }, 400);
+        }
+        persistentAgentPatch = body.persistentAgent as WorkstreamPersistentAgentInput | null;
+      }
+      try {
+        const updated = await orgDo.updateWorkstream(
+          wsId,
+          {
+            ...(typeof body.title === "string" ? { title: body.title } : {}),
+            ...(typeof body.goal === "string" ? { goal: body.goal } : {}),
+            ...(isWorkstreamStatus(body.status) ? { status: body.status } : {}),
+            ...(isWorkstreamTemplate(body.template) ? { template: body.template } : {}),
+            ...(projectRepos !== undefined ? { projectRepos } : {}),
+            ...(threadDefaults !== undefined ? { threadDefaults } : {}),
+            ...(coordinatorModelSelection !== undefined ? { coordinatorModelSelection } : {}),
+            ...(persistentAgentPatch !== undefined
+              ? { persistentAgent: persistentAgentPatch }
+              : {}),
+            ...(body.teamId !== undefined
+              ? { teamId: typeof body.teamId === "string" ? body.teamId : null }
+              : {}),
+            ...(body.teamSlug !== undefined
+              ? { teamSlug: typeof body.teamSlug === "string" ? body.teamSlug : null }
+              : {}),
+          },
+          source,
+        );
+        if (!updated) return json({ error: "Workstream not found." }, 404);
+        return json({ workstream: updated }, 200);
+      } catch (err) {
+        if (isWorkstreamPersistentAgentInvalidError(err)) {
+          return json({ error: stripWorkstreamPersistentAgentErrorPrefix(err) }, 400);
+        }
+        if (isWorkstreamPersistentAgentConflictError(err)) {
+          return json({ error: stripWorkstreamPersistentAgentErrorPrefix(err) }, 409);
+        }
+        throw err;
+      }
     }
     if (method === "DELETE") {
       if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
@@ -1550,6 +1877,13 @@ export async function handleDockyardMultiplayerRoutes(
   if (threadAccessMatch?.[1]) {
     const threadId = decodeURIComponent(threadAccessMatch[1]);
     if (method === "GET") {
+      const scopedWorkstreamId = url.searchParams.get("workstreamId")?.trim() || null;
+      if (scopedWorkstreamId) {
+        const scopedWs = await orgDo.getWorkstream(scopedWorkstreamId);
+        if (!scopedWs) {
+          return json({ error: "Workstream not found." }, 404);
+        }
+      }
       const access = await orgDo.getThreadAccess(
         threadId,
         session.userId,
@@ -1603,6 +1937,59 @@ export async function handleDockyardMultiplayerRoutes(
       if (body.title !== undefined && body.title !== null && typeof body.title !== "string") {
         return json({ error: "title must be a string or null." }, 400);
       }
+      if (
+        body.projectId !== undefined &&
+        body.projectId !== null &&
+        typeof body.projectId !== "string"
+      ) {
+        return json({ error: "projectId must be a string or null." }, 400);
+      }
+      if (
+        body.projectTitle !== undefined &&
+        body.projectTitle !== null &&
+        typeof body.projectTitle !== "string"
+      ) {
+        return json({ error: "projectTitle must be a string or null." }, 400);
+      }
+      if (
+        body.projectRepoKey !== undefined &&
+        body.projectRepoKey !== null &&
+        typeof body.projectRepoKey !== "string"
+      ) {
+        return json({ error: "projectRepoKey must be a string or null." }, 400);
+      }
+      let parsedProjectIcon: ProjectIconOverride | null | undefined;
+      if (body.projectIcon !== undefined) {
+        if (body.projectIcon === null) {
+          parsedProjectIcon = null;
+        } else if (
+          typeof body.projectIcon === "object" &&
+          !Array.isArray(body.projectIcon) &&
+          "kind" in body.projectIcon &&
+          ((body.projectIcon as { kind?: unknown }).kind === "lucide" ||
+            (body.projectIcon as { kind?: unknown }).kind === "emoji" ||
+            (body.projectIcon as { kind?: unknown }).kind === "monogram")
+        ) {
+          parsedProjectIcon = body.projectIcon as ProjectIconOverride;
+        } else {
+          return json({ error: "projectIcon must be a valid project icon or null." }, 400);
+        }
+      }
+      let parsedProjectFaviconDataUrl: string | null | undefined;
+      if (body.projectFaviconDataUrl !== undefined) {
+        if (body.projectFaviconDataUrl === null) {
+          parsedProjectFaviconDataUrl = null;
+        } else {
+          const normalized = normalizeProjectFaviconDataUrl(body.projectFaviconDataUrl);
+          if (normalized === null) {
+            return json(
+              { error: "projectFaviconDataUrl must be a valid image data URL or null." },
+              400,
+            );
+          }
+          parsedProjectFaviconDataUrl = normalized;
+        }
+      }
 
       try {
         const access = await orgDo.updateThreadAccess({
@@ -1616,6 +2003,17 @@ export async function handleDockyardMultiplayerRoutes(
             ? { environmentId: body.environmentId as string | null }
             : {}),
           ...(body.title !== undefined ? { title: body.title as string | null } : {}),
+          ...(body.projectId !== undefined ? { projectId: body.projectId as string | null } : {}),
+          ...(body.projectTitle !== undefined
+            ? { projectTitle: body.projectTitle as string | null }
+            : {}),
+          ...(body.projectRepoKey !== undefined
+            ? { projectRepoKey: body.projectRepoKey as string | null }
+            : {}),
+          ...(parsedProjectIcon !== undefined ? { projectIcon: parsedProjectIcon } : {}),
+          ...(parsedProjectFaviconDataUrl !== undefined
+            ? { projectFaviconDataUrl: parsedProjectFaviconDataUrl }
+            : {}),
           ...(accessMode !== undefined ? { accessMode } : {}),
           ...parsedArrayFields,
         });
@@ -1674,6 +2072,13 @@ export async function handleDockyardMultiplayerRoutes(
   if (wsContextMatch?.[1]) {
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const threadId = decodeURIComponent(wsContextMatch[1]);
+    const scopedWorkstreamId = url.searchParams.get("workstreamId")?.trim() || null;
+    if (scopedWorkstreamId) {
+      const scopedWs = await orgDo.getWorkstream(scopedWorkstreamId);
+      if (!scopedWs) {
+        return json({ error: "Workstream not found." }, 404);
+      }
+    }
     const existingAccess = await orgDo
       .getThreadAccess(threadId, session.userId, canWrite, session.githubLogin)
       .catch(() => null);
@@ -1686,7 +2091,7 @@ export async function handleDockyardMultiplayerRoutes(
       null;
     const localProjectId = url.searchParams.get("projectId")?.trim() || null;
     const repoCanonicalKey = url.searchParams.get("repo")?.trim() || null;
-    const [workstreams, memories] = await Promise.all([
+    const [workstreams, memories, persistentAgents] = await Promise.all([
       orgDo.getThreadWorkstreamContext(threadId, {
         userId: session.userId,
         userLogin: session.githubLogin,
@@ -1698,8 +2103,9 @@ export async function handleDockyardMultiplayerRoutes(
         localProjectId,
         repoCanonicalKey,
       }),
+      orgDo.getPersistentAgentWorkstreamsContext(threadId),
     ]);
-    return json({ workstreams, memories }, 200);
+    return json({ workstreams, memories, persistentAgents }, 200);
   }
 
   // GET /api/dockyard/threads/:threadId/live/ws?environmentId=...
@@ -1739,6 +2145,7 @@ export async function handleDockyardMultiplayerRoutes(
         "X-D7-Role": access.myRole,
         "X-D7-User-Id": session.userId,
         "X-D7-Org-Id": session.orgId,
+        "X-D7-Session-Id": session.sessionId,
       },
     });
   }

@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
@@ -25,6 +26,7 @@ export function useAddProjectTargets(
     project.environmentId,
     ...(projectEnvironments ?? []).map((env) => env.environmentId),
   ]);
+  const displayLabelById = disambiguateEnvironmentLabels(environments);
   return environments
     .filter(
       (environment) =>
@@ -35,7 +37,7 @@ export function useAddProjectTargets(
     )
     .map((environment) => ({
       environmentId: environment.environmentId,
-      label: environment.label,
+      label: displayLabelById.get(environment.environmentId) ?? environment.label,
       pinned: environment.pinned,
       machine: resolveEnvironmentMachineKind(environment.serverConfig),
     }))

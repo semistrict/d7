@@ -1,10 +1,15 @@
 import { LinkIcon, MessageSquareTextIcon, ZapIcon } from "lucide-react";
 import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import { authPage, AuthSelect } from "./auth-layout.tsx";
 
 interface Approval {
   source: string;
+  sourceName?: string | null;
+  requestedBy?: string | null;
+  requireConfirmation?: boolean;
+  error?: string | null;
   organization: string;
   login: string;
   status: string;
@@ -122,13 +127,25 @@ export function renderLinkApproval(input: Approval) {
       ? "Choose where to receive review feedback."
       : "You can return to Hotbed. Disconnecting cancels pending deliveries. It cannot recall work already sent to your computer.",
     consent: true,
+    error: pending ? (input.error ?? null) : null,
     ...(pending && input.choices.length ? { script: switchWorkspace } : {}),
     children: (
       <>
         <div className="grid gap-3 rounded-lg border bg-card p-3 sm:gap-4 sm:p-4">
           <div className="grid gap-1">
             <span className="font-medium">Hotbed organization</span>
+            {input.sourceName && (
+              <strong className="text-sm">
+                <bdi>{input.sourceName}</bdi>
+              </strong>
+            )}
             <bdi className="font-mono text-xs text-muted-foreground">{input.source}</bdi>
+          </div>
+          <div className="grid gap-1">
+            <span className="font-medium">Requested by</span>
+            <bdi className="text-xs text-muted-foreground">
+              {input.requestedBy ?? "Not specified by the Hotbed requester"}
+            </bdi>
           </div>
           <Workspace {...input} />
         </div>
@@ -183,30 +200,62 @@ export function renderLinkApproval(input: Approval) {
         )}
         {pending && (
           <p className="text-sm text-muted-foreground">
-            Only connect if you requested this and trust the Hotbed organization.
+            Only connect if you started this request yourself and recognize the Hotbed organization
+            above.
           </p>
         )}
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 sm:pt-4">
-          <p className="text-xs text-muted-foreground">
-            Signed in as <bdi className="font-medium text-foreground">@{input.login}</bdi>
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {pending && (
-              <Button variant="outline" render={<a href="/" />}>
-                Cancel
-              </Button>
-            )}
-            {input.action ? (
-              <form method="post" action={input.action}>
-                <Button type="submit" variant={active ? "destructive-outline" : "default"}>
-                  {active ? "Disconnect Hotbed" : "Connect Hotbed"}
+        {pending && input.action ? (
+          <form method="post" action={input.action} className="grid gap-3 border-t pt-3 sm:pt-4">
+            <div className="grid gap-1.5">
+              <Label htmlFor="confirm">
+                {input.requireConfirmation
+                  ? "Confirmation code from Hotbed"
+                  : "Confirm request (confirmation code or Hotbed organization ID)"}
+              </Label>
+              <Input
+                nativeInput
+                id="confirm"
+                name="confirm"
+                required
+                autoComplete="off"
+                placeholder={input.requireConfirmation ? "XXXX-XXXX" : input.source}
+              />
+            </div>
+            <footer className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                Signed in as <bdi className="font-medium text-foreground">@{input.login}</bdi>
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" render={<a href="/" />}>
+                  Cancel
                 </Button>
-              </form>
-            ) : (
-              <p>Only a workspace administrator can manage this connection.</p>
-            )}
-          </div>
-        </footer>
+                <Button type="submit">Connect Hotbed</Button>
+              </div>
+            </footer>
+          </form>
+        ) : (
+          <footer className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 sm:pt-4">
+            <p className="text-xs text-muted-foreground">
+              Signed in as <bdi className="font-medium text-foreground">@{input.login}</bdi>
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {pending && (
+                <Button variant="outline" render={<a href="/" />}>
+                  Cancel
+                </Button>
+              )}
+              {input.action ? (
+                <form method="post" action={input.action}>
+                  <Button type="submit" variant={active ? "destructive-outline" : "default"}>
+                    {active ? "Disconnect Hotbed" : "Connect Hotbed"}
+                  </Button>
+                </form>
+              ) : (
+                <p>Only a workspace administrator can manage this connection.</p>
+              )}
+            </div>
+          </footer>
+        )}
       </>
     ),
   });

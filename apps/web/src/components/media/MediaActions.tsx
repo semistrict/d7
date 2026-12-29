@@ -296,6 +296,7 @@ export function MediaActions({
       <TooltipTrigger
         render={children}
         tabIndex={0}
+        data-touch-menu
         onContextMenu={(event) => {
           if (event.defaultPrevented) return;
           event.preventDefault();

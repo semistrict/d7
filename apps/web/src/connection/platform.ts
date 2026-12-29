@@ -51,7 +51,7 @@ import { getClientLabs, getClientTelemetryTier } from "../cloud/publicConfig";
 import { requestSessionStateEffect } from "../environments/primary/auth";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
-import { subscribePageReturn } from "../lib/documentActivity";
+import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { primaryHttpLayer } from "../lib/runtime";
 import {
   readPrimaryEnvironmentTarget,
@@ -131,6 +131,8 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
+export const webPageReturnWakeup = Wakeups.classifyWebPageReturnWakeup;
+
 const layerWakeups = Layer.effect(
   Wakeups.ConnectionWakeups,
   Stream.mergeAll(
@@ -146,13 +148,36 @@ const layerWakeups = Layer.effect(
           (unsubscribe) => Effect.sync(() => unsubscribe?.()),
         ).pipe(Effect.asVoid),
       ),
-      Stream.callback<"application-active">((queue) =>
+      Stream.callback<Wakeups.WebPageReturnWakeup>((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() =>
-            subscribePageReturn(() => {
-              Queue.offerUnsafe(queue, "application-active");
-            }),
-          ),
+          Effect.gen(function* () {
+            if (typeof window === "undefined") return () => {};
+            const deviceType = currentClientMetadata().deviceType;
+            const tracker = Wakeups.createWebPageReturnTracker({
+              initiallyVisible: isPageInView(window),
+              initialNowMs: yield* Clock.currentTimeMillis,
+              mobile: deviceType === "mobile" || deviceType === "tablet",
+            });
+            const offer = (reason: Wakeups.WebPageReturnWakeup | null) => {
+              if (reason !== null) Queue.offerUnsafe(queue, reason);
+            };
+            const unsubscribeVisibility = subscribePageInView(() => {
+              offer(tracker.onVisibilityChange(isPageInView(window), Date.now()));
+            }, window);
+            const onPageHide = (event: PageTransitionEvent) => {
+              tracker.onPageHide(Date.now(), event.persisted);
+            };
+            const onPageShow = (event: PageTransitionEvent) => {
+              offer(tracker.onPageShow(isPageInView(window), Date.now(), event.persisted));
+            };
+            window.addEventListener("pagehide", onPageHide);
+            window.addEventListener("pageshow", onPageShow);
+            return () => {
+              unsubscribeVisibility();
+              window.removeEventListener("pagehide", onPageHide);
+              window.removeEventListener("pageshow", onPageShow);
+            };
+          }),
           (unsubscribe) => Effect.sync(() => unsubscribe()),
         ).pipe(Effect.asVoid),
       ),

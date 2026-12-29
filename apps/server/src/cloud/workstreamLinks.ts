@@ -24,8 +24,18 @@ export const linkThread = Effect.fn("workstreamLinks.linkThread")(function* (
   },
 ) {
   const { workstreamId, threadId } = input;
+  const described = yield* client.describeThread(threadId);
   const thread =
-    (yield* client.describeThread(threadId)) ?? (yield* client.getSharedThread(threadId));
+    described !== null
+      ? {
+          threadId: described.threadId,
+          ...(described.environmentId === undefined
+            ? {}
+            : { environmentId: described.environmentId }),
+          ...(described.title === undefined ? {} : { title: described.title }),
+          ...(described.branch === undefined ? {} : { branch: described.branch }),
+        }
+      : yield* client.getSharedThread(threadId, { workstreamId });
   if (thread === null) {
     return yield* new OrchestratorMcpFailure({
       code: "thread_not_found",
@@ -34,7 +44,7 @@ export const linkThread = Effect.fn("workstreamLinks.linkThread")(function* (
   }
   const others =
     input.move === true
-      ? (yield* client.listThreadWorkstreams(threadId))
+      ? (yield* client.listThreadWorkstreams(threadId, { workstreamId }))
           .map((workstream) => workstream.workstreamId)
           .filter((id) => id !== workstreamId)
       : [];

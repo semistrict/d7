@@ -4,8 +4,7 @@ import {
   AVAILABLE_CONNECTION_STATE,
   type ConnectionDiagnosis,
   connectionDiagnosisText,
-  connectionRoutes,
-  hasRelayRoute,
+  isRelayOnlyEntry,
   presentConnectionDiagnosis,
 } from "@t3tools/client-runtime/connection";
 import * as Option from "effect/Option";
@@ -29,26 +28,31 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
  * or has not failed. Reads the supervisor state itself so callers that only need
  * the headline do not re-render on every attempt.
  */
-export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
+export function useConnectionDiagnosis(environment: EnvironmentPresentation, hostLabel?: string) {
   const m = useMessages();
   const environmentId = environment.environmentId;
+  const resolvedHostLabel = hostLabel ?? environment.label;
   const state = AsyncResult.getOrElse(
     useAtomValue(environmentCatalog.stateAtom(environmentId)),
     () => AVAILABLE_CONNECTION_STATE,
   );
   const relayStatus = useRelayEnvironmentDiscovery().environments.get(environmentId)?.status;
-  const routes = connectionRoutes(environment.entry);
-  const relayOnly = routes.length === 1 && hasRelayRoute(environment.entry);
+  const relayOnly = isRelayOnlyEntry(environment.entry);
   const phase = environment.connection.phase;
+  const discoveredStatus = Option.getOrNull(relayStatus ?? Option.none());
+  const effectiveRelayStatus =
+    environment.connection.hostOffline === true && discoveredStatus?.status !== "offline"
+      ? { status: "offline" as const, endpointFailure: "tunnel_down" as const }
+      : discoveredStatus;
   const diagnosis =
     environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
       ? presentConnectionDiagnosis(
           {
-            hostLabel: environment.label,
+            hostLabel: resolvedHostLabel,
             state,
             via: relayOnly ? "relay" : "direct",
             // With a direct route as well, the relay's health says nothing about the route in use.
-            relayStatus: relayOnly ? Option.getOrNull(relayStatus ?? Option.none()) : null,
+            relayStatus: relayOnly ? effectiveRelayStatus : null,
             clientVersion: APP_VERSION,
             serverVersion: environment.serverConfig?.environment.serverVersion,
           },
@@ -61,10 +65,12 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
 /** The failure headline alone, for banners outside Settings. */
 export function ConnectionDiagnosisHeadline({
   environment,
+  hostLabel,
 }: {
   readonly environment: EnvironmentPresentation;
+  readonly hostLabel?: string | undefined;
 }) {
-  return useConnectionDiagnosis(environment).diagnosis?.headline ?? null;
+  return useConnectionDiagnosis(environment, hostLabel).diagnosis?.headline ?? null;
 }
 
 const HOP_MARK = { ok: "✓", failed: "✕", unchecked: "–" } as const;

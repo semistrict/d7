@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
@@ -5,8 +6,8 @@ import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navi
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
 import * as Option from "effect/Option";
-import { msg, useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useGT, useMessages, msg } from "gt-react-native";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -15,9 +16,11 @@ import { Menu } from "../../components/ui/Menu";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 
 import { useAppForeground } from "../../lib/appState";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
-import { useThreadServerBrowserTabs } from "../../state/preview";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
 import { BrowserTabMenu } from "./BrowserTabMenu";
@@ -84,7 +87,10 @@ function BrowserPreviewScreen({
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const { themeVariables } = useAppearancePreferences();
+  const { themeAppearance, themeVariables } = useAppearancePreferences();
+  const adjustPreview = useAtomCommand(previewEnvironment.adjust, { reportFailure: false });
+  const closePreview = useAtomCommand(previewEnvironment.close, "browser tab close");
+  const canCloseTab = useAtomValue(previewEnvironment.close.permissionAtom(environmentId));
   const prepared = usePreparedConnection(environmentId);
   const httpBaseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : null;
   const focused = useIsFocused();
@@ -92,7 +98,10 @@ function BrowserPreviewScreen({
   const [selectedTabId, setSelectedTabId] = useState(initialTabId);
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
   const [streaming, setStreaming] = useState(false);
-  const [canControl, setCanControl] = useState(false);
+  const [controller, setController] = useState<
+    "agent" | "you" | "another-viewer" | "unclaimed" | null
+  >(null);
+  const canControl = controller === "you";
   const streamRef = useRef<PreviewStreamRef>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
@@ -115,6 +124,35 @@ function BrowserPreviewScreen({
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(next);
   };
+  const isEmbedded = tab?.presentation === "embedded";
+  const canDriveTheme = controller === "you" || controller === "unclaimed";
+  const tabColorScheme = tab?.colorScheme ?? "system";
+  const inFlightThemeRef = useRef<string | null>(null);
+  const [inFlightThemeKey, setInFlightThemeKey] = useState<string | null>(null);
+  const runThemeSync = useEffectEvent((targetTabId: string, appearance: "dark" | "light") => {
+    const syncKey = `${targetTabId}:${appearance}`;
+    if (inFlightThemeRef.current === syncKey) return;
+    inFlightThemeRef.current = syncKey;
+    setInFlightThemeKey(syncKey);
+    const finish = () => {
+      if (inFlightThemeRef.current === syncKey) {
+        inFlightThemeRef.current = null;
+      }
+      setInFlightThemeKey((current) => (current === syncKey ? null : current));
+    };
+    void adjustPreview({
+      environmentId,
+      input: { threadId, tabId: targetTabId, colorScheme: appearance },
+    }).then(finish, finish);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps embedded pages synchronized with the app's light/dark theme
+  useEffect(() => {
+    if (!tabId || !isEmbedded || !canDriveTheme) return;
+    if (tabColorScheme === themeAppearance) return;
+    if (inFlightThemeKey === `${tabId}:${themeAppearance}`) return;
+    runThemeSync(tabId, themeAppearance);
+  }, [canDriveTheme, inFlightThemeKey, isEmbedded, tabColorScheme, tabId, themeAppearance]);
+
   const live = (focused && foreground) || pictureInPicture.active;
 
   const ready = streaming && canControl;
@@ -124,6 +162,134 @@ function BrowserPreviewScreen({
     Platform.OS === "ios" &&
     pictureInPicture.supported &&
     (pictureInPicture.active || pdfUri === null);
+
+  if (isEmbedded && tab) {
+    const embeddedUrl = browserTabUrl(tab);
+    const closeEmbeddedTab = () => {
+      void closePreview({
+        environmentId,
+        input: { threadId, tabId: tab.tabId },
+      }).then((result) => {
+        if (result._tag === "Failure") {
+          Dialog.alert(resolveMessage(msg("Could not close this browser tab")));
+        }
+      });
+    };
+    return (
+      <SafeAreaView
+        edges={["top", "left", "right"]}
+        style={{ flex: 1, backgroundColor: themeVariables["--color-sheet-solid"] }}
+      >
+        <SheetHeader
+          presentation="inline"
+          title={browserTabTitle(tab, resolveMessage)}
+          onClose={onClose}
+          accessibilityLabel={gt`Close`}
+          actions={[
+            ...(ready && tab.canGoBack
+              ? [
+                  {
+                    icon: "chevron.left" as const,
+                    accessibilityLabel: gt`Back`,
+                    onPress: () => command({ type: "history", delta: -1 }),
+                  },
+                ]
+              : []),
+            {
+              icon: "arrow.clockwise" as const,
+              accessibilityLabel: gt`Reload page`,
+              disabled: !ready,
+              onPress: () => command({ type: "reload" }),
+            },
+          ]}
+          trailing={
+            <View className="flex-row items-center gap-2">
+              {tabs.length > 1 ? (
+                <Menu
+                  accessible
+                  accessibilityLabel={gt({ context: "browser tabs menu" })`Tabs`}
+                  accessibilityRole="button"
+                  actions={tabs.map((entry) => ({
+                    id: entry.tabId,
+                    title: browserTabTitle(entry, resolveMessage),
+                    subtitle: browserTabUrl(entry),
+                    state: entry.tabId === tabId ? "on" : "off",
+                  }))}
+                  onPressAction={({ nativeEvent }) => selectTab(nativeEvent.event)}
+                >
+                  <ControlPill
+                    icon="square.on.square"
+                    accessibilityLabel={gt({ context: "browser tabs menu" })`Tabs`}
+                  />
+                </Menu>
+              ) : null}
+              <Menu
+                accessible
+                accessibilityLabel={gt`Page options`}
+                accessibilityRole="button"
+                actions={[
+                  ...(embeddedUrl
+                    ? [
+                        {
+                          id: "open-external",
+                          title: gt`Open in external browser`,
+                          image: "arrow.up.right",
+                        },
+                      ]
+                    : []),
+                  ...(ready
+                    ? [
+                        {
+                          id: "release",
+                          title: gt`Release control`,
+                          image: "hand.raised",
+                        },
+                      ]
+                    : []),
+                  {
+                    id: "close",
+                    title: gt`Close tab`,
+                    image: "xmark",
+                    attributes: { destructive: true, disabled: !canCloseTab },
+                  },
+                ]}
+                onPressAction={({ nativeEvent }) => {
+                  if (nativeEvent.event === "open-external" && embeddedUrl) {
+                    void tryOpenExternalUrl(embeddedUrl);
+                  } else if (nativeEvent.event === "release") {
+                    command({ type: "releaseControl" });
+                  } else if (nativeEvent.event === "close") {
+                    closeEmbeddedTab();
+                  }
+                }}
+              >
+                <ControlPill icon="ellipsis" accessibilityLabel={gt`Page options`} />
+              </Menu>
+            </View>
+          }
+        />
+        <View className="flex-1">
+          {live ? (
+            <PreviewStreamWebView
+              key={`stream:${tab.tabId}`}
+              environmentId={environmentId}
+              threadId={threadId}
+              tabId={tab.tabId}
+              pdfUri={pdfUri}
+              ref={streamRef}
+              interactive
+              background={themeVariables["--color-sheet-solid"]}
+              onPictureInPicture={onPictureInPicture}
+              onStreamingChange={setStreaming}
+              onControl={(nextControl) => setController(nextControl?.controller ?? null)}
+            />
+          ) : (
+            <View className="flex-1" />
+          )}
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     // The route spans the Duo's rail, so the screen insets its own sides.
@@ -211,7 +377,7 @@ function BrowserPreviewScreen({
                 onPictureInPicture={onPictureInPicture}
                 onStreamingChange={setStreaming}
                 onScrollDirection={onScrollDirection}
-                onControl={(control) => setCanControl(control?.controller === "you")}
+                onControl={(nextControl) => setController(nextControl?.controller ?? null)}
               />
             ) : (
               <View className="flex-1" />

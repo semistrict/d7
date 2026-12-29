@@ -1,8 +1,9 @@
 import { T, useGT } from "gt-react";
-import { useId } from "react";
+import { useId, useRef } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { blurSecureInputElement, useBlurSecureInputOnUnmount } from "~/lib/secureInput";
 
 export function FilePasswordPrompt(props: {
   readonly incorrect: boolean;
@@ -10,6 +11,8 @@ export function FilePasswordPrompt(props: {
 }) {
   const gt = useGT();
   const status = useId();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useBlurSecureInputOnUnmount(inputRef);
   return (
     <form
       className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-4"
@@ -18,6 +21,7 @@ export function FilePasswordPrompt(props: {
         event.stopPropagation();
         const form = event.currentTarget;
         const password = new FormData(form).get("password");
+        blurSecureInputElement(inputRef.current);
         form.reset();
         if (typeof password === "string" && password.length > 0) props.onSubmit(password);
       }}
@@ -28,6 +32,7 @@ export function FilePasswordPrompt(props: {
       <div className="flex w-full max-w-xs gap-2">
         <div className="min-w-0 flex-1">
           <Input
+            ref={inputRef}
             type="password"
             name="password"
             aria-label={gt`File password`}

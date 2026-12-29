@@ -203,6 +203,7 @@ import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as ClientActivity from "./environment/ClientActivity.ts";
 import * as UserQuestions from "./questions/UserQuestions.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
+import * as CloudReviews from "./cloud/CloudReviews.ts";
 import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
@@ -447,7 +448,7 @@ const withLateConfigDiscovery = <E, R>(
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
   remoteOpenTargets: Pick<RemoteOpenTargets.RemoteOpenTargets["Service"], "resolveTargets">,
-  directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
+  directEndpoints: Stream.Stream<ReadonlyArray<ServerDirectEndpoint>>,
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
   refusedUpdatesChanges: Stream.Stream<ReadonlyArray<ServerUpdateRefusal>>,
@@ -502,7 +503,7 @@ const withLateConfigDiscovery = <E, R>(
     Stream.map((targets) => ({ type: "remoteOpenTargetsResolved" as const, targets })),
   );
 
-  const lateDirectEndpoints = Stream.fromEffect(directEndpoints.resolve()).pipe(
+  const lateDirectEndpoints = directEndpoints.pipe(
     Stream.catchCause(() => Stream.empty),
     Stream.map((endpoints) => ({ type: "directEndpointsResolved" as const, endpoints })),
   );
@@ -2908,7 +2909,7 @@ export const layerServerConfigWsRpc = (options: {
                     externalLauncher.resolveSettledFileManagerRevealKind(),
                 },
                 { resolveTargets: () => remoteOpenTargets.resolveSettledTargets() },
-                { resolve: () => directDiscovery.settled },
+                directDiscovery.updates,
                 serverEnvironment.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
                 managedFolders.settledScratchRoot,
                 // Only a server that stages updates in the background can refuse one.
@@ -2950,7 +2951,10 @@ export const layerServerConfigWsRpc = (options: {
     }),
   );
 
-export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSessionId) =>
+export const layerServerLifecycleAndTelemetryWsRpc = (
+  currentSessionId: AuthSessionId,
+  activityClientId = String(currentSessionId),
+) =>
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -2970,7 +2974,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           ),
           Effect.andThen(
             Option.isSome(clientActivity)
-              ? clientActivity.value.onClientDisconnect(String(currentSessionId))
+              ? clientActivity.value.onClientDisconnect(activityClientId)
               : Effect.void,
           ),
           Effect.ignore,
@@ -2999,7 +3003,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
             Effect.andThen(
               Option.isSome(clientActivity)
                 ? clientActivity.value.reportClientActivity(
-                    String(currentSessionId),
+                    activityClientId,
                     input.visible && input.recentlyInteracted,
                     input.lastInteractionAt === undefined
                       ? 0
@@ -3008,6 +3012,22 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                           DateTime.toEpochMillis(input.observedAt) -
                             DateTime.toEpochMillis(input.lastInteractionAt),
                         ),
+                    {
+                      hasInteractionTimestamp: input.lastInteractionAt !== undefined,
+                      ...(input.threadInteractions === undefined ||
+                      input.threadInteractions.length === 0
+                        ? {}
+                        : {
+                            threadInteractions: input.threadInteractions.slice(0, 16).map((ti) => ({
+                              threadId: ti.threadId,
+                              idleMs: Math.max(
+                                0,
+                                DateTime.toEpochMillis(input.observedAt) -
+                                  DateTime.toEpochMillis(ti.at),
+                              ),
+                            })),
+                          }),
+                    },
                   )
                 : Effect.void,
             ),
@@ -3290,13 +3310,26 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   }),
 );
 
+const commandThreadId = (command: OrchestrationV2Command): ThreadId =>
+  command.type === "thread.fork" || command.type === "thread.merge_back"
+    ? command.targetThreadId
+    : command.type === "delegated_task.request" ||
+        command.type === "delegated_task.wake-policy" ||
+        command.type === "delegated_task.completion-delivery.acknowledge" ||
+        command.type === "delegated_task.completion-delivery.dispose" ||
+        command.type === "thread.created.record"
+      ? command.parentThreadId
+      : command.threadId;
+
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
+  readonly activityClientId?: string;
 }) =>
   OrchestrationDispatchWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const { currentSession, clientAnalyticsProps: originProps } = options;
+      const activityClientId = options.activityClientId ?? String(currentSession.sessionId);
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3314,7 +3347,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
         return Effect.all(
           [
             Option.isSome(clientActivity)
-              ? clientActivity.value.recordActivity(String(currentSession.sessionId))
+              ? clientActivity.value.recordActivity(activityClientId, commandThreadId(command))
               : Effect.void,
             command.type === "message.dispatch"
               ? analytics.record("client.turn.requested", originProps)
@@ -3334,16 +3367,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
             "orchestration_v2.command_type": command.type,
-            "orchestration_v2.thread_id":
-              command.type === "thread.fork" || command.type === "thread.merge_back"
-                ? command.targetThreadId
-                : command.type === "delegated_task.request" ||
-                    command.type === "delegated_task.wake-policy" ||
-                    command.type === "delegated_task.completion-delivery.acknowledge" ||
-                    command.type === "delegated_task.completion-delivery.dispose" ||
-                    command.type === "thread.created.record"
-                  ? command.parentThreadId
-                  : command.threadId,
+            "orchestration_v2.thread_id": commandThreadId(command),
             ...(command.type === "thread.fork" || command.type === "thread.merge_back"
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
@@ -3421,66 +3445,77 @@ export const layerVcsStatusAndWorkspaceWsRpc = VcsStatusAndWorkspaceWsRpcGroup.t
   }),
 );
 
-export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
-  Effect.gen(function* () {
-    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-    const terminalManager = yield* TerminalManager.TerminalManager;
-    const terminalLayouts = yield* TerminalLayoutBroker.TerminalLayoutBroker;
-    const threadTerminals = yield* ThreadTerminals.ThreadTerminals;
-    const random = yield* SecureRandom.SecureRandom;
-    // RPC client ids are only unique within one socket; terminals share viewers across sockets.
-    const terminalViewerPrefix = yield* random.uuidV4();
-    const terminalViewerId = (metadata: { readonly client: { readonly id: number } }) =>
-      `${terminalViewerPrefix}:${metadata.client.id}`;
-    const prepareTerminalLaunch = yield* makePrepareTerminalLaunch(threadManagement.getThreadShell);
-    return TerminalWsRpcGroup.of({
-      [WS_METHODS.terminalOpen]: (input) =>
-        prepareTerminalLaunch(input).pipe(
-          Effect.flatMap((launch) =>
-            terminalManager
-              .open(launch.input)
-              .pipe(Effect.provideService(TerminalManager.TerminalCwdRecovery, launch.recover)),
-          ),
-        ),
-      [WS_METHODS.terminalAttach]: (input, metadata) =>
-        Stream.unwrap(
+const makeTerminalWsRpcLayer = (activityClientId?: string) =>
+  TerminalWsRpcGroup.toLayer(
+    Effect.gen(function* () {
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const terminalManager = yield* TerminalManager.TerminalManager;
+      const terminalLayouts = yield* TerminalLayoutBroker.TerminalLayoutBroker;
+      const threadTerminals = yield* ThreadTerminals.ThreadTerminals;
+      const clientActivity = yield* Effect.serviceOption(ClientActivity.ClientActivity);
+      const random = yield* SecureRandom.SecureRandom;
+      // RPC client ids are only unique within one socket; terminals share viewers across sockets.
+      const terminalViewerPrefix = yield* random.uuidV4();
+      const terminalViewerId = (metadata: { readonly client: { readonly id: number } }) =>
+        `${terminalViewerPrefix}:${metadata.client.id}`;
+      const prepareTerminalLaunch = yield* makePrepareTerminalLaunch(
+        threadManagement.getThreadShell,
+      );
+      return TerminalWsRpcGroup.of({
+        [WS_METHODS.terminalOpen]: (input) =>
           prepareTerminalLaunch(input).pipe(
-            Effect.map((launch) =>
+            Effect.flatMap((launch) =>
               terminalManager
-                .attachOutputStream(launch.input, terminalViewerId(metadata))
-                .pipe(Stream.provideService(TerminalManager.TerminalCwdRecovery, launch.recover)),
+                .open(launch.input)
+                .pipe(Effect.provideService(TerminalManager.TerminalCwdRecovery, launch.recover)),
             ),
           ),
-        ),
-      [WS_METHODS.terminalWrite]: (input, metadata) =>
-        terminalManager.write(input, terminalViewerId(metadata)),
-      [WS_METHODS.terminalReportCommand]: (input) =>
-        threadTerminals
-          .reportUserCommand(input)
-          .pipe(Effect.mapError(({ message }) => new TerminalReportCommandError({ message }))),
-      [WS_METHODS.terminalResize]: (input, metadata) =>
-        terminalManager.resize(input, terminalViewerId(metadata)),
-      [WS_METHODS.terminalClear]: (input) => terminalManager.clear(input),
-      [WS_METHODS.terminalClose]: (input) => terminalManager.close(input),
-      [WS_METHODS.terminalLayoutConnect]: (input) => terminalLayouts.connect(input.clientId),
-      [WS_METHODS.terminalLayoutRespond]: (input) => terminalLayouts.respond(input),
-      [WS_METHODS.terminalObserve]: (input) =>
-        terminalOutputStream(
-          (listener, registerCleanup) =>
-            terminalManager.observeStream(input, listener, registerCleanup),
-          (listener, registerCleanup) =>
-            terminalManager.resyncStream(input, listener, registerCleanup),
-        ),
-      [WS_METHODS.subscribeTerminalMetadata]: (_input) =>
-        Stream.callback<TerminalMetadataStreamEvent>((queue) =>
-          Effect.acquireRelease(
-            terminalManager.subscribeMetadata((event) => Queue.offer(queue, event)),
-            (unsubscribe) => Effect.sync(unsubscribe),
+        [WS_METHODS.terminalAttach]: (input, metadata) =>
+          Stream.unwrap(
+            prepareTerminalLaunch(input).pipe(
+              Effect.map((launch) =>
+                terminalManager
+                  .attachOutputStream(launch.input, terminalViewerId(metadata))
+                  .pipe(Stream.provideService(TerminalManager.TerminalCwdRecovery, launch.recover)),
+              ),
+            ),
           ),
-        ),
-    });
-  }),
-).pipe(Layer.provide(ThreadTerminals.layer));
+        [WS_METHODS.terminalWrite]: (input, metadata) =>
+          (input.reply !== true && Option.isSome(clientActivity)
+            ? clientActivity.value.recordActivity(activityClientId, ThreadId.make(input.threadId))
+            : Effect.void
+          ).pipe(Effect.andThen(terminalManager.write(input, terminalViewerId(metadata)))),
+        [WS_METHODS.terminalReportCommand]: (input) =>
+          threadTerminals
+            .reportUserCommand(input)
+            .pipe(Effect.mapError(({ message }) => new TerminalReportCommandError({ message }))),
+        [WS_METHODS.terminalResize]: (input, metadata) =>
+          terminalManager.resize(input, terminalViewerId(metadata)),
+        [WS_METHODS.terminalClear]: (input) => terminalManager.clear(input),
+        [WS_METHODS.terminalClose]: (input) => terminalManager.close(input),
+        [WS_METHODS.terminalLayoutConnect]: (input) => terminalLayouts.connect(input.clientId),
+        [WS_METHODS.terminalLayoutRespond]: (input) => terminalLayouts.respond(input),
+        [WS_METHODS.terminalObserve]: (input) =>
+          terminalOutputStream(
+            (listener, registerCleanup) =>
+              terminalManager.observeStream(input, listener, registerCleanup),
+            (listener, registerCleanup) =>
+              terminalManager.resyncStream(input, listener, registerCleanup),
+          ),
+        [WS_METHODS.subscribeTerminalMetadata]: (_input) =>
+          Stream.callback<TerminalMetadataStreamEvent>((queue) =>
+            Effect.acquireRelease(
+              terminalManager.subscribeMetadata((event) => Queue.offer(queue, event)),
+              (unsubscribe) => Effect.sync(unsubscribe),
+            ),
+          ),
+      });
+    }),
+  ).pipe(Layer.provide(ThreadTerminals.layer));
+
+export const layerTerminalWsRpc = makeTerminalWsRpcLayer();
+
+let nextActivityConnectionSeq = 0;
 
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
@@ -3490,22 +3525,24 @@ const layerWsRpc = (
   settingsClient: ServerSettings.SettingsClient,
   /** A direct connection can upload files above the usual limit. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
-) =>
-  Layer.mergeAll(
+) => {
+  const activityClientId = `${currentSession.sessionId}:${++nextActivityConnectionSeq}`;
+  return Layer.mergeAll(
     layerServerConfigWsRpc({
       currentSession,
       settingsClient,
       directFileAttachments,
     }),
-    layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
+    layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId, activityClientId),
     layerAuthAccessWsRpc(currentSession.sessionId),
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({
       currentSession,
       clientAnalyticsProps,
+      activityClientId,
     }),
     layerVcsStatusAndWorkspaceWsRpc,
-    layerTerminalWsRpc,
+    makeTerminalWsRpcLayer(activityClientId),
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;
@@ -3591,6 +3628,7 @@ const layerWsRpc = (
         const previewManager = yield* PreviewManager.PreviewManager;
         const portDiscovery = yield* PortScanner.PortDiscovery;
         const hotbedCommands = yield* HotbedCommands.HotbedCommands;
+        const cloudReviews = yield* CloudReviews.CloudReviews;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
         const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
         const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
@@ -4099,28 +4137,26 @@ const layerWsRpc = (
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAnswer]: (input) =>
-            serverAuth.listClientSessions(currentSessionId).pipe(
-              Effect.map((sessions) =>
-                EnvironmentAuth.clientSessionLabel(
-                  sessions.find((session) => session.current)?.client,
+            workflows
+              .answer(
+                input.runId,
+                input.name,
+                {
+                  choice: input.choice,
+                  ...(input.reason === undefined ? {} : { reason: input.reason }),
+                },
+                serverAuth.listClientSessions(currentSessionId).pipe(
+                  Effect.map((sessions) =>
+                    EnvironmentAuth.clientSessionLabel(
+                      sessions.find((session) => session.current)?.client,
+                    ),
+                  ),
+                  Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+                  // The label names it to others; the session tells its own client the answer is its own.
+                  Effect.map((label) => ({ label, sessionId: currentSessionId })),
                 ),
-              ),
-              Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
-              // The label names it to others; the session tells its own client the answer is its own.
-              Effect.map((label) => ({ label, sessionId: currentSessionId })),
-              Effect.flatMap((answeredBy) =>
-                workflows.answer(
-                  input.runId,
-                  input.name,
-                  {
-                    choice: input.choice,
-                    ...(input.reason === undefined ? {} : { reason: input.reason }),
-                  },
-                  answeredBy,
-                ),
-              ),
-              Effect.mapError(toWorkflowRequestError),
-            ),
+              )
+              .pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsResume]: (input) =>
             workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsCancel]: (input) =>
@@ -4211,22 +4247,22 @@ const layerWsRpc = (
           [WS_METHODS.userQuestionsSubscribe]: (_input) => userQuestions.subscribe(),
           [WS_METHODS.userQuestionsAnswer]: (input) =>
             Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
-              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(clientActivity.recordActivity(activityClientId)),
               Effect.andThen(userQuestions.answer(input)),
             ),
           [WS_METHODS.userQuestionsAcceptAssumption]: (input) =>
             Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
-              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(clientActivity.recordActivity(activityClientId)),
               Effect.andThen(userQuestions.acceptAssumption(input)),
             ),
           [WS_METHODS.userQuestionsDismiss]: (input) =>
             Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
-              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(clientActivity.recordActivity(activityClientId)),
               Effect.andThen(userQuestions.dismiss(input)),
             ),
           [WS_METHODS.userQuestionsReopen]: (input) =>
             Effect.annotateCurrentSpan({ "user_question.id": input.questionId }).pipe(
-              Effect.andThen(clientActivity.recordActivity(String(currentSessionId))),
+              Effect.andThen(clientActivity.recordActivity(activityClientId)),
               Effect.andThen(userQuestions.reopen(input)),
             ),
           [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
@@ -5224,6 +5260,15 @@ const layerWsRpc = (
           [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
           [WS_METHODS.hotbedGetThreadCommands]: (input) => hotbedCommands.getThreadCommands(input),
           [WS_METHODS.hotbedStopCommand]: (input) => hotbedCommands.stopCommand(input),
+          [WS_METHODS.reviewsGetThreadReviews]: (input) => cloudReviews.getThreadReviews(input),
+          [WS_METHODS.reviewsGetPullRequestReviews]: (input) =>
+            cloudReviews.getPullRequestReviews(input),
+          [WS_METHODS.reviewsList]: (input) => cloudReviews.list(input),
+          [WS_METHODS.reviewsGetDetail]: (input) => cloudReviews.getDetail(input),
+          [WS_METHODS.reviewsTriage]: (input) => cloudReviews.triage(input),
+          [WS_METHODS.reviewsRespond]: (input) => cloudReviews.respond(input),
+          [WS_METHODS.reviewsSubmit]: (input) => cloudReviews.submit(input),
+          [WS_METHODS.reviewsLifecycle]: (input) => cloudReviews.lifecycle(input),
           [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
             Stream.callback<DiscoveredLocalServerList>((queue) =>
               Effect.gen(function* () {
@@ -5261,6 +5306,7 @@ const layerWsRpc = (
       }),
     ),
   );
+};
 
 // Default socket-level Defect frames end every pending client request.
 export const WS_RPC_SERVER_OPTIONS = {
@@ -5412,6 +5458,7 @@ export const layer = Layer.unwrap(
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
     const pullRequests = yield* PullRequestService.PullRequestService;
+    const cloudReviews = yield* CloudReviews.CloudReviews;
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -5455,6 +5502,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(ServerSelfUpdate.RefusedUpdates, refusedUpdates)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+              Layer.provide(Layer.succeed(CloudReviews.CloudReviews, cloudReviews)),
               Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
               Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
               Layer.provide(

@@ -2,12 +2,18 @@ import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  findHotbedPreviewTab,
   hotbedCommandExternalUrl,
+  hotbedCommandProgressBar,
   hotbedCommandSubtitle,
   hotbedCommandTitle,
   hotbedSessionExternalUrl,
   sortHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
+import {
+  buildCloudReviewPullRequestCandidates,
+  groupCloudReviewsByPullRequest,
+} from "@t3tools/client-runtime/cloud-reviews";
 import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
@@ -20,18 +26,25 @@ import {
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+  makeBackgroundWorkTurnItemsSelector,
   type PendingBackgroundWorkItem,
   presentPendingBackgroundWork,
   splitPendingBackgroundWork,
+  watchedThreadStatusSummary,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   type SubagentThreadTarget,
   subagentThreadTarget,
 } from "@t3tools/client-runtime/state/thread-subagents";
-import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
+import {
+  pullRequestAuthorPriority,
+  threadPullRequestKeyOf,
+} from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { CloudReviewsResult } from "@t3tools/contracts/cloudReviews";
 import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import { NitroCloudReviewExpandableCard } from "./NitroCloudReviews.tsx";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
@@ -39,6 +52,8 @@ import {
   isPullRequestWatchTask,
   type PendingBackgroundWorkTask,
   pullRequestWatchTaskId,
+  watchedThreadDisplayTitle,
+  watchedThreadIdFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatDuration, formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
@@ -61,6 +76,7 @@ import { useElapsedClock, useSecondClock } from "../../lib/useSecondClock.ts";
 import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview.ts";
 import { useReconciledThreadPullRequests } from "../../state/pullRequestObservations.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -94,10 +110,13 @@ const REVIEW_LABELS = {
 } as const;
 
 const NO_TASKS: ReadonlyArray<PendingBackgroundWorkTask> = [];
-const NO_TURN_ITEMS: ReadonlyArray<ThreadStructureTurnItem> = [];
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
+
+const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
+  Atom.withLabel("mobile-nitro:background-work:cloud-reviews:idle"),
+);
 
 function HotbedCommandSubtitle(props: {
   readonly environmentId: EnvironmentId;
@@ -108,7 +127,7 @@ function HotbedCommandSubtitle(props: {
   const live = props.command.state === "running" || props.command.state === "queued";
   const tickMs = useSecondClock(live);
   const nowMs = live ? toServerClock(props.environmentId, tickMs) : null;
-  const subtitle = hotbedCommandSubtitle(props.command, nowMs, m);
+  const subtitle = hotbedCommandSubtitle(props.command, nowMs, m, { includeProgressValue: false });
   if (!subtitle) return null;
   return (
     <Text fontSize={12} color={theme.muted} numberOfLines={1}>
@@ -152,8 +171,20 @@ function backgroundWorkSections(input: {
       };
     })
     .sort((left, right) => left.priority - right.priority);
+  const watchedThreads = input.items.flatMap((item) => {
+    const watchedThreadId = watchedThreadIdFromTask(item);
+    if (watchedThreadId === null) return [];
+    const pending = byTask.get(item.taskId);
+    return [
+      {
+        item,
+        watchedThreadId,
+        fallbackTitle: watchedThreadDisplayTitle(pending ?? item) ?? watchedThreadId,
+      },
+    ];
+  });
   const rows = input.items
-    .filter((item) => !isPullRequestWatchTask(item))
+    .filter((item) => !isPullRequestWatchTask(item) && watchedThreadIdFromTask(item) === null)
     .map((item) => {
       const pending = byTask.get(item.taskId);
       const itemKey = pending?.nativeItemId ?? item.taskId;
@@ -179,6 +210,7 @@ function backgroundWorkSections(input: {
       .filter((row) => row.item.kind === "subagent")
       .sort((left, right) => Number(!!right.request) - Number(!!left.request)),
     work: rows.filter((row) => row.item.kind !== "subagent"),
+    watchedThreads,
     watches,
     showRepository: new Set(watches.map(({ link }) => link?.repository)).size > 1,
   };
@@ -514,6 +546,53 @@ const WatchRow = memo(function WatchRow(props: {
   );
 });
 
+function WatchedThreadRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly watchedThreadId: ThreadId;
+  readonly fallbackTitle: string;
+  readonly onOpen: (threadId: ThreadId, title: string) => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const shell = useAtomValue(
+    environmentThreadShells.threadShellAtom({
+      environmentId: props.environmentId,
+      threadId: props.watchedThreadId,
+    }),
+  );
+  const title = shell?.title?.trim() || props.fallbackTitle;
+  const status = watchedThreadStatusSummary(shell, m);
+  return (
+    <Pressable onPress={() => props.onOpen(props.watchedThreadId, title)}>
+      <View
+        layout={{
+          minHeight: 56,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingTop: 6,
+          paddingBottom: 6,
+        }}
+      >
+        <Text
+          fontSize={14}
+          fontWeight="medium"
+          color={theme.foreground}
+          numberOfLines={1}
+          layout={{ flex: 1 }}
+        >
+          {title}
+        </Text>
+        {status ? (
+          <Text fontSize={12} color={status.needsUser ? theme.working : theme.muted}>
+            {status.label}
+          </Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
 function WatchedPullRequests(props: {
   readonly watches: Sections["watches"];
   readonly showRepository: boolean;
@@ -597,12 +676,10 @@ export function ThreadBackgroundWorkScreen() {
     environmentId,
     useAtomValue(shellAtom, (shell) => shell?.pullRequests),
   );
-  // The quiet thread holds through streamed text, so a reply in progress re-renders nothing here.
-  const turnItems =
-    useAtomValue(
-      environmentThreadDetails.quietThreadAtom(threadRef),
-      (thread) => thread?.projection.turnItems,
-    ) ?? NO_TURN_ITEMS;
+  const selectTurnItems = useMemo(() => makeBackgroundWorkTurnItemsSelector(tasks), [tasks]);
+  const turnItems = useAtomValue(
+    environmentThreadDetails.structureValueAtom(threadRef, selectTurnItems),
+  );
   const requests = useAtomValue(environmentThreadShells.childThreadInputsAtom(threadRef));
   const streams = useAtomValue(
     environmentServerConfigsAtom,
@@ -613,6 +690,15 @@ export function ThreadBackgroundWorkScreen() {
     environmentServerConfigsAtom,
     (configs) => configs.get(environmentId)?.environment.capabilities.hotbedCommands === true,
   );
+  const supportsCloudReviews = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) => configs.get(environmentId)?.environment.capabilities.cloudReviews === true,
+  );
+  const serverBrowserEnabled = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) => configs.get(environmentId)?.environment.capabilities.serverBrowser === true,
+  );
+  const canOpenPreview = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
   const hotbedAtom = serverEnvironment.hotbedThreadCommands({
     environmentId,
     input: { threadId: threadRef.threadId },
@@ -622,11 +708,87 @@ export function ThreadBackgroundWorkScreen() {
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
+    environmentId,
+    input: { threadId: threadRef.threadId },
+  });
+  const activeCloudReviewsAtom = supportsCloudReviews ? cloudReviewsAtom : IDLE_CLOUD_REVIEWS_ATOM;
+  const cloudReviewsResult = useAtomValue(activeCloudReviewsAtom);
+  const cloudReviewsData = supportsCloudReviews
+    ? Option.getOrNull(AsyncResult.value(cloudReviewsResult))
+    : null;
+  const cloudReviews = cloudReviewsData?.reviews ?? [];
+  const reviewPrCandidates = useMemo(
+    () => buildCloudReviewPullRequestCandidates(links, threadPullRequestKeyOf),
+    [links],
+  );
+  const reviewGroups = useMemo(
+    () => groupCloudReviewsByPullRequest(cloudReviews, reviewPrCandidates),
+    [cloudReviews, reviewPrCandidates],
+  );
+  const hasReviewPrGroup = reviewGroups.some((group) => group.pullRequest !== null);
+  const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
+    environmentId,
+    threadId: threadRef.threadId,
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
+  });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
     serverEnvironment.stopHotbedCommand.permissionAtom(environmentId),
   );
   const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
+  const openHotbedUrl = useCallback(
+    async (url: string) => {
+      if (!serverBrowserEnabled || !canOpenPreview) {
+        openUrl(url);
+        return;
+      }
+      const existingTab = findHotbedPreviewTab(serverBrowserTabs, url);
+      if (existingTab !== null) {
+        navigation.replace("ThreadBrowserPreview", {
+          environmentId,
+          threadId: threadRef.threadId,
+          tabId: existingTab.tabId,
+        });
+        return;
+      }
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        previewEnvironment.open,
+        {
+          environmentId,
+          input: {
+            threadId: threadRef.threadId,
+            url,
+            runtime: "server",
+            presentation: "embedded",
+            colorScheme: theme.appearance,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (result._tag === "Success") {
+        navigation.replace("ThreadBrowserPreview", {
+          environmentId,
+          threadId: threadRef.threadId,
+          tabId: result.value.tabId,
+        });
+        return;
+      }
+      if (!isAtomCommandInterrupted(result)) {
+        openUrl(url);
+      }
+    },
+    [
+      canOpenPreview,
+      environmentId,
+      navigation,
+      serverBrowserEnabled,
+      serverBrowserTabs,
+      theme.appearance,
+      threadRef.threadId,
+    ],
+  );
   const stopHotbedCommand = useCallback(
     async (command: HotbedThreadCommand) => {
       if (stoppingHotbedId !== null) return;
@@ -656,10 +818,15 @@ export function ThreadBackgroundWorkScreen() {
     },
     [environmentId, hotbedAtom, hotbedData?.sessionId, stoppingHotbedId],
   );
-  const { empty, agents, work, watches, showRepository } = useMemo(() => {
+  const { empty, agents, work, watchedThreads, watches, showRepository } = useMemo(() => {
     const items = presentPendingBackgroundWork(tasks, m)?.items;
     return {
-      empty: items === undefined && hotbedCommands.length === 0 && !hotbedLoading && !hotbedFailed,
+      empty:
+        items === undefined &&
+        hotbedCommands.length === 0 &&
+        cloudReviews.length === 0 &&
+        !hotbedLoading &&
+        !hotbedFailed,
       ...backgroundWorkSections({
         environmentId,
         items: items ?? [],
@@ -672,6 +839,7 @@ export function ThreadBackgroundWorkScreen() {
   }, [
     environmentId,
     hotbedCommands.length,
+    cloudReviews.length,
     hotbedFailed,
     hotbedLoading,
     tasks,
@@ -731,7 +899,9 @@ export function ThreadBackgroundWorkScreen() {
             {m(msg("Nothing running in the background."))}
           </Text>
         ) : null}
-        {agents.length + work.length + watches.length === 0 && hotbedLoading ? (
+        {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
+        hotbedLoading &&
+        cloudReviews.length === 0 ? (
           <Text
             key="hotbed-loading"
             fontSize={14}
@@ -742,9 +912,10 @@ export function ThreadBackgroundWorkScreen() {
             {m(msg("Checking Hotbed…"))}
           </Text>
         ) : null}
-        {agents.length + work.length + watches.length === 0 &&
+        {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
         hotbedFailed &&
-        hotbedCommands.length === 0 ? (
+        hotbedCommands.length === 0 &&
+        cloudReviews.length === 0 ? (
           <Text
             key="hotbed-error"
             fontSize={14}
@@ -794,12 +965,42 @@ export function ThreadBackgroundWorkScreen() {
             ))}
           </View>
         ) : null}
+        {watchedThreads.length > 0 ? (
+          <View key="watched-threads">
+            {agents.length + work.length > 0 ? (
+              <View layout={{ height: 1, marginBottom: 4 }} style={{ background: theme.border }} />
+            ) : null}
+            <View layout={{ minHeight: 44, justifyContent: "center" }}>
+              <SectionTitle
+                text={m(
+                  msg`${plural({ count: watchedThreads.length }, { one: part`Watching ${{ count: watchedThreads.length }} thread`, other: part`Watching ${{ count: watchedThreads.length }} threads` })}`,
+                )}
+              />
+            </View>
+            {watchedThreads.map(({ item, watchedThreadId, fallbackTitle }) => (
+              <WatchedThreadRow
+                key={item.taskId}
+                environmentId={environmentId}
+                watchedThreadId={watchedThreadId}
+                fallbackTitle={fallbackTitle}
+                onOpen={(threadId, title) =>
+                  navigation.replace("Thread", {
+                    environmentId,
+                    threadId,
+                    title,
+                    subtitle: "",
+                  })
+                }
+              />
+            ))}
+          </View>
+        ) : null}
         {watches.length > 0 ? (
           <WatchedPullRequests
             key="watches"
             watches={watches}
             showRepository={showRepository}
-            divided={agents.length + work.length > 0}
+            divided={agents.length + work.length + watchedThreads.length > 0}
             onOpen={openPullRequest}
           />
         ) : null}
@@ -808,11 +1009,12 @@ export function ThreadBackgroundWorkScreen() {
             key="hotbed"
             layout={{
               gap: 6,
-              paddingTop: agents.length + work.length + watches.length > 0 ? 12 : 4,
+              paddingTop:
+                agents.length + work.length + watchedThreads.length + watches.length > 0 ? 12 : 4,
               paddingBottom: 12,
             }}
           >
-            {agents.length + work.length + watches.length > 0 ? (
+            {agents.length + work.length + watchedThreads.length + watches.length > 0 ? (
               <View layout={{ height: 1 }} style={{ background: theme.border }} />
             ) : null}
             <View
@@ -827,7 +1029,7 @@ export function ThreadBackgroundWorkScreen() {
               <SectionTitle text={m(msg("Hotbed"))} />
               {hotbedData?.sessionId && hotbedSessionUrl ? (
                 <Pressable
-                  onPress={() => openUrl(hotbedSessionUrl)}
+                  onPress={() => void openHotbedUrl(hotbedSessionUrl)}
                   layout={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -845,6 +1047,7 @@ export function ThreadBackgroundWorkScreen() {
             {hotbedCommands.map((command) => {
               const title = hotbedCommandTitle(command);
               const url = hotbedCommandExternalUrl(command);
+              const progressBar = hotbedCommandProgressBar(command.progress);
               return (
                 <View
                   key={command.id}
@@ -859,7 +1062,7 @@ export function ThreadBackgroundWorkScreen() {
                   <Pressable
                     disabled={url === null}
                     onPress={() => {
-                      if (url) openUrl(url);
+                      if (url) void openHotbedUrl(url);
                     }}
                     layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
                   >
@@ -884,6 +1087,47 @@ export function ThreadBackgroundWorkScreen() {
                         {title}
                       </Text>
                       <HotbedCommandSubtitle environmentId={environmentId} command={command} />
+                      {progressBar ? (
+                        <View
+                          layout={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 8,
+                            marginTop: 2,
+                          }}
+                        >
+                          <View
+                            layout={{
+                              flex: 1,
+                              height: 4,
+                              overflow: "hidden",
+                              flexDirection: "row",
+                            }}
+                            style={{ background: theme.subtle, cornerRadius: 2 }}
+                          >
+                            {progressBar.percent > 0 ? (
+                              <View
+                                layout={{ flex: progressBar.percent }}
+                                style={{
+                                  background:
+                                    command.state === "running"
+                                      ? theme.done
+                                      : command.state === "queued"
+                                        ? theme.warning
+                                        : theme.muted,
+                                  cornerRadius: 2,
+                                }}
+                              />
+                            ) : null}
+                            {progressBar.percent < 100 ? (
+                              <View layout={{ flex: 100 - progressBar.percent }} />
+                            ) : null}
+                          </View>
+                          <Text fontSize={11} color={theme.muted}>
+                            {progressBar.label}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
                   </Pressable>
                   {canStopHotbed ? (
@@ -908,6 +1152,64 @@ export function ThreadBackgroundWorkScreen() {
                 {m(msg("Could not refresh Hotbed status."))}
               </Text>
             ) : null}
+          </View>
+        ) : null}
+        {reviewGroups.length > 0 ? (
+          <View
+            key="cloud-reviews"
+            layout={{
+              gap: 6,
+              paddingTop:
+                agents.length +
+                  work.length +
+                  watchedThreads.length +
+                  watches.length +
+                  hotbedCommands.length >
+                0
+                  ? 12
+                  : 4,
+              paddingBottom: 12,
+            }}
+          >
+            {agents.length +
+              work.length +
+              watchedThreads.length +
+              watches.length +
+              hotbedCommands.length >
+            0 ? (
+              <View layout={{ height: 1 }} style={{ background: theme.border }} />
+            ) : null}
+            <View layout={{ minHeight: 32, justifyContent: "center" }}>
+              <SectionTitle text={m(msg("Reviews"))} />
+            </View>
+            {reviewGroups.map((group) => (
+              <View
+                key={group.pullRequest ? group.pullRequest.key : "unattached"}
+                layout={{ gap: 2 }}
+              >
+                {group.pullRequest ? (
+                  <Text fontSize={12} fontWeight="medium" color={theme.muted}>
+                    {m(msg`PR #${{ number: group.pullRequest.number }}`)}
+                  </Text>
+                ) : hasReviewPrGroup || reviewPrCandidates.length > 0 ? (
+                  <Text fontSize={12} fontWeight="medium" color={theme.muted}>
+                    {m(msg("Not on a PR"))}
+                  </Text>
+                ) : null}
+                {group.reviews.map((review) => (
+                  <NitroCloudReviewExpandableCard
+                    key={review.id}
+                    environmentId={environmentId}
+                    threadId={threadRef.threadId}
+                    review={review}
+                    showBranchTag={group.pullRequest === null}
+                    onMutated={() => {
+                      if (supportsCloudReviews) appAtomRegistry.refresh(cloudReviewsAtom);
+                    }}
+                  />
+                ))}
+              </View>
+            ))}
           </View>
         ) : null}
         {agents.length + work.length + watches.length > 0 &&

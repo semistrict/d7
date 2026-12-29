@@ -291,6 +291,17 @@ function ComboboxList({
   );
 }
 
+function ComboboxListHeading({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      className={cn("px-2 py-1.5 font-medium text-muted-foreground text-xs", className)}
+      data-slot="combobox-group-label"
+      role="presentation"
+      {...props}
+    />
+  );
+}
+
 /** Omits ScrollArea when an external virtualizer owns scrolling. */
 function ComboboxListVirtualized({
   className,
@@ -359,6 +370,7 @@ export {
   ComboboxItem,
   ComboboxEmpty,
   ComboboxList,
+  ComboboxListHeading,
   ComboboxListVirtualized,
   ComboboxClear,
   ComboboxStatus,

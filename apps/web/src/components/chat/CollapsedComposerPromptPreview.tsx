@@ -26,6 +26,11 @@ import type {
 } from "../composerContextPresentation";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { ContextChipShell } from "../contextChipParts";
+import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
+import {
+  useWorkstreamById,
+  useWorkstreamMergedInto,
+} from "../cloud/multiplayer/multiplayerLiveStore";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { SavedSecretChip } from "./SavedSecretChip";
 import { SkillChipIcon } from "./SkillInlineText";
@@ -58,6 +63,25 @@ function resolvedContextRecord(
   return entry;
 }
 
+function CollapsedWorkstreamChip(props: {
+  readonly workstreamId: string;
+  readonly fallback: string;
+}) {
+  const mergedTargetId = useWorkstreamMergedInto(props.workstreamId);
+  const workstream = useWorkstreamById(mergedTargetId ?? props.workstreamId);
+  if (!workstream) return props.fallback;
+  return (
+    <ContextChip kind="workstream">
+      <WorkstreamAvatar
+        workstream={workstream}
+        size={14}
+        className="size-[1em] self-center rounded-xs"
+      />
+      <ContextChipLabel>{workstream.title.trim() || workstream.id}</ContextChipLabel>
+    </ContextChip>
+  );
+}
+
 /**
  * The draft as the editor's chips, drawn inert: the collapsed row is a single button that
  * expands the composer, so these chips carry no popovers, links or focus stops.
@@ -85,6 +109,14 @@ function renderSegments(
       // The editor's model chip is a popover trigger, which cannot nest in the row's button.
       case "model":
         return segment.source;
+      case "workstream":
+        return (
+          <CollapsedWorkstreamChip
+            key={key}
+            workstreamId={segment.workstreamId}
+            fallback={segment.source}
+          />
+        );
       case "secret":
         return <SavedSecretChip key={key} name={segment.name} />;
       case "citation":

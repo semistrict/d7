@@ -80,6 +80,15 @@ import { cn } from "~/lib/utils";
 import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
+import {
+  matchCloudReviewToPullRequest,
+  matchCloudReviewToSubagent,
+} from "@t3tools/client-runtime/cloud-reviews";
+import { useCloudFindingFeedback } from "../../hooks/useCloudFindingFeedback";
+import { useSupportsCloudReviews, useThreadCloudReviews } from "../../hooks/useThreadCloudReviews";
+import { useOpenPrLink } from "../../lib/openPullRequestLink";
+import { CloudReviewInlineCard } from "./CloudReviewCard";
+import { useThreadPullRequestCandidates } from "./ThreadCloudReviewsPanel";
 import { Button, InlineButton } from "../ui/button";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { T3Wordmark } from "../T3Wordmark";
@@ -730,23 +739,94 @@ function SubagentTimelineLink(props: {
     ),
   };
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          open === null ? (
-            <WorkLogRow {...row} tabIndex={0} />
-          ) : (
-            <WorkLogButton
-              {...row}
-              aria-label={gt`Open ${{ title: props.title }}`}
-              {...trigger(open, { panel })}
-            />
-          )
-        }
+    <div className="flex min-w-0 flex-col">
+      <Tooltip>
+        <TooltipTrigger
+          delay={200}
+          render={
+            open === null ? (
+              <WorkLogRow {...row} tabIndex={0} />
+            ) : (
+              <WorkLogButton
+                {...row}
+                aria-label={gt`Open ${{ title: props.title }}`}
+                {...trigger(open, { panel })}
+              />
+            )
+          }
+        />
+        <ThreadHoverCardPopup>{tooltip}</ThreadHoverCardPopup>
+      </Tooltip>
+      <CloudReviewSubagentAttachment
+        parentRef={props.parentRef}
+        childThreadId={threadId ?? remote?.threadId ?? null}
+        subagentTitle={props.title}
+        startedAtMs={timing.startedAt ? Date.parse(timing.startedAt) : null}
+        completedAtMs={timing.completedAt ? Date.parse(timing.completedAt) : null}
       />
-      <ThreadHoverCardPopup>{tooltip}</ThreadHoverCardPopup>
-    </Tooltip>
+    </div>
+  );
+}
+
+function CloudReviewSubagentAttachment({
+  parentRef,
+  childThreadId,
+  subagentTitle,
+  startedAtMs,
+  completedAtMs,
+}: {
+  readonly parentRef: ScopedThreadRef;
+  readonly childThreadId: ThreadId | null;
+  readonly subagentTitle: string;
+  readonly startedAtMs: number | null;
+  readonly completedAtMs: number | null;
+}) {
+  const supportsCloudReviews = useSupportsCloudReviews(parentRef.environmentId);
+  if (!supportsCloudReviews) return null;
+  return (
+    <CloudReviewSubagentAttachmentInner
+      parentRef={parentRef}
+      childThreadId={childThreadId}
+      subagentTitle={subagentTitle}
+      startedAtMs={startedAtMs}
+      completedAtMs={completedAtMs}
+    />
+  );
+}
+
+function CloudReviewSubagentAttachmentInner({
+  parentRef,
+  childThreadId,
+  subagentTitle,
+  startedAtMs,
+  completedAtMs,
+}: {
+  readonly parentRef: ScopedThreadRef;
+  readonly childThreadId: ThreadId | null;
+  readonly subagentTitle: string;
+  readonly startedAtMs: number | null;
+  readonly completedAtMs: number | null;
+}) {
+  const { reviews, refresh } = useThreadCloudReviews(parentRef.environmentId, parentRef.threadId);
+  const review = matchCloudReviewToSubagent(reviews, childThreadId, subagentTitle, {
+    startedAtMs,
+    completedAtMs,
+  });
+  const candidates = useThreadPullRequestCandidates(parentRef.environmentId, parentRef.threadId);
+  const openPrLink = useOpenPrLink(parentRef);
+  const findingFeedback = useCloudFindingFeedback(parentRef, { enabled: review !== null });
+  if (review === null) return null;
+  const pullRequest = matchCloudReviewToPullRequest(review, candidates);
+  return (
+    <CloudReviewInlineCard
+      key={review.id}
+      environmentId={parentRef.environmentId}
+      review={review}
+      pullRequest={pullRequest}
+      findingFeedback={findingFeedback}
+      onOpenPr={openPrLink}
+      onMutated={refresh}
+    />
   );
 }
 

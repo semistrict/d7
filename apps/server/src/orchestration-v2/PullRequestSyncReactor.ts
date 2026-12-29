@@ -488,7 +488,12 @@ function isUnsettled(thread: ProjectionStore.ProjectionThreadPullRequests): bool
 }
 
 // A side chat's unwatched copy of its parent's link (same linkedAt) syncs only while the parent does.
-function isActiveEntry(entry: LinkEntry, group: ReadonlyArray<LinkEntry>): boolean {
+function isActiveEntry(
+  entry: LinkEntry,
+  group: ReadonlyArray<LinkEntry>,
+  watchedThreadIds: ReadonlySet<ThreadId>,
+): boolean {
+  if (watchedThreadIds.has(entry.thread.id)) return true;
   if (!isUnsettled(entry.thread)) return false;
   const { lineage } = entry.thread;
   if (lineage.sideChat !== true || entry.link.watch !== undefined) return true;
@@ -497,7 +502,7 @@ function isActiveEntry(entry: LinkEntry, group: ReadonlyArray<LinkEntry>): boole
       candidate.thread.id === lineage.parentThreadId &&
       candidate.link.linkedAt === entry.link.linkedAt,
   );
-  return parent === undefined || isActiveEntry(parent, group);
+  return parent === undefined || isActiveEntry(parent, group, watchedThreadIds);
 }
 
 export class PullRequestSyncReactor extends Context.Service<
@@ -507,6 +512,8 @@ export class PullRequestSyncReactor extends Context.Service<
     readonly drain: Effect.Effect<void>;
     /** Forces reread on the next sweep, including terminal snapshots; rate-limited hosts wait until the pause ends. */
     readonly requestSync: (key: ThreadPullRequestKey) => Effect.Effect<void>;
+    /** Keeps open PRs of externally-followed threads (such as D7 workstream threads) syncing after settlement. */
+    readonly setExternalWatchedThreads?: (threadIds: ReadonlySet<ThreadId>) => Effect.Effect<void>;
   }
 >()("t3/orchestration-v2/PullRequestSyncReactor") {}
 
@@ -532,11 +539,17 @@ export const make = Effect.gen(function* () {
   const missing = new Set<string>();
   // Pause per project and host because credentials are project-specific; leave paused PRs due until reset.
   const pausedUntil = new Map<string, number>();
+  let externalWatchedThreads: ReadonlySet<ThreadId> = new Set();
 
-  const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
+  const isDue = (
+    key: string,
+    entries: ReadonlyArray<LinkEntry>,
+    nowMs: number,
+    watchedThreadIds: ReadonlySet<ThreadId>,
+  ): boolean => {
     if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
     if (requested.has(key)) return true;
-    const active = entries.filter((entry) => isActiveEntry(entry, entries));
+    const active = entries.filter((entry) => isActiveEntry(entry, entries, watchedThreadIds));
     if (active.length === 0) return false;
     const last = lastSyncedAt.get(key);
     const sinceLastMs = last === undefined ? Number.POSITIVE_INFINITY : nowMs - last;
@@ -568,6 +581,36 @@ export const make = Effect.gen(function* () {
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
     if (scope === "requested" && pendingRequests.size === 0 && requested.size === 0) return;
     const threads = yield* projections.getThreadsWithPullRequests();
+    const watchedThreadIds = new Set<ThreadId>(externalWatchedThreads);
+    const watcherThreads = yield* projections.getThreadsWithThreadWatches();
+    const watchedGroupIds = new Set<string>();
+    for (const watcher of watcherThreads) {
+      if (
+        watcher.archivedAt !== null ||
+        watcher.settledOverride === "settled" ||
+        watcher.settledAt !== null
+      ) {
+        continue;
+      }
+      for (const watch of watcher.threadWatches ?? []) {
+        if (watch.target.kind === "thread") {
+          watchedThreadIds.add(watch.target.threadId);
+        } else {
+          watchedGroupIds.add(watch.target.groupId);
+          for (const obs of watch.observed) {
+            watchedThreadIds.add(obs.threadId);
+          }
+        }
+      }
+    }
+    if (watchedGroupIds.size > 0) {
+      const activeThreads = yield* projections.listActiveThreads();
+      for (const thread of activeThreads) {
+        if (thread.group != null && watchedGroupIds.has(thread.group.id)) {
+          watchedThreadIds.add(thread.id);
+        }
+      }
+    }
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
@@ -844,7 +887,7 @@ export const make = Effect.gen(function* () {
     ) =>
       reads.withPermits(1)(
         Effect.suspend(() =>
-          isDue(key, entries, nowMs)
+          isDue(key, entries, nowMs, watchedThreadIds)
             ? Clock.currentTimeMillis.pipe(
                 Effect.flatMap((startedAtMs) =>
                   isPaused(pauseKey, startedAtMs) ? Effect.void : readGroup(key, entries, pauseKey),
@@ -864,7 +907,7 @@ export const make = Effect.gen(function* () {
         // the flagging group's own host, so nothing on it becomes due this sweep.
         if (
           isPaused(pauseKey, nowMs) ||
-          !hostGroups.some(([key, entries]) => isDue(key, entries, nowMs))
+          !hostGroups.some(([key, entries]) => isDue(key, entries, nowMs, watchedThreadIds))
         ) {
           return Effect.void;
         }
@@ -1081,7 +1124,19 @@ export const make = Effect.gen(function* () {
       return worker.enqueue("requested");
     });
 
-  return { start, drain: worker.drain, requestSync } satisfies PullRequestSyncReactor["Service"];
+  const setExternalWatchedThreads: NonNullable<
+    PullRequestSyncReactor["Service"]["setExternalWatchedThreads"]
+  > = (threadIds) =>
+    Effect.sync(() => {
+      externalWatchedThreads = new Set(threadIds);
+    });
+
+  return {
+    start,
+    drain: worker.drain,
+    requestSync,
+    setExternalWatchedThreads,
+  } satisfies PullRequestSyncReactor["Service"];
 });
 
 export const layer = Layer.effect(PullRequestSyncReactor, make);

@@ -13,6 +13,7 @@ import * as AgentPullRequestEnds from "./orchestration-v2/AgentPullRequestEnds.t
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as ThreadWatchReactor from "./orchestration-v2/ThreadWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as IdleGuidanceReactor from "./orchestration-v2/IdleGuidanceReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -47,6 +48,7 @@ import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as HostTimeZone from "./scheduling/HostTimeZone.ts";
 import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
+import * as CloudReviews from "./cloud/CloudReviews.ts";
 import * as ServerConfig from "./config.ts";
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -907,6 +909,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
+      const service = yield* IdleGuidanceReactor.IdleGuidanceReactor;
+      yield* service.start();
+    }),
+  ).pipe(Layer.provide(IdleGuidanceReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
@@ -1188,7 +1196,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Share a single DockyardMachine instance across CloudHttp, DockyardProxy, and McpHttpServer.
   Layer.provide(
     Layer.mergeAll(PeerLinkRequests.layer, DockyardMachine.layer, ThreadQuestions.layer).pipe(
-      Layer.provide(
+      Layer.provideMerge(
         DockyardThreads.layer.pipe(
           Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),
           Layer.provide(ProjectStore.layer),
@@ -1206,7 +1214,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(layerPullRequestService),
+  Layer.provide(Layer.merge(CloudReviews.layer, layerPullRequestService)),
   Layer.provide(layerThreadIssueService),
   Layer.provide(layerIssueService),
   // The same activity instance RunExecutionService reports to, by layer memoization.

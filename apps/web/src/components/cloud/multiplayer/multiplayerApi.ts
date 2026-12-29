@@ -13,10 +13,17 @@ import type {
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
 import type {
+  CloudReview,
+  CloudReviewDefaultReviewer,
+  CloudReviewState,
+} from "@t3tools/contracts/cloudReviews";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import type {
   WorkstreamStatus,
   WorkstreamTemplate,
   WorkstreamItemKind,
   WorkstreamItemStatus,
+  WorkstreamTaskPriority,
   ThreadAccessMode,
   ThreadAccessRole,
   WorkstreamTaskProvenance,
@@ -24,10 +31,12 @@ import type {
   WorkstreamTaskClaim,
   WorkstreamSummary,
   WorkstreamCoordinatorHandoff,
+  WorkstreamCoordinatorModelSelection,
   WorkstreamItemRecord,
   OrgPickupableTask,
   WorkstreamLinkedThread,
   WorkstreamDetail,
+  WorkstreamPersistentAgentInput,
   WorkstreamThreadDefaults,
 } from "@t3tools/client-runtime/workstreams";
 import { getMessages, msg } from "gt-react";
@@ -55,6 +64,8 @@ export {
   type WorkstreamTemplate,
   type WorkstreamItemKind,
   type WorkstreamTaskStatus,
+  type WorkstreamTaskPriority,
+  type WorkstreamTaskPriorityFilter,
   type WorkstreamCheckStatus,
   type WorkstreamItemStatus,
   type ThreadAccessMode,
@@ -71,6 +82,8 @@ export {
   type MultiplayerAuthor,
   type WorkstreamSummary,
   type WorkstreamCoordinatorHandoff,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamItemRecord,
   type OrgPickupableTask,
   type WorkstreamLinkedThread,
@@ -92,6 +105,15 @@ export interface OrgPresencePeer {
   readonly updatedAt: number | string;
 }
 
+export interface OrgMachineStatus {
+  readonly machineId: string;
+  readonly environmentId: string;
+  readonly ownerUserId: string;
+  readonly label: string | null;
+  readonly online: boolean;
+  readonly updatedAt: number;
+}
+
 export interface ThreadLinkedWorkstreamRef {
   readonly id: string;
   readonly title: string;
@@ -110,6 +132,12 @@ export interface ThreadAccessSummary {
   readonly ownerAvatarUrl?: string | null;
   readonly updatedAt?: number;
   readonly linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>;
+  readonly projectId?: string | null;
+  readonly cloudProjectId?: string | null;
+  readonly projectTitle?: string | null;
+  readonly projectRepoKey?: string | null;
+  readonly projectIcon?: ProjectIconOverride | null;
+  readonly projectFaviconDataUrl?: string | null;
 }
 
 export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";
@@ -201,6 +229,8 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly reviews?: ReadonlyArray<CloudReview>;
+      readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions?: ReadonlyArray<OrgMentionNotification>;
@@ -213,6 +243,16 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "peers";
       readonly peers: ReadonlyArray<OrgPresencePeer>;
+    }
+  | {
+      readonly type: "machine.status";
+      readonly machine: OrgMachineStatus;
+    }
+  | {
+      readonly type: "machine.removed";
+      readonly machineId: string;
+      readonly ownerUserId: string;
+      readonly environmentId: string | null;
     }
   | {
       readonly type: "project.upserted";
@@ -229,6 +269,10 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "memory.deleted";
       readonly memoryId: string;
+    }
+  | {
+      readonly type: "review.upserted";
+      readonly review: CloudReview;
     }
   | {
       readonly type: "workstream.upserted";
@@ -252,9 +296,17 @@ export type MultiplayerLiveServerEvent =
       readonly workstream: WorkstreamSummary;
     }
   | {
+      readonly type: "workstream.items.reordered";
+      readonly workstreamId: string;
+      readonly itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>;
+      readonly updatedAt?: number;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
       readonly type: "workstream.threads.updated";
       readonly workstreamId: string;
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+      readonly coordinatorThread?: WorkstreamLinkedThread | null;
       readonly workstream: WorkstreamSummary;
     }
   | {
@@ -347,6 +399,12 @@ export function listWorkstreams(options?: {
   return fetchMultiplayerJson(`/api/dockyard/workstreams${query}`);
 }
 
+export function listOrgMachineStatuses(): Promise<
+  DockyardApiResult<{ readonly machines: ReadonlyArray<OrgMachineStatus> }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/machines/status");
+}
+
 export function createWorkstream(input: {
   readonly title: string;
   readonly goal?: string | undefined;
@@ -355,6 +413,8 @@ export function createWorkstream(input: {
   readonly teamSlug?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+  readonly persistentAgent?: WorkstreamPersistentAgentInput | undefined;
 }): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson("/api/dockyard/workstreams", {
     method: "POST",
@@ -386,6 +446,8 @@ export function updateWorkstream(
     readonly teamSlug?: string | null | undefined;
     readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
+    readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+    readonly persistentAgent?: WorkstreamPersistentAgentInput | null | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
@@ -450,6 +512,9 @@ export function createWorkstreamItem(
     readonly title: string;
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
+    readonly priority?: WorkstreamTaskPriority | null | undefined;
+    readonly tags?: ReadonlyArray<string> | undefined;
+    readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
     readonly autoFileAfterMs?: number | null | undefined;
@@ -482,6 +547,9 @@ export function updateWorkstreamItem(
     readonly title?: string | undefined;
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
+    readonly priority?: WorkstreamTaskPriority | null | undefined;
+    readonly tags?: ReadonlyArray<string> | undefined;
+    readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
   },
@@ -513,6 +581,31 @@ export function deleteWorkstreamItem(
     `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}`,
     {
       method: "DELETE",
+    },
+  );
+}
+
+export function reorderWorkstreamTasks(
+  workstreamId: string,
+  input: {
+    readonly taskIds: ReadonlyArray<string>;
+    readonly beforeTaskId?: string | undefined;
+    readonly afterTaskId?: string | undefined;
+    readonly position?: "top" | "bottom" | undefined;
+  },
+): Promise<
+  DockyardApiResult<{
+    readonly workstream: WorkstreamSummary;
+    readonly taskIds: ReadonlyArray<string>;
+    readonly itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>;
+    readonly updatedAt?: number;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/tasks/reorder`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
     },
   );
 }
@@ -567,10 +660,12 @@ export function setWorkstreamCoordinator(
     readonly title?: string | null | undefined;
     readonly branch?: string | null | undefined;
     readonly avatarSeed?: string | null | undefined;
+    readonly modelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
   },
 ): Promise<
   DockyardApiResult<{
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly coordinatorThread?: WorkstreamLinkedThread | null;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
     readonly handoff?: WorkstreamCoordinatorHandoff | null;
@@ -588,6 +683,7 @@ export function setWorkstreamCoordinator(
 export function clearWorkstreamCoordinator(workstreamId: string): Promise<
   DockyardApiResult<{
     readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+    readonly coordinatorThread?: WorkstreamLinkedThread | null;
     readonly workstream: WorkstreamSummary;
     readonly previousThreadId: string | null;
     readonly handoff?: WorkstreamCoordinatorHandoff | null;
@@ -613,6 +709,11 @@ export function updateThreadAccess(
     readonly accessMode?: ThreadAccessMode | undefined;
     readonly environmentId?: string | null | undefined;
     readonly title?: string | null | undefined;
+    readonly projectId?: string | null | undefined;
+    readonly projectTitle?: string | null | undefined;
+    readonly projectRepoKey?: string | null | undefined;
+    readonly projectIcon?: ProjectIconOverride | null | undefined;
+    readonly projectFaviconDataUrl?: string | null | undefined;
     readonly collaboratorUserIds?: ReadonlyArray<string> | undefined;
     readonly collaboratorTeamIds?: ReadonlyArray<string> | undefined;
     readonly addCollaboratorUserIds?: ReadonlyArray<string> | undefined;
@@ -796,6 +897,9 @@ export function suggestOrgTask(input: {
   readonly workstreamTitle?: string | null | undefined;
   readonly title: string;
   readonly body?: string | undefined;
+  readonly priority?: WorkstreamTaskPriority | null | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly prompt?: string | null | undefined;
   readonly autoFileAfterMs?: number | null | undefined;
   readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
@@ -1167,5 +1271,62 @@ export function importCloudMemories(entries: ReadonlyArray<CloudMemoryImportEntr
   return fetchMultiplayerJson("/api/dockyard/memories/import", {
     method: "POST",
     body: JSON.stringify({ memories: entries }),
+  });
+}
+
+export function listCloudReviews(options?: {
+  readonly projectId?: string;
+  readonly threadId?: string;
+  readonly repo?: string;
+  readonly branch?: string;
+  readonly state?: CloudReviewState;
+  readonly sinceRevision?: number;
+  readonly limit?: number;
+}): Promise<DockyardApiResult<{ readonly reviews: ReadonlyArray<CloudReview> }>> {
+  const params = new URLSearchParams();
+  if (options?.threadId) params.set("threadId", options.threadId);
+  if (options?.repo) params.set("repo", options.repo);
+  if (options?.branch) params.set("branch", options.branch);
+  if (options?.state) params.set("state", options.state);
+  if (options?.sinceRevision !== undefined && Number.isFinite(options.sinceRevision)) {
+    params.set("sinceRevision", String(Math.floor(options.sinceRevision)));
+  }
+  if (options?.limit !== undefined && Number.isFinite(options.limit)) {
+    params.set("limit", String(Math.trunc(options.limit)));
+  }
+  const query = params.toString();
+  const basePath = options?.projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(options.projectId)}/reviews`
+    : "/api/dockyard/reviews";
+  return fetchMultiplayerJson(`${basePath}${query ? `?${query}` : ""}`);
+}
+
+export function getCloudReviewSettings(projectId?: string | null): Promise<
+  DockyardApiResult<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited?: boolean;
+  }>
+> {
+  const path = projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
+    : "/api/dockyard/reviews/settings";
+  return fetchMultiplayerJson(path);
+}
+
+export function updateCloudReviewSettings(
+  defaultReviewer: CloudReviewDefaultReviewer | null,
+  projectId?: string | null,
+): Promise<
+  DockyardApiResult<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited?: boolean;
+  }>
+> {
+  const path = projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
+    : "/api/dockyard/reviews/settings";
+  return fetchMultiplayerJson(path, {
+    method: "PUT",
+    body: JSON.stringify({ defaultReviewer }),
   });
 }

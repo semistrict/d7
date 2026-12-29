@@ -311,6 +311,7 @@ describe("DesktopShellEnvironment", () => {
               SSH_AUTH_SOCK: "/old-session.sock",
               JAVA_HOME: "/old/java",
               PNPM_HOME: "/old/pnpm",
+              HOTBED_CONTROLLER: "https://hotbed.example.com",
               SSL_CERT_FILE: "/old/cert.pem",
             }),
         });
@@ -319,6 +320,7 @@ describe("DesktopShellEnvironment", () => {
         assert.equal(cached.environment.PATH, "/old/bin:/usr/bin");
         assert.isTrue(cached.fromUserShell);
         assert.equal(cached.environment.PNPM_HOME, "/old/pnpm");
+        assert.equal(cached.environment.HOTBED_CONTROLLER, "https://hotbed.example.com");
         assert.notProperty(cached.environment, "SSH_AUTH_SOCK");
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -368,6 +370,7 @@ describe("DesktopShellEnvironment", () => {
               assert.equal(env.__MISE_DIFF, "fresh-mise");
               assert.isUndefined(env.JAVA_HOME);
               assert.isUndefined(env.PNPM_HOME);
+              assert.isUndefined(env.HOTBED_CONTROLLER);
               assert.isUndefined(env.SSL_CERT_FILE);
               const fresh = yield* Stream.runHead(service.updates);
               assert.isTrue(Option.isSome(fresh));
@@ -382,6 +385,7 @@ describe("DesktopShellEnvironment", () => {
         assert.equal(refreshed.environment.PATH, "/fresh/bin:/launcher/bin");
         assert.notProperty(refreshed.environment, "JAVA_HOME");
         assert.notProperty(refreshed.environment, "PNPM_HOME");
+        assert.notProperty(refreshed.environment, "HOTBED_CONTROLLER");
         assert.notProperty(refreshed.environment, "SSL_CERT_FILE");
       }).pipe(Effect.provide(NodeServices.layer)),
   );

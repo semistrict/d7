@@ -22,9 +22,11 @@ import * as DateTime from "effect/DateTime";
 
 import {
   buildQuestionSubmissionAnswers,
+  filterUserQuestions,
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
+  isQuestionSelectionComplete,
   resolveAnsweredQuestionMessage,
 } from "./userQuestion.ts";
 
@@ -196,5 +198,116 @@ describe("answered question message resolution", () => {
       custom,
     );
     expect(haveQuestionAnswersChanged([multiQuestion], baseline, changed)).toBe(true);
+
+    // Enforces all required questions and respects allowCustomAnswer: false.
+    expect(
+      buildQuestionSubmissionAnswers([runtimeQuestion, multiQuestion], { targets: ["web"] }, {}),
+    ).toBeNull();
+    expect(
+      buildQuestionSubmissionAnswers(
+        [{ ...runtimeQuestion, allowCustomAnswer: false }],
+        {},
+        { runtime: "Ignored custom text" },
+      ),
+    ).toBeNull();
+    expect(buildQuestionSubmissionAnswers([multiQuestion], { targets: [] }, {})).toEqual({
+      targets: [],
+    });
+
+    // Optional minSelections validates checked options only, while allowing Other alone.
+    const optionalMin = { ...multiQuestion, minSelections: 2 };
+    expect(
+      buildQuestionSubmissionAnswers([optionalMin], { targets: ["web"] }, { targets: "Desktop" }),
+    ).toBeNull();
+    expect(isQuestionSelectionComplete(optionalMin, ["web"], "Desktop")).toBe(false);
+    expect(buildQuestionSubmissionAnswers([optionalMin], {}, { targets: "Desktop" })).toEqual({
+      targets: ["Desktop"],
+    });
+    expect(isQuestionSelectionComplete(optionalMin, [], "Desktop")).toBe(true);
+
+    // Editing another question preserves an unchanged attachment-only ("") baseline answer.
+    const attachmentQuestion: OrchestrationV2UserInputQuestion = {
+      id: "photo",
+      header: "Photo",
+      question: "Attach a screenshot",
+      options: [],
+      multiSelect: false,
+    };
+    const attachmentBaseline = { photo: "", runtime: "PiDurable" };
+    expect(
+      buildQuestionSubmissionAnswers(
+        [attachmentQuestion, runtimeQuestion],
+        { runtime: ["Codex wasm64"] },
+        {},
+        attachmentBaseline,
+      ),
+    ).toEqual({ photo: "", runtime: "Codex wasm64" });
+    expect(
+      buildQuestionSubmissionAnswers(
+        [attachmentQuestion, runtimeQuestion],
+        { runtime: ["Codex wasm64"] },
+        {},
+      ),
+    ).toBeNull();
+  });
+
+  it("filters questions by project scope, excluded environments, and search query", () => {
+    const qD7 = {
+      environmentId: "env-a",
+      question: makeRecord({
+        id: UserQuestionId.make("q-d7"),
+        threadId: ThreadId.make("t-d7"),
+        projectId: ProjectId.make("p-d7"),
+        threadTitle: "Workstream visibility",
+        questions: [runtimeQuestion],
+      }),
+    };
+    const qRekernel = {
+      environmentId: "env-a",
+      question: makeRecord({
+        id: UserQuestionId.make("q-rekernel"),
+        threadId: ThreadId.make("t-rk"),
+        projectId: null,
+        threadTitle: "Fork mode address space",
+        questions: [multiQuestion],
+      }),
+    };
+    const qOtherEnv = {
+      environmentId: "env-b",
+      question: makeRecord({
+        id: UserQuestionId.make("q-other-env"),
+        threadId: ThreadId.make("t-other"),
+        projectId: ProjectId.make("p-d7"),
+        threadTitle: "Remote question",
+        questions: [runtimeQuestion],
+      }),
+    };
+    const entries = [qD7, qRekernel, qOtherEnv];
+    const threadProjectIdByKey = new Map([["env-a:t-rk", "p-rk"]]);
+    const projectTitleByKey = new Map([
+      ["env-a:p-d7", "d7"],
+      ["env-a:p-rk", "rekernel"],
+    ]);
+
+    expect(
+      filterUserQuestions(entries, {
+        scopedProjectKeys: new Set(["env-a:p-rk"]),
+        threadProjectIdByKey,
+      }).map((e) => e.question.id),
+    ).toEqual(["q-rekernel"]);
+
+    expect(
+      filterUserQuestions(entries, {
+        excludedEnvironmentIds: new Set(["env-b"]),
+      }).map((e) => e.question.id),
+    ).toEqual(["q-d7", "q-rekernel"]);
+
+    expect(
+      filterUserQuestions(entries, {
+        searchQuery: "rekernel surfaces",
+        threadProjectIdByKey,
+        projectTitleByKey,
+      }).map((e) => e.question.id),
+    ).toEqual(["q-rekernel"]);
   });
 });

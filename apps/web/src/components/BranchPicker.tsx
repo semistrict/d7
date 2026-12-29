@@ -246,6 +246,7 @@ export function BranchPickerRefItem({
       index={index}
       value={value ?? itemValue}
       onClick={onClick}
+      data-touch-menu={onContextMenu ? "" : undefined}
       onContextMenu={onContextMenu}
     >
       <div className="flex w-full min-w-0 items-center justify-between gap-2">

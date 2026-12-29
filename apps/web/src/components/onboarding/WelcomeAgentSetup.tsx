@@ -22,6 +22,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isWebUrl } from "@t3tools/shared/url";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ensureLocalApi } from "../../localApi";
+import { blurSecureInputElement, useBlurSecureInputOnUnmount } from "../../lib/secureInput";
 import { cn } from "../../lib/utils";
 import {
   agentSetupSteps,
@@ -1383,6 +1384,8 @@ function CodeForm({
 }) {
   const gt = useGT();
   const [code, setCode] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useBlurSecureInputOnUnmount(inputRef);
   return (
     <form
       className="mt-2 flex max-w-md gap-2"
@@ -1390,12 +1393,14 @@ function CodeForm({
         event.preventDefault();
         const value = code.trim();
         if (!value) return;
+        blurSecureInputElement(inputRef.current);
         void onSubmit(value).then((sent) => {
           if (sent) setCode("");
         });
       }}
     >
       <Input
+        ref={inputRef}
         size="sm"
         type="password"
         autoComplete="off"

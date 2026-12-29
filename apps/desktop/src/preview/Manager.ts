@@ -88,6 +88,7 @@ import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+import * as MacSecureInput from "../window/MacSecureInput.ts";
 import pictureInPictureHtml from "./pictureInPicture.html?raw";
 
 export type PreviewNavStatus =
@@ -135,6 +136,75 @@ const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 1_000;
 const BUSY_PAGE_PROBE_MS = 1_000;
+const GUEST_SECURE_INPUT_BLUR_TIMEOUT_MS = 250;
+// Runs in a guest frame right before hiding or closing it so Blink emits TEXT_INPUT_TYPE_NONE.
+const BLUR_GUEST_SECURE_INPUT_SCRIPT = `(() => {
+  const isSecure = (element) => {
+    if (!element || typeof element.blur !== "function") return false;
+    if (element.tagName === "INPUT" && element.type === "password") return true;
+    try {
+      const security = getComputedStyle(element).getPropertyValue("-webkit-text-security").trim();
+      return security !== "" && security !== "none";
+    } catch {
+      return false;
+    }
+  };
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  if (!isSecure(active)) return false;
+  active.blur();
+  return true;
+})()`;
+// Checks if the focused host window still holds focus in a password/masked input or embedded frame.
+const hostHoldsSecureInputScript = (ignoredGuestWebContentsId: number | null): string => `(() => {
+  const ignoredGuestId = ${JSON.stringify(ignoredGuestWebContentsId)};
+  let active = document.activeElement;
+  for (let depth = 0; depth < 16 && active; depth += 1) {
+    if (active.shadowRoot && active.shadowRoot.activeElement && active.shadowRoot.activeElement !== active) {
+      active = active.shadowRoot.activeElement;
+      continue;
+    }
+    if (active.tagName === "IFRAME" || active.tagName === "FRAME") {
+      try {
+        if (active.contentDocument && active.contentDocument.activeElement) {
+          active = active.contentDocument.activeElement;
+          continue;
+        }
+      } catch {
+        return true;
+      }
+    }
+    break;
+  }
+  if (!active) return false;
+  if (active.tagName === "WEBVIEW") {
+    if (ignoredGuestId === null) return true;
+    try {
+      return typeof active.getWebContentsId === "function"
+        ? active.getWebContentsId() !== ignoredGuestId
+        : true;
+    } catch {
+      return true;
+    }
+  }
+  if (active.tagName === "IFRAME" || active.tagName === "FRAME") return true;
+  if (active.tagName === "INPUT" && active.type === "password") return true;
+  if (typeof active.hasAttribute === "function" && active.hasAttribute("data-secret-input")) return true;
+  try {
+    const security = getComputedStyle(active).getPropertyValue("-webkit-text-security").trim();
+    return security !== "" && security !== "none";
+  } catch {
+    return false;
+  }
+})()`;
+
+// Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
+const holdsKeyboardFocus = (contents: Electron.WebContents): boolean =>
+  typeof contents.isFocused === "function" &&
+  contents.isFocused() &&
+  contents.focusedFrame !== null;
 const PICTURE_IN_PICTURE_INITIAL_WIDTH = 480;
 const PICTURE_IN_PICTURE_INITIAL_HEIGHT = 320;
 const PICTURE_IN_PICTURE_MIN_WIDTH = 240;
@@ -565,6 +635,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const browserSession = yield* BrowserSession.BrowserSession;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
+  const macSecureInput = yield* MacSecureInput.MacSecureInput;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -647,6 +718,250 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const tabLifecycleGenerations = new Map<string, number>();
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const shownTabIds = new Set<string>();
+  const pendingSecureInputCleanupTabs = new Set<string>();
+  const secureInputCleanupGenerations = new Map<string, number>();
+  const secureInputCleanupFibers = new Map<string, Fiber.Fiber<void, never>>();
+
+  const bumpSecureInputCleanupGeneration = (tabId: string): number => {
+    const next = (secureInputCleanupGenerations.get(tabId) ?? 0) + 1;
+    secureInputCleanupGenerations.set(tabId, next);
+    return next;
+  };
+
+  const cancelPendingSecureInputCleanup = (tabId: string): number => {
+    const next = bumpSecureInputCleanupGeneration(tabId);
+    pendingSecureInputCleanupTabs.delete(tabId);
+    const fiber = secureInputCleanupFibers.get(tabId);
+    if (fiber !== undefined) {
+      secureInputCleanupFibers.delete(tabId);
+      runFork(Fiber.interrupt(fiber));
+    }
+    return next;
+  };
+
+  const blurGuestSecureInput = Effect.fnUntraced(function* (
+    wc: Electron.WebContents,
+    isStale: () => boolean,
+  ) {
+    if (isStale() || wc.isDestroyed()) return false;
+    const rawFrames = (
+      wc.mainFrame as
+        | {
+            readonly framesInSubtree?: ReadonlyArray<{
+              readonly isDestroyed?: () => boolean;
+              readonly executeJavaScript?: (code: string) => Promise<unknown>;
+            }>;
+          }
+        | undefined
+    )?.framesInSubtree;
+    const executableFrames = Array.isArray(rawFrames)
+      ? rawFrames.filter(
+          (frame) =>
+            !(typeof frame.isDestroyed === "function" && frame.isDestroyed()) &&
+            typeof frame.executeJavaScript === "function",
+        )
+      : [];
+    const runBlur = (
+      executableFrames.length > 0
+        ? Effect.forEach(
+            executableFrames,
+            (frame) =>
+              Effect.suspend(() => {
+                if (isStale() || wc.isDestroyed()) return Effect.succeed(false);
+                if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) {
+                  return Effect.succeed(false);
+                }
+                return Effect.tryPromise({
+                  try: () => frame.executeJavaScript!(BLUR_GUEST_SECURE_INPUT_SCRIPT),
+                  catch: () => false as const,
+                }).pipe(
+                  Effect.map((value) => value === true),
+                  Effect.orElseSucceed(() => false),
+                );
+              }),
+            { concurrency: 8 },
+          ).pipe(Effect.map((results) => results.some(Boolean)))
+        : typeof wc.executeJavaScript === "function"
+          ? Effect.suspend(() => {
+              if (isStale() || wc.isDestroyed()) return Effect.succeed(false);
+              return Effect.tryPromise({
+                try: () => wc.executeJavaScript(BLUR_GUEST_SECURE_INPUT_SCRIPT),
+                catch: () => false as const,
+              }).pipe(
+                Effect.map((value) => value === true),
+                Effect.orElseSucceed(() => false),
+              );
+            })
+          : Effect.succeed(false)
+    ).pipe(
+      Effect.timeoutOption(GUEST_SECURE_INPUT_BLUR_TIMEOUT_MS),
+      Effect.map(Option.getOrElse(() => false)),
+    );
+    return yield* runBlur;
+  });
+
+  const anotherGuestHoldsKeyboardFocus = Effect.fnUntraced(function* (
+    sourceWebContentsId: number | null,
+  ) {
+    const focusedWc =
+      typeof webContents?.getFocusedWebContents === "function"
+        ? webContents.getFocusedWebContents()
+        : null;
+    if (
+      focusedWc != null &&
+      !focusedWc.isDestroyed() &&
+      focusedWc.id !== sourceWebContentsId &&
+      focusedWc.id !== currentMainWindow?.webContents.id &&
+      holdsKeyboardFocus(focusedWc)
+    ) {
+      return true;
+    }
+    const attached = yield* Ref.get(attachedRef);
+    for (const [id, entry] of attached) {
+      if (id === sourceWebContentsId) continue;
+      if (!entry.webContents.isDestroyed() && holdsKeyboardFocus(entry.webContents)) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  const canSafelyReleaseMacSecureInput = Effect.fnUntraced(function* (
+    sourceWebContentsId: number | null,
+  ) {
+    const readFocusedWindow = () =>
+      typeof BrowserWindow?.getFocusedWindow === "function"
+        ? BrowserWindow.getFocusedWindow()
+        : null;
+    const focusedWindow = readFocusedWindow();
+    if (focusedWindow !== null && focusedWindow !== currentMainWindow) {
+      return false;
+    }
+    if (yield* anotherGuestHoldsKeyboardFocus(sourceWebContentsId)) {
+      return false;
+    }
+    const focusedWc =
+      typeof webContents?.getFocusedWebContents === "function"
+        ? webContents.getFocusedWebContents()
+        : null;
+    if (focusedWindow === null && (focusedWc == null || focusedWc.isDestroyed())) {
+      return true;
+    }
+    if (currentMainWindow && !currentMainWindow.isDestroyed()) {
+      // Electron's getFocusedWebContents() can return a guest without focusedFrame while the host holds focus.
+      if (typeof currentMainWindow.webContents.executeJavaScript !== "function") {
+        return false;
+      }
+      const hostHoldsSecureInput = yield* Effect.tryPromise({
+        try: () =>
+          currentMainWindow!.webContents.executeJavaScript(
+            hostHoldsSecureInputScript(sourceWebContentsId),
+          ),
+        catch: () => true as const,
+      }).pipe(
+        Effect.map((value) => value !== false),
+        Effect.timeoutOption(GUEST_SECURE_INPUT_BLUR_TIMEOUT_MS),
+        Effect.map(Option.getOrElse(() => true)),
+        Effect.orElseSucceed(() => true),
+      );
+      if (hostHoldsSecureInput) return false;
+      // Revalidate after the async host probe in case focus moved to another window or guest.
+      const latestFocusedWindow = readFocusedWindow();
+      if (latestFocusedWindow !== null && latestFocusedWindow !== currentMainWindow) {
+        return false;
+      }
+      if (yield* anotherGuestHoldsKeyboardFocus(sourceWebContentsId)) {
+        return false;
+      }
+      return true;
+    }
+    if (focusedWc == null || focusedWc.isDestroyed()) {
+      return true;
+    }
+    return sourceWebContentsId !== null && focusedWc.id === sourceWebContentsId;
+  });
+
+  const releaseGuestSecureInputEffect = Effect.fnUntraced(function* (
+    tabId: string,
+    webContentsId: number | null,
+    wc: Electron.WebContents | null,
+    generation: number,
+    options: { readonly abortIfReshown: boolean },
+  ) {
+    const isStale = () =>
+      options.abortIfReshown &&
+      (shownTabIds.has(tabId) || (secureInputCleanupGenerations.get(tabId) ?? 0) !== generation);
+    if (wc != null && !wc.isDestroyed()) {
+      yield* blurGuestSecureInput(wc, isStale);
+    }
+    const sourceStillHoldsFocus = () => wc != null && !wc.isDestroyed() && holdsKeyboardFocus(wc);
+    if (isStale() || sourceStillHoldsFocus()) return;
+    if (!(yield* canSafelyReleaseMacSecureInput(webContentsId))) return;
+    if (isStale() || sourceStillHoldsFocus()) return;
+    yield* macSecureInput.release;
+  });
+
+  const scheduleGuestSecureInputCleanup = (
+    tabId: string,
+    webContentsId: number | null,
+    options: { readonly wasShown: boolean; readonly abortIfReshown: boolean },
+  ): void => {
+    if (hostPlatform !== "darwin") return;
+    const wc = webContentsId != null ? webContents.fromId(webContentsId) : null;
+    const alive = wc != null && !wc.isDestroyed();
+    const wasFocused = alive && holdsKeyboardFocus(wc);
+    if (!options.wasShown && !wasFocused) return;
+    const generation = cancelPendingSecureInputCleanup(tabId);
+    pendingSecureInputCleanupTabs.add(tabId);
+    const fiber = runFork(
+      releaseGuestSecureInputEffect(
+        tabId,
+        webContentsId,
+        alive ? wc : null,
+        generation,
+        options,
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if ((secureInputCleanupGenerations.get(tabId) ?? 0) === generation) {
+              pendingSecureInputCleanupTabs.delete(tabId);
+            }
+            if (secureInputCleanupFibers.get(tabId) === fiber) {
+              secureInputCleanupFibers.delete(tabId);
+            }
+          }),
+        ),
+      ),
+    );
+    secureInputCleanupFibers.set(tabId, fiber);
+  };
+
+  const releaseGuestSecureInput = Effect.fnUntraced(function* (
+    tabId: string,
+    webContentsId: number | null,
+    options: { readonly clearShown?: boolean; readonly clearGeneration?: boolean },
+  ) {
+    const wasShown =
+      options.clearShown === false ? shownTabIds.has(tabId) : shownTabIds.delete(tabId);
+    const hadPendingCleanup = pendingSecureInputCleanupTabs.has(tabId);
+    const generation = cancelPendingSecureInputCleanup(tabId);
+    if (hostPlatform !== "darwin") {
+      if (options.clearGeneration) secureInputCleanupGenerations.delete(tabId);
+      return;
+    }
+    const wc = webContentsId != null ? webContents.fromId(webContentsId) : null;
+    const alive = wc != null && !wc.isDestroyed();
+    const wasFocused = alive && holdsKeyboardFocus(wc);
+    if (wasShown || wasFocused || hadPendingCleanup) {
+      yield* releaseGuestSecureInputEffect(tabId, webContentsId, alive ? wc : null, generation, {
+        abortIfReshown: false,
+      });
+    }
+    if (options.clearGeneration) {
+      secureInputCleanupGenerations.delete(tabId);
+    }
+  });
 
   const attempt = <A>(errorContext: PreviewOperationContext, evaluate: () => A) =>
     Effect.try({
@@ -1622,9 +1937,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }).pipe(Effect.ignore),
       );
     };
-    // Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
-    const holdsKeyboardFocus = (contents: Electron.WebContents) =>
-      contents.isFocused() && contents.focusedFrame !== null;
     const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
       contents.setIgnoreMenuShortcuts(
@@ -1636,11 +1948,21 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     };
     // Popups inherit Electron's unrestricted window handler; block nested popups to bound the chain.
     const windowCreated = (window: Electron.BrowserWindow): void => {
+      const releasePopupSecureInput = () => {
+        const focused =
+          typeof BrowserWindow?.getFocusedWindow === "function"
+            ? BrowserWindow.getFocusedWindow()
+            : null;
+        if (focused !== null && focused !== window) return;
+        macSecureInput.releaseBestEffort();
+      };
       window.webContents.setIgnoreMenuShortcuts(true);
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       window.webContents.on("before-input-event", (_event, input) => {
         syncMenuShortcuts(window.webContents, input);
       });
+      window.on("blur", releasePopupSecureInput);
+      window.once("closed", releasePopupSecureInput);
     };
     const matchForwardedShortcut = (
       keys: Parameters<typeof matchesKeybindingShortcut>[0],
@@ -1954,6 +2276,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       browserHost.setShown(closedTab.serverTab, undefined);
       browserHost.setCaptureDrawn(closedTab.serverTab, undefined);
     }
+    yield* releaseGuestSecureInput(tabId, closedTab.webContentsId, { clearGeneration: true });
     if (closedTab.webContentsId != null) {
       yield* Effect.all(
         [
@@ -2044,6 +2367,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         : null;
     if (replacedWebContentsId !== null) {
       clearPendingRecording(tabId);
+      yield* releaseGuestSecureInput(tabId, replacedWebContentsId, {
+        clearShown: false,
+      });
       yield* Effect.all(
         [
           detachControlSession(replacedWebContentsId),
@@ -2187,6 +2513,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             ],
             { concurrency: 3, discard: true },
           );
+          const wasShown = shownTabIds.delete(tabId);
+          const hadPendingCleanup = pendingSecureInputCleanupTabs.has(tabId);
+          cancelPendingSecureInputCleanup(tabId);
+          if (
+            hostPlatform === "darwin" &&
+            (wasShown || hadPendingCleanup) &&
+            (yield* canSafelyReleaseMacSecureInput(webContentsId))
+          ) {
+            yield* macSecureInput.release;
+          }
           const detached = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
             const current = tabs.get(tabId);
             if (current?.webContentsId !== webContentsId) {
@@ -2800,10 +3136,27 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
-    if (!serverTab) return;
-    browserHost.setShown(serverTab, shown);
-    yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    let wasShown = false;
+    if (shown) {
+      if (tab) {
+        shownTabIds.add(tabId);
+        cancelPendingSecureInputCleanup(tabId);
+      }
+    } else {
+      wasShown = shownTabIds.delete(tabId);
+    }
+    const serverTab = tab?.serverTab;
+    if (serverTab) {
+      browserHost.setShown(serverTab, shown);
+      yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
+    }
+    if (!shown) {
+      scheduleGuestSecureInputCleanup(tabId, tab?.webContentsId ?? null, {
+        wasShown,
+        abortIfReshown: true,
+      });
+    }
   });
 
   const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn")(function* (

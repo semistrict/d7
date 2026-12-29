@@ -1,9 +1,4 @@
-import {
-  buildPersistentAgentReconcileMessage,
-  buildPersistentAgentSelfUpdateMessage,
-  buildPersistentAgentUpdateMessage,
-} from "@t3tools/provider-core/server/persistentAgentInstructions";
-import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
@@ -48,7 +43,6 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
-import { PERSISTENT_AGENT_COALESCE_KEY_PREFIX } from "./NextTurnMessageDelivery.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -796,146 +790,11 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
-          case "persistent-agent.broadcast": {
-            const previousName = effect.request.previousName;
-            return Effect.gen(function* () {
-              const [activeAgents, startedThreads] = yield* Effect.all([
-                projectionStore.listActivePersistentAgents(),
-                projectionStore.listStartedActiveThreads(),
-              ]);
-              const agent = activeAgents.find((entry) => entry.threadId === effect.threadId);
-              const text =
-                agent !== undefined
-                  ? buildPersistentAgentUpdateMessage({ kind: "upsert", agent })
-                  : buildPersistentAgentUpdateMessage({
-                      kind: "removed",
-                      threadId: effect.threadId,
-                      ...(previousName === undefined ? {} : { name: previousName }),
-                    });
-              const selfText =
-                agent !== undefined
-                  ? buildPersistentAgentSelfUpdateMessage({ kind: "upsert", agent })
-                  : buildPersistentAgentSelfUpdateMessage({
-                      kind: "cleared",
-                      ...(previousName === undefined ? {} : { previousName }),
-                    });
-              const isIneligibleTargetError = (error: unknown): boolean => {
-                if (error === null || typeof error !== "object") return false;
-                const message = String(
-                  "cause" in error && error.cause !== undefined ? error.cause : error,
-                );
-                return (
-                  message.includes("is deleted.") ||
-                  message.includes("is archived.") ||
-                  message.includes("was not found")
-                );
-              };
-              const coalesceKey = `${PERSISTENT_AGENT_COALESCE_KEY_PREFIX}${effect.threadId}`;
-              for (const targetThreadId of startedThreads) {
-                const isSelf = targetThreadId === effect.threadId;
-                yield* threads
-                  .dispatch({
-                    type: "next-turn-message.enqueue",
-                    threadId: targetThreadId,
-                    commandId: CommandId.make(
-                      `command:persistent-agent-broadcast:${effect.commandId}:${targetThreadId}`,
-                    ),
-                    messageId: MessageId.make(
-                      `ntm:persistent-agent:${effect.commandId}:${targetThreadId}`,
-                    ),
-                    coalesceKey: isSelf
-                      ? `${PERSISTENT_AGENT_COALESCE_KEY_PREFIX}self`
-                      : coalesceKey,
-                    text: isSelf ? selfText : text,
-                    createdBy: "system",
-                    creationSource: "server",
-                  })
-                  .pipe(
-                    Effect.catchIf(isIneligibleTargetError, (error) =>
-                      Effect.logDebug("orchestration-v2.persistent-agent-broadcast.skipped", {
-                        effectId: effect.id,
-                        sourceThreadId: effect.threadId,
-                        targetThreadId,
-                        error,
-                      }),
-                    ),
-                  );
-              }
-            }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationEffectExecutionError({
-                    effectId: effect.id,
-                    effectType: effect.request.type,
-                    cause,
-                  }),
-              ),
-            );
-          }
-          case "persistent-agent.reconcile": {
-            return Effect.gen(function* () {
-              const [startedThreads, activeAgents, hadHistory] = yield* Effect.all([
-                projectionStore.listStartedActiveThreads(),
-                projectionStore.listActivePersistentAgents(),
-                projectionStore.threadHasPersistentAgentHistory(effect.threadId),
-              ]);
-              if (!startedThreads.includes(effect.threadId)) return;
-              if (activeAgents.length === 0 && !hadHistory) return;
-              const text = buildPersistentAgentReconcileMessage({
-                currentThreadId: effect.threadId,
-                agents: activeAgents,
-              });
-              yield* threads
-                .dispatch({
-                  type: "next-turn-message.enqueue",
-                  threadId: effect.threadId,
-                  commandId: CommandId.make(
-                    `command:persistent-agent-reconcile:${effect.commandId}:${effect.threadId}`,
-                  ),
-                  messageId: MessageId.make(
-                    `ntm:persistent-agent-reconcile:${effect.commandId}:${effect.threadId}`,
-                  ),
-                  coalesceKey: `${PERSISTENT_AGENT_COALESCE_KEY_PREFIX}reconcile`,
-                  text,
-                  createdBy: "system",
-                  creationSource: "server",
-                })
-                .pipe(
-                  Effect.catchIf(
-                    (error) => {
-                      const message = String(
-                        error !== null &&
-                          typeof error === "object" &&
-                          "cause" in error &&
-                          error.cause !== undefined
-                          ? error.cause
-                          : error,
-                      );
-                      return (
-                        message.includes("is deleted.") ||
-                        message.includes("is archived.") ||
-                        message.includes("was not found")
-                      );
-                    },
-                    (error) =>
-                      Effect.logDebug("orchestration-v2.persistent-agent-reconcile.skipped", {
-                        effectId: effect.id,
-                        threadId: effect.threadId,
-                        error,
-                      }),
-                  ),
-                );
-            }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationEffectExecutionError({
-                    effectId: effect.id,
-                    effectType: effect.request.type,
-                    cause,
-                  }),
-              ),
-            );
-          }
+          case "persistent-agent.broadcast":
+          case "persistent-agent.reconcile":
+            // Persistent agent rosters are now delivered org-wide from Dockyard 7 workstream-context;
+            // drain any legacy queued effects cleanly as no-ops across upgrades.
+            return Effect.void;
         }
       }),
     });

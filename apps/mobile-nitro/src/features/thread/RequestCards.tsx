@@ -17,15 +17,32 @@ import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
 import { textDirection, withTextDirectionMark } from "@t3tools/shared/textDirection";
 import { msg, plural, part as gtPart } from "gt-i18n";
 import { isLiquidGlassSupported } from "nitro-ui-glass";
-import { useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   formatUserQuestionCountdown,
   getUserQuestionCountdownNowMs,
   subscribeUserQuestionCountdownTick,
 } from "@t3tools/client-runtime/user-question";
-import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
+import {
+  ScrollView,
+  ScrollViewContent,
+  Text,
+  TextInput,
+  type TextInputRef,
+  View,
+  type ViewRef,
+} from "nitro-ui-renderer";
 
-import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { copyText } from "../../platform/native.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import {
   dismissUserInput,
@@ -38,6 +55,7 @@ import {
   userInputDraftsAtom,
 } from "../../state/threadRequests.ts";
 import { Button } from "../../ui/Button.tsx";
+import { ContextMenu } from "../../ui/ContextMenu.tsx";
 import { GlassSurface } from "../../ui/GlassSurface.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -45,9 +63,9 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
-import { useTheme } from "../../ui/theme.ts";
+import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { useScreenSize } from "./embedWidth.ts";
-import { MessageMarkdown } from "./MessageMarkdown.tsx";
+import { MarkdownImageLayoutContext, MessageMarkdown } from "./MessageMarkdown.tsx";
 
 const NOOP_SELECT = () => {};
 
@@ -106,12 +124,46 @@ export function RequestOutcome(props: {
 // A label aligns to the layout's direction, not its text's; every interface language is left to right.
 const textAlignOf = (text: string) => (textDirection(text) === "rtl" ? "end" : undefined);
 
+// Room for the lifted preview's rounded corners, taken back so the card's layout stays the same.
+// No more than the 6pt gap under the Open button, whose taps it would take.
+const COPY_LINK_LAYOUT = { padding: 6, margin: -6 } as const;
+
+/** Long press copies a link its text shows: Nitro's Text cannot be selected. No links, no menu. */
+export function CopyLinkMenu(props: {
+  readonly links: () => ReadonlyArray<string>;
+  readonly children: React.ReactNode;
+}) {
+  return (
+    <ContextMenu
+      items={() =>
+        props.links().map((link, _index, links) => ({
+          id: link,
+          title: mNow(msg("Copy link")),
+          systemImage: "link",
+          ...(links.length > 1 ? { subtitle: link } : {}),
+        }))
+      }
+      onSelect={copyText}
+      layout={COPY_LINK_LAYOUT}
+    >
+      {props.children}
+    </ContextMenu>
+  );
+}
+
 export function RequestTitle(props: {
   readonly title: string;
   readonly detail?: string;
+  /** The links in `detail` that a long press on it offers to copy. */
+  readonly detailLinks?: () => ReadonlyArray<string>;
   readonly singleLine?: boolean;
 }) {
   const theme = useTheme();
+  const detail = props.detail?.trim() ? (
+    <Text fontSize={14} lineHeight={20} color={theme.muted} textAlign={textAlignOf(props.detail)}>
+      {withTextDirectionMark(props.detail)}
+    </Text>
+  ) : null;
   return (
     <View layout={{ gap: 4 }}>
       <Text
@@ -123,16 +175,11 @@ export function RequestTitle(props: {
       >
         {withTextDirectionMark(props.title)}
       </Text>
-      {props.detail?.trim() ? (
-        <Text
-          fontSize={14}
-          lineHeight={20}
-          color={theme.muted}
-          textAlign={textAlignOf(props.detail)}
-        >
-          {withTextDirectionMark(props.detail)}
-        </Text>
-      ) : null}
+      {detail !== null && props.detailLinks !== undefined ? (
+        <CopyLinkMenu links={props.detailLinks}>{detail}</CopyLinkMenu>
+      ) : (
+        detail
+      )}
     </View>
   );
 }
@@ -374,6 +421,7 @@ export function PendingUserInputCard(props: {
   const m = useMessages();
   const { request } = props;
   const [collapsed, setCollapsed] = useState(false);
+  const footer = useRef<ViewRef>(null);
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
   const responding = useAtomValue(respondingRequestsAtom)[request.requestId] === true;
   const answers = buildPendingUserInputAnswers(request.questions, drafts);
@@ -453,12 +501,23 @@ export function PendingUserInputCard(props: {
         layout={{ flex: undefined, flexShrink: 1 }}
       >
         <ScrollViewContent layout={{ gap: 10 }}>
-          {request.questions.map((question) => {
+          {request.questions.map((question, index) => {
             const draft = drafts[question.id];
             const hint = question.multiSelect ? m(msg("Select all that apply")) : null;
             return (
-              <View key={question.id} layout={{ gap: 8, paddingTop: 4 }}>
-                <MessageMarkdown threadRef={props.threadRef} text={question.question} />
+              <QuestionLayout
+                key={question.id}
+                footer={footer}
+                hasNext={index < request.questions.length - 1}
+                text={
+                  <View layout={{ gap: 6 }}>
+                    <MessageMarkdown threadRef={props.threadRef} text={question.question} />
+                    {question.body ? (
+                      <MessageMarkdown threadRef={props.threadRef} text={question.body} />
+                    ) : null}
+                  </View>
+                }
+              >
                 {question.header.trim() && question.header.trim() !== question.question.trim() ? (
                   <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
                     {question.header}
@@ -495,9 +554,36 @@ export function PendingUserInputCard(props: {
                           style={{ opacity: disabled ? 0.45 : 1 }}
                         >
                           <View layout={{ flex: 1, gap: 2 }}>
-                            <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
-                              {option.label}
-                            </Text>
+                            <View
+                              layout={{
+                                flexDirection: "row",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                                gap: 6,
+                              }}
+                            >
+                              <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
+                                {option.label}
+                              </Text>
+                              {option.recommended ? (
+                                <View
+                                  layout={{
+                                    paddingLeft: 6,
+                                    paddingRight: 6,
+                                    paddingTop: 2,
+                                    paddingBottom: 2,
+                                  }}
+                                  style={{
+                                    background: colorWithAlpha(theme.primaryText, 0.14),
+                                    cornerRadius: 6,
+                                  }}
+                                >
+                                  <Text fontSize={11} fontWeight="medium" color={theme.primaryText}>
+                                    {m(msg("Recommended"))}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
                             {description ? (
                               <Text
                                 fontSize={14}
@@ -535,86 +621,171 @@ export function PendingUserInputCard(props: {
                   })}
                 </GroupedSection>
                 {question.allowCustomAnswer !== false ? (
-                  <TextInput
-                    multiline
-                    defaultValue={draft?.customAnswer ?? ""}
+                  <QuestionCustomAnswerInput
+                    value={draft?.customAnswer ?? ""}
+                    editable={!disabled}
                     placeholder={
                       question.options.length === 0
                         ? m(msg("Type your answer"))
-                        : m(msg("Or type a custom answer"))
+                        : question.multiSelect
+                          ? m(msg("Add a custom answer"))
+                          : m(msg("Or type a custom answer"))
                     }
-                    onTextChanged={(change) =>
-                      setUserInputCustomAnswer(props.threadRef, request, question, change.text)
+                    onChange={(text) =>
+                      setUserInputCustomAnswer(props.threadRef, request, question, text)
                     }
-                    layout={{
-                      minHeight: 48,
-                      maxHeight: 140,
-                      height: undefined,
-                      paddingLeft: 14,
-                      paddingRight: 14,
-                      paddingTop: 12,
-                      paddingBottom: 12,
-                      borderWidth: 1,
-                    }}
-                    style={{
-                      background: theme.inputBackground,
-                      cornerRadius: 16,
-                      borderColor: theme.inputBorder,
-                    }}
                   />
                 ) : null}
-              </View>
+              </QuestionLayout>
             );
           })}
         </ScrollViewContent>
       </ScrollView>
-      <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <View
-          layout={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
-          style={{ background: theme.subtle, cornerRadius: 22 }}
-        >
-          <Icon name="chevron.down" size={16} color={theme.icon} />
-          <MenuOverlay
-            items={[]}
-            onSelect={NOOP_SELECT}
-            accessibilityTitle={m(msg("Collapse user input"))}
-            onPress={() => setCollapsed(true)}
-          />
+      <View ref={footer} layout={{ gap: 10 }}>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <View
+            layout={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+            style={{ background: theme.subtle, cornerRadius: 22 }}
+          >
+            <Icon name="chevron.down" size={16} color={theme.icon} />
+            <MenuOverlay
+              items={[]}
+              onSelect={NOOP_SELECT}
+              accessibilityTitle={m(msg("Collapse user input"))}
+              onPress={() => setCollapsed(true)}
+            />
+          </View>
+          <View layout={{ flex: 1 }}>
+            <Button
+              label={
+                request.questions.length === 1 ? m(msg("Submit answer")) : m(msg("Submit answers"))
+              }
+              fullWidth
+              tone={answers ? "primary" : "secondary"}
+              disabled={!props.canOperate || disabled || answers === null}
+              onPress={() => void submitUserInput(props.threadRef, request)}
+            />
+          </View>
+          {stop}
         </View>
-        <View layout={{ flex: 1 }}>
+        {request.dismissible ? (
           <Button
-            label={
-              request.questions.length === 1 ? m(msg("Submit answer")) : m(msg("Submit answers"))
-            }
+            label={m(msg("Dismiss without answering"))}
+            tone="text"
             fullWidth
-            tone={answers ? "primary" : "secondary"}
-            disabled={!props.canOperate || disabled || answers === null}
-            onPress={() => void submitUserInput(props.threadRef, request)}
+            disabled={responding}
+            onPress={() => void dismissUserInput(props.threadRef, request)}
           />
-        </View>
-        {stop}
+        ) : null}
+        {props.canOperate ? null : (
+          <Text fontSize={12} color={theme.tertiary}>
+            {m(msg("This connection cannot submit answers."))}
+          </Text>
+        )}
       </View>
-      {request.dismissible ? (
-        <Button
-          label={m(msg("Dismiss without answering"))}
-          tone="text"
-          fullWidth
-          disabled={responding}
-          onPress={() => void dismissUserInput(props.threadRef, request)}
-        />
-      ) : null}
-      {props.canOperate ? null : (
-        <Text fontSize={12} color={theme.tertiary}>
-          {m(msg("This connection cannot submit answers."))}
-        </Text>
-      )}
     </ScreenBoundCard>
   );
 }
 
 // The composer pill at its largest, its bottom gutter, and the gaps around the card.
 const COMPOSER_RESERVE = 96;
+
+function QuestionCustomAnswerInput(props: {
+  readonly value: string;
+  readonly editable: boolean;
+  readonly placeholder: string;
+  readonly onChange: (text: string) => void;
+}) {
+  const theme = useTheme();
+  const inputRef = useRef<TextInputRef>(null);
+  const nativeTextRef = useRef(props.value);
+  // Single-select option taps clear `value` from outside; push that clear into the native field.
+  useEffect(() => {
+    if (props.value !== "" || nativeTextRef.current === "") return;
+    nativeTextRef.current = "";
+    inputRef.current?.setText("");
+  }, [props.value]);
+  return (
+    <TextInput
+      ref={inputRef}
+      multiline
+      defaultValue={props.value}
+      placeholder={props.placeholder}
+      onTextChanged={(change) => {
+        nativeTextRef.current = change.text;
+        props.onChange(change.text);
+      }}
+      onBeforeTextChange={(edit) => (props.editable ? edit.proposedText : edit.text)}
+      layout={{
+        minHeight: 48,
+        maxHeight: 140,
+        height: undefined,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 12,
+        paddingBottom: 12,
+        borderWidth: 1,
+      }}
+      style={{
+        background: theme.inputBackground,
+        cornerRadius: 16,
+        borderColor: theme.inputBorder,
+      }}
+    />
+  );
+}
 const MIN_CARD_HEIGHT = 200;
+// Card padding, border and the gaps around the question text and the footer.
+const QUESTION_CARD_SPACING = 56;
+const QUESTION_TEXT_MIN_HEIGHT = 80;
+const NEXT_QUESTION_PEEK = 40;
+
+const CardMaxHeightContext = createContext(0);
+
+/** A long question scrolls in the room its answers leave, so they stay in view. */
+function QuestionLayout(props: {
+  readonly text: React.ReactNode;
+  readonly footer: React.RefObject<ViewRef | null>;
+  readonly hasNext: boolean;
+  readonly children: React.ReactNode;
+}) {
+  const { footer } = props;
+  const cardMaxHeight = useContext(CardMaxHeightContext);
+  const answers = useRef<ViewRef>(null);
+  const [reserved, setReserved] = useState(0);
+  // Nitro views report no layout events, so read the native frames after each commit.
+  const measure = useCallback(() => {
+    const frame = requestAnimationFrame(() => {
+      if (answers.current === null || footer.current === null) return;
+      setReserved(answers.current.getFrame().height + footer.current.getFrame().height);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [footer]);
+  useEffect(() => measure());
+  return (
+    <View layout={{ gap: 8, paddingTop: 4 }}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="never"
+        isNestedScrollingEnabled
+        layout={{
+          flex: undefined,
+          maxHeight: Math.max(
+            QUESTION_TEXT_MIN_HEIGHT,
+            cardMaxHeight -
+              reserved -
+              QUESTION_CARD_SPACING -
+              (props.hasNext ? NEXT_QUESTION_PEEK : 0),
+          ),
+        }}
+      >
+        <ScrollViewContent>{props.text}</ScrollViewContent>
+      </ScrollView>
+      <View ref={answers} layout={{ gap: 8 }}>
+        <MarkdownImageLayoutContext value={measure}>{props.children}</MarkdownImageLayoutContext>
+      </View>
+    </View>
+  );
+}
 
 /**
  * A Card that stops below the navigation bar instead of growing under it. Reads the top inset
@@ -631,7 +802,7 @@ function ScreenBoundCard(props: { readonly children: React.ReactNode }) {
       layout={{ gap: 10, padding: 16, borderWidth: 1, maxHeight }}
       style={{ background: theme.cardAlt, cornerRadius: 20, borderColor: theme.border }}
     >
-      {props.children}
+      <CardMaxHeightContext value={maxHeight}>{props.children}</CardMaxHeightContext>
     </View>
   );
 }

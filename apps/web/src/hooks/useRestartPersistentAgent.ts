@@ -2,8 +2,11 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   buildPersistentAgentRestartPrompt,
   buildWorkstreamCoordinatorPrompt,
+  isClosedWorkstreamStatus,
+  sanitizeWorkstreamCoordinatorModelSelection,
   type WorkstreamCoordinatorHandoff,
 } from "@t3tools/client-runtime/workstreams";
+import { isWorkstreamCoordinatorThreadId } from "@t3tools/contracts/workstreams";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 
@@ -14,12 +17,16 @@ import {
   getWorkstreamsSnapshot,
 } from "~/components/cloud/multiplayer/multiplayerLiveStore";
 import {
+  resolveCoordinatorModelSelection,
   useLaunchOnTarget,
   type LaunchTarget,
 } from "~/components/cloud/multiplayer/threadLaunchTarget";
 import { toastManager } from "~/components/ui/toast";
 import { newMessageId } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readProjects } from "~/state/entities";
+import { environmentPresentations } from "~/state/presentation";
+import { environmentServerConfigsAtom } from "~/state/server";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 
@@ -31,23 +38,77 @@ export function useRestartPersistentAgent() {
     reportFailure: false,
   });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const settleThread = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
 
   return async (thread: EnvironmentThreadShell): Promise<boolean> => {
     const identity = thread.persistentIdentity;
     if (!identity) return false;
 
-    const project = readProjects().find(
-      (candidate) =>
-        candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+    const allWorkstreams = getWorkstreamsSnapshot();
+    const anyCoordinatedWorkstreams = allWorkstreams.filter(
+      (ws) => ws.coordinator?.threadId === thread.id,
     );
-    const target: LaunchTarget = project
-      ? { kind: "project", project }
-      : { kind: "scratch", environmentId: thread.environmentId };
+    const coordinatedWorkstreams = anyCoordinatedWorkstreams.filter(
+      (ws) => !isClosedWorkstreamStatus(ws.status),
+    );
+    const linkedWorkstreamIds = new Set(
+      (getThreadAccessSnapshot(thread.id)?.linkedWorkstreams ?? []).map((ref) => ref.id),
+    );
+    // Unify standalone persistent agents with their linked workstream when that workstream has no active lease.
+    const targetWorkstreams =
+      coordinatedWorkstreams.length > 0
+        ? coordinatedWorkstreams
+        : allWorkstreams.filter(
+            (ws) =>
+              !isClosedWorkstreamStatus(ws.status) &&
+              linkedWorkstreamIds.has(ws.id) &&
+              (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
+          );
+    const isClosedOnlyCoordinator =
+      (anyCoordinatedWorkstreams.length > 0 && coordinatedWorkstreams.length === 0) ||
+      (isWorkstreamCoordinatorThreadId(thread.id) && targetWorkstreams.length === 0);
+    if (isClosedOnlyCoordinator) {
+      toastManager.add({
+        type: "info",
+        title: gt`Workstream is closed`,
+        description: gt`Reopen this workstream before restarting its coordinator.`,
+      });
+      return false;
+    }
+    const primaryWorkstream = targetWorkstreams[0] ?? null;
+    const project =
+      primaryWorkstream !== null
+        ? undefined
+        : readProjects().find(
+            (candidate) =>
+              candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+          );
+    const target: LaunchTarget =
+      project && project.isScratch !== true
+        ? { kind: "project", project }
+        : { kind: "scratch", environmentId: thread.environmentId };
+    const coordinatorModelSelection = primaryWorkstream
+      ? resolveCoordinatorModelSelection(
+          appAtomRegistry
+            .get(environmentPresentations.providersByEnvironmentAtom)
+            .get(thread.environmentId) ?? [],
+          appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId),
+          null,
+          primaryWorkstream.threadDefaults,
+          primaryWorkstream.coordinatorModelSelection,
+          thread.modelSelection,
+        )
+      : null;
 
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
+      ...(primaryWorkstream !== null || thread.worktreePath === null
+        ? { workspaceMode: "root" as const }
+        : {}),
+      ...(primaryWorkstream !== null ? { threadDefaults: primaryWorkstream.threadDefaults } : {}),
+      ...(coordinatorModelSelection ? { modelSelection: coordinatorModelSelection } : {}),
     });
     if (!launched.ok) {
       toastManager.add({
@@ -74,25 +135,10 @@ export function useRestartPersistentAgent() {
       return false;
     }
 
-    const allWorkstreams = getWorkstreamsSnapshot();
-    const coordinatedWorkstreams = allWorkstreams.filter(
-      (ws) => ws.status !== "archived" && ws.coordinator?.threadId === thread.id,
-    );
-    const linkedWorkstreamIds = new Set(
-      (getThreadAccessSnapshot(thread.id)?.linkedWorkstreams ?? []).map((ref) => ref.id),
-    );
-    // Unify standalone persistent agents with their linked workstream when that workstream has no active lease.
-    const targetWorkstreams =
-      coordinatedWorkstreams.length > 0
-        ? coordinatedWorkstreams
-        : allWorkstreams.filter(
-            (ws) =>
-              ws.status !== "archived" &&
-              linkedWorkstreamIds.has(ws.id) &&
-              (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
-          );
-
+    const persistedModelSelection =
+      sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection);
     let primaryHandoff: WorkstreamCoordinatorHandoff | null = null;
+    let assignedPrimaryWorkstream: (typeof targetWorkstreams)[number] | null = null;
     for (const workstream of targetWorkstreams) {
       const updated = await setWorkstreamCoordinator(workstream.id, {
         threadId: launched.threadId,
@@ -100,19 +146,49 @@ export function useRestartPersistentAgent() {
         title: identity.name,
         branch: launched.branch,
         avatarSeed: identity.avatarSeed,
+        ...(!workstream.coordinatorModelSelection && persistedModelSelection
+          ? { modelSelection: persistedModelSelection }
+          : {}),
       });
       if (updated.ok) {
-        applyWorkstreamThreadsUpdated(workstream.id, updated.data.threads, updated.data.workstream);
+        if (assignedPrimaryWorkstream === null) {
+          assignedPrimaryWorkstream = workstream;
+        }
+        applyWorkstreamThreadsUpdated(
+          workstream.id,
+          updated.data.threads,
+          updated.data.workstream,
+          updated.data.coordinatorThread,
+        );
         if (primaryHandoff === null && updated.data.handoff) {
           primaryHandoff = updated.data.handoff;
         }
       }
     }
 
-    const primaryWorkstream = targetWorkstreams[0] ?? null;
-    const prompt = primaryWorkstream
+    if (primaryWorkstream !== null && assignedPrimaryWorkstream === null) {
+      void assumeIdentity({
+        environmentId: thread.environmentId,
+        input: {
+          threadId: thread.id,
+          sourceThreadId: launched.threadId,
+        },
+      });
+      void settleThread({
+        environmentId: launched.environmentId,
+        input: { threadId: launched.threadId },
+      });
+      toastManager.add({
+        type: "error",
+        title: gt`Could not restart persistent agent`,
+        description: gt`The workstream is no longer open for coordinator assignment.`,
+      });
+      return false;
+    }
+
+    const prompt = assignedPrimaryWorkstream
       ? buildWorkstreamCoordinatorPrompt({
-          workstream: primaryWorkstream,
+          workstream: assignedPrimaryWorkstream,
           mode: "restart",
           previousThreadId: thread.id,
           handoff: primaryHandoff,
@@ -138,6 +214,10 @@ export function useRestartPersistentAgent() {
       },
     });
 
+    void interruptTurn({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id },
+    });
     void settleThread({
       environmentId: thread.environmentId,
       input: { threadId: thread.id },

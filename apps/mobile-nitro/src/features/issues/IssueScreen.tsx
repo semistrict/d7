@@ -14,7 +14,7 @@ import type {
 } from "@t3tools/contracts/issue";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { ListDataSource, List, type ListRenderers, Text, View } from "nitro-ui-renderer";
 
@@ -49,6 +49,7 @@ import { ForgeChangeRequest, ForgeMarkdown } from "../forge/ForgeMarkdown.tsx";
 import { CommentComposer, LabelPills, ListMessage, TextButton } from "../forge/ForgeUI.tsx";
 import { ReactionPills } from "../forge/ReactionPills.tsx";
 import { closedAgo, openedAgo } from "@t3tools/client-runtime/relative-time";
+import { PullRequestOpenThreadButton } from "../pull-requests/PullRequestOpenThreadButton.tsx";
 import { pullRequestStatus, toneColor } from "../pull-requests/pullRequestPresentation.ts";
 import {
   type IssueParams,
@@ -398,28 +399,39 @@ function LinkCard(props: {
   readonly iconColor: string;
   readonly title: string;
   readonly subtitle: string | null;
+  readonly trailing?: ReactNode;
   readonly onPress: () => void;
 }) {
   const theme = useTheme();
   return (
-    <Pressable
-      onPress={props.onPress}
-      layout={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 12 }}
+    <View
+      layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}
       style={{ background: theme.groupedCard, cornerRadius: 16 }}
     >
-      <Icon name={props.icon} size={15} color={props.iconColor} />
-      <View layout={{ flex: 1, gap: 2 }}>
-        <Text fontSize={14} color={theme.foreground} numberOfLines={2}>
-          {props.title}
-        </Text>
-        {props.subtitle === null ? null : (
-          <Text fontSize={11} color={theme.secondary} numberOfLines={1} iosRenderer="label">
-            {props.subtitle}
+      <Pressable
+        onPress={props.onPress}
+        layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, padding: 12 }}
+      >
+        <Icon name={props.icon} size={15} color={props.iconColor} />
+        <View layout={{ flex: 1, gap: 2 }}>
+          <Text fontSize={14} color={theme.foreground} numberOfLines={2}>
+            {props.title}
           </Text>
-        )}
-      </View>
-      <Icon name="chevron.right" size={12} color={theme.iconMuted} />
-    </Pressable>
+          {props.subtitle === null ? null : (
+            <Text fontSize={11} color={theme.secondary} numberOfLines={1} iosRenderer="label">
+              {props.subtitle}
+            </Text>
+          )}
+        </View>
+        {props.trailing ? null : <Icon name="chevron.right" size={12} color={theme.iconMuted} />}
+      </Pressable>
+      {props.trailing ? (
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 12 }}>
+          {props.trailing}
+          <Icon name="chevron.right" size={12} color={theme.iconMuted} />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -442,6 +454,17 @@ function LinkedPullRequests(props: Rows["linkedPullRequests"]) {
             iconColor={toneColor(theme, status.tone)}
             title={link.title}
             subtitle={`${link.repository}#${link.number}${link.closesIssue ? ` · ${m(msg({ context: "the pull request closes this issue" })`closes`)}` : ""}`}
+            trailing={
+              <PullRequestOpenThreadButton
+                target={{
+                  url: link.url,
+                  host: params.host,
+                  repository: link.repository,
+                  number: link.number,
+                  environmentId: params.environmentId,
+                }}
+              />
+            }
             onPress={() =>
               sameHost
                 ? navigation.push("PullRequest", {

@@ -367,6 +367,7 @@ export function SidebarThreadGroup(props: {
       onPointerDown={(event) => {
         if (event.currentTarget.contains(event.target as Node)) listeners?.onPointerDown?.(event);
       }}
+      data-touch-menu
       onContextMenu={(event) => {
         event.preventDefault();
         if (!event.currentTarget.contains(event.target as Node)) return;

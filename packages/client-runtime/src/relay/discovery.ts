@@ -288,6 +288,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
 
       // Sign-out triggers credentials-changed refreshes and must settle to an empty list.
       // Only session-level missing credentials are benign; relay-side auth failures must surface.
+      const identityBefore = Option.getOrUndefined(yield* session.identity);
       const tokenResult = yield* Effect.result(session.clerkToken);
       if (tokenResult._tag === "Failure") {
         const failure = tokenResult.failure;
@@ -307,12 +308,22 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
       if ((yield* Ref.get(accountGeneration)) !== generation) {
         return;
       }
-      const accountId = yield* relayAccountId(clerkToken);
+      // This list decides which machines the client keeps, so it has to be the signed-in account's.
+      const identity = Option.getOrUndefined(yield* session.identity);
+      const accountId =
+        identity?.opaqueToken === true
+          ? identityBefore?.opaqueToken === true && identityBefore.accountId === identity.accountId
+            ? Option.some(identity.accountId)
+            : Option.none<string>()
+          : yield* relayAccountId(clerkToken);
+      if (Option.isNone(accountId) || accountId.value !== identity?.accountId) {
+        return yield* new ConnectionBlockedError({
+          reason: "authentication",
+          ...translatableDetail(msg("The T3 Connect session is unavailable.")),
+        });
+      }
       const previousAccountId = yield* Ref.get(activeAccountId);
-      if (
-        Option.isSome(previousAccountId) &&
-        (!Option.isSome(accountId) || previousAccountId.value !== accountId.value)
-      ) {
+      if (Option.isSome(previousAccountId) && previousAccountId.value !== accountId.value) {
         generation = yield* Ref.updateAndGet(accountGeneration, (current) => current + 1);
         yield* Ref.set(refreshGeneration, generation);
       }

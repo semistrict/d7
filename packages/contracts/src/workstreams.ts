@@ -1,4 +1,10 @@
-import type { ReportedPullRequest, ThreadRecap } from "./dockyardProtocol.ts";
+import type { IsoDateTime } from "./baseSchemas.ts";
+import {
+  WORKSTREAM_WATCH_PREFIX,
+  type ReportedPullRequest,
+  type ThreadRecap,
+} from "./dockyardProtocol.ts";
+import type { ThreadHold, ThreadHoldId } from "./threadHold.ts";
 
 export const WORKSTREAM_SYNC_BATCH = 8;
 /** Sliding debounce window for coalescing workstream events before steering a coordinator or thread. */
@@ -7,6 +13,446 @@ export const WORKSTREAM_EVENT_DEBOUNCE_MS = 15_000;
 export const WORKSTREAM_EVENT_MAX_WAIT_MS = 60_000;
 /** Grace period after a coordinator's machine disconnects before its lease is released for takeover. */
 export const WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS = 5 * 60 * 1000;
+
+export const WORKSTREAM_WATCH_EVENT_CATEGORIES = ["pr", "lifecycle", "status", "items"] as const;
+export type WorkstreamWatchEventCategory = (typeof WORKSTREAM_WATCH_EVENT_CATEGORIES)[number];
+export const WORKSTREAM_WATCH_MAX_FILTER_THREADS = 50;
+
+export const WORKSTREAM_TASK_PRIORITIES = ["urgent", "high", "medium", "low"] as const;
+export type WorkstreamTaskPriority = (typeof WORKSTREAM_TASK_PRIORITIES)[number];
+
+export const MAX_WORKSTREAM_TASK_TAGS = 20;
+const MAX_WORKSTREAM_TASK_TAG_CHARS = 64;
+export const MAX_WORKSTREAM_TASK_PROJECT_REPOS = 12;
+const MAX_WORKSTREAM_TASK_PROJECT_REPO_CHARS = 200;
+export const MAX_WORKSTREAM_TASK_REORDER_IDS = 500;
+
+export interface ParsedWorkstreamTaskTag {
+  readonly raw: string;
+  readonly key: string | null;
+  readonly value: string;
+}
+
+/**
+ * Normalizes a single freeform (`"security"`) or key-value (`"severity:high"`) task tag.
+ * Returns null if blank, malformed (`":val"`, `"key:"`, or reserved `"key:*"`), or over length.
+ */
+export function normalizeWorkstreamTaskTag(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (!trimmed) return null;
+  const colonIndex = trimmed.indexOf(":");
+  if (colonIndex === -1) {
+    return trimmed.length <= MAX_WORKSTREAM_TASK_TAG_CHARS ? trimmed : null;
+  }
+  const key = trimmed.slice(0, colonIndex).trim();
+  const value = trimmed.slice(colonIndex + 1).trim();
+  if (!key || !value || value === "*") return null;
+  const normalized = `${key}:${value}`;
+  return normalized.length <= MAX_WORKSTREAM_TASK_TAG_CHARS ? normalized : null;
+}
+
+export function parseWorkstreamTaskTag(tag: string): ParsedWorkstreamTaskTag {
+  const colonIndex = tag.indexOf(":");
+  if (colonIndex <= 0 || colonIndex >= tag.length - 1) {
+    return { raw: tag, key: null, value: tag };
+  }
+  const key = tag.slice(0, colonIndex).trim();
+  const value = tag.slice(colonIndex + 1).trim();
+  if (!key || !value) {
+    return { raw: tag, key: null, value: tag };
+  }
+  return { raw: `${key}:${value}`, key, value };
+}
+
+export function sanitizeWorkstreamTaskTags(
+  raw: ReadonlyArray<string> | null | undefined,
+): Array<string> {
+  if (!raw || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const normalized = normalizeWorkstreamTaskTag(entry);
+    if (!normalized) continue;
+    const dedupeKey = normalized.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(normalized);
+    if (out.length >= MAX_WORKSTREAM_TASK_TAGS) break;
+  }
+  return out;
+}
+
+export function validateWorkstreamTaskTags(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly tags: Array<string> }
+  | { readonly ok: false; readonly error: string } {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: "tags must be an array of strings." };
+  }
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      return { ok: false, error: "Each tag must be a string." };
+    }
+    const normalized = normalizeWorkstreamTaskTag(entry);
+    if (!normalized) {
+      return {
+        ok: false,
+        error: `Invalid tag "${entry}". Tags must be 1-${MAX_WORKSTREAM_TASK_TAG_CHARS} chars, either freeform ("security") or key:value ("severity:high").`,
+      };
+    }
+    const dedupeKey = normalized.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(normalized);
+    if (out.length > MAX_WORKSTREAM_TASK_TAGS) {
+      return {
+        ok: false,
+        error: `A task can have at most ${MAX_WORKSTREAM_TASK_TAGS} tags.`,
+      };
+    }
+  }
+  return { ok: true, tags: out };
+}
+
+/**
+ * Evaluates a set of active tag filters against a task's tags:
+ * OR within values of the same key (e.g. `severity:high` OR `severity:critical`),
+ * AND across distinct keys, key-presence wildcards (`pr:*`), and freeform tags.
+ */
+export function matchesWorkstreamTaskTagFilters(
+  taskTags: ReadonlyArray<string> | null | undefined,
+  filters: Iterable<string>,
+): boolean {
+  const freeformFilters: Array<string> = [];
+  const wildcardKeys: Array<string> = [];
+  const kvGroups = new Map<string, Array<string>>();
+
+  for (const rawFilter of filters) {
+    const trimmed = rawFilter.trim().replace(/\s+/g, " ");
+    if (!trimmed) continue;
+    const colonIndex = trimmed.indexOf(":");
+    if (colonIndex > 0) {
+      const key = trimmed.slice(0, colonIndex).trim().toLowerCase();
+      const value = trimmed
+        .slice(colonIndex + 1)
+        .trim()
+        .toLowerCase();
+      if (!key) continue;
+      if (value === "" || value === "*") {
+        wildcardKeys.push(key);
+      } else {
+        const group = kvGroups.get(key);
+        if (group) group.push(value);
+        else kvGroups.set(key, [value]);
+      }
+    } else {
+      freeformFilters.push(trimmed.toLowerCase());
+    }
+  }
+
+  if (freeformFilters.length === 0 && wildcardKeys.length === 0 && kvGroups.size === 0) {
+    return true;
+  }
+  if (!taskTags || taskTags.length === 0) {
+    return false;
+  }
+
+  const parsedTags = taskTags.map((tag) => {
+    const parsed = parseWorkstreamTaskTag(tag);
+    return {
+      rawLower: tag.toLowerCase(),
+      keyLower: parsed.key?.toLowerCase() ?? null,
+      valueLower: parsed.value.toLowerCase(),
+    };
+  });
+
+  for (const needed of freeformFilters) {
+    if (!parsedTags.some((tag) => tag.rawLower === needed)) {
+      return false;
+    }
+  }
+  for (const keyLower of wildcardKeys) {
+    if (!parsedTags.some((tag) => tag.keyLower === keyLower)) {
+      return false;
+    }
+  }
+  for (const [keyLower, allowedValues] of kvGroups) {
+    if (
+      !parsedTags.some((tag) => tag.keyLower === keyLower && allowedValues.includes(tag.valueLower))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function normalizeWorkstreamTaskProjectRepo(raw: string): string | null {
+  const clean = raw
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .slice(0, MAX_WORKSTREAM_TASK_PROJECT_REPO_CHARS);
+  if (clean.length === 0 || clean.toLowerCase() === "none") return null;
+  return clean;
+}
+
+export function sanitizeWorkstreamTaskProjectRepos(
+  raw: ReadonlyArray<string> | null | undefined,
+): Array<string> {
+  if (!raw || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const clean = normalizeWorkstreamTaskProjectRepo(entry);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= MAX_WORKSTREAM_TASK_PROJECT_REPOS) break;
+  }
+  return out;
+}
+
+export function validateWorkstreamTaskProjectRepos(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly projectRepos: Array<string> }
+  | { readonly ok: false; readonly error: string } {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: "projectRepos must be an array of strings." };
+  }
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      return { ok: false, error: "Each projectRepo must be a string." };
+    }
+    const clean = normalizeWorkstreamTaskProjectRepo(entry);
+    if (!clean) {
+      return {
+        ok: false,
+        error:
+          entry.trim().toLowerCase() === "none"
+            ? '"none" is reserved for filtering unassigned tasks.'
+            : "projectRepos entries must be non-empty repo slugs.",
+      };
+    }
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length > MAX_WORKSTREAM_TASK_PROJECT_REPOS) {
+      return {
+        ok: false,
+        error: `A task can be associated with at most ${MAX_WORKSTREAM_TASK_PROJECT_REPOS} projects.`,
+      };
+    }
+  }
+  return { ok: true, projectRepos: out };
+}
+
+export function matchesWorkstreamTaskProjectFilter(
+  taskProjectRepos: ReadonlyArray<string> | null | undefined,
+  filterProject: string,
+): boolean {
+  const rawFilter = filterProject
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .toLowerCase();
+  if (!rawFilter) return true;
+  if (rawFilter === "none") {
+    return !taskProjectRepos || taskProjectRepos.length === 0;
+  }
+  const normalizedFilter = rawFilter;
+  if (!taskProjectRepos || taskProjectRepos.length === 0) return false;
+  return taskProjectRepos.some((repo) => {
+    const repoLower = normalizeWorkstreamTaskProjectRepo(repo)?.toLowerCase();
+    if (!repoLower) return false;
+    if (repoLower === normalizedFilter) return true;
+    // Allow matching short repo name (e.g. "d7") against "semistrict/d7" when filter has no slash.
+    if (!normalizedFilter.includes("/") && repoLower.endsWith(`/${normalizedFilter}`)) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/** Completed and archived workstreams are closed: hidden from active lists, with no live coordinator or watches. */
+export function isClosedWorkstreamStatus(status: string | null | undefined): boolean {
+  return status === "completed" || status === "archived";
+}
+
+export function isWorkstreamTaskPriority(value: unknown): value is WorkstreamTaskPriority {
+  return value === "urgent" || value === "high" || value === "medium" || value === "low";
+}
+
+export function workstreamTaskPriorityRank(
+  priority: WorkstreamTaskPriority | null | undefined,
+): number {
+  switch (priority) {
+    case "urgent":
+      return 0;
+    case "high":
+      return 1;
+    case "medium":
+      return 2;
+    case "low":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+export interface WorkstreamWatchFilter {
+  readonly threadIds?: ReadonlyArray<string> | undefined;
+  readonly events?: ReadonlyArray<WorkstreamWatchEventCategory> | undefined;
+}
+
+export function isWorkstreamWatchEventCategory(
+  value: unknown,
+): value is WorkstreamWatchEventCategory {
+  return value === "pr" || value === "lifecycle" || value === "status" || value === "items";
+}
+
+export function parseWorkstreamWatchFilter(
+  raw: Readonly<Record<string, unknown>>,
+  allowedKeys: ReadonlySet<string> = new Set(["threadIds", "events"]),
+):
+  | { readonly ok: true; readonly filter: WorkstreamWatchFilter | undefined }
+  | { readonly ok: false; readonly error: string } {
+  for (const key of Object.keys(raw)) {
+    if (!allowedKeys.has(key)) {
+      return { ok: false, error: `Unexpected argument: ${key}.` };
+    }
+  }
+  let threadIds: ReadonlyArray<string> | undefined;
+  if (raw.threadIds !== undefined) {
+    if (
+      !Array.isArray(raw.threadIds) ||
+      raw.threadIds.length === 0 ||
+      raw.threadIds.length > WORKSTREAM_WATCH_MAX_FILTER_THREADS ||
+      raw.threadIds.some((id) => typeof id !== "string" || id.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: `threadIds must be a non-empty array of up to ${WORKSTREAM_WATCH_MAX_FILTER_THREADS} thread id strings.`,
+      };
+    }
+    threadIds = [...new Set(raw.threadIds.map((id: string) => id.trim()))];
+  }
+  let events: WorkstreamWatchFilter["events"];
+  if (raw.events !== undefined) {
+    if (
+      !Array.isArray(raw.events) ||
+      raw.events.length === 0 ||
+      raw.events.some((item) => !isWorkstreamWatchEventCategory(item))
+    ) {
+      return {
+        ok: false,
+        error: `events must be a non-empty subset of: ${WORKSTREAM_WATCH_EVENT_CATEGORIES.join(", ")}.`,
+      };
+    }
+    events = [...new Set(raw.events.filter(isWorkstreamWatchEventCategory))];
+  }
+  const filter: WorkstreamWatchFilter | undefined =
+    threadIds || events
+      ? { ...(threadIds ? { threadIds } : {}), ...(events ? { events } : {}) }
+      : undefined;
+  return { ok: true, filter };
+}
+
+export function sanitizeWorkstreamWatchFilter(raw: unknown): WorkstreamWatchFilter | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const threadIds = Array.isArray(obj.threadIds)
+    ? [
+        ...new Set(
+          obj.threadIds
+            .filter((item): item is string => typeof item === "string")
+            .map((id) => id.trim())
+            .filter(Boolean),
+        ),
+      ].slice(0, WORKSTREAM_WATCH_MAX_FILTER_THREADS)
+    : undefined;
+  const events = Array.isArray(obj.events)
+    ? [...new Set(obj.events.filter(isWorkstreamWatchEventCategory))]
+    : undefined;
+  const result: WorkstreamWatchFilter = {
+    ...(threadIds && threadIds.length > 0 ? { threadIds } : {}),
+    ...(events && events.length > 0 ? { events } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+const WORKSTREAM_HOLD_SUMMARY_MAX_CHARS = 300;
+const WORKSTREAM_HOLD_ID_MAX_CHARS = 128;
+export const WORKSTREAM_WATCH_LEGACY_GEN = "legacy";
+
+export function workstreamWatchHoldId(workstreamId: string, holdGen: string): ThreadHoldId {
+  return `${WORKSTREAM_WATCH_PREFIX}${workstreamId.trim()}:${holdGen.trim()}`.slice(
+    0,
+    WORKSTREAM_HOLD_ID_MAX_CHARS,
+  ) as ThreadHoldId;
+}
+
+export function parseWorkstreamWatchHoldId(
+  holdId: string,
+): { readonly workstreamId: string; readonly holdGen: string } | null {
+  if (!holdId.startsWith(WORKSTREAM_WATCH_PREFIX)) return null;
+  const rest = holdId.slice(WORKSTREAM_WATCH_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) {
+    const workstreamId = rest.trim();
+    return workstreamId.length > 0 ? { workstreamId, holdGen: WORKSTREAM_WATCH_LEGACY_GEN } : null;
+  }
+  const workstreamId = rest.slice(0, sep).trim();
+  const holdGen = rest.slice(sep + 1).trim();
+  if (workstreamId.length === 0 || holdGen.length === 0) return null;
+  return { workstreamId, holdGen };
+}
+
+function formatWorkstreamWatchHoldSummary(input: {
+  readonly workstreamId: string;
+  readonly title?: string | null | undefined;
+  readonly ongoing: boolean;
+  readonly filterThreadIds?: ReadonlyArray<string> | null | undefined;
+  readonly launchCount?: number | undefined;
+}): string {
+  const name = input.title?.trim() || input.workstreamId.trim() || "workstream";
+  const filteredCount = input.filterThreadIds?.length ?? 0;
+  const launchCount = input.launchCount ?? 0;
+  const prefix = input.ongoing
+    ? filteredCount > 0
+      ? `Watching ${filteredCount} ${filteredCount === 1 ? "thread" : "threads"} in `
+      : "Watching workstream "
+    : launchCount > 0
+      ? `Watching ${launchCount} launched ${launchCount === 1 ? "thread" : "threads"} in `
+      : "Watching workstream ";
+  const full = `${prefix}${name}`;
+  if (full.length <= WORKSTREAM_HOLD_SUMMARY_MAX_CHARS) return full;
+  return `${full.slice(0, WORKSTREAM_HOLD_SUMMARY_MAX_CHARS - 1).trimEnd()}…`;
+}
+
+export function buildWorkstreamWatchHold(input: {
+  readonly workstreamId: string;
+  readonly holdGen: string;
+  readonly title?: string | null | undefined;
+  readonly ongoing: boolean;
+  readonly filterThreadIds?: ReadonlyArray<string> | null | undefined;
+  readonly launchCount?: number | undefined;
+  readonly openedAt: IsoDateTime;
+}): ThreadHold {
+  return {
+    id: workstreamWatchHoldId(input.workstreamId, input.holdGen),
+    summary: formatWorkstreamWatchHoldSummary(input),
+    openedAt: input.openedAt,
+  };
+}
 
 export type WorkstreamEventType =
   | "workstream.created"
@@ -19,6 +465,7 @@ export type WorkstreamEventType =
   | "workstream.coordinator_checkpoint_updated"
   | "task.created"
   | "task.updated"
+  | "task.reordered"
   | "task.claimed"
   | "task.released"
   | "task.completed"
@@ -75,9 +522,184 @@ export interface WorkstreamRevision {
   readonly syncRevision?: number;
 }
 
+const WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX = "workstream-coordinator:";
+const WORKSTREAM_COORDINATOR_THREAD_ID_PREFIX = "d7:coordinator:";
+
 /** Stable avatar seed for a workstream's coordinator across restarts and takeovers. */
 export const workstreamCoordinatorAvatarSeed = (workstreamId: string): string =>
-  `workstream-coordinator:${workstreamId}`;
+  `${WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX}${workstreamId}`;
+
+export const isWorkstreamCoordinatorAvatarSeed = (avatarSeed: string | null | undefined): boolean =>
+  typeof avatarSeed === "string" &&
+  avatarSeed.startsWith(WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX);
+
+export const isWorkstreamCoordinatorThreadId = (threadId: string | null | undefined): boolean =>
+  typeof threadId === "string" && threadId.startsWith(WORKSTREAM_COORDINATOR_THREAD_ID_PREFIX);
+
+const WORKSTREAM_COORDINATOR_NAME_MAX_CHARS = 80;
+const WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
+export const WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS = 64;
+const WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS = 1_000;
+const WORKSTREAM_PERSISTENT_AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** Opt-in persistent-agent roster identity for a workstream. */
+export interface WorkstreamPersistentAgent {
+  readonly slug: string;
+  readonly description: string;
+}
+
+/** Input patch for enabling, updating, or disabling a workstream's persistent-agent roster entry. */
+export interface WorkstreamPersistentAgentInput {
+  readonly slug?: string | undefined;
+  readonly description?: string | undefined;
+}
+
+/** Org-wide persistent-agent roster entry delivered to threads via workstream-context. */
+export interface WorkstreamPersistentAgentRosterEntry {
+  readonly workstreamId: string;
+  readonly title: string;
+  readonly slug: string;
+  readonly description: string;
+  readonly projectRepos: ReadonlyArray<string>;
+  readonly coordinatorThreadId: string | null;
+  readonly coordinatorEnvironmentId: string | null;
+  readonly coordinatorStatus: WorkstreamThreadStatus | null;
+  readonly coordinatorLeaseState: WorkstreamCoordinatorLeaseState | "stopped" | null;
+  readonly isCurrentThreadCoordinator: boolean;
+}
+
+function clipCodePoints(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  return chars.length > maxChars ? chars.slice(0, maxChars).join("") : text;
+}
+
+export function slugifyWorkstreamTitle(title: string): string {
+  const base = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS - 8)
+    .replace(/-+$/g, "");
+  return base || "agent";
+}
+
+export function sanitizeWorkstreamPersistentAgent(raw: unknown): WorkstreamPersistentAgent | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const slug = typeof record.slug === "string" ? record.slug.trim().toLowerCase() : "";
+  const description =
+    typeof record.description === "string"
+      ? clipCodePoints(record.description.trim(), WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS)
+      : "";
+  if (!WORKSTREAM_PERSISTENT_AGENT_SLUG_RE.test(slug) || !description) return null;
+  return { slug, description };
+}
+
+export function validateWorkstreamPersistentAgentInput(
+  raw: unknown,
+  fallback: {
+    readonly title: string;
+    readonly goal: string;
+    readonly existing?: WorkstreamPersistentAgent | null | undefined;
+  },
+):
+  | {
+      readonly ok: true;
+      readonly value: WorkstreamPersistentAgent | null;
+      readonly explicitSlug: boolean;
+    }
+  | { readonly ok: false; readonly error: string } {
+  if (raw === null) {
+    return { ok: true, value: null, explicitSlug: false };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "persistentAgent must be an object or null." };
+  }
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "slug" && key !== "description") {
+      return { ok: false, error: `Unexpected persistentAgent field: ${key}.` };
+    }
+  }
+  let slug = "";
+  let explicitSlug = false;
+  if (record.slug !== undefined) {
+    if (typeof record.slug !== "string") {
+      return { ok: false, error: "persistentAgent.slug must be a string." };
+    }
+    const trimmed = record.slug.trim().toLowerCase();
+    if (trimmed.length > 0) {
+      if (!WORKSTREAM_PERSISTENT_AGENT_SLUG_RE.test(trimmed)) {
+        return {
+          ok: false,
+          error: `persistentAgent.slug "${record.slug}" must be lowercase kebab-case (letters, digits, dashes; max ${WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS} chars).`,
+        };
+      }
+      slug = trimmed;
+      explicitSlug = true;
+    }
+  }
+  if (!slug) {
+    slug = fallback.existing?.slug || slugifyWorkstreamTitle(fallback.title);
+  }
+
+  let description = "";
+  if (record.description !== undefined) {
+    if (typeof record.description !== "string") {
+      return { ok: false, error: "persistentAgent.description must be a string." };
+    }
+    description = record.description.trim();
+    if (Array.from(description).length > WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS) {
+      return {
+        ok: false,
+        error: `persistentAgent.description exceeds ${WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS} characters.`,
+      };
+    }
+  }
+  if (!description) {
+    description = clipCodePoints(
+      fallback.existing?.description || fallback.goal.trim(),
+      WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS,
+    );
+  }
+  if (!description) {
+    return {
+      ok: false,
+      error:
+        "Provide persistentAgent.description or set the workstream goal so other threads know when to file tasks here.",
+    };
+  }
+  return { ok: true, value: { slug, description }, explicitSlug };
+}
+
+export function formatWorkstreamCoordinatorName(workstreamTitle: string): string {
+  const cleanTitle = workstreamTitle.trim() || "Workstream";
+  const suffix = " Coordinator";
+  const maxTitleChars = Math.max(1, WORKSTREAM_COORDINATOR_NAME_MAX_CHARS - suffix.length);
+  return cleanTitle.length > maxTitleChars
+    ? `${cleanTitle.slice(0, maxTitleChars - 1).trimEnd()}…${suffix}`
+    : `${cleanTitle}${suffix}`;
+}
+
+export function formatWorkstreamCoordinatorDescription(
+  workstreamId: string,
+  workstreamTitle: string,
+  routingDescription?: string | null,
+): string {
+  const cleanTitle = workstreamTitle.trim() || "Workstream";
+  const cleanRouting = routingDescription?.trim() ?? "";
+  if (cleanRouting) {
+    return clipCodePoints(
+      `${cleanRouting} (Workstream "${cleanTitle}", ${workstreamId})`,
+      WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS,
+    );
+  }
+  return clipCodePoints(
+    `Coordinates workstream "${cleanTitle}" (${workstreamId}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`,
+    WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS,
+  );
+}
 
 export type WorkstreamCoordinatorLeaseState = "active" | "offline_grace" | "released";
 
@@ -143,6 +765,98 @@ export interface WorkstreamThreadDefaultsModelSelection {
   readonly instanceId: string;
   readonly model: string;
   readonly effort?: string | undefined;
+}
+
+export interface WorkstreamCoordinatorModelOption {
+  readonly id: string;
+  readonly value: string | boolean;
+}
+
+export interface WorkstreamCoordinatorModelSelection {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: ReadonlyArray<WorkstreamCoordinatorModelOption> | undefined;
+}
+
+const MAX_COORDINATOR_MODEL_OPTIONS = 32;
+const COORDINATOR_INSTANCE_ID_MAX_CHARS = 64;
+const COORDINATOR_INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+
+export function sanitizeWorkstreamCoordinatorModelSelection(
+  raw: unknown,
+): WorkstreamCoordinatorModelSelection | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const rawInstanceId =
+    typeof obj.instanceId === "string"
+      ? obj.instanceId
+      : typeof obj.provider === "string"
+        ? obj.provider
+        : "";
+  const instanceId = rawInstanceId.trim();
+  const model = typeof obj.model === "string" ? obj.model.trim().slice(0, 256) : "";
+  if (
+    !instanceId ||
+    instanceId.length > COORDINATOR_INSTANCE_ID_MAX_CHARS ||
+    !COORDINATOR_INSTANCE_ID_PATTERN.test(instanceId) ||
+    !model
+  ) {
+    return null;
+  }
+
+  const options: Array<WorkstreamCoordinatorModelOption> = [];
+  const seenIds = new Set<string>();
+  const pushOption = (rawId: unknown, rawValue: unknown) => {
+    if (options.length >= MAX_COORDINATOR_MODEL_OPTIONS) return;
+    const id = typeof rawId === "string" ? rawId.trim().slice(0, 128) : "";
+    if (!id || seenIds.has(id)) return;
+    if (typeof rawValue === "boolean") {
+      seenIds.add(id);
+      options.push({ id, value: rawValue });
+    } else if (typeof rawValue === "string") {
+      const value = rawValue.trim().slice(0, 256);
+      if (value.length > 0) {
+        seenIds.add(id);
+        options.push({ id, value });
+      }
+    }
+  };
+
+  if (Array.isArray(obj.options)) {
+    for (const entry of obj.options) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const record = entry as Record<string, unknown>;
+      pushOption(record.id, record.value);
+    }
+  } else if (obj.options && typeof obj.options === "object") {
+    for (const [id, value] of Object.entries(obj.options as Record<string, unknown>)) {
+      pushOption(id, value);
+    }
+  }
+
+  return options.length > 0 ? { instanceId, model, options } : { instanceId, model };
+}
+
+export function parseWorkstreamCoordinatorModelSelectionInput(
+  raw: unknown,
+  fieldName = "coordinatorModelSelection",
+):
+  | { readonly ok: true; readonly value: WorkstreamCoordinatorModelSelection | null }
+  | { readonly ok: false; readonly error: string } {
+  if (raw === null) {
+    return { ok: true, value: null };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: `${fieldName} must be an object or null.` };
+  }
+  const sanitized = sanitizeWorkstreamCoordinatorModelSelection(raw);
+  if (!sanitized) {
+    return {
+      ok: false,
+      error: `${fieldName} must include a valid instanceId and non-empty model.`,
+    };
+  }
+  return { ok: true, value: sanitized };
 }
 
 /** Per-workstream defaults applied when starting new threads or running workstream tasks. */

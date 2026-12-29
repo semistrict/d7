@@ -589,6 +589,7 @@ export interface ThreadManagementServiceShape {
       | "activityCandidatesOnly"
       | "worktreePath"
       | "threadIds"
+      | "groupId"
     >,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>;
   readonly listActiveSubagentThreadIds: Orchestrator.OrchestratorV2["Service"]["listActiveSubagentThreadIds"];
@@ -666,6 +667,8 @@ export interface ThreadManagementServiceShape {
     readonly projectId: ProjectId;
     readonly threadId: ThreadId;
     readonly runId: RunId;
+    readonly allowInterrupted?: boolean;
+    readonly actorThreadId?: ThreadId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
   /** Settles or archives a thread; from its own running agent, only once the turn ends. */
   readonly closeThread: (input: {
@@ -673,6 +676,8 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    readonly allowInterrupted?: boolean;
+    readonly actorThreadId?: ThreadId;
   }) => Effect.Effect<
     | { readonly sequence: number }
     | { readonly settlesWhenTurnEnds: true }
@@ -1421,7 +1426,9 @@ const make = Effect.gen(function* () {
       owing !== undefined &&
       records.runs.some((later) => later.freshContext === true && later.ordinal > owing.ordinal) &&
       contextBoundaryOrdinal(
-        yield* orchestrator.getThreadRecords(input.threadId, ["runs", "turnItems"]),
+        yield* orchestrator.getThreadRecords(input.threadId, ["runs", "turnItems"], {
+          turnItemTypes: ["user_message"],
+        }),
       ) > owing.ordinal;
     const owed = forgotten ? undefined : owing;
     const run = active?.outputSchema !== undefined ? active : owed;
@@ -2097,7 +2104,12 @@ const make = Effect.gen(function* () {
     const requestedAt = yield* DateTime.now;
     const requestedSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
     const { run } = yield* waitForThread({ ...input, timeoutMs: AFTER_RUN_WAIT_MS });
-    if (run?.status !== "completed") return;
+    if (
+      run?.status !== "completed" &&
+      !(input.allowInterrupted === true && run?.status === "interrupted")
+    ) {
+      return;
+    }
     // Closing now would cancel a restart's rerun of an earlier run's work, which the wait skips.
     if (yield* orchestrator.restartContinuationPending(run))
       yield* orchestrator.awaitRestartContinuation(run);
@@ -2199,6 +2211,7 @@ const make = Effect.gen(function* () {
           expectedLatestRunId: latest.id,
           requestedAt,
           requestedSequence,
+          ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
         })
         .pipe(
           Effect.as(true),
@@ -2253,6 +2266,8 @@ const make = Effect.gen(function* () {
         projectId: shell.projectId,
         threadId: shell.id,
         runId: shell.activeRunId,
+        ...(input.allowInterrupted === true ? { allowInterrupted: true } : {}),
+        ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
       }).pipe(
         Effect.ignoreCause({ log: true }),
         FiberMap.run(pendingCloses, `${input.action}:${shell.id}`),
@@ -2265,6 +2280,7 @@ const make = Effect.gen(function* () {
       type: `thread.${input.action}`,
       commandId: input.commandId,
       threadId: input.threadId,
+      ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
     });
     return { sequence: result.sequence };
   });
@@ -2568,14 +2584,18 @@ const make = Effect.gen(function* () {
     "ThreadManagementService.stopWorkflow",
   )(
     function* (input) {
-      const records = yield* orchestrator
-        .getThreadRecords(input.threadId, ["subagents", "runs", "providerThreads"])
-        .pipe(
+      const readUnavailable = <A, E>(effect: Effect.Effect<A, E>) =>
+        effect.pipe(
           Effect.mapError(
             (cause) =>
               new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable", cause }),
           ),
         );
+      const records = yield* readUnavailable(
+        orchestrator.getThreadRecords(input.threadId, ["subagents"], {
+          subagentIds: [input.subagentId],
+        }),
+      );
       if (records.thread.deletedAt !== null) {
         return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable" });
       }
@@ -2606,10 +2626,22 @@ const make = Effect.gen(function* () {
       if (task.origin !== "provider_native" || task.driver !== "claudeAgent") {
         return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unsupported" });
       }
-      const providerThreadId =
-        task.providerThreadId ??
-        records.runs.find((run) => run.id === task.runId)?.providerThreadId;
-      const providerThread = records.providerThreads.find(
+      const runs =
+        task.providerThreadId === null && task.runId !== null
+          ? (yield* readUnavailable(
+              orchestrator.getThreadRecords(input.threadId, ["runs"], { runIds: [task.runId] }),
+            )).runs
+          : [];
+      const providerThreadId = task.providerThreadId ?? runs[0]?.providerThreadId;
+      const providerThreads =
+        providerThreadId == null
+          ? []
+          : (yield* readUnavailable(
+              orchestrator.getThreadRecords(input.threadId, ["providerThreads"], {
+                providerThreadIds: [providerThreadId],
+              }),
+            )).providerThreads;
+      const providerThread = providerThreads.find(
         (candidate) =>
           candidate.id === providerThreadId &&
           candidate.appThreadId === input.threadId &&

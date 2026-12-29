@@ -4,8 +4,10 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   hotbedCommandElapsedMs,
   hotbedCommandExternalUrl,
+  hotbedCommandProgressBar,
   hotbedCommandProgressSummary,
   hotbedCommandStateLabel,
+  hotbedCommandStaticSubtitle,
   hotbedCommandTitle,
   hotbedSessionExternalUrl,
   sortHotbedThreadCommands,
@@ -34,11 +36,11 @@ import {
 } from "lucide-react";
 import { memo, use, useState, useSyncExternalStore } from "react";
 
+import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
 import { isPageInView, subscribePageInView } from "../../lib/documentActivity";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { tickTextContent } from "../../lib/tickTextContent";
 import { cn } from "../../lib/utils";
-import { readLocalApi } from "../../localApi";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -109,7 +111,10 @@ export const ThreadHotbedCommandsPanel = memo(function ThreadHotbedCommandsPanel
   if (!supportsHotbed) return null;
   return (
     <TooltipProvider>
-      <ThreadHotbedCommandsList key={`${props.environmentId}:${props.threadId}`} {...props} />
+      <ThreadHotbedCommandsList
+        key={`commands:${props.environmentId}:${props.threadId}`}
+        {...props}
+      />
     </TooltipProvider>
   );
 });
@@ -142,6 +147,10 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
   const stopCommand = useAtomCommand(serverEnvironment.stopHotbedCommand, {
     label: "hotbed command stop",
   });
+  const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl({
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+  });
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(HOTBED_PAGE_COUNT);
 
@@ -162,12 +171,6 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
         description: thrownErrorMessage(error, m) ?? String(error),
       }),
     );
-  };
-
-  const openExternalUrl = (url: string) => {
-    void readLocalApi()
-      ?.shell.openExternal(url)
-      .catch((error: unknown) => reportFailure(gt`Unable to open in browser`, error));
   };
 
   const stop = async (command: HotbedThreadCommand) => {
@@ -202,7 +205,13 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
                 variant="ghost"
                 part="meta"
                 aria-label={gt`Open Hotbed session ${{ session: data.sessionId }} in Cockpit`}
-                onClick={() => openExternalUrl(sessionUrl)}
+                onClick={(event) => void openHotbedUrl(sessionUrl, event)}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    openExternalUrl(sessionUrl);
+                  }
+                }}
               >
                 <span className="max-w-28 truncate">{data.sessionId}</span>
                 <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
@@ -218,18 +227,15 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
         ) : null
       }
     >
-      <ul className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
+      <ul className="m-0 max-h-[15.5rem] list-none overflow-y-auto p-0">
         {commands.slice(0, visibleCount).map((command, index) => {
           const title = hotbedCommandTitle(command);
           const url = hotbedCommandExternalUrl(command);
+          const progressBar = hotbedCommandProgressBar(command.progress);
           const progress = hotbedCommandProgressSummary(command.progress);
-          const staticSubtitle = [
-            command.state === "running" ? null : hotbedCommandStateLabel(command.state, m),
-            progress,
-            command.node,
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          const staticSubtitle = hotbedCommandStaticSubtitle(command, m, {
+            includeProgressValue: false,
+          });
           const hasTimestamp =
             (command.state === "running" || command.state === "queued") &&
             (command.state === "queued"
@@ -252,8 +258,14 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
                       part="row"
                       multiline
                       disabled={url === null}
-                      onClick={() => {
-                        if (url) openExternalUrl(url);
+                      onClick={(event) => {
+                        if (url) void openHotbedUrl(url, event);
+                      }}
+                      onAuxClick={(event) => {
+                        if (url && event.button === 1) {
+                          event.preventDefault();
+                          openExternalUrl(url);
+                        }
                       }}
                     />
                   }
@@ -295,6 +307,30 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
                             />
                           </span>
                         ) : null}
+                      </span>
+                    ) : null}
+                    {progressBar ? (
+                      <span
+                        data-hotbed-progress-bar
+                        className="mt-0.5 flex min-w-0 items-center gap-2"
+                      >
+                        <span
+                          aria-hidden
+                          className="relative h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted-foreground/25 dark:bg-muted-foreground/20 forced-colors:outline"
+                        >
+                          {progressBar.percent > 0 ? (
+                            <span
+                              className={cn(
+                                "absolute inset-y-0 start-0 rounded-full transition-[width] duration-200 motion-reduce:transition-none forced-colors:bg-[Highlight]",
+                                STATE_DOT_CLASS[command.state],
+                              )}
+                              style={{ width: `max(${progressBar.percent}%, 4px)` }}
+                            />
+                          ) : null}
+                        </span>
+                        <span className="shrink-0 text-2xs font-normal leading-3 text-muted-foreground tabular-nums">
+                          {progressBar.label}
+                        </span>
                       </span>
                     ) : null}
                   </span>

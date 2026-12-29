@@ -19,7 +19,7 @@ export const createSearchHighlight = () =>
     /** The highlighted result, by key so rows that arrive late do not move it under Enter. */
     key: null as string | null,
     isKeyboard: false,
-    scrollIntoView: true,
+    scrollIntoView: false,
   }));
 
 export type SearchHighlight = ReturnType<typeof createSearchHighlight>;
@@ -125,7 +125,9 @@ export function SidebarThreadSearchResults({
   const gt = useGT();
   const highlight = useStore(props.highlight);
   const activeIndex = activeSearchResultIndex(props.resultKeys, highlight.key, false);
-  const scrollIntoView = highlight.scrollIntoView || highlight.key === props.lostHighlightKey;
+  const scrollIntoView =
+    highlight.scrollIntoView ||
+    (highlight.key !== null && highlight.key === props.lostHighlightKey);
   return (
     <ul
       ref={listRef}

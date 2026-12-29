@@ -173,6 +173,8 @@ import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { useEnvironmentQuery } from "../state/query";
 import { readThreadCheckpointSummaries, readThreadShell, useProjects } from "../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
+import { usePrimaryEnvironmentId } from "../state/environments";
+import { useLocalDockyardLinkState } from "./settings/DockyardMachines";
 import { shellEnvironment } from "../state/shell";
 import { assetEnvironment } from "../state/assets";
 import {
@@ -234,6 +236,17 @@ import {
 import type { Element as HastElement, Root as HastRoot } from "hast";
 import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
+import {
+  hasInlineDockyardReferenceCandidate,
+  parseDockyardEntityId,
+  parseWorkstreamLinkHref,
+} from "@t3tools/client-runtime/dockyard-references";
+import {
+  DockyardInlineEntityChip,
+  WorkstreamContextChip,
+  WorkstreamItemContextChip,
+  workstreamLinkOrigins,
+} from "./cloud/multiplayer/WorkstreamContextChip";
 import {
   splitMarkdownStreamBlocks,
   type MarkdownStreamBlocks,
@@ -836,6 +849,10 @@ function useChatMarkdownState(
   const openFileLink = use(FileLinkOpenerContext);
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
   const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const dockyardLinkOrigin =
+    useLocalDockyardLinkState(environmentId ?? primaryEnvironmentId)?.origin ?? null;
+  const isInert = extensions.inert === true;
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const isClientHost = useAtomValue(clientHostEnvironmentAtom(environmentId));
@@ -1413,7 +1430,9 @@ function useChatMarkdownState(
     resolvedTheme,
     pullRequestsEnabled,
     issuesEnabled,
-    renderOrgMentions: extensions.userMessage === true,
+    dockyardLinkOrigin,
+    renderOrgMentions: !sourceControlContent && !isInert,
+    renderDockyardReferences: !sourceControlContent && !isInert,
     skills,
     threadRef,
     updateThreadPullRequestLink,
@@ -1474,15 +1493,31 @@ function MarkdownCode({
 }: ComponentProps<"code"> & { node?: HastElement | undefined }) {
   const {
     cwd,
+    environmentId,
     homeDirectory,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     fileLinkChip,
+    renderDockyardReferences,
     sourceControlContent,
     windowsDrivePaths,
   } = use(ChatMarkdownRendererContext);
   if (!sourceControlContent && node?.properties?.dataInlineCode != null) {
     const codeText = nodeToPlainText(children);
+    const dockyardReference = renderDockyardReferences ? parseDockyardEntityId(codeText) : null;
+    if (dockyardReference) {
+      return (
+        <DockyardInlineEntityChip
+          reference={dockyardReference}
+          environmentId={environmentId}
+          fallback={
+            <code {...props} className={className}>
+              {children}
+            </code>
+          }
+        />
+      );
+    }
     const fileLinkMeta =
       inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
       resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory);
@@ -1525,7 +1560,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     return <div {...props}>{children}</div>;
   },
   p: function MarkdownParagraph({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+    const { skills, threadRef, environmentId, renderOrgMentions, renderDockyardReferences } = use(
       ChatMarkdownRendererContext,
     );
     return (
@@ -1536,6 +1571,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           threadRef,
           environmentId,
           renderOrgMentions,
+          renderDockyardReferences,
         )}
       </p>
     );
@@ -1577,7 +1613,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   li: function MarkdownListItem({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+    const { skills, threadRef, environmentId, renderOrgMentions, renderDockyardReferences } = use(
       ChatMarkdownRendererContext,
     );
     return (
@@ -1588,12 +1624,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
           threadRef,
           environmentId,
           renderOrgMentions,
+          renderDockyardReferences,
         )}
       </li>
     );
   },
   th: function MarkdownTableHeaderCell({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+    const { skills, threadRef, environmentId, renderOrgMentions, renderDockyardReferences } = use(
       ChatMarkdownRendererContext,
     );
     return (
@@ -1604,12 +1641,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
           threadRef,
           environmentId,
           renderOrgMentions,
+          renderDockyardReferences,
         )}
       </th>
     );
   },
   td: function MarkdownTableCell({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId, renderOrgMentions } = use(
+    const { skills, threadRef, environmentId, renderOrgMentions, renderDockyardReferences } = use(
       ChatMarkdownRendererContext,
     );
     return (
@@ -1620,6 +1658,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           threadRef,
           environmentId,
           renderOrgMentions,
+          renderDockyardReferences,
         )}
       </td>
     );
@@ -1659,10 +1698,12 @@ const CHAT_MARKDOWN_COMPONENTS = {
       canOperateHost,
       canOperatePreview,
       cwd,
+      dockyardLinkOrigin,
       environmentId,
       homeDirectory,
       imageBaseDir,
       markdownFileLinkMetaByHref,
+      renderDockyardReferences,
       sourceControlContent,
       threadRef,
       openMarkdownMedia,
@@ -1699,7 +1740,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <AssistantCitationEmbed citation={citation} leading={leadsBlock()} trailing={endsBlock()} />
       );
     }
-    const threadLink = href ? parseChatThreadLinkHref(href, environmentId) : null;
+    const workstreamOrigins = renderDockyardReferences
+      ? workstreamLinkOrigins(environmentId, dockyardLinkOrigin)
+      : null;
+    const workstreamLink =
+      workstreamOrigins && href ? parseWorkstreamLinkHref(href, workstreamOrigins) : null;
+    const threadLink =
+      workstreamLink === null && href ? parseChatThreadLinkHref(href, environmentId) : null;
     if (threadLink) {
       const written = hastPlainTextDeep(node);
       // An autolink's text is its own URL, which is no label.
@@ -1753,7 +1800,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     )
       return children;
     const fileLinkMeta =
-      !sourceControlContent && normalizedHref
+      !sourceControlContent && !workstreamLink && normalizedHref
         ? (markdownFileLinkMetaByHref.get(normalizedHref) ??
           resolveMarkdownFileLinkMeta(normalizedHref, cwd, imageBaseDir ?? cwd, homeDirectory))
         : null;
@@ -1931,6 +1978,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           onKeyDown={(event) => {
             if (href && faviconHost) openContextMenuFromKeyboard(event);
           }}
+          data-touch-menu={href && faviconHost ? "" : undefined}
           onContextMenu={(event) => {
             if (!href || !faviconHost) return;
             event.preventDefault();
@@ -1998,6 +2046,29 @@ const CHAT_MARKDOWN_COMPONENTS = {
           )}
         </a>
       );
+      if (workstreamLink && workstreamOrigins) {
+        const written = hastPlainTextDeep(node);
+        const label =
+          written && parseWorkstreamLinkHref(written, workstreamOrigins) === null ? written : null;
+        const fallback =
+          faviconHost && href ? <SharedTooltipTrigger render={link} label={href} /> : link;
+        return workstreamLink.itemId ? (
+          <WorkstreamItemContextChip
+            itemId={workstreamLink.itemId}
+            workstreamId={workstreamLink.workstreamId}
+            environmentId={environmentId}
+            label={label}
+            fallback={fallback}
+          />
+        ) : (
+          <WorkstreamContextChip
+            workstreamId={workstreamLink.workstreamId}
+            environmentId={environmentId}
+            label={label}
+            fallback={fallback}
+          />
+        );
+      }
       if (!faviconHost || !href) {
         return link;
       }
@@ -2356,10 +2427,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
-    if (language === "mermaid") {
+    if (/^mermaid$/i.test(language)) {
       return (
         <MarkdownMermaidCodeBlock
           code={codeBlock.code}
+          language={language}
           fenceTitle={fenceTitle}
           theme={resolvedTheme}
           isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
@@ -2512,16 +2584,18 @@ function hastTextHasChip(
   node: HastElement,
   skills: ReadonlyArray<ProviderMentionSkill>,
   renderOrgMentions: boolean,
+  renderDockyardReferences: boolean,
 ): boolean {
   return node.children.some((child) =>
     child.type === "text"
       ? (renderOrgMentions && child.value.includes("@")) ||
+        (renderDockyardReferences && hasInlineDockyardReferenceCandidate(child.value)) ||
         (skills.length > 0 && !matchInlineSkills(child.value, skills).next().done) ||
         collectComposerModelMentions(child.value).length > 0
       : child.type === "element" &&
         child.tagName !== "code" &&
         child.tagName !== "a" &&
-        hastTextHasChip(child, skills, renderOrgMentions),
+        hastTextHasChip(child, skills, renderOrgMentions, renderDockyardReferences),
   );
 }
 
@@ -2543,6 +2617,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     onTaskListChange,
+    renderDockyardReferences,
     renderOrgMentions,
     skills,
     sourceControlContent,
@@ -2554,6 +2629,8 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
     islandInputs: [
       skills,
       sourceControlContent,
+      renderDockyardReferences,
+      renderOrgMentions,
       cwd,
       imageBaseDir ?? cwd,
       homeDirectory,
@@ -2577,14 +2654,15 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
           if (sourceControlContent || node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
           return (
+            (renderDockyardReferences && parseDockyardEntityId(codeText) !== null) ||
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory)) !=
-            null
+              null
           );
         }
         case "p":
         case "li":
-          return hastTextHasChip(node, skills, renderOrgMentions);
+          return hastTextHasChip(node, skills, renderOrgMentions, renderDockyardReferences);
         default:
           return false;
       }

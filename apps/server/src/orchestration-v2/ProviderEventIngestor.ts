@@ -597,11 +597,12 @@ export const layer: Layer.Layer<
           const thread = yield* settledThread;
           if (thread === null) return [];
           const now = yield* DateTime.now;
+          const { lifecycleActorThreadId: _prevActor, ...threadRest } = thread;
           const event = yield* makeDomainEvent(input, {
             type: "thread.unsettled",
             threadId: thread.id,
             payload: {
-              ...thread,
+              ...threadRest,
               settledOverride: null,
               settledAt: null,
               unsettledAt: now,

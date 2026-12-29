@@ -75,6 +75,7 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { CloudMemoriesSection } from "./CloudMemoriesSection";
+import { CloudReviewSettingsSection } from "./CloudReviewSettingsSection";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState, useRunningAppVersion } from "../../state/desktopUpdate";
@@ -558,6 +559,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.autoResumeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads
       ? [gt`Resume after usage limits`]
       : []),
+    ...(settings.promptIdleAgentsForGuidance !==
+    DEFAULT_UNIFIED_SETTINGS.promptIdleAgentsForGuidance
+      ? [gt`Prompt idle agents for guidance`]
+      : []),
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt`Snooze until limits reset`]
       : []),
@@ -765,6 +770,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
+      promptIdleAgentsForGuidance: DEFAULT_UNIFIED_SETTINGS.promptIdleAgentsForGuidance,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
@@ -2060,6 +2066,46 @@ function PromptSuggestionsRow() {
   );
 }
 
+function PromptIdleAgentsForGuidanceRow() {
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["promptIdleAgentsForGuidance"]);
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting("prompt-idle-agents-for-guidance")}
+      settingKeys={["promptIdleAgentsForGuidance"]}
+      description={gt`When a thread stops with no open pull request, active work, or open question, prompt the agent once with an optional reminder to continue or ask a question.`}
+      resetAction={
+        mixed ||
+        settings.promptIdleAgentsForGuidance !==
+          DEFAULT_UNIFIED_SETTINGS.promptIdleAgentsForGuidance ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset prompt idle agents for guidance to default`}
+            onClick={() =>
+              updateSettings({
+                promptIdleAgentsForGuidance: DEFAULT_UNIFIED_SETTINGS.promptIdleAgentsForGuidance,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["promptIdleAgentsForGuidance"]}
+          checked={settings.promptIdleAgentsForGuidance}
+          onCheckedChange={(checked) =>
+            updateSettings({ promptIdleAgentsForGuidance: Boolean(checked) })
+          }
+          aria-label={gt`Prompt idle agents for guidance`}
+        />
+      }
+    />
+  );
+}
+
 /** The Providers panel can render without a settings scope, as its tests do; this row needs one. */
 export function CompactIdleThreadsRow() {
   return useOptionalSettingsScope() === null ? null : <ScopedCompactIdleThreadsRow />;
@@ -2269,6 +2315,10 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
+      <SettingsSection {...subsection("agent-guidance")}>
+        <PromptIdleAgentsForGuidanceRow />
+      </SettingsSection>
+
       <SettingsSection {...subsection("usage-limits")}>
         <SettingsRow
           serverScoped
@@ -2447,6 +2497,7 @@ export function ThreadsSettingsPanel() {
                   instanceEntries={textGenerationModelInstanceEntries}
                   modelOptionsByInstance={textGenerationModelOptionsByInstance}
                   triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                  settingLabel={gt`Text generation model`}
                   {...(mixedTextGenerationModel ? { triggerLabel: gt`Mixed` } : {})}
                   getModelDisabledReason={textGenerationModelDisabledReason}
                   {...(environmentId
@@ -2576,6 +2627,7 @@ export function ThreadsSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
       {!isProjectScope ? <CloudMemoriesSection id="cloud-memories" /> : null}
+      {!isProjectScope ? <CloudReviewSettingsSection id="cloud-reviews" /> : null}
     </SettingsPageContainer>
   );
 }

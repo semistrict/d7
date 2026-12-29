@@ -9,12 +9,27 @@ export const searchTerms = (query: string): Array<string> =>
     .split(/[^a-z0-9_]+/u)
     .filter(Boolean);
 
+const matchesNameSegment = (name: string, term: string): boolean => {
+  let start = 0;
+  while (start <= name.length - term.length) {
+    const index = name.indexOf(term, start);
+    if (index === -1) return false;
+    const beforeOk = index === 0 || name[index - 1] === "_";
+    const afterIndex = index + term.length;
+    const afterOk = afterIndex === name.length || name[afterIndex] === "_";
+    if (beforeOk && afterOk) return true;
+    start = index + 1;
+  }
+  return false;
+};
+
 const score = (tool: NamedTool, terms: ReadonlyArray<string>) => {
   const name = tool.name.toLowerCase();
   const description = tool.description.toLowerCase();
   let total = 0;
   for (const term of terms) {
     if (term === name) total += 100;
+    else if (matchesNameSegment(name, term)) total += 10;
     else if (name.includes(term)) total += 3;
     else if (description.includes(term)) total += 1;
   }

@@ -120,6 +120,7 @@ import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
+import { PullRequestCloudReviewsSection } from "./PullRequestCloudReviewsSection";
 
 function reviewerKey(login: string): string {
   return login.toLowerCase();
@@ -832,7 +833,10 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   };
   const saveBody = async (body: string) => {
     if (descriptionSaving) return;
-    if (await saveDescription(body)) setBodyScope(null);
+    const savedPullRequestUrl = detail.url;
+    if (await saveDescription(body)) {
+      setBodyScope((current) => (current?.url === savedPullRequestUrl ? null : current));
+    }
   };
   const toggleTask = ({ markerOffset, checked }: { markerOffset: number; checked: boolean }) => {
     const body = setMarkdownTaskChecked(description, markerOffset, checked);
@@ -863,7 +867,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
         toastManager.add({ type: "error", title: resolve(msg("Could not save the comment")) });
         return;
       }
-      setCommentScope(null);
+      setCommentScope((current) =>
+        current?.pullRequest === detail.url && current.commentId === comment.id ? null : current,
+      );
       onRefresh();
     },
   };
@@ -1138,6 +1144,13 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           ) : null}
         </div>
         <WorkflowRunsAbout item={workflowRunsAboutPullRequest(reference, detail.url)} />
+        <PullRequestCloudReviewsSection
+          environmentId={environmentId}
+          reference={reference}
+          headBranch={detail.headBranch}
+          headRepository={detail.headRepositoryNameWithOwner}
+          threadRef={threadRef}
+        />
       </section>
 
       <PullRequestSection

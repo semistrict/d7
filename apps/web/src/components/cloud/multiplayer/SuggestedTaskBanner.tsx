@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import { BotIcon, CalendarClockIcon, CheckIcon, LayersIcon, PlayIcon, XIcon } from "lucide-react";
+import { BotIcon, CalendarClockIcon, CheckIcon, PlayIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";
@@ -23,7 +23,11 @@ import {
   usePendingTaskSuggestions,
 } from "./multiplayerLiveStore";
 import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskProjectPill, TaskTagPill } from "./TaskMetadataBadges";
+import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
+import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 
 const AUTO_FILE_WINDOW_MS = 6_000;
 const COUNTDOWN_TICK_MS = 100;
@@ -301,12 +305,13 @@ function SuggestedTaskCard({
                 <BotIcon />
                 <T>Suggested task</T>
               </Badge>
+              {task.item.priority ? <TaskPriorityBadge priority={task.item.priority} /> : null}
               <Link
                 to="/workstreams/$workstreamId"
                 params={{ workstreamId: task.workstreamId }}
                 className="inline-flex max-w-44 items-center gap-1 truncate font-medium text-muted-foreground hover:text-foreground hover:underline"
               >
-                <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+                <WorkstreamAvatar workstreamId={task.workstreamId} size={12} className="size-3" />
                 <span className="truncate">{task.workstreamTitle}</span>
               </Link>
               <span
@@ -322,9 +327,24 @@ function SuggestedTaskCard({
                 )}
               </span>
             </div>
-            <p className="text-xs font-medium text-foreground">{task.item.title}</p>
+            <p className="text-xs font-medium text-foreground">
+              <WorkstreamMarkdown text={task.item.title} inline />
+            </p>
             {task.item.body ? (
-              <p className="line-clamp-2 text-2xs text-muted-foreground">{task.item.body}</p>
+              <p className="line-clamp-2 text-2xs text-muted-foreground">
+                <WorkstreamMarkdown text={task.item.body} inline />
+              </p>
+            ) : null}
+            {(task.item.projectRepos && task.item.projectRepos.length > 0) ||
+            (task.item.tags && task.item.tags.length > 0) ? (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                {task.item.projectRepos?.map((repo) => (
+                  <TaskProjectPill key={repo} repo={repo} />
+                ))}
+                {task.item.tags?.map((tag) => (
+                  <TaskTagPill key={tag} tag={tag} />
+                ))}
+              </div>
             ) : null}
             {task.item.provenance ? (
               <TaskProvenanceDetails provenance={task.item.provenance} compact />

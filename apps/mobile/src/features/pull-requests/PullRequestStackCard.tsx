@@ -9,6 +9,7 @@ import { pullRequestStatus } from "./pullRequestStatus";
 import type { PullRequestParams } from "./usePullRequestDiff";
 import type { PullRequestStackState } from "./usePullRequestStack";
 import { PullRequestGlyph } from "./pullRequestGlyphs";
+import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton";
 import { withKnownPullRequestSummary } from "../../state/use-thread-pr";
 
 export function PullRequestStackCard(props: {
@@ -62,27 +63,46 @@ export function PullRequestStackCard(props: {
               m,
             );
             return (
-              <View key={layer.number} className={selected ? "bg-thread-selected" : undefined}>
-                <PullRequestCardRow
-                  title={layer.title ?? layer.headBranch}
-                  icon={status.icon}
-                  tint={status.tint}
-                  value={selected ? gt({ context: "current stack layer" })`Current` : status.label}
-                  detail={`#${layer.number} · ${gt`${{ position: index + 1 }} of ${{ total: stack.layers.length }}`}`}
-                  onPress={
-                    selected
-                      ? undefined
-                      : () =>
-                          navigation.dispatch(
-                            StackActions.push(
-                              "PullRequest",
-                              withKnownPullRequestSummary(
-                                pullRequestLayerParams(props.params, layer.number),
+              <View
+                key={layer.number}
+                className={
+                  selected
+                    ? "flex-row items-center bg-thread-selected pr-2"
+                    : "flex-row items-center pr-2"
+                }
+              >
+                <View className="min-w-0 flex-1">
+                  <PullRequestCardRow
+                    title={layer.title ?? layer.headBranch}
+                    icon={status.icon}
+                    tint={status.tint}
+                    value={
+                      selected ? gt({ context: "current stack layer" })`Current` : status.label
+                    }
+                    detail={`#${layer.number} · ${gt`${{ position: index + 1 }} of ${{ total: stack.layers.length }}`}`}
+                    onPress={
+                      selected
+                        ? undefined
+                        : () =>
+                            navigation.dispatch(
+                              StackActions.push(
+                                "PullRequest",
+                                withKnownPullRequestSummary(
+                                  pullRequestLayerParams(props.params, layer.number),
+                                ),
                               ),
-                            ),
-                          )
-                  }
-                  last={index === stack.layers.length - 1}
+                            )
+                    }
+                    last={index === stack.layers.length - 1}
+                  />
+                </View>
+                <PullRequestOpenThreadButton
+                  target={{
+                    host: props.params.host,
+                    repository: props.params.repository,
+                    number: layer.number,
+                    environmentId: props.params.environmentId,
+                  }}
                 />
               </View>
             );

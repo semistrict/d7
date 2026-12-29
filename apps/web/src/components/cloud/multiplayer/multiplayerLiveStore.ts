@@ -7,12 +7,19 @@ import {
   CloudProjectsCache,
   cloudProjectsStorage,
 } from "@t3tools/client-runtime/cloud-projects-cache";
+import {
+  CloudReviewsCache,
+  cloudReviewsStorage,
+} from "@t3tools/client-runtime/cloud-reviews-cache";
+import { isOwnSharedThread } from "@t3tools/client-runtime/shared-threads";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import type {
   CloudMemory,
   CloudMemoryCreateInput,
   CloudMemoryImportEntry,
   CloudMemoryUpdatePatch,
 } from "@t3tools/contracts/cloudMemories";
+import type { CloudReview } from "@t3tools/contracts/cloudReviews";
 import {
   cloudProjectCheckoutId,
   type CloudProject,
@@ -40,6 +47,8 @@ import {
   importCloudMemories,
   listCloudMemories,
   listCloudProjects,
+  listCloudReviews,
+  listOrgMachineStatuses,
   syncWorkstreams,
   listAccessRequests,
   listMentions,
@@ -53,6 +62,7 @@ import {
   updateCloudProject,
   type MultiplayerLiveClientMessage,
   type MultiplayerLiveServerEvent,
+  type OrgMachineStatus,
   type OrgMentionNotification,
   type OrgPickupableTask,
   type OrgPresencePeer,
@@ -75,22 +85,35 @@ export interface PresenceEntry {
 }
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
+const EMPTY_KNOWN_WORKSTREAM_IDS: ReadonlySet<string> = new Set();
+const EMPTY_WORKSTREAM_TITLES: ReadonlyMap<string, string> = new Map();
 const EMPTY_CLOUD_PROJECTS: ReadonlyArray<CloudProject> = [];
 const EMPTY_CLOUD_MEMORIES: ReadonlyArray<CloudMemory> = [];
+const EMPTY_CLOUD_REVIEWS: ReadonlyArray<CloudReview> = [];
 const EMPTY_PEERS: ReadonlyArray<OrgPresencePeer> = [];
 const EMPTY_MENTIONS: ReadonlyArray<OrgMentionNotification> = [];
 const EMPTY_SHARED_THREADS: ReadonlyArray<ThreadAccessSummary> = [];
 const EMPTY_ACCESS_REQUESTS: ReadonlyArray<OrgThreadAccessRequest> = [];
 const EMPTY_PROMPT_SUGGESTIONS: ReadonlyArray<OrgThreadPromptSuggestion> = [];
 const EMPTY_ORG_TASKS: ReadonlyArray<OrgPickupableTask> = [];
+const EMPTY_MACHINE_STATUSES: ReadonlyMap<string, OrgMachineStatus> = new Map();
+const EMPTY_OWN_MACHINE_ONLINE: ReadonlyMap<string, boolean> = new Map();
+const EMPTY_THREAD_ACCESS_MAP: ReadonlyMap<string, ThreadAccessSummary | null> = new Map();
+const EMPTY_PENDING_DRAFT_WORKSTREAMS: ReadonlyMap<
+  string,
+  { readonly id: string; readonly title: string }
+> = new Map();
 const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   detail: null,
   loading: false,
   error: null,
 };
+const EMPTY_WORKSTREAM_DETAILS_MAP: ReadonlyMap<string, WorkstreamDetailState> = new Map();
 
 const PRESENCE_COALESCE_MS = 150;
 const HEARTBEAT_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 5_000;
+const LONG_HIDDEN_RECONNECT_MS = 10_000;
 const TYPING_TTL_MS = 4_000;
 const INITIAL_RECONNECT_DELAY_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 15_000;
@@ -122,8 +145,20 @@ let cloudMemoriesCache = new CloudMemoriesCache({
   notify: notifyListeners,
 });
 let cloudMemoriesFetchInFlight = false;
+let cloudReviewsCache = new CloudReviewsCache({
+  userId: null,
+  orgId: null,
+  notify: notifyListeners,
+});
+let cloudReviewsFetchInFlight = false;
 /** Which workstream took over from one that was merged away while this client watched. */
 const mergedInto = new Map<string, string>();
+let cachedKnownWorkstreamIdsList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedKnownWorkstreamIdsMergedSize = -1;
+let cachedKnownWorkstreamIds: ReadonlySet<string> = EMPTY_KNOWN_WORKSTREAM_IDS;
+let cachedWorkstreamTitlesList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedWorkstreamTitlesMergedSize = -1;
+let cachedWorkstreamTitles: ReadonlyMap<string, string> = EMPTY_WORKSTREAM_TITLES;
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let onlineOrgPeersSnapshot: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
@@ -156,20 +191,36 @@ let pendingSuggestionsBySourceThreadId = new Map<string, ReadonlyArray<OrgPickup
 let activeClaimedTaskByThreadId = new Map<string, OrgPickupableTask>();
 let orgTasksHydrated = false;
 let orgTasksFetchInFlight = false;
+let machineStatusesByKey: ReadonlyMap<string, OrgMachineStatus> = EMPTY_MACHINE_STATUSES;
+let ownMachineOnlineByEnvironmentId: ReadonlyMap<string, boolean> = EMPTY_OWN_MACHINE_ONLINE;
+let machineStatusesFetchInFlight = false;
 
 const presenceStack: PresenceStackFrame[] = [];
 let typingThreadId: string | null = null;
 let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 const listeners = new Set<() => void>();
+const machineStatusListeners = new Set<() => void>();
+const machineOnlineListeners = new Set<(environmentId: string) => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
 const taskDueListeners = new Set<(task: OrgPickupableTask) => void>();
+const cloudReviewUpsertedListeners = new Set<(review: CloudReview) => void>();
+
+export function onCloudReviewUpserted(listener: (review: CloudReview) => void): () => void {
+  cloudReviewUpsertedListeners.add(listener);
+  return () => {
+    cloudReviewUpsertedListeners.delete(listener);
+  };
+}
 let unsubscribeContext: (() => void) | null = null;
+let unsubscribeLifecycle: (() => void) | null = null;
 let activeOrgId: string | null = null;
 let activeUserId: string | null = null;
 let ws: WebSocket | null = null;
+let pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+let hiddenAtMs: number | null = null;
 /** The connection attempt still waiting for its address. */
 let pendingConnect: symbol | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -188,8 +239,105 @@ function notifyListeners(): void {
   }
 }
 
+function notifyMachineStatusListeners(): void {
+  for (const listener of machineStatusListeners) {
+    listener();
+  }
+}
+
+function machineStatusKey(ownerUserId: string, machineId: string): string {
+  return `${ownerUserId}:${machineId}`;
+}
+
+function buildOwnMachineOnlineMap(
+  statuses: ReadonlyMap<string, OrgMachineStatus>,
+): ReadonlyMap<string, boolean> {
+  const selfUserId = currentSelfUserId();
+  if (!selfUserId) return EMPTY_OWN_MACHINE_ONLINE;
+  const next = new Map<string, boolean>();
+  for (const machine of statuses.values()) {
+    if (machine.ownerUserId !== selfUserId) continue;
+    // If multiple links exist for the same environmentId, treat it as online if any link is live.
+    if (machine.online || !next.has(machine.environmentId)) {
+      next.set(machine.environmentId, machine.online);
+    }
+  }
+  return next.size === 0 ? EMPTY_OWN_MACHINE_ONLINE : next;
+}
+
+function ownMachineOnlineMapsEqual(
+  left: ReadonlyMap<string, boolean>,
+  right: ReadonlyMap<string, boolean>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (right.get(key) !== value) return false;
+  }
+  return true;
+}
+
+function commitMachineStatuses(next: ReadonlyMap<string, OrgMachineStatus>): boolean {
+  const previous = machineStatusesByKey;
+  const unchanged =
+    previous.size === next.size &&
+    Array.from(next.entries()).every(([key, value]) => {
+      const prior = previous.get(key);
+      return (
+        prior !== undefined &&
+        prior.environmentId === value.environmentId &&
+        prior.online === value.online &&
+        prior.label === value.label &&
+        prior.ownerUserId === value.ownerUserId
+      );
+    });
+  if (unchanged) return false;
+  const previousOwn = ownMachineOnlineByEnvironmentId;
+  const nextOwn = buildOwnMachineOnlineMap(next);
+  machineStatusesByKey = next;
+  if (!ownMachineOnlineMapsEqual(previousOwn, nextOwn)) {
+    ownMachineOnlineByEnvironmentId = nextOwn;
+  }
+  notifyMachineStatusListeners();
+  for (const [environmentId, online] of nextOwn) {
+    if (online && previousOwn.get(environmentId) === false) {
+      for (const cb of machineOnlineListeners) {
+        cb(environmentId);
+      }
+    }
+  }
+  return true;
+}
+
+function applyMachineStatusesSnapshot(machines: ReadonlyArray<OrgMachineStatus>): void {
+  const next = new Map<string, OrgMachineStatus>();
+  for (const machine of machines) {
+    next.set(machineStatusKey(machine.ownerUserId, machine.machineId), machine);
+  }
+  commitMachineStatuses(next);
+}
+
+function applyMachineStatusUpdate(machine: OrgMachineStatus): void {
+  const next = new Map(machineStatusesByKey);
+  next.set(machineStatusKey(machine.ownerUserId, machine.machineId), machine);
+  if (commitMachineStatuses(next)) {
+    notifyListeners();
+  }
+}
+
+function applyMachineRemoved(ownerUserId: string, machineId: string): void {
+  const key = machineStatusKey(ownerUserId, machineId);
+  if (!machineStatusesByKey.has(key)) return;
+  const next = new Map(machineStatusesByKey);
+  next.delete(key);
+  if (commitMachineStatuses(next)) {
+    notifyListeners();
+  }
+}
+
 function shouldBeActive(): boolean {
-  return listeners.size > 0 && getDockyardContextSnapshot() !== null;
+  return (
+    (listeners.size > 0 || machineStatusListeners.size > 0) && getDockyardContextSnapshot() !== null
+  );
 }
 
 function currentSelfUserId(): string | null {
@@ -201,12 +349,7 @@ function rebuildSharedThreadsSnapshot(): void {
   const visible: ThreadAccessSummary[] = [];
   for (const access of threadAccessById.values()) {
     if (!access || access.myRole === "none" || !access.environmentId) continue;
-    const isSharedWithOthers =
-      access.ownerUserId !== selfUserId ||
-      access.accessMode !== "private" ||
-      access.collaboratorUserIds.length > 0 ||
-      access.collaboratorTeamIds.length > 0;
-    if (!isSharedWithOthers) continue;
+    if (isOwnSharedThread(access, selfUserId)) continue;
     visible.push(access);
   }
   if (visible.length === 0) {
@@ -515,6 +658,10 @@ function stopTimers(): void {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
+  if (pongTimeoutTimer !== null) {
+    clearTimeout(pongTimeoutTimer);
+    pongTimeoutTimer = null;
+  }
   if (presenceThrottleTimer !== null) {
     clearTimeout(presenceThrottleTimer);
     presenceThrottleTimer = null;
@@ -575,6 +722,17 @@ function clearCachedData(): void {
     notify: notifyListeners,
     storage: activeUserId ? cloudMemoriesStorage(activeUserId) : undefined,
   });
+  cloudReviewsFetchInFlight = false;
+  if (!activeUserId) {
+    cloudReviewsCache.clearPersisted();
+  }
+  cloudReviewsCache.close();
+  cloudReviewsCache = new CloudReviewsCache({
+    userId: activeUserId,
+    orgId: activeOrgId,
+    notify: notifyListeners,
+    storage: activeUserId ? cloudReviewsStorage(activeUserId) : undefined,
+  });
   mergedInto.clear();
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
@@ -595,6 +753,10 @@ function clearCachedData(): void {
   pendingTaskSuggestions = EMPTY_ORG_TASKS;
   orgTasksHydrated = false;
   orgTasksFetchInFlight = false;
+  machineStatusesByKey = EMPTY_MACHINE_STATUSES;
+  ownMachineOnlineByEnvironmentId = EMPTY_OWN_MACHINE_ONLINE;
+  machineStatusesFetchInFlight = false;
+  notifyMachineStatusListeners();
   rebuildPeerIndexes();
   rebuildSharedThreadsSnapshot();
   rebuildAccessRequestIndexes();
@@ -628,6 +790,12 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       }
       if (event.memories !== undefined) {
         cloudMemoriesCache.snapshot(event.memories);
+      }
+      if (event.reviews !== undefined) {
+        cloudReviewsCache.snapshot(event.reviews);
+      }
+      if (event.machineStatuses !== undefined) {
+        applyMachineStatusesSnapshot(event.machineStatuses);
       }
       rawPeers = event.peers;
       const nextAccess = new Map(threadAccessById);
@@ -672,6 +840,14 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       notifyListeners();
       return;
     }
+    case "machine.status": {
+      applyMachineStatusUpdate(event.machine);
+      return;
+    }
+    case "machine.removed": {
+      applyMachineRemoved(event.ownerUserId, event.machineId);
+      return;
+    }
     case "project.upserted": {
       cloudProjectsCache.upsert(event.project);
       return;
@@ -686,6 +862,13 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
     }
     case "memory.deleted": {
       cloudMemoriesCache.remove(event.memoryId);
+      return;
+    }
+    case "review.upserted": {
+      cloudReviewsCache.upsert(event.review);
+      for (const listener of cloudReviewUpsertedListeners) {
+        listener(event.review);
+      }
       return;
     }
     case "workstream.upserted": {
@@ -705,8 +888,22 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
       applyWorkstreamItemDeleted(event.workstreamId, event.itemId, event.workstream);
       return;
     }
+    case "workstream.items.reordered": {
+      applyWorkstreamItemsReordered(
+        event.workstreamId,
+        event.itemOrders,
+        event.workstream,
+        event.updatedAt,
+      );
+      return;
+    }
     case "workstream.threads.updated": {
-      applyWorkstreamThreadsUpdated(event.workstreamId, event.threads, event.workstream);
+      applyWorkstreamThreadsUpdated(
+        event.workstreamId,
+        event.threads,
+        event.workstream,
+        event.coordinatorThread,
+      );
       return;
     }
     case "workstream.thread.updated": {
@@ -826,12 +1023,32 @@ function trackLoad(): () => boolean {
   return () => epoch === storeEpoch && snapshots === snapshotsReceived;
 }
 
+function loadOrgMachineStatuses(options?: { readonly force?: boolean }): Promise<void> {
+  if (machineStatusesFetchInFlight) return Promise.resolve();
+  if (!options?.force && machineStatusesByKey.size > 0) return Promise.resolve();
+  machineStatusesFetchInFlight = true;
+  const stillValid = trackLoad();
+  return listOrgMachineStatuses()
+    .then((result) => {
+      if (!stillValid()) return;
+      if (result.ok) {
+        applyMachineStatusesSnapshot(result.data.machines);
+        notifyListeners();
+      }
+    })
+    .finally(() => {
+      machineStatusesFetchInFlight = false;
+    });
+}
+
 /** Loads what the live socket would have sent, except presence, which only it has. */
 function loadOverHttp(options?: { readonly force?: boolean }): void {
   if (!shouldBeActive()) return;
   void loadWorkstreams(options);
   void loadCloudProjects(options);
   void loadCloudMemories(options);
+  void loadCloudReviews(options);
+  void loadOrgMachineStatuses(options);
   void loadMentions(options);
   void loadAccessRequests(options);
   void loadPromptSuggestions(options);
@@ -874,6 +1091,28 @@ function ensureConnected(): void {
   });
 }
 
+function clearPongTimeout(): void {
+  if (pongTimeoutTimer !== null) {
+    clearTimeout(pongTimeoutTimer);
+    pongTimeoutTimer = null;
+  }
+}
+
+function sendPingWithTimeout(socket: WebSocket, epoch: number): void {
+  if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!sendWsMessage({ type: "ping" })) return;
+  if (pongTimeoutTimer !== null) return;
+  pongTimeoutTimer = setTimeout(() => {
+    pongTimeoutTimer = null;
+    if (ws !== socket || epoch !== storeEpoch) return;
+    closeSocket();
+    if (shouldBeActive()) {
+      reconnectAttempt = 0;
+      ensureConnected();
+    }
+  }, PONG_TIMEOUT_MS);
+}
+
 function openLiveSocket(url: string | null): void {
   let socket: WebSocket;
   try {
@@ -891,16 +1130,18 @@ function openLiveSocket(url: string | null): void {
 
   socket.onopen = () => {
     if (ws !== socket || epoch !== storeEpoch) return;
+    clearPongTimeout();
     lastSentPresenceJson = null;
     flushPresenceNow(true);
     if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
-      sendWsMessage({ type: "ping" });
+      sendPingWithTimeout(socket, epoch);
     }, HEARTBEAT_INTERVAL_MS);
   };
 
   socket.onmessage = (messageEvent) => {
     if (ws !== socket || epoch !== storeEpoch) return;
+    clearPongTimeout();
     if (typeof messageEvent.data !== "string") return;
     live = true;
     reconnectAttempt = 0;
@@ -948,24 +1189,192 @@ function handleDockyardContextChange(): void {
   ensureConnected();
 }
 
-export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
-  listeners.add(listener);
-  if (listeners.size === 1) {
+function handlePageResume(forceReplace: boolean): void {
+  if (!shouldBeActive()) return;
+  if (forceReplace && ws !== null) {
+    // iOS Safari silently drops suspended WebSockets without delivering onclose; replace after long suspension.
+    closeSocket();
+    reconnectAttempt = 0;
+    ensureConnected();
+    return;
+  }
+  if (ws === null || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectAttempt = 0;
+    ensureConnected();
+    return;
+  }
+  if (ws.readyState === WebSocket.OPEN) {
+    sendPingWithTimeout(ws, storeEpoch);
+  }
+}
+
+function attachLifecycleListeners(): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAtMs = Date.now();
+      return;
+    }
+    if (document.visibilityState === "visible") {
+      const longHidden = hiddenAtMs !== null && Date.now() - hiddenAtMs >= LONG_HIDDEN_RECONNECT_MS;
+      hiddenAtMs = null;
+      handlePageResume(longHidden);
+    }
+  };
+  const onPageHide = () => {
+    hiddenAtMs = Date.now();
+  };
+  const onPageShow = (event: PageTransitionEvent) => {
+    const longHidden =
+      event.persisted ||
+      (hiddenAtMs !== null && Date.now() - hiddenAtMs >= LONG_HIDDEN_RECONNECT_MS);
+    hiddenAtMs = null;
+    if (document.visibilityState === "visible") {
+      handlePageResume(longHidden);
+    }
+  };
+  const onOnline = () => {
+    handlePageResume(false);
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
+  window.addEventListener("online", onOnline);
+  return () => {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("pageshow", onPageShow);
+    window.removeEventListener("online", onOnline);
+  };
+}
+
+function ensureStoreStarted(): void {
+  if (unsubscribeContext === null) {
     unsubscribeContext = subscribeDockyardContext(handleDockyardContextChange);
+    unsubscribeLifecycle = attachLifecycleListeners();
     handleDockyardContextChange();
   }
+}
+
+function maybeStopStore(): void {
+  if (listeners.size === 0 && machineStatusListeners.size === 0) {
+    unsubscribeContext?.();
+    unsubscribeContext = null;
+    unsubscribeLifecycle?.();
+    unsubscribeLifecycle = null;
+    hiddenAtMs = null;
+    closeSocket();
+  }
+}
+
+export function subscribeMultiplayerLiveStore(listener: () => void): () => void {
+  listeners.add(listener);
+  ensureStoreStarted();
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) {
-      unsubscribeContext?.();
-      unsubscribeContext = null;
-      closeSocket();
-    }
+    maybeStopStore();
+  };
+}
+
+export function subscribeOrgMachineStatuses(listener: () => void): () => void {
+  machineStatusListeners.add(listener);
+  ensureStoreStarted();
+  return () => {
+    machineStatusListeners.delete(listener);
+    maybeStopStore();
+  };
+}
+
+export function getOwnOrgMachineOnlineSnapshot(): ReadonlyMap<string, boolean> {
+  return ownMachineOnlineByEnvironmentId;
+}
+
+export function onOrgMachineOnline(listener: (environmentId: string) => void): () => void {
+  machineOnlineListeners.add(listener);
+  return () => {
+    machineOnlineListeners.delete(listener);
   };
 }
 
 export function getWorkstreamsSnapshot(): ReadonlyArray<WorkstreamSummary> {
   return workstreamCache.list;
+}
+
+function getKnownWorkstreamIdsSnapshot(): ReadonlySet<string> {
+  const list = workstreamCache.list;
+  if (
+    cachedKnownWorkstreamIdsList === list &&
+    cachedKnownWorkstreamIdsMergedSize === mergedInto.size
+  ) {
+    return cachedKnownWorkstreamIds;
+  }
+  cachedKnownWorkstreamIdsList = list;
+  cachedKnownWorkstreamIdsMergedSize = mergedInto.size;
+  if (list.length === 0) {
+    cachedKnownWorkstreamIds = EMPTY_KNOWN_WORKSTREAM_IDS;
+    return cachedKnownWorkstreamIds;
+  }
+  const next = new Set<string>();
+  for (const workstream of list) {
+    next.add(workstream.id);
+  }
+  for (const [sourceId, targetId] of mergedInto) {
+    if (next.has(targetId)) next.add(sourceId);
+  }
+  if (
+    next.size === cachedKnownWorkstreamIds.size &&
+    [...next].every((id) => cachedKnownWorkstreamIds.has(id))
+  ) {
+    return cachedKnownWorkstreamIds;
+  }
+  cachedKnownWorkstreamIds = next;
+  return cachedKnownWorkstreamIds;
+}
+
+export function getWorkstreamTitlesSnapshot(): ReadonlyMap<string, string> {
+  const list = workstreamCache.list;
+  if (cachedWorkstreamTitlesList === list && cachedWorkstreamTitlesMergedSize === mergedInto.size) {
+    return cachedWorkstreamTitles;
+  }
+  cachedWorkstreamTitlesList = list;
+  cachedWorkstreamTitlesMergedSize = mergedInto.size;
+  if (list.length === 0) {
+    cachedWorkstreamTitles = EMPTY_WORKSTREAM_TITLES;
+    return cachedWorkstreamTitles;
+  }
+  const next = new Map<string, string>();
+  for (const workstream of list) {
+    next.set(workstream.id, workstream.title.trim() || workstream.id);
+  }
+  for (const [sourceId, targetId] of mergedInto) {
+    const title = next.get(targetId);
+    if (title !== undefined) next.set(sourceId, title);
+  }
+  if (next.size === cachedWorkstreamTitles.size) {
+    let unchanged = true;
+    for (const [id, title] of next) {
+      if (cachedWorkstreamTitles.get(id) !== title) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return cachedWorkstreamTitles;
+  }
+  cachedWorkstreamTitles = next;
+  return cachedWorkstreamTitles;
+}
+
+function getWorkstreamsHydratedSnapshot(): boolean {
+  return workstreamCache.hydrated;
+}
+
+function getWorkstreamByIdSnapshot(workstreamId: string | null): WorkstreamSummary | null {
+  if (!workstreamId) return null;
+  return workstreamCache.list.find((workstream) => workstream.id === workstreamId) ?? null;
 }
 
 function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
@@ -974,6 +1383,10 @@ function getCloudProjectsSnapshot(): ReadonlyArray<CloudProject> {
 
 function getCloudMemoriesSnapshot(): ReadonlyArray<CloudMemory> {
   return cloudMemoriesCache.list;
+}
+
+function getCloudReviewsSnapshot(): ReadonlyArray<CloudReview> {
+  return cloudReviewsCache.list;
 }
 
 export async function createCloudMemoryOptimistic(input: CloudMemoryCreateInput) {
@@ -1130,8 +1543,13 @@ export async function unbindCloudProjectCheckoutOptimistic(
   return result;
 }
 
-export function getWorkstreamDetailSnapshot(workstreamId: string): WorkstreamDetailState {
+export function getWorkstreamDetailSnapshot(workstreamId: string | null): WorkstreamDetailState {
+  if (!workstreamId) return EMPTY_WORKSTREAM_DETAIL_STATE;
   return workstreamCache.details.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
+}
+
+function getWorkstreamDetailsSnapshot(): ReadonlyMap<string, WorkstreamDetailState> {
+  return workstreamCache.detailsSnapshot;
 }
 
 export function getOnlineOrgPeersSnapshot(): ReadonlyArray<OrgPresencePeer> {
@@ -1259,9 +1677,23 @@ export function subscribeTaskDue(cb: (task: OrgPickupableTask) => void): () => v
   };
 }
 
+function isWorkstreamKnownClosed(workstreamId: string): boolean {
+  const ws = workstreamCache.list.find((entry) => entry.id === workstreamId);
+  return ws !== undefined && isClosedWorkstreamStatus(ws.status);
+}
+
 export function applyTaskSuggested(task: OrgPickupableTask): void {
-  pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
-  pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  if (isWorkstreamKnownClosed(task.workstreamId)) {
+    pendingTaskSuggestions = removeOrgTaskFromList(
+      pendingTaskSuggestions,
+      task.workstreamId,
+      task.item.id,
+    );
+    pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  } else {
+    pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
+    pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  }
   orgTasksHydrated = true;
   rebuildTaskIndexes();
   notifyListeners();
@@ -1276,7 +1708,14 @@ export function applyTaskSuggestionRemoved(workstreamId: string, itemId: string)
 }
 
 export function applyTaskUpdated(task: OrgPickupableTask): void {
-  if (task.item.filingState === "pending") {
+  if (isWorkstreamKnownClosed(task.workstreamId)) {
+    pendingTaskSuggestions = removeOrgTaskFromList(
+      pendingTaskSuggestions,
+      task.workstreamId,
+      task.item.id,
+    );
+    pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
+  } else if (task.item.filingState === "pending") {
     pendingTaskSuggestions = upsertOrgTaskInList(pendingTaskSuggestions, task);
     pickupTasks = removeOrgTaskFromList(pickupTasks, task.workstreamId, task.item.id);
   } else {
@@ -1514,6 +1953,40 @@ export async function loadCloudMemories(options?: {
   }
 }
 
+export async function loadCloudReviews(options?: {
+  readonly force?: boolean;
+  readonly projectId?: string;
+}): Promise<void> {
+  if (
+    (!options?.force && !options?.projectId && cloudReviewsCache.hydrated) ||
+    cloudReviewsFetchInFlight
+  ) {
+    return;
+  }
+  const isCurrent = trackLoad();
+  cloudReviewsFetchInFlight = true;
+  const cache = cloudReviewsCache;
+  const sinceRevision =
+    !options?.force && !options?.projectId && cache.hydrated && cache.maxSyncRevision > 0
+      ? cache.maxSyncRevision
+      : undefined;
+  const result = await listCloudReviews({
+    ...(options?.projectId ? { projectId: options.projectId } : {}),
+    ...(sinceRevision !== undefined ? { sinceRevision } : {}),
+    limit: 100,
+  });
+  if (cache !== cloudReviewsCache) return;
+  cloudReviewsFetchInFlight = false;
+  if (!isCurrent()) return;
+  if (result.ok) {
+    if (sinceRevision !== undefined || options?.projectId) {
+      cloudReviewsCache.applyDelta(result.data.reviews);
+    } else {
+      cloudReviewsCache.snapshot(result.data.reviews);
+    }
+  }
+}
+
 export async function loadMentions(options?: { readonly force?: boolean }): Promise<void> {
   if ((!options?.force && mentionsHydrated) || mentionsFetchInFlight) return;
   const isCurrent = trackLoad();
@@ -1591,7 +2064,15 @@ export function stopFollowingPeer(): void {
   notifyListeners();
 }
 
+export function applyCloudMemoryUpserted(memory: CloudMemory): void {
+  cloudMemoriesCache.upsert(memory);
+  notifyListeners();
+}
+
 export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
+  const previous = workstreamCache.list.find((entry) => entry.id === workstream.id);
+  const wasClosed = previous !== undefined && isClosedWorkstreamStatus(previous.status);
+  const isNowClosed = isClosedWorkstreamStatus(workstream.status);
   workstreamCache.upsert(workstream);
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
@@ -1609,42 +2090,60 @@ export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
     threadAccessById = nextAccess;
     rebuildSharedThreadsSnapshot();
   }
-  const syncMeta = (list: ReadonlyArray<OrgPickupableTask>) => {
-    let changed = false;
-    const next = list.map((entry) => {
-      if (entry.workstreamId !== workstream.id) return entry;
-      const nextTitle = workstream.title;
-      const nextTeamSlug = workstream.teamSlug;
-      const nextFailing = workstream.failingCheckCount ?? entry.failingCheckCount;
-      const nextTotal = workstream.checkCount ?? entry.totalCheckCount;
-      const nextPassing = workstream.passingCheckCount ?? entry.passingCheckCount;
-      if (
-        entry.workstreamTitle === nextTitle &&
-        entry.workstreamTeamSlug === nextTeamSlug &&
-        entry.failingCheckCount === nextFailing &&
-        entry.totalCheckCount === nextTotal &&
-        entry.passingCheckCount === nextPassing
-      ) {
-        return entry;
-      }
-      changed = true;
-      return {
-        ...entry,
-        workstreamTitle: nextTitle,
-        workstreamTeamSlug: nextTeamSlug,
-        failingCheckCount: nextFailing,
-        totalCheckCount: nextTotal,
-        passingCheckCount: nextPassing,
-      };
-    });
-    return changed ? next : list;
-  };
-  const nextPickup = syncMeta(pickupTasks);
-  const nextPending = syncMeta(pendingTaskSuggestions);
-  if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
-    pickupTasks = nextPickup;
-    pendingTaskSuggestions = nextPending;
-    rebuildTaskIndexes();
+  if (isNowClosed) {
+    const filteredPickup = pickupTasks.filter((entry) => entry.workstreamId !== workstream.id);
+    const filteredPending = pendingTaskSuggestions.filter(
+      (entry) => entry.workstreamId !== workstream.id,
+    );
+    if (
+      filteredPickup.length !== pickupTasks.length ||
+      filteredPending.length !== pendingTaskSuggestions.length
+    ) {
+      pickupTasks = filteredPickup.length === 0 ? EMPTY_ORG_TASKS : filteredPickup;
+      pendingTaskSuggestions = filteredPending.length === 0 ? EMPTY_ORG_TASKS : filteredPending;
+      rebuildTaskIndexes();
+    }
+  } else {
+    const syncMeta = (list: ReadonlyArray<OrgPickupableTask>) => {
+      let changed = false;
+      const next = list.map((entry) => {
+        if (entry.workstreamId !== workstream.id) return entry;
+        const nextTitle = workstream.title;
+        const nextTeamSlug = workstream.teamSlug;
+        const nextFailing = workstream.failingCheckCount ?? entry.failingCheckCount;
+        const nextTotal = workstream.checkCount ?? entry.totalCheckCount;
+        const nextPassing = workstream.passingCheckCount ?? entry.passingCheckCount;
+        if (
+          entry.workstreamTitle === nextTitle &&
+          entry.workstreamTeamSlug === nextTeamSlug &&
+          entry.failingCheckCount === nextFailing &&
+          entry.totalCheckCount === nextTotal &&
+          entry.passingCheckCount === nextPassing
+        ) {
+          return entry;
+        }
+        changed = true;
+        return {
+          ...entry,
+          workstreamTitle: nextTitle,
+          workstreamTeamSlug: nextTeamSlug,
+          failingCheckCount: nextFailing,
+          totalCheckCount: nextTotal,
+          passingCheckCount: nextPassing,
+        };
+      });
+      return changed ? next : list;
+    };
+    const nextPickup = syncMeta(pickupTasks);
+    const nextPending = syncMeta(pendingTaskSuggestions);
+    if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
+      pickupTasks = nextPickup;
+      pendingTaskSuggestions = nextPending;
+      rebuildTaskIndexes();
+    }
+    if (wasClosed && orgTasksHydrated) {
+      void loadOrgTasks({ force: true });
+    }
   }
   notifyListeners();
 }
@@ -1760,13 +2259,62 @@ export function applyWorkstreamItemDeleted(
   notifyListeners();
 }
 
+export function applyWorkstreamItemsReordered(
+  workstreamId: string,
+  itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>,
+  workstream: WorkstreamSummary,
+  updatedAt?: number,
+): void {
+  const accepted = workstreamCache.reorderItems(workstreamId, itemOrders, workstream, updatedAt);
+  if (!accepted) return;
+  if (itemOrders.length > 0 && pickupTasks.length > 0) {
+    const orderById = new Map(itemOrders.map((entry) => [entry.id, entry.sortOrder]));
+    let changed = false;
+    const nextPickup = pickupTasks.map((entry) => {
+      if (entry.workstreamId !== workstreamId) return entry;
+      const nextOrder = orderById.get(entry.item.id);
+      if (nextOrder === undefined) return entry;
+      const nextUpdatedAt =
+        typeof updatedAt === "number" && Number.isFinite(updatedAt)
+          ? updatedAt
+          : entry.item.updatedAt;
+      if (entry.item.sortOrder === nextOrder && entry.item.updatedAt === nextUpdatedAt) {
+        return entry;
+      }
+      changed = true;
+      return {
+        ...entry,
+        item: {
+          ...entry.item,
+          sortOrder: nextOrder,
+          ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
+        },
+      };
+    });
+    if (changed) {
+      pickupTasks = sortPickupTasks(nextPickup);
+      rebuildTaskIndexes();
+    }
+  }
+  notifyListeners();
+}
+
 export function applyWorkstreamThreadsUpdated(
   workstreamId: string,
   threads: ReadonlyArray<WorkstreamLinkedThread>,
   workstream: WorkstreamSummary,
+  coordinatorThread?: WorkstreamLinkedThread | null,
 ): void {
-  workstreamCache.upsert(workstream, (detail) => ({ ...detail, threads }));
+  workstreamCache.upsert(workstream, (detail) => ({
+    ...detail,
+    threads,
+    ...(coordinatorThread !== undefined ? { coordinatorThread } : {}),
+  }));
   const linkedThreadIds = new Set(threads.map((thread) => thread.threadId));
+  const coordinator = workstream.coordinator ?? null;
+  if (coordinator?.threadId && coordinator.leaseState !== "released") {
+    linkedThreadIds.add(coordinator.threadId);
+  }
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
   for (const [threadId, access] of threadAccessById) {
@@ -1882,11 +2430,52 @@ export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
   );
 }
 
-export function useWorkstreamDetail(workstreamId: string): WorkstreamDetailState {
+export function useKnownWorkstreamIds(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getKnownWorkstreamIdsSnapshot,
+    () => EMPTY_KNOWN_WORKSTREAM_IDS,
+  );
+}
+
+/** Content-stable, merge-aware workstream id → display title map. */
+export function useWorkstreamTitles(): ReadonlyMap<string, string> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamTitlesSnapshot,
+    () => EMPTY_WORKSTREAM_TITLES,
+  );
+}
+
+export function useWorkstreamsHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamsHydratedSnapshot,
+    () => false,
+  );
+}
+
+export function useWorkstreamById(workstreamId: string | null): WorkstreamSummary | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamByIdSnapshot(workstreamId),
+    () => null,
+  );
+}
+
+export function useWorkstreamDetail(workstreamId: string | null): WorkstreamDetailState {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
     () => getWorkstreamDetailSnapshot(workstreamId),
     () => EMPTY_WORKSTREAM_DETAIL_STATE,
+  );
+}
+
+export function useWorkstreamDetails(): ReadonlyMap<string, WorkstreamDetailState> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamDetailsSnapshot,
+    () => EMPTY_WORKSTREAM_DETAILS_MAP,
   );
 }
 
@@ -1898,6 +2487,104 @@ export function useCloudProjects(): ReadonlyArray<CloudProject> {
   );
 }
 
+export interface ResolvedWorkstreamItem {
+  readonly workstreamId: string;
+  readonly workstreamTitle: string;
+  readonly workstream: WorkstreamSummary | null;
+  readonly item: WorkstreamItemRecord;
+}
+
+let cachedWorkstreamItemsSourceDetails: ReadonlyMap<string, WorkstreamDetailState> | null = null;
+let cachedWorkstreamItemsSourcePickup: ReadonlyArray<OrgPickupableTask> | null = null;
+let cachedWorkstreamItemsSourceList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedWorkstreamItemsById: ReadonlyMap<string, ResolvedWorkstreamItem> = new Map();
+
+function getWorkstreamItemsByIdSnapshot(): ReadonlyMap<string, ResolvedWorkstreamItem> {
+  const details = workstreamCache.detailsSnapshot;
+  const list = workstreamCache.list;
+  if (
+    cachedWorkstreamItemsSourceDetails === details &&
+    cachedWorkstreamItemsSourcePickup === pickupTasks &&
+    cachedWorkstreamItemsSourceList === list
+  ) {
+    return cachedWorkstreamItemsById;
+  }
+  const previous = cachedWorkstreamItemsById;
+  const next = new Map<string, ResolvedWorkstreamItem>();
+  const reuseOrCreate = (
+    workstreamId: string,
+    workstreamTitle: string,
+    workstream: WorkstreamSummary | null,
+    item: WorkstreamItemRecord,
+  ): ResolvedWorkstreamItem => {
+    const existing = previous.get(item.id);
+    if (
+      existing !== undefined &&
+      existing.workstreamId === workstreamId &&
+      existing.workstreamTitle === workstreamTitle &&
+      existing.workstream === workstream &&
+      existing.item === item
+    ) {
+      return existing;
+    }
+    return { workstreamId, workstreamTitle, workstream, item };
+  };
+  for (const [workstreamId, state] of details) {
+    const detail = state.detail;
+    if (!detail) continue;
+    const summary = detail.workstream;
+    for (const item of detail.items) {
+      if (item.filingState === "pending") continue;
+      next.set(item.id, reuseOrCreate(workstreamId, summary.title, summary, item));
+    }
+  }
+  const summaryById = new Map(list.map((ws) => [ws.id, ws] as const));
+  for (const entry of pickupTasks) {
+    if (entry.item.filingState === "pending" || next.has(entry.item.id)) continue;
+    const summary = summaryById.get(entry.workstreamId) ?? null;
+    next.set(
+      entry.item.id,
+      reuseOrCreate(
+        entry.workstreamId,
+        summary?.title ?? entry.workstreamTitle,
+        summary,
+        entry.item,
+      ),
+    );
+  }
+  cachedWorkstreamItemsSourceDetails = details;
+  cachedWorkstreamItemsSourcePickup = pickupTasks;
+  cachedWorkstreamItemsSourceList = list;
+  cachedWorkstreamItemsById = next;
+  return next;
+}
+
+function getWorkstreamItemByIdSnapshot(itemId: string | null): ResolvedWorkstreamItem | null {
+  if (!itemId) return null;
+  return getWorkstreamItemsByIdSnapshot().get(itemId) ?? null;
+}
+
+export function useWorkstreamItemById(itemId: string | null): ResolvedWorkstreamItem | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getWorkstreamItemByIdSnapshot(itemId),
+    () => null,
+  );
+}
+
+function getCloudMemoryByIdSnapshot(memoryId: string | null): CloudMemory | null {
+  if (!memoryId) return null;
+  return cloudMemoriesCache.list.find((memory) => memory.id === memoryId) ?? null;
+}
+
+export function useCloudMemoryById(memoryId: string | null): CloudMemory | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getCloudMemoryByIdSnapshot(memoryId),
+    () => null,
+  );
+}
+
 export function useCloudMemories(): ReadonlyArray<CloudMemory> {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
@@ -1905,11 +2592,20 @@ export function useCloudMemories(): ReadonlyArray<CloudMemory> {
     () => EMPTY_CLOUD_MEMORIES,
   );
 }
-export function getWorkstreamMergedIntoSnapshot(workstreamId: string): string | null {
+
+export function useCloudReviews(): ReadonlyArray<CloudReview> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getCloudReviewsSnapshot,
+    () => EMPTY_CLOUD_REVIEWS,
+  );
+}
+export function getWorkstreamMergedIntoSnapshot(workstreamId: string | null): string | null {
+  if (!workstreamId) return null;
   return mergedInto.get(workstreamId) ?? null;
 }
 
-export function useWorkstreamMergedInto(workstreamId: string): string | null {
+export function useWorkstreamMergedInto(workstreamId: string | null): string | null {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
     () => getWorkstreamMergedIntoSnapshot(workstreamId),
@@ -1946,6 +2642,16 @@ export function useThreadAccess(threadId: string): ThreadAccessSummary | null | 
     subscribeMultiplayerLiveStore,
     () => getThreadAccessSnapshot(threadId),
     () => undefined,
+  );
+}
+
+export function useThreadAccessById(
+  enabled = true,
+): ReadonlyMap<string, ThreadAccessSummary | null> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? threadAccessById : EMPTY_THREAD_ACCESS_MAP),
+    () => EMPTY_THREAD_ACCESS_MAP,
   );
 }
 
@@ -2047,16 +2753,20 @@ export function useActiveClaimedTaskForThread(
   );
 }
 
-const pendingDraftWorkstreamByThreadId = new Map<
+let pendingDraftWorkstreamByThreadId: ReadonlyMap<
   string,
   { readonly id: string; readonly title: string }
->();
+> = EMPTY_PENDING_DRAFT_WORKSTREAMS;
 
 export function setPendingDraftWorkstream(
   threadId: string,
   workstream: { readonly id: string; readonly title: string },
 ): void {
-  pendingDraftWorkstreamByThreadId.set(threadId, workstream);
+  const existing = pendingDraftWorkstreamByThreadId.get(threadId);
+  if (existing && existing.id === workstream.id && existing.title === workstream.title) return;
+  const next = new Map(pendingDraftWorkstreamByThreadId);
+  next.set(threadId, workstream);
+  pendingDraftWorkstreamByThreadId = next;
   notifyListeners();
 }
 
@@ -2068,7 +2778,10 @@ export function getPendingDraftWorkstream(
 }
 
 export function clearPendingDraftWorkstream(threadId: string): void {
-  if (!pendingDraftWorkstreamByThreadId.delete(threadId)) return;
+  if (!pendingDraftWorkstreamByThreadId.has(threadId)) return;
+  const next = new Map(pendingDraftWorkstreamByThreadId);
+  next.delete(threadId);
+  pendingDraftWorkstreamByThreadId = next.size === 0 ? EMPTY_PENDING_DRAFT_WORKSTREAMS : next;
   notifyListeners();
 }
 
@@ -2079,6 +2792,16 @@ export function usePendingDraftWorkstream(
     subscribeMultiplayerLiveStore,
     () => getPendingDraftWorkstream(threadId),
     () => null,
+  );
+}
+
+export function usePendingDraftWorkstreams(
+  enabled = true,
+): ReadonlyMap<string, { readonly id: string; readonly title: string }> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? pendingDraftWorkstreamByThreadId : EMPTY_PENDING_DRAFT_WORKSTREAMS),
+    () => EMPTY_PENDING_DRAFT_WORKSTREAMS,
   );
 }
 
@@ -2115,12 +2838,17 @@ export function usePendingDraftAccessMode(threadId: string | null | undefined): 
 export function resetMultiplayerLiveStoreForTests(): void {
   unsubscribeContext?.();
   unsubscribeContext = null;
+  unsubscribeLifecycle?.();
+  unsubscribeLifecycle = null;
+  hiddenAtMs = null;
   listeners.clear();
+  machineStatusListeners.clear();
+  machineOnlineListeners.clear();
   mentionCreatedListeners.clear();
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
-  pendingDraftWorkstreamByThreadId.clear();
+  pendingDraftWorkstreamByThreadId = EMPTY_PENDING_DRAFT_WORKSTREAMS;
   pendingDraftAccessModeByThreadId.clear();
   closeSocket();
   presenceStack.length = 0;
@@ -2130,5 +2858,11 @@ export function resetMultiplayerLiveStoreForTests(): void {
   reconnectAttempt = 0;
   lastPresenceSentAt = 0;
   lastHttpRefreshAt = 0;
+  cachedKnownWorkstreamIdsList = null;
+  cachedKnownWorkstreamIdsMergedSize = -1;
+  cachedKnownWorkstreamIds = EMPTY_KNOWN_WORKSTREAM_IDS;
+  cachedWorkstreamTitlesList = null;
+  cachedWorkstreamTitlesMergedSize = -1;
+  cachedWorkstreamTitles = EMPTY_WORKSTREAM_TITLES;
   clearCachedData();
 }

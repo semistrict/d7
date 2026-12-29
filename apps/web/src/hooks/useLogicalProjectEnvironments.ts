@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -6,7 +7,7 @@ import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import {
-  deriveLogicalProjectKeyFromSettings,
+  selectGroupProjectPerEnvironment,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects } from "../state/entities";
@@ -16,6 +17,8 @@ import { useClientSettings } from "./useSettings";
 export function useLogicalProjectEnvironments(
   activeProject: EnvironmentProject | null,
   scratchDraft: boolean,
+  /** An unsent chat can move machine, so each machine offers the chat's own folder of the repository. */
+  unsentChat = false,
 ): readonly EnvironmentOption[] {
   const { environments } = useEnvironments();
   const allProjects = useProjects();
@@ -23,18 +26,21 @@ export function useLogicalProjectEnvironments(
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
 
   if (!activeProject) return [];
+  const displayLabelById = disambiguateEnvironmentLabels(environments);
   const environmentById = new Map(
     environments.map((environment) => [environment.environmentId, environment]),
   );
   const envs: EnvironmentOption[] = [];
   const pushEnvironment = (environmentId: EnvironmentId, projectId: ProjectId | null) => {
     const environment = environmentById.get(environmentId) ?? null;
+    const phase = environment?.connection.phase;
     envs.push({
       environmentId,
       projectId,
-      label: environment?.label ?? environmentId,
+      label: displayLabelById.get(environmentId) ?? environment?.label ?? environmentId,
       isPrimary: environmentId === primaryEnvironmentId,
       pinned: environment?.pinned === true,
+      online: phase === "connected" || phase === "connecting" || phase === "available",
       machine: resolveEnvironmentMachineKind(environment?.serverConfig ?? null),
     });
   };
@@ -56,13 +62,13 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(environment.environmentId, scratchProject?.id ?? null);
     }
   } else {
-    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings);
-    const seen = new Set<string>();
-    for (const p of allProjects) {
-      if (seen.has(p.environmentId)) continue;
-      if (deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) !== logicalKey) continue;
-      seen.add(p.environmentId);
-      pushEnvironment(p.environmentId, p.id);
+    for (const project of selectGroupProjectPerEnvironment(
+      activeProject,
+      allProjects,
+      projectGroupingSettings,
+      { sameFolder: unsentChat },
+    )) {
+      pushEnvironment(project.environmentId, project.id);
     }
   }
   envs.sort((a, b) => {
@@ -70,6 +76,9 @@ export function useLogicalProjectEnvironments(
     const bPinned = b.pinned === true;
     if (aPinned !== bPinned) return aPinned ? -1 : 1;
     if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    const aOnline = a.online !== false;
+    const bOnline = b.online !== false;
+    if (aOnline !== bOnline) return aOnline ? -1 : 1;
     return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
   });
   return envs;

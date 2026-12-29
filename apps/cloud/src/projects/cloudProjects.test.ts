@@ -282,13 +282,14 @@ describe("CloudProjects on Lunora OrgDO", () => {
 
   it("auto-syncs MachineDO shell projects into OrgDO and cleans up removed checkouts while keeping manual links", async () => {
     const { org } = await createOrg();
+    await org.setForgeMeta({ provider: "github", login: "semistrict" });
     const machineState = createDurableObjectState();
     const env = {
       ORG_DO: { getByName: () => org },
       USER_PROFILE_DO: {
         getByName: () => ({
           getProfile: async () => ({ displayName: "Alice", login: "alice" }),
-          listCachedOrgs: async () => [{ orgId: "org_1" }],
+          listCachedOrgs: async () => [{ orgId: "org_1", login: "semistrict", isPersonal: false }],
         }),
       },
     } as unknown as AppEnv;
@@ -441,5 +442,639 @@ describe("CloudProjects on Lunora OrgDO", () => {
     const mcpProjects = (await mcpList.json()) as { projects: CloudProject[] };
     expect(mcpProjects.projects).toHaveLength(1);
     expect(mcpProjects.projects[0]?.title).toBe("CladeFS");
+  });
+
+  it("isolates MachineDO project sync and new-thread auto-publish strictly per owning org", async () => {
+    const { org: orgSemistrict } = await createOrg("org_semistrict");
+    await orgSemistrict.ensureOrg({
+      orgId: "org_semistrict",
+      slug: "semistrict",
+      name: "Semistrict",
+      isPersonal: false,
+    });
+    await orgSemistrict.setForgeMeta({ provider: "github", login: "semistrict" });
+
+    const { org: orgAcme } = await createOrg("org_acme");
+    await orgAcme.ensureOrg({
+      orgId: "org_acme",
+      slug: "acme",
+      name: "Acme",
+      isPersonal: false,
+    });
+    await orgAcme.setForgeMeta({ provider: "github", login: "acme" });
+
+    // Removed org still lingering in user's cached orgs list
+    const { org: orgRemoved } = await createOrg("org_removed");
+    await orgRemoved.ensureOrg({
+      orgId: "org_removed",
+      slug: "removedco",
+      name: "RemovedCo",
+      isPersonal: false,
+    });
+    await orgRemoved.setForgeMeta({ provider: "github", login: "removedco" });
+    await orgRemoved.setMemberStatus("u_alice", "removed");
+
+    const orgMap = new Map([
+      ["org_semistrict", orgSemistrict],
+      ["org_acme", orgAcme],
+      ["org_removed", orgRemoved],
+    ]);
+
+    const machineState = createDurableObjectState();
+    const env = {
+      ORG_DO: {
+        getByName: (orgId: string) => orgMap.get(orgId)!,
+      },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ displayName: "Alice", login: "alice" }),
+          listCachedOrgs: async () => [
+            { orgId: "org_semistrict", login: "semistrict", isPersonal: false },
+            { orgId: "org_acme", login: "acme", isPersonal: false },
+            { orgId: "org_removed", login: "removedco", isPersonal: false },
+          ],
+        }),
+      },
+    } as unknown as AppEnv;
+
+    const machine = new MachineDO(machineState, env);
+    machine.enroll("u_alice");
+    machineState.storage.sql.exec(
+      "UPDATE machine SET environmentId = ?, label = ? WHERE id = 1",
+      "env_mac",
+      "Alice Mac",
+    );
+
+    // Seed initial shell (empty threads) so subsequent upload triggers new-thread discovery.
+    const shellSeed = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [],
+        archivedThreads: [],
+        projects: [
+          {
+            id: "local_d7",
+            title: "d7",
+            workspaceRoot: "/Users/alice/src/d7",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/d7",
+              owner: "semistrict",
+              name: "d7",
+            },
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_acme_secret",
+            title: "acme-secret",
+            workspaceRoot: "/Users/alice/src/acme-secret",
+            repositoryIdentity: {
+              canonicalKey: "github.com/acme/acme-secret",
+              owner: "acme",
+              name: "acme-secret",
+            },
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_removed_repo",
+            title: "old-repo",
+            workspaceRoot: "/Users/alice/src/old-repo",
+            repositoryIdentity: {
+              canonicalKey: "github.com/removedco/old-repo",
+              owner: "removedco",
+              name: "old-repo",
+            },
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_personal",
+            title: "personal-diary",
+            workspaceRoot: "/Users/alice/personal-diary",
+            repositoryIdentity: null,
+            scripts: [],
+            archivedAt: null,
+          },
+        ],
+      }),
+    ).buffer;
+    expect(machine.save("env_mac", "shell", "1", shellSeed, [])).toBe(true);
+    await machineState.background();
+
+    // Semistrict only receives semistrict/d7, Acme only receives acme/acme-secret,
+    // RemovedCo receives nothing, and personal-diary leaks to neither shared org.
+    const semistrictProjects = await orgSemistrict.listCloudProjects("u_bob");
+    expect(semistrictProjects.map((p) => p.repoFullName)).toEqual(["semistrict/d7"]);
+    const acmeProjects = await orgAcme.listCloudProjects("u_bob");
+    expect(acmeProjects.map((p) => p.repoFullName)).toEqual(["acme/acme-secret"]);
+    expect(await orgRemoved.listCloudProjects("u_bob")).toEqual([]);
+
+    // Direct call to syncMachineCloudProjects with an unrelated repo must not auto-create in Acme.
+    await orgAcme.syncMachineCloudProjects({
+      environmentId: "env_mac",
+      machineLabel: "Alice Mac",
+      ownerUserId: "u_alice",
+      ownerDisplayName: "Alice",
+      checkouts: [
+        {
+          localProjectId: "local_d7",
+          title: "d7",
+          workspaceRoot: "/Users/alice/src/d7",
+          repoCanonicalKey: "github.com/semistrict/d7",
+          repoFullName: "semistrict/d7",
+          remoteUrl: null,
+          defaultBranch: null,
+          projectIcon: null,
+          scripts: [],
+          defaultThreadEnvMode: null,
+          archived: false,
+        },
+      ],
+    });
+    expect((await orgAcme.listCloudProjects("u_bob")).map((p) => p.repoFullName)).toEqual([
+      "acme/acme-secret",
+    ]);
+
+    // Second shell upload adds new threads in Semistrict, Acme, RemovedCo, and personal folder.
+    const shellWithThreads = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [
+          { id: "thr_semistrict", projectId: "local_d7", title: "D7 work" },
+          { id: "thr_acme", projectId: "local_acme_secret", title: "Acme secret work" },
+          { id: "thr_removed", projectId: "local_removed_repo", title: "Old repo work" },
+          { id: "thr_personal", projectId: "local_personal", title: "Private diary" },
+        ],
+        archivedThreads: [],
+        projects: JSON.parse(new TextDecoder().decode(shellSeed)).projects,
+      }),
+    ).buffer;
+    expect(machine.save("env_mac", "shell", "2", shellWithThreads, [])).toBe(true);
+    await machineState.background();
+
+    // Bob in Semistrict sees ONLY thr_semistrict (never thr_acme, thr_personal, thr_removed).
+    expect((await orgSemistrict.getThreadAccess("thr_semistrict", "u_bob", true))?.myRole).toBe(
+      "collaborate",
+    );
+    expect(await orgSemistrict.getThreadAccess("thr_acme", "u_bob", true)).toBeNull();
+    expect(await orgSemistrict.getThreadAccess("thr_personal", "u_bob", true)).toBeNull();
+
+    // Bob in Acme sees ONLY thr_acme (never thr_semistrict, thr_personal).
+    expect((await orgAcme.getThreadAccess("thr_acme", "u_bob", true))?.myRole).toBe("collaborate");
+    expect(await orgAcme.getThreadAccess("thr_semistrict", "u_bob", true)).toBeNull();
+    expect(await orgAcme.getThreadAccess("thr_personal", "u_bob", true)).toBeNull();
+
+    // RemovedCo rejects ensureDefaultThreadAccess for removed member even if called directly.
+    expect(
+      await orgRemoved.ensureDefaultThreadAccess({
+        environmentId: "env_mac",
+        ownerUserId: "u_alice",
+        ownerDisplayName: "Alice",
+        threads: [{ threadId: "thr_removed", title: "Old repo work" }],
+      }),
+    ).toBe(0);
+    expect(await orgRemoved.getThreadAccess("thr_removed", "u_bob", true)).toBeNull();
+  });
+
+  it("syncs project icons and favicons onto cloud projects and shared thread summaries", async () => {
+    const { org } = await createOrg();
+    await org.setForgeMeta({ provider: "github", login: "semistrict" });
+    await org.upsertMember({
+      userId: "u_bob",
+      githubLogin: "bob",
+      displayName: "Bob",
+      avatarUrl: null,
+      role: "member",
+      roles: ["member"],
+      permissions: ["threads:write"],
+      status: "active",
+    });
+    const faviconDataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    const machineState = createDurableObjectState();
+    const env = {
+      ORG_DO: { getByName: () => org },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ displayName: "Alice", login: "alice" }),
+          listCachedOrgs: async () => [{ orgId: "org_1", login: "semistrict", isPersonal: false }],
+        }),
+      },
+    } as unknown as AppEnv;
+    const machine = new MachineDO(machineState, env);
+    machine.enroll("u_alice");
+    machineState.storage.sql.exec(
+      "UPDATE machine SET environmentId = ?, label = ? WHERE id = 1",
+      "env_mac",
+      "MacBook Pro",
+    );
+
+    // Pre-existing shared thread registered before shell sync carried project metadata.
+    await org.updateThreadAccess({
+      threadId: "thr_existing",
+      actingUserId: "u_alice",
+      actingDisplayName: "Alice",
+      actingCanWrite: true,
+      environmentId: "env_mac",
+      title: "Existing thread",
+      accessMode: "org_view",
+    });
+
+    // Shell 1 seeds known threads and pushes faviconDataUrl + projectIcon for projects.
+    const shell1 = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [{ id: "thr_existing", projectId: "local_cladefs", title: "Existing thread" }],
+        archivedThreads: [],
+        projects: [
+          {
+            id: "local_cladefs",
+            title: "cladefs",
+            workspaceRoot: "/Users/alice/cladefs",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/cladefs",
+              owner: "semistrict",
+              name: "cladefs",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/cladefs.git",
+              },
+            },
+            faviconDataUrl,
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_hotbed",
+            title: "hotbed",
+            workspaceRoot: "/Users/alice/hotbed",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/hotbed",
+              owner: "semistrict",
+              name: "hotbed",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/hotbed.git",
+              },
+            },
+            projectIcon: { kind: "monogram", text: "HD", color: "orange" },
+            scripts: [],
+            archivedAt: null,
+          },
+        ],
+      }),
+    ).buffer;
+
+    expect(machine.save("env_mac", "shell", "1", shell1, [])).toBe(true);
+    await machineState.background();
+    expect(machine.revisions("env_mac")).toEqual({ shell: "1" });
+
+    const projects = await org.listCloudProjects("u_bob");
+    const cladefs = projects.find((p) => p.repoCanonicalKey === "github.com/semistrict/cladefs");
+    const hotbed = projects.find((p) => p.repoCanonicalKey === "github.com/semistrict/hotbed");
+    expect(cladefs?.faviconDataUrl).toBe(faviconDataUrl);
+    expect(hotbed?.projectIcon).toEqual({ kind: "monogram", text: "HD", color: "orange" });
+
+    // Existing thread got backfilled with project metadata and favicon without re-registering.
+    const existingAccess = await org.getThreadAccess("thr_existing", "u_bob", true, "bob");
+    expect(existingAccess?.projectId).toBe("local_cladefs");
+    expect(existingAccess?.cloudProjectId).toBe(cladefs?.id);
+    expect(existingAccess?.projectRepoKey).toBe("github.com/semistrict/cladefs");
+    expect(existingAccess?.projectFaviconDataUrl).toBe(faviconDataUrl);
+
+    // Shell 2 adds a new thread in hotbed and updates cladefs to an explicit monogram icon.
+    const shell2 = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [
+          { id: "thr_existing", projectId: "local_cladefs", title: "Existing thread" },
+          { id: "thr_new_hotbed", projectId: "local_hotbed", title: "Hotbed Fixer" },
+        ],
+        archivedThreads: [],
+        projects: [
+          {
+            id: "local_cladefs",
+            title: "cladefs",
+            workspaceRoot: "/Users/alice/cladefs",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/cladefs",
+              owner: "semistrict",
+              name: "cladefs",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/cladefs.git",
+              },
+            },
+            projectIcon: { kind: "monogram", text: "CF", color: "amber" },
+            faviconDataUrl,
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_hotbed",
+            title: "hotbed",
+            workspaceRoot: "/Users/alice/hotbed",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/hotbed",
+              owner: "semistrict",
+              name: "hotbed",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/hotbed.git",
+              },
+            },
+            projectIcon: { kind: "monogram", text: "HD", color: "orange" },
+            scripts: [],
+            archivedAt: null,
+          },
+        ],
+      }),
+    ).buffer;
+
+    expect(machine.save("env_mac", "shell", "2", shell2, [])).toBe(true);
+    await machineState.background();
+
+    const updatedCladefs = await org.getCloudProject(cladefs!.id, "u_bob");
+    expect(updatedCladefs?.projectIcon).toEqual({ kind: "monogram", text: "CF", color: "amber" });
+
+    const newHotbedAccess = await org.getThreadAccess("thr_new_hotbed", "u_bob", true, "bob");
+    expect(newHotbedAccess?.projectId).toBe("local_hotbed");
+    expect(newHotbedAccess?.cloudProjectId).toBe(hotbed?.id);
+    expect(newHotbedAccess?.projectIcon).toEqual({ kind: "monogram", text: "HD", color: "orange" });
+  });
+
+  it("reconciles previously leaked personal/cross-org projects and threads in shared orgs while preserving org-owned and workstream-linked threads", async () => {
+    let orgLangChainRef!: InstanceType<typeof OrgDO>;
+    let orgPersonalRef!: InstanceType<typeof OrgDO>;
+
+    const machineState = createDurableObjectState();
+    const machineEnv = {
+      ORG_DO: {
+        getByName: (orgId: string) =>
+          orgId === "org_langchain" ? orgLangChainRef : orgPersonalRef,
+      },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ displayName: "Ramon", login: "semistrict" }),
+          listCachedOrgs: async () => [
+            { orgId: "org_langchain", login: "langchain-ai", isPersonal: false },
+            { orgId: "org_personal", login: "semistrict", isPersonal: true },
+          ],
+        }),
+      },
+    } as unknown as AppEnv;
+    const machine = new MachineDO(machineState, machineEnv);
+    machine.enroll("u_alice");
+    machineState.storage.sql.exec(
+      "UPDATE machine SET environmentId = ?, label = ? WHERE id = 1",
+      "env_mbp",
+      "Ramon's MacBook Pro",
+    );
+
+    // Seed machine shell containing personal repos (semistrict/*), local folder, and langchain-ai repo.
+    const shell = new TextEncoder().encode(
+      JSON.stringify({
+        projects: [
+          {
+            id: "local_d7",
+            title: "d7",
+            workspaceRoot: "/Users/ramon/src/d7",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/d7",
+              owner: "semistrict",
+              name: "d7",
+            },
+          },
+          {
+            id: "local_scratch",
+            title: "scratch",
+            workspaceRoot: "/Users/ramon/scratch",
+            repositoryIdentity: null,
+          },
+          {
+            id: "local_langgraph",
+            title: "langgraph",
+            workspaceRoot: "/Users/ramon/src/langgraph",
+            repositoryIdentity: {
+              canonicalKey: "github.com/langchain-ai/langgraph",
+              owner: "langchain-ai",
+              name: "langgraph",
+            },
+          },
+        ],
+        threads: [
+          { id: "thr_leaked_d7", projectId: "local_d7", title: "Fix D7 cross-org" },
+          { id: "thr_leaked_scratch", projectId: "local_scratch", title: "Personal scratch" },
+          { id: "thr_leaked_but_linked", projectId: "local_d7", title: "Explicitly linked to WS" },
+          { id: "thr_legit_lc", projectId: "local_langgraph", title: "LangGraph fix" },
+        ],
+        archivedThreads: [],
+      }),
+    ).buffer;
+
+    const { org: orgPersonal } = await createOrg("org_personal");
+    await orgPersonal.ensureOrg({
+      orgId: "org_personal",
+      slug: "semistrict",
+      name: "Ramon",
+      isPersonal: true,
+    });
+    await orgPersonal.setForgeMeta({ provider: "github", login: "semistrict" });
+    orgPersonalRef = orgPersonal;
+
+    // Create LangChain org with USER_PROFILE_DO + MACHINE_DO bindings so cleanup can inspect cached shell.
+    const db = new NodeSqlite.DatabaseSync(":memory:");
+    let inTx = false;
+    const sql = {
+      exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
+        const stmt = db.prepare(query);
+        const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
+        return {
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+          one: () => rows[0],
+          toArray: () => rows,
+        };
+      },
+    };
+    let ready: Promise<void> = Promise.resolve();
+    const lcState = {
+      waitUntil: () => {},
+      blockConcurrencyWhile(fn: () => Promise<void> | void) {
+        ready = Promise.resolve(fn());
+        return ready;
+      },
+      storage: {
+        sql,
+        setAlarm: async () => {},
+        deleteAlarm: async () => {},
+        getAlarm: async () => null,
+        transaction: async <T>(fn: () => Promise<T>) => {
+          db.exec("BEGIN");
+          try {
+            const result = await fn();
+            db.exec("COMMIT");
+            return result;
+          } catch (err) {
+            db.exec("ROLLBACK");
+            throw err;
+          }
+        },
+        transactionSync: <T>(fn: () => T): T => {
+          if (inTx) return fn();
+          inTx = true;
+          db.exec("BEGIN");
+          try {
+            const result = fn();
+            db.exec("COMMIT");
+            return result;
+          } catch (err) {
+            db.exec("ROLLBACK");
+            throw err;
+          } finally {
+            inTx = false;
+          }
+        },
+      },
+    } as unknown as DurableObjectState;
+
+    const orgLangChain = new OrgDO(lcState, {
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: () => [{ id: "mach_mbp", linked_at: "2026-12-28T00:00:00Z" }],
+        }),
+      },
+      MACHINE_DO: {
+        getByName: () => machine,
+      },
+    } as unknown as AppEnv);
+    await ready;
+    await orgLangChain.ensureOrg({
+      orgId: "org_langchain",
+      slug: "langchain-ai",
+      name: "LangChain",
+      isPersonal: false,
+    });
+    await orgLangChain.setForgeMeta({ provider: "github", login: "langchain-ai" });
+    await orgLangChain.upsertMember({
+      userId: "u_alice",
+      githubLogin: "semistrict",
+      displayName: "Ramon",
+      avatarUrl: null,
+      role: "admin",
+      roles: ["admin"],
+      permissions: ["threads:write"],
+      status: "active",
+    });
+    await orgLangChain.upsertMember({
+      userId: "u_bob",
+      githubLogin: "bob",
+      displayName: "Bob",
+      avatarUrl: null,
+      role: "member",
+      roles: ["member"],
+      permissions: ["threads:write"],
+      status: "active",
+    });
+    orgLangChainRef = orgLangChain;
+
+    expect(machine.save("env_mbp", "shell", "1", shell, [])).toBe(true);
+    await machineState.background();
+
+    // Simulate legacy pre-fix leaked data already sitting inside LangChain's OrgDO:
+    // 1) Auto-leaked semistrict/d7 project + auto_repo checkout.
+    const leakedProj = await orgLangChain.createCloudProject(
+      {
+        title: "d7",
+        repoCanonicalKey: "github.com/semistrict/d7",
+        repoFullName: "semistrict/d7",
+      },
+      { userId: "u_alice" },
+    );
+    await orgLangChain.bindCloudProjectCheckout(
+      leakedProj.project.id,
+      {
+        environmentId: "env_mbp",
+        localProjectId: "local_d7",
+        repoCanonicalKey: "github.com/semistrict/d7",
+        repoFullName: "semistrict/d7",
+      },
+      { userId: "u_alice", displayName: "Ramon" },
+    );
+    // Mark binding_source as auto_repo to match legacy MachineDO sync rows.
+    db.exec(
+      `UPDATE cloudProjectCheckouts SET __doc__ = json_set(__doc__, '$.binding_source', 'auto_repo')`,
+    );
+
+    // 2) Legacy auto-published org_collaborate rows for leaked + legitimate threads.
+    const fixedEpoch = 1_798_500_000_000;
+    for (const [tid, title] of [
+      ["thr_leaked_d7", "Fix D7 cross-org"],
+      ["thr_leaked_scratch", "Personal scratch"],
+      ["thr_leaked_but_linked", "Explicitly linked to WS"],
+      ["thr_legit_lc", "LangGraph fix"],
+    ] as const) {
+      db.prepare(
+        `INSERT OR REPLACE INTO org_thread_access (
+           thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at
+         ) VALUES (?, 'env_mbp', ?, 'u_alice', 'Ramon', NULL, 'org_collaborate', ?, ?)`,
+      ).run(tid, title, fixedEpoch, fixedEpoch);
+    }
+    // Link one thread explicitly to a LangChain workstream so it must be preserved.
+    const ws = await orgLangChain.createWorkstream({
+      title: "LangChain WS",
+      createdByUserId: "u_alice",
+    });
+    await orgLangChain.linkWorkstreamThread(
+      ws.id,
+      {
+        threadId: "thr_leaked_but_linked",
+        environmentId: "env_mbp",
+        title: "Explicitly linked to WS",
+        ownerUserId: "u_alice",
+        ownerDisplayName: "Ramon",
+      },
+      { userId: "u_alice", canWrite: true, userLogin: "semistrict" },
+    );
+
+    // Opening LangChain's live WebSocket triggers automatic cross-org leak reconciliation.
+    const bobWs = await openOrgLiveSocket(orgLangChain, {
+      userId: "u_bob",
+      login: "bob",
+      displayName: "Bob",
+    });
+    const snapshot = JSON.parse(bobWs.sent[0]!) as MultiplayerLiveServerEvent;
+    expect(snapshot.type).toBe("snapshot");
+    if (snapshot.type === "snapshot") {
+      // Leaked semistrict/d7 project was pruned; langchain-ai/langgraph remains.
+      expect((snapshot.projects ?? []).map((p) => p.repoFullName)).toEqual([
+        "langchain-ai/langgraph",
+      ]);
+      // Leaked personal/semistrict threads were purged; legit LangChain + workstream-linked threads remain.
+      expect(snapshot.threadAccess.map((t) => t.threadId).sort()).toEqual([
+        "thr_leaked_but_linked",
+        "thr_legit_lc",
+      ]);
+    }
+
+    // New thread in personal repo semistrict/d7 routes ONLY to personal org, never LangChain.
+    const shell2 = new TextEncoder().encode(
+      JSON.stringify({
+        projects: JSON.parse(new TextDecoder().decode(shell)).projects,
+        threads: [
+          ...JSON.parse(new TextDecoder().decode(shell)).threads,
+          { id: "thr_new_personal_d7", projectId: "local_d7", title: "New personal D7 thread" },
+        ],
+        archivedThreads: [],
+      }),
+    ).buffer;
+    expect(machine.save("env_mbp", "shell", "2", shell2, [])).toBe(true);
+    await machineState.background();
+
+    expect(await orgLangChain.getThreadAccess("thr_new_personal_d7", "u_bob", true)).toBeNull();
+    expect(
+      (await orgPersonal.getThreadAccess("thr_new_personal_d7", "u_alice", true))?.myRole,
+    ).toBe("owner");
   });
 });

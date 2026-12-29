@@ -30,6 +30,7 @@ export interface WorkstreamCaller {
   readonly provenance: (
     relevantPaths?: ReadonlyArray<string>,
   ) => Effect.Effect<DockyardTaskClient.WorkstreamTaskProvenance>;
+  readonly onWorkstreamCreated?: (workstreamId: string) => Effect.Effect<void>;
 }
 
 const invalidRequest = (message: string) =>
@@ -182,6 +183,9 @@ export const makeWorkstreamOperations = (
       });
       if (caller.threadId === undefined || linkCurrentThread === false) return created;
       const workstreamId = WorkstreamLinks.workstreamIn(created)?.id;
+      if (workstreamId !== undefined && caller.onWorkstreamCreated !== undefined) {
+        yield* caller.onWorkstreamCreated(workstreamId);
+      }
       if (linkCurrentThread === true && workstreamId !== undefined) {
         // The workstream exists either way, so a failed link must not read as a failed create.
         return yield* WorkstreamLinks.linkThread(client, {
@@ -206,7 +210,8 @@ export const makeWorkstreamOperations = (
       };
     }),
 
-    d7_get_workstream: ({ workstreamId }) => client.getWorkstream(workstreamId),
+    d7_get_workstream: ({ workstreamId }) =>
+      client.getWorkstream(workstreamId, { acknowledgeObserved: true }),
 
     d7_catch_up: ({ workstreamId, all }) =>
       client.catchUp(
@@ -269,17 +274,22 @@ export const makeWorkstreamOperations = (
     d7_update_workstream_item: Effect.fnUntraced(function* ({
       workstreamId,
       itemId,
+      priority,
       schedule,
       ...patch
     }) {
       return yield* client.updateWorkstreamItem(workstreamId, itemId, {
         ...patch,
+        ...(priority === undefined ? {} : { priority: priority === "none" ? null : priority }),
         ...(schedule === undefined ? {} : { schedule: yield* taskSchedule(schedule) }),
       });
     }),
 
     d7_delete_workstream_item: ({ workstreamId, itemId }) =>
       client.deleteWorkstreamItem(workstreamId, itemId),
+
+    d7_reorder_workstream_tasks: ({ workstreamId, ...payload }) =>
+      client.reorderWorkstreamTasks(workstreamId, payload),
 
     d7_link_workstream_thread: Effect.fnUntraced(function* ({ workstreamId, threadIds, move }) {
       const { done, failed } = yield* forEachThread(yield* callingThreadOr(threadIds), (threadId) =>
@@ -351,6 +361,9 @@ export const makeWorkstreamOperations = (
           title,
           body: summary || prompt,
           ...(summary ? { summary } : {}),
+          ...(stage.priority === undefined ? {} : { priority: stage.priority }),
+          ...(stage.tags === undefined ? {} : { tags: stage.tags }),
+          ...(stage.projectRepos === undefined ? {} : { projectRepos: stage.projectRepos }),
           prompt,
           schedule,
           provenance,

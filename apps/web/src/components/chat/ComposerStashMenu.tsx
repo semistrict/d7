@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
+import { dockyardReferencesToPlainText } from "@t3tools/client-runtime/dockyard-references";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
@@ -17,10 +18,12 @@ import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
+import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
 
 const SNIPPET_MAX_CHARS = 90;
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
 const NO_MODEL_KEYS: ReadonlySet<string> = new Set();
+const NO_WORKSTREAM_TITLES: ReadonlyMap<string, string> = new Map();
 
 // The drawer portals out of its composer, so DOM ancestry cannot name the form it serves.
 const drawerForms = new WeakMap<Element, RefObject<HTMLFormElement | null>>();
@@ -69,15 +72,20 @@ export function stashEntrySnippet(
   entry: PromptStashEntry,
   resolve: MessageResolver = mSource,
   modelKeys: ReadonlySet<string> = NO_MODEL_KEYS,
+  workstreamTitles: ReadonlyMap<string, string> = NO_WORKSTREAM_TITLES,
 ): { readonly text: string; readonly direction: TextDirection | undefined } {
-  // Only a model the composer draws as a chip reads as its slug, as in the thread's title.
+  // Only a model or workstream the composer draws as a chip reads as its display label.
   const lines = assistantCitationsToPlainText(
-    composerModelMentionsToPlainText(
-      composerFileLinksToPlainText(
-        replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+    dockyardReferencesToPlainText(
+      composerModelMentionsToPlainText(
+        composerFileLinksToPlainText(
+          replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+        ),
+        (_source, { instanceId, model }) =>
+          modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
       ),
-      (_source, { instanceId, model }) =>
-        modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
+      (reference) =>
+        reference.kind === "workstream" ? workstreamTitles.get(reference.id) : undefined,
     ),
   )
     .trim()
@@ -149,6 +157,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
 }) {
   const { entries, stashShortcutLabel, composerFormRef, onRestore, onDelete, onClose } = props;
   const modelKeys = useAtomValue(modelMentionKeysAtom(props.environmentId ?? ""));
+  const workstreamTitles = useWorkstreamTitles();
   const view = useOwnerWindow();
   const gt = useGT();
   const m = useMessages();
@@ -171,6 +180,13 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     }
     onClose();
   });
+
+  const handleDelete = (entry: PromptStashEntry) => {
+    const index = entries.findIndex(({ id }) => id === entry.id);
+    const neighbor = entries[index + 1] ?? entries[index - 1];
+    setHighlightedId(neighbor?.id ?? null);
+    onDelete(entry);
+  };
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return;
@@ -249,7 +265,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       event.stopPropagation();
       if (event.repeat) return;
       suppressHeldKey("Backspace", composerFormRef.current);
-      onDelete(highlightedEntry);
+      handleDelete(highlightedEntry);
     }
   });
 
@@ -285,7 +301,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       view.document.removeEventListener("pointerdown", onPointerDown, true);
       view.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [view]);
+  }, [composerFormRef, view]);
 
   return (
     <ComposerBanner.Root
@@ -332,7 +348,12 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
             </ComposerBanner.Row>
           ) : (
             entries.map((entry) => {
-              const { text: snippet, direction } = stashEntrySnippet(entry, m, modelKeys);
+              const { text: snippet, direction } = stashEntrySnippet(
+                entry,
+                m,
+                modelKeys,
+                workstreamTitles,
+              );
               return (
                 <ComposerBanner.Row
                   render={<li />}
@@ -416,7 +437,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                       className="z-10"
                       aria-label={gt`Delete stashed prompt`}
                       onPointerDown={(event) => event.preventDefault()}
-                      onClick={() => onDelete(entry)}
+                      onClick={() => handleDelete(entry)}
                     />
                   </ComposerBanner.Actions>
                 </ComposerBanner.Row>

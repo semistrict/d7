@@ -986,7 +986,83 @@ export function deriveThreadPendingBackgroundTasks(
     hasActiveRun: false,
     runs: projection.runs,
     pullRequests: projection.thread.pullRequests,
+    threadWatches: projection.thread.threadWatches,
+    holds: projection.thread.holds,
+    mcpEventWatches: projection.thread.mcpEventWatches,
   });
+}
+
+export function watchedThreadStatusSummary(
+  shell:
+    | Pick<EnvironmentThreadShell, "hasPendingApprovals" | "hasPendingUserInput" | "source">
+    | null
+    | undefined,
+  resolve: M = mSource,
+): { readonly label: string; readonly needsUser: boolean } | null {
+  if (!shell) return null;
+  if (shell.hasPendingApprovals) {
+    return { label: resolve(msg("Open approval")), needsUser: true };
+  }
+  if (shell.hasPendingUserInput) {
+    return { label: resolve(msg("Open question")), needsUser: true };
+  }
+  const status = shell.source.activityRunStatus ?? shell.source.status ?? null;
+  switch (status) {
+    case "preparing":
+    case "starting":
+      return { label: resolve(msg({ context: "agent status" })`Starting`), needsUser: false };
+    case "running":
+      return { label: resolve(msg({ context: "agent status" })`Running`), needsUser: false };
+    case "queued":
+      return { label: resolve(msg({ context: "agent status" })`Queued`), needsUser: false };
+    case "waiting":
+      return { label: resolve(msg({ context: "agent status" })`Waiting`), needsUser: false };
+    case "completed":
+      return { label: resolve(msg({ context: "agent status" })`Done`), needsUser: false };
+    case "failed":
+      return { label: resolve(msg({ context: "agent status" })`Failed`), needsUser: false };
+    case "cancelled":
+    case "interrupted":
+      return { label: resolve(msg({ context: "agent status" })`Stopped`), needsUser: false };
+    case "idle":
+      return { label: resolve(msg({ context: "agent status" })`Idle`), needsUser: false };
+    default:
+      return null;
+  }
+}
+
+const noBackgroundWorkItems = (): ThreadStructure["turnItems"] => [];
+
+// Each client's activity line and details choose their last match differently, so this keeps
+// every row any of them can match, in projection order.
+export function makeBackgroundWorkTurnItemsSelector(
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+) {
+  if (tasks.length === 0) return noBackgroundWorkItems;
+  const itemKeys = new Set<string>();
+  const subagentIds = new Set<string>();
+  for (const task of tasks) {
+    itemKeys.add(task.nativeItemId ?? task.taskId);
+    if (task.itemId !== undefined) itemKeys.add(task.itemId);
+    else subagentIds.add(task.taskId);
+  }
+
+  let previous: ThreadStructure["turnItems"] | undefined;
+  let matches: ThreadStructure["turnItems"] = [];
+  return (structure: ThreadStructure | null) => {
+    const items = structure?.turnItems;
+    if (items !== previous) {
+      previous = items;
+      matches =
+        items?.filter(
+          (item) =>
+            itemKeys.has(item.id) ||
+            (item.nativeItemRef?.nativeId != null && itemKeys.has(item.nativeItemRef.nativeId)) ||
+            (item.type === "subagent" && subagentIds.has(item.subagentId)),
+        ) ?? [];
+    }
+    return matches;
+  };
 }
 
 export function presentPendingBackgroundWork(

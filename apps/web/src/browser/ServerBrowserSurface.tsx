@@ -3,6 +3,7 @@ import {
   createPreviewStreamClient,
   previewStreamControlLabel,
   previewStreamModifiers,
+  previewStreamShortcutEditsInput,
   type PreviewStreamClient,
   type PreviewStreamControl,
   type PreviewStreamDownload,
@@ -45,6 +46,12 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
+import {
+  assignInputRef,
+  blurSecureInputElement,
+  useBlurSecureInputOnUnmount,
+} from "~/lib/secureInput";
+import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 
 export interface ServerBrowserHandle {
   readonly navigate: (url: string) => void;
@@ -198,6 +205,8 @@ export function ServerBrowserSurface(props: {
   readonly visible: boolean;
   readonly followSize?: boolean;
   readonly controlPosition?: "top" | "bottom";
+  /** Suppresses the testing control bar unless another viewer or agent holds control. */
+  readonly hideControlBar?: boolean;
   readonly onFirstFrame?: () => void;
   readonly onNoFrames?: () => void;
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
@@ -215,6 +224,7 @@ export function ServerBrowserSurface(props: {
     visible,
     followSize = true,
     controlPosition = "top",
+    hideControlBar = false,
     onFirstFrame,
     onNoFrames,
     onViewport,
@@ -230,6 +240,7 @@ export function ServerBrowserSurface(props: {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controlBarRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const authPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const keySentRef = useRef(false);
   const clientRef = useRef<PreviewStreamClient | null>(null);
   const viewportRef = useRef<PreviewStreamViewport | null>(null);
@@ -337,6 +348,7 @@ export function ServerBrowserSurface(props: {
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
     inputRef.current?.blur();
+    blurSecureInputElement(authPasswordInputRef.current);
   };
 
   const flushInput = () => {
@@ -607,6 +619,7 @@ export function ServerBrowserSurface(props: {
                 ? sameDialogIdentity(dialogIdentityRef.current, nextDialogIdentity)
                 : sameUnidentifiedDialog(previous?.dialog ?? null, next.dialog);
           if (!sameDialog) {
+            blurSecureInputElement(authPasswordInputRef.current);
             dialogIdentityRef.current = nextDialogIdentity;
             setPromptText(next.dialog?.defaultValue ?? "");
             setPassword("");
@@ -941,11 +954,15 @@ export function ServerBrowserSurface(props: {
       !shortcut &&
       (text !== undefined || event.key === "Backspace" || event.key === "Delete");
     // The key copies or cuts in the page, so stop the browser's own copy or cut repeating it.
-    if (
+    const copiesOrCuts =
       event.ctrlKey !== event.metaKey &&
       !event.altKey &&
       !event.shiftKey &&
-      ["c", "x"].includes(event.key.toLowerCase())
+      ["c", "x"].includes(event.key.toLowerCase());
+    // The app skips its own shortcuts for a cancelled key, so leave a bound one alone.
+    if (
+      copiesOrCuts ||
+      (previewStreamShortcutEditsInput(event) && !hasCommandForKeyDown(event.nativeEvent))
     ) {
       event.preventDefault();
     }
@@ -969,35 +986,39 @@ export function ServerBrowserSurface(props: {
     resetInput(textarea);
   };
 
+  const showControlBar = !hideControlBar || (control !== null && control.controller !== "you");
+
   return (
     <div
       className={cn("relative flex flex-col overflow-hidden", className)}
       data-server-browser-surface={tabId}
       onMouseUp={handleMouseUp}
     >
-      <div
-        ref={controlBarRef}
-        className={cn(
-          "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
-          controlPosition === "bottom" ? "order-last border-t" : "border-b",
-        )}
-      >
-        <span role="status" className="text-xs text-muted-foreground">
-          {previewStreamControlLabel(control, resolve)}
-        </span>
-        {control?.canOperate ? (
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={control.controller === "another-viewer"}
-            onClick={() =>
-              send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
-            }
-          >
-            {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
-          </Button>
-        ) : null}
-      </div>
+      {showControlBar ? (
+        <div
+          ref={controlBarRef}
+          className={cn(
+            "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
+            controlPosition === "bottom" ? "order-last border-t" : "border-b",
+          )}
+        >
+          <span role="status" className="text-xs text-muted-foreground">
+            {previewStreamControlLabel(control, resolve)}
+          </span>
+          {control?.canOperate ? (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={control.controller === "another-viewer"}
+              onClick={() =>
+                send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
+              }
+            >
+              {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1">
         {pdfUrl ? (
           <embed
@@ -1158,7 +1179,7 @@ export function ServerBrowserSurface(props: {
                 {control.dialog.type === "auth" ? (
                   <>
                     <Input
-                      key={control.dialog.authChallengeId}
+                      key={`auth-username:${control.dialog.authChallengeId ?? ""}`}
                       ref={focusAuthUsername}
                       aria-label={gt`Username`}
                       placeholder={gt`Username`}
@@ -1166,13 +1187,13 @@ export function ServerBrowserSurface(props: {
                       value={promptText}
                       onChange={(event) => setPromptText(event.target.value)}
                     />
-                    <Input
+                    <AuthPasswordInput
+                      key={`auth-password:${control.dialog.authChallengeId ?? control.dialog.message}`}
+                      inputRef={authPasswordInputRef}
                       aria-label={gt`Password`}
                       placeholder={gt`Password`}
-                      type="password"
-                      autoComplete="off"
                       value={password}
-                      onChange={(event) => setPassword(event.target.value)}
+                      onChange={setPassword}
                     />
                   </>
                 ) : null}
@@ -1180,20 +1201,22 @@ export function ServerBrowserSurface(props: {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() =>
+                    onClick={() => {
+                      blurSecureInputElement(authPasswordInputRef.current);
                       send({
                         type: "dialog",
                         dialogId: control.dialog?.dialogId,
                         accept: false,
                         authChallengeId: control.dialog?.authChallengeId,
-                      })
-                    }
+                      });
+                    }}
                   >
                     <T>Dismiss</T>
                   </Button>
                   <Button
                     size="sm"
-                    onClick={() =>
+                    onClick={() => {
+                      blurSecureInputElement(authPasswordInputRef.current);
                       send({
                         type: "dialog",
                         dialogId: control.dialog?.dialogId,
@@ -1206,8 +1229,8 @@ export function ServerBrowserSurface(props: {
                               password,
                             }
                           : {}),
-                      })
-                    }
+                      });
+                    }}
                   >
                     <T>Accept</T>
                   </Button>
@@ -1310,4 +1333,30 @@ function placeAgentCursor(
     left: (box.width - width) / 2 + (pointer.x * width) / viewport.width,
     top: (box.height - height) / 2 + (pointer.y * height) / viewport.height,
   };
+}
+
+function AuthPasswordInput(props: {
+  readonly inputRef: Ref<HTMLInputElement>;
+  readonly "aria-label": string;
+  readonly placeholder: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}) {
+  const internalRef = useRef<HTMLInputElement | null>(null);
+  useBlurSecureInputOnUnmount(internalRef);
+  const setRef = (node: HTMLInputElement | null) => {
+    internalRef.current = node;
+    assignInputRef(props.inputRef, node);
+  };
+  return (
+    <Input
+      ref={setRef}
+      aria-label={props["aria-label"]}
+      placeholder={props.placeholder}
+      type="password"
+      autoComplete="off"
+      value={props.value}
+      onChange={(event) => props.onChange(event.target.value)}
+    />
+  );
 }

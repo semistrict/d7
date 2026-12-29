@@ -236,3 +236,47 @@ it("keeps the ticking timer out of the alert that says a task waits on you", asy
   // Every tick inside an alert is announced again.
   expect(timer.element().closest("[aria-live], [role]")?.getAttribute("role")).not.toBe("alert");
 });
+
+it("always shows Details and opens a watched thread from the bar or Details panel", async () => {
+  const onOpenThread = vi.fn();
+  const watchedThreadId = ThreadId.make("watched-runner");
+  const environmentId = EnvironmentId.make("mac");
+  await using screen = await render(
+    <div style={{ width: 720 }}>
+      <ThreadNow
+        attention={null}
+        goal={null}
+        work={
+          backgroundWorkNowItems({
+            environmentId,
+            threadId: ThreadId.make("parent"),
+            locale: "en",
+            tasks: [
+              {
+                taskId: `thread-watch:thread:${watchedThreadId}`,
+                kind: "monitor",
+                description: "Watching thread First-class L0 Falsim runner",
+                awaited: true,
+              },
+            ],
+            turnItems: [],
+            stopDisabled: false,
+            stopping: false,
+            onStop: async () => undefined,
+            onOpenThread,
+          }).background
+        }
+      />
+    </div>,
+  );
+
+  // Clicking the watched thread directly in the waiting line opens it.
+  await screen.getByRole("button", { name: "First-class L0 Falsim runner", exact: true }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(watchedThreadId, environmentId, "primary");
+
+  // Details button is visible even when the line fits and opens the watched thread row.
+  await screen.getByRole("button", { name: "Details", exact: true }).click();
+  const details = page.getByRole("region", { name: "Background work" });
+  await details.getByRole("button", { name: "First-class L0 Falsim runner" }).click();
+  expect(onOpenThread).toHaveBeenCalledTimes(2);
+});

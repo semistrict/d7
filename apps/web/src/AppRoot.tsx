@@ -18,6 +18,7 @@ import { ElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { QuitHoldOverlay } from "./components/QuitHoldOverlay";
 import { Alert, AlertTitle } from "./components/ui/alert";
 import { Kbd } from "./components/ui/kbd";
+import { installTouchContextMenus } from "./lib/touchContextMenu";
 import { isMacPlatform } from "./lib/utils";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
@@ -91,6 +92,8 @@ function FullscreenExitHint() {
 
 // Keep webviews outside the router but inside its atom registry so route changes preserve them.
 export function AppRoot({ router }: { readonly router: AppRouter }) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listen for touch gestures across the app and its portals
+  useEffect(() => installTouchContextMenus(document), []);
   return (
     <I18nProvider>
       <AppAtomRegistryProvider>

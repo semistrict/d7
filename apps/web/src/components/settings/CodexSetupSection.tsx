@@ -33,10 +33,15 @@ import { providerVersionState } from "@t3tools/client-runtime/provider-update";
 import { codexAuthHandoffUrl } from "@t3tools/shared/codexAuthHandoff";
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
 import { ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { type Ref, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { useFinishedToast } from "../../hooks/useFinishedToast";
+import {
+  assignInputRef,
+  blurSecureInputElement,
+  useBlurSecureInputOnUnmount,
+} from "../../lib/secureInput";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -87,10 +92,8 @@ interface CodexSetupSectionProps {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   readonly provider: ServerProvider | undefined;
-  readonly mode: "managed" | "existing";
   readonly enabled: boolean;
   readonly readOnly?: boolean;
-  readonly onModeChange: (mode: "managed" | "existing") => void;
   readonly autoStart?: boolean;
   readonly onAutoStartConsumed?: () => void;
   readonly onSignInCancelled?: (() => void) | undefined;
@@ -98,21 +101,19 @@ interface CodexSetupSectionProps {
 
 export function CodexSetupSection(props: CodexSetupSectionProps) {
   const gt = useGT();
-  const content =
-    props.mode === "existing" ? null : !props.provider?.setup?.canAuthenticate ? (
-      <SettingsRow
-        title={gt`ChatGPT account`}
-        description={<SignInStatus busy>{gt`Preparing sign-in…`}</SignInStatus>}
-      />
-    ) : (
-      <ManagedCodexSetup
-        key={`${props.environmentId}:${props.instanceId}`}
-        {...props}
-        autoStart={props.autoStart === true}
-        onAutoStartConsumed={() => props.onAutoStartConsumed?.()}
-      />
-    );
-  return content;
+  return !props.provider?.setup?.canAuthenticate ? (
+    <SettingsRow
+      title={gt`ChatGPT account`}
+      description={<SignInStatus busy>{gt`Preparing sign-in…`}</SignInStatus>}
+    />
+  ) : (
+    <ManagedCodexSetup
+      key={`${props.environmentId}:${props.instanceId}`}
+      {...props}
+      autoStart={props.autoStart === true}
+      onAutoStartConsumed={() => props.onAutoStartConsumed?.()}
+    />
+  );
 }
 
 export function AddManagedCodexAccountDialog({
@@ -138,14 +139,11 @@ export function AddManagedCodexAccountDialog({
           environmentId={environmentId}
           instanceId={instanceId}
           provider={provider}
-          mode="managed"
           enabled
           readOnly={!canManageProviders}
           autoStart
           onAutoStartConsumed={noop}
-          onModeChange={noop}
           onSignInCancelled={onClose}
-          allowExistingCli={false}
         />
       )}
     />
@@ -158,15 +156,12 @@ function ManagedCodexSetup({
   provider,
   enabled,
   readOnly,
-  onModeChange,
   autoStart,
   onAutoStartConsumed,
-  allowExistingCli = true,
   onSignInCancelled,
 }: CodexSetupSectionProps & {
   readonly autoStart: boolean;
   readonly onAutoStartConsumed: () => void;
-  readonly allowExistingCli?: boolean;
 }) {
   const resolveMessage = useMessages();
   const gt = useGT();
@@ -624,6 +619,7 @@ function ManagedCodexSetup({
           import.meta.env.DEV,
         )
       : null;
+  const callbackInputRef = useRef<HTMLInputElement | null>(null);
   const callbackCompletion =
     !handoff && auth?.phase === "waiting" && url ? (
       <div className="flex w-full flex-col items-start gap-3 text-xs leading-relaxed text-muted-foreground">
@@ -637,6 +633,7 @@ function ManagedCodexSetup({
             if (!auth.flowId || !callbackUrl.trim()) return;
             const value = callbackUrl.trim();
             const submittedFlowId = auth.flowId;
+            blurSecureInputElement(callbackInputRef.current);
             void run("callback", () =>
               completeAuth({
                 environmentId,
@@ -648,18 +645,13 @@ function ManagedCodexSetup({
           }}
         >
           <div className="min-w-0 flex-1">
-            <Input
-              size="sm"
+            <CodexCallbackPasswordInput
+              inputRef={callbackInputRef}
               aria-label={gt`ChatGPT sign-in redirect URL`}
-              type="password"
-              autoComplete="off"
               placeholder={gt`Paste the URL from the sign-in tab`}
               value={callbackUrl}
-              maxLength={16_384}
               disabled={pending !== null || readOnly}
-              onChange={(event) =>
-                setCallbackDraft({ flowId: auth.flowId ?? "", value: event.target.value })
-              }
+              onChange={(value) => setCallbackDraft({ flowId: auth.flowId ?? "", value })}
             />
           </div>
           <Button
@@ -877,29 +869,17 @@ function ManagedCodexSetup({
                 />
               </>
             ) : (
-              <>
-                <ChatGptConnectionButton
-                  size="sm"
-                  disabled={
-                    unavailable ||
-                    busy ||
-                    (!installed ? !provider?.setup?.canInstall : !provider?.setup?.canAuthenticate)
-                  }
-                  onClick={chooseAccount}
-                >
-                  {hasSavedAccount ? gt`Reconnect account` : gt`Continue with ChatGPT`}
-                </ChatGptConnectionButton>
-                {allowExistingCli ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={readOnly || busy}
-                    onClick={() => onModeChange("existing")}
-                  >
-                    <T>Use existing CLI</T>
-                  </Button>
-                ) : null}
-              </>
+              <ChatGptConnectionButton
+                size="sm"
+                disabled={
+                  unavailable ||
+                  busy ||
+                  (!installed ? !provider?.setup?.canInstall : !provider?.setup?.canAuthenticate)
+                }
+                onClick={chooseAccount}
+              >
+                {hasSavedAccount ? gt`Reconnect account` : gt`Continue with ChatGPT`}
+              </ChatGptConnectionButton>
             )}
           </div>
         }
@@ -987,6 +967,36 @@ function ManagedPathRow({
           <span className="text-xs text-muted-foreground">{missing}</span>
         )
       }
+    />
+  );
+}
+
+function CodexCallbackPasswordInput(props: {
+  readonly inputRef: Ref<HTMLInputElement>;
+  readonly "aria-label": string;
+  readonly placeholder: string;
+  readonly value: string;
+  readonly disabled?: boolean | undefined;
+  readonly onChange: (value: string) => void;
+}) {
+  const internalRef = useRef<HTMLInputElement | null>(null);
+  useBlurSecureInputOnUnmount(internalRef);
+  const setRef = (node: HTMLInputElement | null) => {
+    internalRef.current = node;
+    assignInputRef(props.inputRef, node);
+  };
+  return (
+    <Input
+      ref={setRef}
+      size="sm"
+      aria-label={props["aria-label"]}
+      type="password"
+      autoComplete="off"
+      placeholder={props.placeholder}
+      value={props.value}
+      maxLength={16_384}
+      disabled={props.disabled}
+      onChange={(event) => props.onChange(event.target.value)}
     />
   );
 }

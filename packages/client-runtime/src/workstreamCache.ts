@@ -1,4 +1,4 @@
-import { WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
+import { isClosedWorkstreamStatus, WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
 import { createIndexedDbQueryCache, type QueryCacheAdapter } from "@lunora/client";
 import type {
   WorkstreamDetail,
@@ -33,6 +33,177 @@ export function workstreamStorage(userId: string) {
   } catch {
     return undefined;
   }
+}
+
+const DOCKYARD_CACHE_DB_PREFIXES = [
+  "d7:workstreams:",
+  "d7:projects:",
+  "d7:memories:",
+  "d7:reviews:",
+] as const;
+const TRACKED_CACHE_USERS_KEY = "d7:cached-user-ids:v1";
+
+function readTrackedCacheUserIds(): string[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(TRACKED_CACHE_USERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeTrackedCacheUserIds(userIds: ReadonlyArray<string>): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const unique = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))];
+    if (unique.length === 0) {
+      localStorage.removeItem(TRACKED_CACHE_USERS_KEY);
+    } else {
+      localStorage.setItem(TRACKED_CACHE_USERS_KEY, JSON.stringify(unique));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function deleteIndexedDbDatabase(name: string): Promise<void> {
+  if (typeof indexedDB === "undefined") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = finish;
+      req.onerror = finish;
+      req.onblocked = finish;
+      // oxlint-disable-next-line effecttsgo/global-timers -- Browser IndexedDB deletion fallback timeout runs outside an Effect runtime.
+      globalThis.setTimeout(finish, 250);
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function listDockyardCacheDatabaseNames(): Promise<string[]> {
+  if (typeof indexedDB === "undefined") return [];
+  const idb = indexedDB as IDBFactory & {
+    databases?: () => Promise<ReadonlyArray<{ name?: string | undefined }>>;
+  };
+  if (typeof idb.databases !== "function") return [];
+  try {
+    const dbs = await idb.databases();
+    return dbs
+      .map((entry) => entry.name)
+      .filter(
+        (name): name is string =>
+          typeof name === "string" &&
+          DOCKYARD_CACHE_DB_PREFIXES.some((prefix) => name.startsWith(prefix)),
+      );
+  } catch {
+    return [];
+  }
+}
+
+function parseCacheIdentity(
+  identity: string | null | undefined,
+): { readonly userId: string | null; readonly orgId: string | null } | null {
+  if (!identity) return null;
+  try {
+    const parsed = JSON.parse(identity) as unknown;
+    if (!Array.isArray(parsed) || parsed.length !== 2) return null;
+    const [userId, orgId] = parsed;
+    if (
+      (userId !== null && typeof userId !== "string") ||
+      (orgId !== null && typeof orgId !== "string")
+    ) {
+      return null;
+    }
+    return { userId, orgId };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Deletes every Dockyard IndexedDB query cache database (`d7:workstreams:*`, `d7:projects:*`,
+ * `d7:memories:*`, `d7:reviews:*`), even when no signed-in context was loaded in the current page.
+ */
+export async function purgeAllDockyardQueryCaches(
+  extraUserIds: ReadonlyArray<string> = [],
+): Promise<void> {
+  const dbNames = new Set<string>(await listDockyardCacheDatabaseNames());
+  for (const userId of [...readTrackedCacheUserIds(), ...extraUserIds]) {
+    const clean = userId.trim();
+    if (!clean) continue;
+    for (const prefix of DOCKYARD_CACHE_DB_PREFIXES) {
+      dbNames.add(`${prefix}${clean}`);
+    }
+  }
+  writeTrackedCacheUserIds([]);
+  await Promise.all([...dbNames].map((name) => deleteIndexedDbDatabase(name)));
+}
+
+/**
+ * Evicts cached entries for organizations the active user no longer belongs to, and removes
+ * any IndexedDB query caches belonging to other users on the same browser profile.
+ */
+export async function evictStaleDockyardQueryCaches(input: {
+  readonly activeUserId: string;
+  readonly allowedOrgIds: ReadonlySet<string>;
+  readonly storages: ReadonlyArray<QueryCacheAdapter | undefined>;
+}): Promise<void> {
+  const activeUserId = input.activeUserId.trim();
+  if (!activeUserId) return;
+
+  const activeDbNames = new Set(
+    DOCKYARD_CACHE_DB_PREFIXES.map((prefix) => `${prefix}${activeUserId}`),
+  );
+  const staleDbNames = new Set<string>();
+  for (const name of await listDockyardCacheDatabaseNames()) {
+    if (!activeDbNames.has(name)) staleDbNames.add(name);
+  }
+  for (const trackedUserId of readTrackedCacheUserIds()) {
+    if (trackedUserId !== activeUserId) {
+      for (const prefix of DOCKYARD_CACHE_DB_PREFIXES) {
+        staleDbNames.add(`${prefix}${trackedUserId}`);
+      }
+    }
+  }
+  writeTrackedCacheUserIds([activeUserId]);
+  await Promise.all([...staleDbNames].map((name) => deleteIndexedDbDatabase(name)));
+
+  await Promise.all(
+    input.storages.map(async (storage) => {
+      if (!storage) return;
+      try {
+        const rows = await storage.load();
+        const removals: Array<Promise<void>> = [];
+        for (const row of rows) {
+          const parsed = parseCacheIdentity(row.identity);
+          const keep =
+            parsed !== null &&
+            parsed.userId === activeUserId &&
+            parsed.orgId !== null &&
+            input.allowedOrgIds.has(parsed.orgId);
+          if (!keep) {
+            removals.push(storage.remove(row.key).catch(() => {}));
+          }
+        }
+        await Promise.all(removals);
+      } catch {
+        // ignore storage errors
+      }
+    }),
+  );
 }
 
 function parseTimestampMs(value: string | number | null | undefined): number | null {
@@ -118,6 +289,7 @@ export class WorkstreamCache {
   list: readonly WorkstreamSummary[] = [];
   hydrated = false;
   readonly details = new Map<string, WorkstreamDetailState>();
+  private _detailsSnapshot: ReadonlyMap<string, WorkstreamDetailState> | null = null;
   private rawList: readonly WorkstreamSummary[] = [];
   private readonly rawDetails = new Map<string, WorkstreamDetailState>();
   private readonly optimisticLayers = new Map<
@@ -146,6 +318,13 @@ export class WorkstreamCache {
     this.optimisticLayers.clear();
   }
 
+  get detailsSnapshot(): ReadonlyMap<string, WorkstreamDetailState> {
+    if (this._detailsSnapshot === null) {
+      this._detailsSnapshot = new Map(this.details);
+    }
+    return this._detailsSnapshot;
+  }
+
   private key(id: string) {
     return JSON.stringify([this.options.orgId, id]);
   }
@@ -154,15 +333,18 @@ export class WorkstreamCache {
     const raw = this.rawDetails.get(id);
     if (!raw) {
       this.details.delete(id);
+      this._detailsSnapshot = null;
       return;
     }
     const layers = this.optimisticLayers.get(id);
     if (!layers?.length || !raw.detail) {
       this.details.set(id, raw);
+      this._detailsSnapshot = null;
       return;
     }
     const projected = layers.reduce((detail, layer) => layer.apply(detail), raw.detail);
     this.details.set(id, { ...raw, detail: projected });
+    this._detailsSnapshot = null;
   }
 
   private projectList() {
@@ -193,14 +375,30 @@ export class WorkstreamCache {
       this.rawList = list;
     }
     const current = new Map(this.rawList.map((ws) => [ws.id, ws]));
+    const canRestoreThread = (t: WorkstreamLinkedThread) =>
+      t.myRole === "none" || (t.ownerUserId === this.options.userId && t.myRole === "owner");
     for (const { key, value } of saved) {
       if (!isDetail(value)) continue;
       const id = value.workstream.id;
       const summary = current.get(id);
       const state = this.rawDetails.get(id);
       if (!summary || key !== this.key(id) || state?.detail) continue;
-      const restored = { ...value, workstream: summary };
-      this.confirm(value);
+      // Older clients could persist collaborator coordinator reports before this filter existed.
+      const sanitizedCoordinatorThread =
+        value.coordinatorThread !== undefined
+          ? value.coordinatorThread && canRestoreThread(value.coordinatorThread)
+            ? value.coordinatorThread
+            : null
+          : undefined;
+      const sanitizedValue: WorkstreamDetail = {
+        ...value,
+        threads: value.threads.filter(canRestoreThread),
+        ...(sanitizedCoordinatorThread !== undefined
+          ? { coordinatorThread: sanitizedCoordinatorThread }
+          : {}),
+      };
+      const restored: WorkstreamDetail = { ...sanitizedValue, workstream: summary };
+      this.confirm(sanitizedValue);
       if (this.hydrated && this.current(summary)) this.fresh.add(id);
       const updates = this.pending.get(id);
       this.setRawDetailState(id, {
@@ -230,10 +428,16 @@ export class WorkstreamCache {
   private confirm(detail: WorkstreamDetail) {
     const { id, syncRevision, threadCount } = detail.workstream;
     this.confirmed.delete(id);
+    const coordinatorThread = detail.coordinatorThread ?? null;
+    const coordinatorOwnedOrAbsent =
+      coordinatorThread === null ||
+      (coordinatorThread.myRole === "owner" &&
+        coordinatorThread.ownerUserId === this.options.userId);
     if (
       syncRevision !== undefined &&
       detail.threads.length === threadCount &&
-      detail.threads.every((t) => t.myRole === "owner" && t.ownerUserId === this.options.userId)
+      detail.threads.every((t) => t.myRole === "owner" && t.ownerUserId === this.options.userId) &&
+      coordinatorOwnedOrAbsent
     ) {
       this.confirmed.set(id, syncRevision);
     }
@@ -251,13 +455,19 @@ export class WorkstreamCache {
     this.projectList();
     // Shared thread access can expire between sessions. Only persist reports the viewer owns.
     const { syncRevision: _syncRevision, ...summary } = detail.workstream;
+    const persistThread = (t: WorkstreamLinkedThread) =>
+      t.myRole === "none" || (t.ownerUserId === this.options.userId && t.myRole === "owner");
+    const persistedCoordinatorThread =
+      detail.coordinatorThread && persistThread(detail.coordinatorThread)
+        ? detail.coordinatorThread
+        : null;
     this.save(id, {
       ...detail,
       workstream: this.current(detail.workstream) ? detail.workstream : summary,
-      threads: detail.threads.filter(
-        (t) =>
-          t.myRole === "none" || (t.ownerUserId === this.options.userId && t.myRole === "owner"),
-      ),
+      threads: detail.threads.filter(persistThread),
+      ...(detail.coordinatorThread !== undefined
+        ? { coordinatorThread: persistedCoordinatorThread }
+        : {}),
     });
   }
 
@@ -266,6 +476,7 @@ export class WorkstreamCache {
     this.optimisticLayers.delete(id);
     this.rawDetails.delete(id);
     this.details.delete(id);
+    this._detailsSnapshot = null;
     this.confirmed.delete(id);
     this.fresh.delete(id);
     void this.options.storage?.remove(this.key(id)).catch(() => {});
@@ -343,16 +554,32 @@ export class WorkstreamCache {
         this.forget(id);
       } else if (state.detail) {
         if (this.current(summary)) this.fresh.add(id);
-        const threads = state.detail.threads.filter(
-          (t) =>
-            !access ||
-            t.myRole === "none" ||
-            t.ownerUserId === this.options.userId ||
-            access.has(t.threadId),
-        );
+        const keepThread = (t: WorkstreamLinkedThread) =>
+          !access ||
+          t.myRole === "none" ||
+          t.ownerUserId === this.options.userId ||
+          access.has(t.threadId);
+        const threads = state.detail.threads.filter(keepThread);
+        const activeCoordId =
+          summary.coordinator && summary.coordinator.leaseState !== "released"
+            ? summary.coordinator.threadId
+            : null;
+        const coordinatorThread =
+          state.detail.coordinatorThread !== undefined
+            ? state.detail.coordinatorThread &&
+              state.detail.coordinatorThread.threadId === activeCoordId &&
+              keepThread(state.detail.coordinatorThread)
+              ? state.detail.coordinatorThread
+              : null
+            : undefined;
         this.setRawDetailState(id, {
           ...state,
-          detail: { ...state.detail, workstream: summary, threads },
+          detail: {
+            ...state.detail,
+            workstream: summary,
+            threads,
+            ...(coordinatorThread !== undefined ? { coordinatorThread } : {}),
+          },
         });
       }
     }
@@ -380,7 +607,7 @@ export class WorkstreamCache {
     if (!this.options.storage) return;
     const fetchBatch = this.options.fetchBatch;
     const remaining = list
-      .filter((ws) => ws.status !== "archived")
+      .filter((ws) => !isClosedWorkstreamStatus(ws.status))
       .map((ws) => ws.id)
       .reverse();
     while (remaining.length && !this.closed && generation === this.syncGeneration) {
@@ -454,7 +681,7 @@ export class WorkstreamCache {
     if (
       !staleSummary &&
       this.options.storage &&
-      workstream.status !== "archived" &&
+      !isClosedWorkstreamStatus(workstream.status) &&
       !this.rawDetails.has(workstream.id)
     )
       void this.load(workstream.id);
@@ -482,19 +709,74 @@ export class WorkstreamCache {
     else this.update(id, change);
   }
 
+  reorderItems(
+    id: string,
+    itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>,
+    summary?: WorkstreamSummary,
+    updatedAt?: number,
+  ): boolean {
+    const existingSummary =
+      this.rawDetails.get(id)?.detail?.workstream ?? this.rawList.find((entry) => entry.id === id);
+    if (summary !== undefined && isStaleSummary(existingSummary, summary)) {
+      return false;
+    }
+    const orderById = new Map(itemOrders.map((entry) => [entry.id, entry.sortOrder]));
+    const reorderTimestamp =
+      typeof updatedAt === "number" && Number.isFinite(updatedAt)
+        ? updatedAt
+        : parseTimestampMs(summary?.updatedAt);
+    const change = (detail: WorkstreamDetail) => {
+      if (summary !== undefined && isStaleSummary(detail.workstream, summary)) return detail;
+      let changed = false;
+      const items = detail.items.map((entry) => {
+        const nextOrder = orderById.get(entry.id);
+        if (nextOrder === undefined) return entry;
+        const existingMs = parseTimestampMs(entry.updatedAt);
+        const nextUpdatedAt =
+          reorderTimestamp !== null && (existingMs === null || reorderTimestamp > existingMs)
+            ? reorderTimestamp
+            : entry.updatedAt;
+        if (entry.sortOrder === nextOrder && nextUpdatedAt === entry.updatedAt) return entry;
+        changed = true;
+        return {
+          ...entry,
+          sortOrder: nextOrder,
+          ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
+        };
+      });
+      return changed ? { ...detail, items } : detail;
+    };
+    if (summary) this.upsert(summary, change);
+    else this.update(id, change);
+    return true;
+  }
+
   thread(id: string, thread: WorkstreamLinkedThread) {
-    this.update(id, (detail) => ({
-      ...detail,
-      threads: detail.threads.map((t) => (t.threadId === thread.threadId ? thread : t)),
-    }));
+    this.update(id, (detail) => {
+      const isCoordinator =
+        detail.coordinatorThread?.threadId === thread.threadId ||
+        (detail.workstream.coordinator?.leaseState !== "released" &&
+          detail.workstream.coordinator?.threadId === thread.threadId);
+      return {
+        ...detail,
+        threads: detail.threads.map((t) => (t.threadId === thread.threadId ? thread : t)),
+        ...(isCoordinator ? { coordinatorThread: thread } : {}),
+      };
+    });
   }
 
   revoke(threadId: string) {
     for (const [id, state] of this.rawDetails) {
-      if (state.loading || state.detail?.threads.some((t) => t.threadId === threadId)) {
+      const matchesCoordinator = state.detail?.coordinatorThread?.threadId === threadId;
+      if (
+        state.loading ||
+        matchesCoordinator ||
+        state.detail?.threads.some((t) => t.threadId === threadId)
+      ) {
         this.update(id, (detail) => ({
           ...detail,
           threads: detail.threads.filter((t) => t.threadId !== threadId),
+          ...(detail.coordinatorThread?.threadId === threadId ? { coordinatorThread: null } : {}),
         }));
         this.fresh.delete(id);
       }

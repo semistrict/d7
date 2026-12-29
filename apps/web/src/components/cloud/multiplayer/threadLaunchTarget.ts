@@ -1,5 +1,9 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { WorkstreamThreadDefaults } from "@t3tools/client-runtime/workstreams";
+import {
+  toCoordinatorModelSelection,
+  type WorkstreamCoordinatorModelSelection,
+  type WorkstreamThreadDefaults,
+} from "@t3tools/client-runtime/workstreams";
 import {
   CommandId,
   type EnvironmentId,
@@ -13,6 +17,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { isCoordinatorProviderUsable } from "@t3tools/shared/listedModels";
 import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { newThreadId, randomUUID } from "~/lib/utils";
@@ -69,6 +74,7 @@ export function matchLocalProjectByRepoSlug(
   repoSlug: string | null | undefined,
   projects: ReadonlyArray<EnvironmentProject>,
   primaryEnvironmentId: EnvironmentId | null,
+  options?: { readonly exactOnly?: boolean | undefined },
 ): EnvironmentProject | null {
   const usableProjects = projects.filter(
     (project) => project.archivedAt == null && project.isScratch !== true,
@@ -86,6 +92,9 @@ export function matchLocalProjectByRepoSlug(
     const exactMatch = preferredOrder.find((project) => projectRepoSlugs(project).has(targetSlug));
     if (exactMatch) return exactMatch;
   }
+  if (options?.exactOnly) {
+    return null;
+  }
   if (targetRepoName) {
     const basenameMatch = preferredOrder.find((project) => {
       if (workspaceBasename(project.workspaceRoot) === targetRepoName) return true;
@@ -95,6 +104,21 @@ export function matchLocalProjectByRepoSlug(
     if (basenameMatch) return basenameMatch;
   }
   return null;
+}
+
+export function doesLocalProjectMatchRepoSlug(
+  project: EnvironmentProject,
+  repoSlug: string | null | undefined,
+): boolean {
+  const targetSlug = normalizeRepoSlug(repoSlug);
+  if (!targetSlug) return false;
+  if (projectRepoSlugs(project).has(targetSlug)) return true;
+  if (targetSlug.includes("/")) return false;
+  return (
+    workspaceBasename(project.workspaceRoot) === targetSlug ||
+    project.title.trim().toLowerCase() === targetSlug ||
+    project.repositoryIdentity?.name?.toLowerCase() === targetSlug
+  );
 }
 
 function workspaceBasename(workspaceRoot: string): string {
@@ -129,6 +153,32 @@ function projectRepoSlugs(project: EnvironmentProject): ReadonlySet<string> {
 export type LaunchTarget =
   | { readonly kind: "project"; readonly project: EnvironmentProject }
   | { readonly kind: "scratch"; readonly environmentId: EnvironmentId };
+
+/**
+ * Resolves a workstream's launch target from its configured repos, falling back to scratch
+ * ("No project") instead of picking an unrelated local repository checkout.
+ */
+export function resolveWorkstreamProjectOrScratchTarget(
+  projectRepos: ReadonlyArray<string> | null | undefined,
+  projects: ReadonlyArray<EnvironmentProject>,
+  primaryEnvironmentId: EnvironmentId | null,
+): LaunchTarget | null {
+  const usableProjects = projects.filter(
+    (project) => project.archivedAt == null && project.isScratch !== true,
+  );
+  for (const repo of projectRepos ?? []) {
+    const matched = matchLocalProjectByRepoSlug(repo, usableProjects, primaryEnvironmentId);
+    if (matched) return { kind: "project", project: matched };
+  }
+  const scratchEnvironmentId =
+    primaryEnvironmentId ??
+    projects.find((project) => project.archivedAt == null)?.environmentId ??
+    null;
+  if (scratchEnvironmentId) {
+    return { kind: "scratch", environmentId: scratchEnvironmentId };
+  }
+  return null;
+}
 
 export function resolveWorkstreamDefaultModelSelection(
   providers: ReadonlyArray<ServerProvider>,
@@ -165,6 +215,43 @@ function resolveLaunchModelSelection(
   );
 }
 
+function matchSelectableModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection | null | undefined,
+): ModelSelection | null {
+  if (!selection) return null;
+  const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
+  if (!provider || !isCoordinatorProviderUsable(provider)) return null;
+  const matched = resolveDefaultProviderModelSelection(providers, selection);
+  return matched && matched.instanceId === selection.instanceId ? matched : null;
+}
+
+export function resolveCoordinatorModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  serverConfig: ServerConfig | undefined,
+  project: EnvironmentProject | null,
+  threadDefaults?: WorkstreamThreadDefaults | null,
+  workstreamCoordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null,
+  activeCoordinatorModelSelection?: ModelSelection | null,
+): ModelSelection | null {
+  const savedWorkstreamModel = matchSelectableModelSelection(
+    providers,
+    toCoordinatorModelSelection(workstreamCoordinatorModelSelection),
+  );
+  if (savedWorkstreamModel) return savedWorkstreamModel;
+
+  const activeModel = matchSelectableModelSelection(providers, activeCoordinatorModelSelection);
+  if (activeModel) return activeModel;
+
+  const savedCoordinatorModel = matchSelectableModelSelection(
+    providers,
+    serverConfig?.settings?.workstreamCoordinatorModelSelection ?? null,
+  );
+  if (savedCoordinatorModel) return savedCoordinatorModel;
+
+  return resolveLaunchModelSelection(providers, serverConfig, project, threadDefaults);
+}
+
 export function resolveLaunchRuntimeMode(
   serverConfig: ServerConfig | undefined,
   threadDefaults?: WorkstreamThreadDefaults | null,
@@ -182,15 +269,16 @@ export interface LaunchRequest extends Pick<
   OrchestrationV2ThreadLaunchInput,
   "history" | "initialMessage"
 > {
+  readonly threadId?: ThreadId | undefined;
   readonly title: string;
   /**
    * The branch the work was on; a checkout that lacks it starts from its current commit.
    * `fromOrigin` prefers the pushed branch, for work that lives on someone else's machine.
    */
   readonly base: { readonly branch: string; readonly fromOrigin: boolean } | null;
-  /** Optional explicit model override (e.g. chosen in a workstream coordinator picker). */
-  readonly modelSelection?: ModelSelection | null;
+  readonly workspaceMode?: "root" | "worktree" | undefined;
   readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
+  readonly modelSelection?: ModelSelection | null | undefined;
 }
 
 export type LaunchOutcome =
@@ -227,15 +315,29 @@ export function useLaunchOnTarget() {
       if (scratch._tag !== "Success") return { ok: false, reason: "unavailable" };
       projectId = scratch.value.projectId;
     }
+    const explicitModelSelection = request.modelSelection
+      ? resolveDefaultProviderModelSelection(providers, request.modelSelection)
+      : null;
     const modelSelection =
-      request.modelSelection ??
+      explicitModelSelection ??
       resolveLaunchModelSelection(providers, serverConfig, project, request.threadDefaults);
     if (!modelSelection) return { ok: false, reason: "unavailable" };
 
     const runtimeMode = resolveLaunchRuntimeMode(serverConfig, request.threadDefaults);
-    const { base, threadDefaults } = request;
+    const { base, threadDefaults, workspaceMode } = request;
+    const projectSettings = resolveProjectSettings(
+      serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+      project?.id ?? null,
+      project ?? undefined,
+    ).settings;
+    const defaultStartFromOrigin =
+      threadDefaults?.startFromOrigin ?? projectSettings.newWorktreesStartFromOrigin;
     const strategies: Array<OrchestrationV2ThreadLaunchInput["workspaceStrategy"]> = [];
-    if (threadDefaults?.envMode !== "local" && project?.repositoryIdentity != null) {
+    if (
+      workspaceMode !== "root" &&
+      threadDefaults?.envMode !== "local" &&
+      project?.repositoryIdentity != null
+    ) {
       if (base) {
         strategies.push({
           type: "worktree",
@@ -246,18 +348,18 @@ export function useLaunchOnTarget() {
         strategies.push({
           type: "worktree",
           baseRef: GitRefName.make(threadDefaults.baseBranch),
-          startFromOrigin: threadDefaults.startFromOrigin === true,
+          startFromOrigin: defaultStartFromOrigin,
         });
       }
       strategies.push({
         type: "worktree",
         baseRef: GitRefName.make("HEAD"),
-        ...(threadDefaults?.startFromOrigin ? { startFromOrigin: true } : {}),
+        startFromOrigin: defaultStartFromOrigin,
       });
     }
     strategies.push({ type: "root" });
 
-    const threadId = newThreadId();
+    const threadId = request.threadId ?? newThreadId();
     for (const [index, workspaceStrategy] of strategies.entries()) {
       const result = await runLaunchThread({
         environmentId,

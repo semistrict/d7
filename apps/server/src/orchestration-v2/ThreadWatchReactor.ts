@@ -18,6 +18,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -170,14 +171,58 @@ const make = Effect.gen(function* () {
   });
 
   const buildSnapshot = Effect.fnUntraced(function* (
-    shell: OrchestrationV2ThreadShell,
+    initialShell: OrchestrationV2ThreadShell,
   ): Effect.fn.Return<ThreadWatchTargetSnapshot> {
+    let shell = initialShell;
+    let appThread = yield* projections.findThread(shell.id).pipe(Effect.orElseSucceed(() => null));
+    const sameLifecycleRevision = (
+      s: OrchestrationV2ThreadShell,
+      a: NonNullable<typeof appThread> | null,
+    ) =>
+      a !== null &&
+      Equal.equals(s.archivedAt, a.archivedAt) &&
+      Equal.equals(s.deletedAt, a.deletedAt) &&
+      s.settledOverride === a.settledOverride &&
+      Equal.equals(s.settledAt, a.settledAt) &&
+      Equal.equals(s.updatedAt, a.updatedAt);
+
+    if (appThread !== null && !sameLifecycleRevision(shell, appThread)) {
+      const refreshedShell = yield* projections
+        .getThreadShell(shell.id)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (refreshedShell !== null) {
+        shell = refreshedShell;
+        appThread = yield* projections.findThread(shell.id).pipe(Effect.orElseSucceed(() => null));
+      }
+    }
+    const lifecycleActorThreadId = sameLifecycleRevision(shell, appThread)
+      ? appThread?.lifecycleActorThreadId
+      : undefined;
     const pendingRequestIds = yield* pendingRequestIdsFor(shell);
     const liveActivityAtIso = liveActivityByThread.get(shell.id);
+    let stoppedByThreadId: ThreadId | undefined;
+    if (shell.status === "interrupted" && shell.latestRunId !== null) {
+      const turnItems = yield* projections
+        .getThreadRecords(shell.id, ["turnItems"], {
+          turnItemTypes: ["run_interrupt_request"],
+          turnItemRunIds: [shell.latestRunId],
+        })
+        .pipe(
+          Effect.map((result) => result.turnItems),
+          Effect.orElseSucceed(() => []),
+        );
+      for (const item of turnItems) {
+        if (item.type === "run_interrupt_request" && item.stoppedBy !== undefined) {
+          stoppedByThreadId = item.stoppedBy.threadId;
+        }
+      }
+    }
     return snapshotFromThreadShell(shell, {
       environmentId,
       pendingRequestIds,
       ...(liveActivityAtIso === undefined ? {} : { liveActivityAtIso }),
+      ...(lifecycleActorThreadId === undefined ? {} : { lifecycleActorThreadId }),
+      ...(stoppedByThreadId === undefined ? {} : { stoppedByThreadId }),
     });
   });
 
@@ -295,6 +340,7 @@ const make = Effect.gen(function* () {
         groupMembers,
         nowMs,
         environmentId,
+        watcherThreadId,
       });
       if (evaluated.changedBaseline) anyChanged = true;
       allReports.push(...evaluated.reports);
@@ -458,6 +504,13 @@ const make = Effect.gen(function* () {
           }
           case "thread.settled": {
             reindexWatcher(event.threadId, []);
+            const watchers = watchersInterestedIn(event.threadId, event.payload.group?.id);
+            if (watchers.length > 0) yield* scheduleWatchers(watchers);
+            return;
+          }
+          case "thread.unsettled": {
+            const watchers = watchersInterestedIn(event.threadId, event.payload.group?.id);
+            if (watchers.length > 0) yield* scheduleWatchers(watchers);
             return;
           }
           case "run.updated": {

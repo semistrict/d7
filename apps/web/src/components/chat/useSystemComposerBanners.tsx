@@ -4,7 +4,10 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import {
+  isRelayOnlyEntry,
+  type EnvironmentConnectionPresentation,
+} from "@t3tools/client-runtime/connection";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -14,10 +17,14 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { FolderSyncIcon, WifiOffIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { dockyardRelay } from "../../cloud/publicConfig";
+import { requestConfirmDialog } from "../../confirmDialog";
 import { environmentCatalog } from "../../connection/catalog";
 import { retryClerkLoad } from "../clerk/clerkLoadFailure";
 import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
+import { unlinkDockyardEnvironment } from "../settings/DockyardMachines";
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
+import { relayEnvironmentDiscovery } from "../../state/relay";
 import {
   useEnvironmentDisconnectDelay,
   useEnvironmentStateHeldFor,
@@ -53,6 +60,7 @@ export type EnvironmentUnavailableState = {
 
 interface SystemComposerBannersInput {
   readonly activeEnvironment: EnvironmentPresentation | null;
+  readonly activeEnvironmentLabel?: string | null;
   readonly activeEnvironmentUnavailable: boolean;
   readonly activeEnvironmentUnavailableState: EnvironmentUnavailableState | null;
   readonly activeThreadEnvironmentId: EnvironmentId | null;
@@ -74,6 +82,7 @@ interface SystemComposerBannersInput {
 export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const {
     activeEnvironment,
+    activeEnvironmentLabel,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableState,
     activeThreadEnvironmentId,
@@ -92,6 +101,9 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const reconnectFolder = useReconnectHostFolder();
   const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
+    reportFailure: false,
+  });
+  const refreshRelayEnvironments = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
   });
   const activeEnvironmentConnectionPhase = activeEnvironment?.connection.phase ?? "available";
@@ -129,12 +141,22 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const disconnectDelayElapsed = useEnvironmentDisconnectDelay(
     activeEnvironmentUnavailable && activeEnvironment ? activeEnvironment.environmentId : null,
   );
-  const canDisconnectActiveEnvironment =
-    disconnectDelayElapsed &&
+  const hostKnownOffline = activeEnvironment?.connection.hostOffline === true;
+  const canDisconnectTarget =
     activeEnvironment !== null &&
     activeEnvironment.entry.target._tag !== "PrimaryConnectionTarget" &&
     !isDesktopLocalConnectionTarget(activeEnvironment.entry.target);
+  const canDisconnectActiveEnvironment =
+    canDisconnectTarget &&
+    (hostKnownOffline || activeEnvironmentConnectionPhase === "error" || disconnectDelayElapsed);
+  const canUnlinkActiveDockyardEnvironment =
+    canDisconnectTarget &&
+    hostKnownOffline &&
+    dockyardRelay() !== null &&
+    activeEnvironment !== null &&
+    isRelayOnlyEntry(activeEnvironment.entry);
   const [disconnectingEnvironment, setDisconnectingEnvironment] = useState(false);
+  const [unlinkingEnvironment, setUnlinkingEnvironment] = useState(false);
   const handleDisconnectActiveEnvironment = async (environmentId: EnvironmentId) => {
     setDisconnectingEnvironment(true);
     const pathname = router.latestLocation.pathname;
@@ -162,11 +184,55 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const handleDisconnectActiveEnvironmentStable = useStableCallback(
     handleDisconnectActiveEnvironment,
   );
+  const handleUnlinkActiveEnvironment = async (environmentId: EnvironmentId, label: string) => {
+    const confirmed = await requestConfirmDialog(
+      gt`Unlink ${{ label }} and delete its history from D7? Local data will stay on the machine.`,
+      { variant: "destructive" },
+    );
+    if (!confirmed) return;
+    setUnlinkingEnvironment(true);
+    const pathname = router.latestLocation.pathname;
+    try {
+      const unlinked = await unlinkDockyardEnvironment(environmentId);
+      if (!unlinked) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: messages(msg("Could not unlink server")),
+            description: messages(msg("This machine is already online or no longer linked.")),
+          }),
+        );
+        setUnlinkingEnvironment(false);
+        return;
+      }
+      // Let relay discovery drop the unlisted machine instead of calling catalog.remove,
+      // which would record a local removal tombstone and block re-adopting it if re-linked.
+      await refreshRelayEnvironments(undefined);
+    } catch (error) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: messages(msg("Could not unlink server")),
+          description:
+            thrownErrorMessage(error, messages) ?? messages(msg("Failed to unlink server.")),
+        }),
+      );
+      setUnlinkingEnvironment(false);
+      return;
+    }
+    setUnlinkingEnvironment(false);
+    if (!onRoute || router.latestLocation.pathname !== pathname) return;
+    void navigate({ to: "/", replace: true });
+  };
+  const handleUnlinkActiveEnvironmentStable = useStableCallback(handleUnlinkActiveEnvironment);
   const autoBalanceUpdateBanner = useAutoBalanceUpdateBanner(autoUpdateEnvironments);
   const versionMismatch = resolveServerConfigVersionMismatch(serverConfig, messages);
   const versionMismatchServerName =
     hasMultipleRegisteredEnvironments && activeThreadEnvironmentId !== null
-      ? (activeEnvironment?.label ?? serverConfig?.environment.label ?? activeThreadEnvironmentId)
+      ? (activeEnvironmentLabel ??
+        activeEnvironment?.label ??
+        serverConfig?.environment.label ??
+        activeThreadEnvironmentId)
       : null;
   const versionMismatchServerLabel =
     versionMismatchServerName !== null
@@ -194,7 +260,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         <Button
           size="xs"
           variant="ghost"
-          disabled={disconnectingEnvironment}
+          disabled={disconnectingEnvironment || unlinkingEnvironment}
           title={gt`Hide this server's threads. Switch it on again in Environments.`}
           onClick={() =>
             void handleDisconnectActiveEnvironmentStable(
@@ -203,6 +269,23 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
           }
         >
           <T>Disconnect server</T>
+        </Button>
+      ) : undefined;
+    const unlinkAction =
+      canUnlinkActiveDockyardEnvironment && activeEnvironmentUnavailableState ? (
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={unlinkingEnvironment || disconnectingEnvironment}
+          title={gt`Unlink this machine and delete its history from D7.`}
+          onClick={() =>
+            void handleUnlinkActiveEnvironmentStable(
+              activeEnvironmentUnavailableState.environmentId,
+              activeEnvironmentUnavailableState.label,
+            )
+          }
+        >
+          <T>Unlink</T>
         </Button>
       ) : undefined;
     const environmentReconnecting =
@@ -237,12 +320,16 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         ) : signInMissing ? (
           gt`Reload to reconnect ${{ environment: activeEnvironmentUnavailableState.label }}.`
         ) : activeEnvironment ? (
-          <ConnectionDiagnosisHeadline environment={activeEnvironment} />
+          <ConnectionDiagnosisHeadline
+            environment={activeEnvironment}
+            hostLabel={activeEnvironmentUnavailableState.label}
+          />
         ) : undefined,
         // Actions are right-aligned, so the retry button stays last and stays mounted: Disconnect
         // appearing later or an attempt starting must never slide Disconnect under the cursor.
         actions: (
           <>
+            {unlinkAction}
             {disconnectAction}
             <Button
               size="xs"

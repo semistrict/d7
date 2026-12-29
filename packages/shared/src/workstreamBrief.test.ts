@@ -48,6 +48,7 @@ describe("buildWorkstreamBrief", () => {
         thread("stuck", "idle", { blocked: "No staging access.", next: "Deploy." }),
         thread("paused", "idle", { next: "Add tests." }),
         thread("over", "settled", { ...asks, blocked: "Old." }),
+        thread("quiet-settled", "settled"),
       ],
       [],
     );
@@ -62,7 +63,13 @@ describe("buildWorkstreamBrief", () => {
       ["of-bob", "Pick a color.", "Bob"],
       ["stuck", "No staging access.", null],
     ]);
-    expect(brief.done.map(({ title }) => title)).toEqual(["asks", "answered", "of-bob", "over"]);
+    expect(brief.done.map(({ title }) => title)).toEqual([
+      "asks",
+      "answered",
+      "of-bob",
+      "over",
+      "quiet-settled",
+    ]);
   });
 
   it("lists a pull request that two threads share once, and hands all of it over as text", () => {

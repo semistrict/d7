@@ -102,6 +102,8 @@ export function buildWorkstreamBrief(
         }
         break;
       case "settled":
+        if (!recap?.done) done.push({ ...line("finished", null), at: report.finishedAt ?? 0 });
+        break;
       case "archived":
       case "moved":
       case "deleted":

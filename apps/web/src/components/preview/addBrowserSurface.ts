@@ -30,6 +30,7 @@ export async function addBrowserSurface<E>(input: {
           ...(source.viewport === undefined ? {} : { viewport: source.viewport }),
           ...(source.zoomFactor === undefined ? {} : { zoomFactor: source.zoomFactor }),
           ...(source.colorScheme === undefined ? {} : { colorScheme: source.colorScheme }),
+          ...(source.presentation === undefined ? {} : { presentation: source.presentation }),
           runtime: source.runtime ?? "desktop",
         }),
   });

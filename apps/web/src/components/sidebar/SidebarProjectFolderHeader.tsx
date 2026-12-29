@@ -132,6 +132,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         }}
         data-thread-move-over={dragOver ? "" : undefined}
         onClick={() => props.onToggle(group)}
+        data-touch-menu
         onContextMenu={(event) => {
           event.preventDefault();
           props.onContextMenu(

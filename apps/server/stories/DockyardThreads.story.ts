@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { buildWorkstreamWatchHold } from "@t3tools/contracts/workstreams";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Dockyard 7 And Threads", () => {
@@ -37,6 +38,27 @@ describe("Spec: Dockyard 7 And Threads", () => {
       Story.when(Thread.unsettle(asker)),
       Story.cloudRetiresCoordinator(asker, "ws_rollout"),
       Story.projection(asker, ({ thread }) => assert.equal(thread.settledOverride, "active")),
+    ),
+  );
+
+  it.effect("interrupts and settles an active coordinator when retired with interrupt", () =>
+    story(
+      Story.runningTurn(asker, "Coordinate the rollout"),
+      Story.when(
+        Thread.identify(asker, {
+          name: "Rollout Coordinator",
+          description: "Coordinates the rollout",
+          avatarSeed: "workstream-coordinator:ws_rollout",
+        }),
+      ),
+      Story.cloudRetiresCoordinator(asker, "ws_rollout", { interrupt: true }),
+      Story.turnInterrupts(asker),
+      Story.projection(asker, ({ thread }) => {
+        assert.isNull(thread.persistentIdentity);
+        assert.equal(thread.settledOverride, "settled");
+      }),
+      Story.call(Provider.unloadThread, { threadId: asker }),
+      Story.succeed(Provider.unloadThread),
     ),
   );
 
@@ -353,5 +375,124 @@ describe("Spec: Dockyard 7 And Threads", () => {
       Story.emit(Provider.turnCompleted(asker)),
       holds(0),
     ),
+  );
+
+  it.effect(
+    "syncs workstream watch holds without expiring them, ignores stale seqs, preserves Stop across reconnect, and cleans up against v3 clouds",
+    () => {
+      const missing = Thread.ref("not-started-yet");
+      const watchHold = buildWorkstreamWatchHold({
+        workstreamId: "ws_falsim",
+        holdGen: "gen1",
+        title: "Falsim coverage & exploration improvements",
+        ongoing: true,
+        filterThreadIds: ["t1", "t2", "t3", "t4"],
+        openedAt: "1970-01-01T00:00:00.000Z",
+      });
+      const updatedHold = buildWorkstreamWatchHold({
+        workstreamId: "ws_falsim",
+        holdGen: "gen1",
+        title: "Falsim coverage & exploration improvements",
+        ongoing: true,
+        openedAt: "1970-01-01T00:00:00.000Z",
+      });
+      const nextGenHold = buildWorkstreamWatchHold({
+        workstreamId: "ws_falsim",
+        holdGen: "gen2",
+        title: "Falsim coverage & exploration improvements",
+        ongoing: true,
+        filterThreadIds: ["t1", "t2", "t3", "t4"],
+        openedAt: "1970-01-04T00:00:00.000Z",
+      });
+      return story(
+        Story.runningTurn(asker, "Watch the Falsim workstream"),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.cloudHears({ type: "hello", protocol: 4 }),
+        // A sync mentioning a not-yet-created thread (e.g. coordinator auto-start) never emits released.
+        Story.cloudSyncsHolds({ [asker]: [watchHold], [missing]: [watchHold] }, 2),
+        holds(1),
+        Story.cloudHears(null),
+        Story.shell(asker, (shell) => {
+          assert.deepEqual(
+            shell.pendingBackgroundTasks?.map(({ description, awaited }) => ({
+              description,
+              awaited,
+            })),
+            [
+              {
+                description: "Watching 4 threads in Falsim coverage & exploration improvements",
+                awaited: true,
+              },
+            ],
+          );
+        }),
+        // Stale out-of-order snapshots (lower seq) are ignored instead of dropping the hold.
+        Story.cloudSyncsHolds({}, 1),
+        holds(1),
+        // Workstream watch holds have no fixed deadline and must not expire with a failure turn.
+        Story.advance("3 days"),
+        holds(1),
+        Story.runs(asker, ["completed"]),
+        // Updating the watch summary replaces the hold in place without duplicating it.
+        Story.cloudSyncsHolds({ [asker]: [updatedHold] }, 3),
+        holds(1),
+        Story.projection(asker, (p) =>
+          assert.equal(
+            p.thread.holds?.[0]?.summary,
+            "Watching workstream Falsim coverage & exploration improvements",
+          ),
+        ),
+        // Cloud-driven removal releases the hold silently without waking the thread or echoing released.
+        Story.cloudSyncsHolds({}, 4),
+        holds(0),
+        Story.runs(asker, ["completed"]),
+        Story.cloudHears(null),
+        // Re-opening a new watch generation works cleanly and Stop reports released to the cloud.
+        Story.cloudSyncsHolds({ [asker]: [nextGenHold] }, 5),
+        holds(1),
+        Story.when(Thread.stop(asker)),
+        holds(0),
+        Story.cloudHears({
+          type: "released",
+          threadId: asker,
+          holdIds: ["workstream-watch:ws_falsim:gen2"],
+        }),
+        // Reconnecting while the cloud still lists the stopped hold re-sends released instead of reopening it.
+        Story.cloudReconnects({ syncHolds: { [asker]: [nextGenHold] }, syncHoldsSeq: 5 }),
+        holds(0),
+        Story.cloudHears({
+          type: "released",
+          threadId: asker,
+          holdIds: ["workstream-watch:ws_falsim:gen2"],
+        }),
+        // A queued workstream wake tagged with the stopped holdId is refused instead of waking the thread.
+        Story.cloudDelivers(asker, "workstream-watch:ws_falsim:stale-wake", "Stale update", {
+          holdId: nextGenHold.id,
+        }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "workstream-watch:ws_falsim:stale-wake",
+          outcome: { type: "refused", reason: "it is no longer waiting." },
+        }),
+        // Reconnecting to an older v3 cloud clears local holds without discarding unacknowledged Stop releases.
+        Story.cloudReconnects({}),
+        holds(0),
+        Story.cloudReconnects({ syncHolds: {}, syncHoldsSeq: 6 }),
+        Story.cloudHears({
+          type: "released",
+          threadId: asker,
+          holdIds: ["workstream-watch:ws_falsim:gen2"],
+        }),
+        // A post-welcome sync-holds omitting gen2 confirms it; starting a new run opens a fresh watch cleanly.
+        Story.cloudSyncsHolds({}, 7),
+        Story.when(Thread.send(asker, "Start watching again")),
+        Story.turnStarts(asker, "Start watching again"),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.cloudSyncsHolds({ [asker]: [watchHold] }, 8),
+        holds(1),
+        Story.cloudReconnects({}),
+        holds(0),
+      );
+    },
   );
 });

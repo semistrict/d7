@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { msg, part, plural, T, useGT, Var } from "gt-react";
@@ -16,9 +17,8 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { isDockyardCloud } from "~/cloud/publicConfig";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
-import { DOCKYARD_ORIGIN, type DockyardContext } from "~/lib/dockyardApi";
+import { type DockyardContext } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShellSelector } from "~/state/entities";
 import { environmentThreadDetails } from "~/state/threads";
@@ -26,6 +26,7 @@ import { useLocalDockyardLinkState } from "../../settings/DockyardMachines";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
+import { ThreadHoverCardPopup } from "../../ThreadHoverCard";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
@@ -33,6 +34,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
+import { Tooltip, TooltipTrigger } from "../../ui/tooltip";
 import {
   linkWorkstreamThread,
   markMentionsRead,
@@ -58,9 +60,12 @@ import {
   useThreadAccess,
   useThreadPeers,
   useThreadTypingPeers,
+  useWorkstreamById,
   useWorkstreams,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
+import { resolveDockyardShareOrigin, WorkstreamChipHoverCard } from "./WorkstreamContextChip";
 
 const EMPTY_MESSAGES: NonNullable<EnvironmentThreadStructure["projection"]["messages"]> = [];
 
@@ -75,12 +80,49 @@ export function ThreadWorkstreamChip({
 }: {
   readonly linkedWorkstreams: ReadonlyArray<ThreadLinkedWorkstreamRef> | undefined;
 }) {
-  if (!linkedWorkstreams || linkedWorkstreams.length === 0) {
+  const primary = linkedWorkstreams?.[0] ?? null;
+  const workstream = useWorkstreamById(primary?.id ?? null);
+  if (!linkedWorkstreams || !primary) {
     return null;
   }
-  const primary = linkedWorkstreams[0]!;
   const extraCount = linkedWorkstreams.length - 1;
+  const extraTitles = linkedWorkstreams
+    .slice(1)
+    .map((ws) => ws.title)
+    .join(", ");
   const allTitles = linkedWorkstreams.map((ws) => ws.title).join(", ");
+  const badge = (
+    <Badge
+      variant="outline"
+      size="sm"
+      data-thread-workstream-chip="true"
+      render={<Link to="/workstreams/$workstreamId" params={{ workstreamId: primary.id }} />}
+    >
+      <WorkstreamAvatar workstream={primary} size={12} className="size-3" />
+      <span className="max-w-24 truncate sm:max-w-36">{workstream?.title ?? primary.title}</span>
+      {extraCount > 0 ? (
+        <span className="tabular-nums text-muted-foreground">+{extraCount}</span>
+      ) : null}
+    </Badge>
+  );
+
+  if (workstream) {
+    return (
+      <Tooltip>
+        <TooltipTrigger render={badge} />
+        <ThreadHoverCardPopup side="bottom" align="end">
+          <WorkstreamChipHoverCard workstream={workstream} />
+          {extraCount > 0 ? (
+            <div className="border-t border-border/60 px-1 pt-2 text-2xs text-muted-foreground">
+              <T>
+                Also linked: <Var>{extraTitles}</Var>
+              </T>
+            </div>
+          ) : null}
+        </ThreadHoverCardPopup>
+      </Tooltip>
+    );
+  }
 
   return (
     <SharedTooltipTrigger
@@ -95,20 +137,7 @@ export function ThreadWorkstreamChip({
           </T>
         )
       }
-      render={
-        <Badge
-          variant="outline"
-          size="sm"
-          data-thread-workstream-chip="true"
-          render={<Link to="/workstreams/$workstreamId" params={{ workstreamId: primary.id }} />}
-        >
-          <LayersIcon aria-hidden="true" />
-          <span className="max-w-24 truncate sm:max-w-36">{primary.title}</span>
-          {extraCount > 0 ? (
-            <span className="tabular-nums text-muted-foreground">+{extraCount}</span>
-          ) : null}
-        </Badge>
-      }
+      render={badge}
     />
   );
 }
@@ -151,13 +180,7 @@ export function ThreadAccessSharePopover({
   const ownerUserId = access?.ownerUserId ?? context.user.userId;
   const normalizedTitle = threadTitle?.trim() || null;
 
-  const shareOrigin = isDockyardCloud()
-    ? window.location.origin
-    : linkState?.origin && linkState.origin !== DOCKYARD_ORIGIN
-      ? linkState.origin
-      : context.activeOrg.slug
-        ? `https://${context.activeOrg.slug}.d7.semistrict.com`
-        : DOCKYARD_ORIGIN;
+  const shareOrigin = resolveDockyardShareOrigin(context, linkState?.origin);
   const shareUrl = `${shareOrigin.replace(/\/+$/g, "")}/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
 
   const saveAccess = async (patch: {
@@ -472,7 +495,7 @@ function ThreadMultiplayerBarConnected({
   const [linkWorkstreamOpen, setLinkWorkstreamOpen] = useState(false);
   const [linkingWorkstreamId, setLinkingWorkstreamId] = useState<string | null>(null);
 
-  const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const visibleWorkstreams = workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const hasUnreadThreadMentions = mentions.some(
     (mention) =>
       mention.readAt === null && mention.targetKind === "thread" && mention.threadId === threadId,
@@ -911,7 +934,7 @@ function ThreadMultiplayerBarConnected({
                       onClick={() => void handleToggleWorkstreamLink(workstream)}
                       className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/50"
                     >
-                      <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
                       <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                         {workstream.title}
                       </span>

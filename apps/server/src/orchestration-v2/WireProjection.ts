@@ -472,7 +472,6 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
 function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "notification": {
-      if (item.source.kind !== "command") return item;
       const detail = truncateDetail(item.detail);
       return detail === item.detail ? item : { ...item, detail, detailTruncated: true };
     }

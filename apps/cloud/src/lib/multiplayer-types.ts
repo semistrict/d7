@@ -1,16 +1,31 @@
 import type { CloudMemory } from "@t3tools/contracts/cloudMemories";
 import type { CloudProject } from "@t3tools/contracts/cloudProjects";
+import type { CloudReview } from "@t3tools/contracts/cloudReviews";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
   ThreadAccessMode,
   ThreadAccessRole,
   WorkstreamCoordinator,
+  WorkstreamCoordinatorModelOption,
+  WorkstreamCoordinatorModelSelection,
+  WorkstreamPersistentAgent,
   WorkstreamRevision,
+  WorkstreamTaskPriority,
   WorkstreamThreadDefaults,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 
-export type { ThreadAccessMode, ThreadAccessRole, WorkstreamCoordinator, WorkstreamThreadDefaults };
+export type {
+  ThreadAccessMode,
+  ThreadAccessRole,
+  WorkstreamCoordinator,
+  WorkstreamCoordinatorModelOption,
+  WorkstreamCoordinatorModelSelection,
+  WorkstreamPersistentAgent,
+  WorkstreamTaskPriority,
+  WorkstreamThreadDefaults,
+};
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -135,6 +150,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly teamSlug: string | null;
   readonly projectRepos?: ReadonlyArray<string>;
   readonly threadDefaults?: WorkstreamThreadDefaults | null;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
   readonly participantUserIds: ReadonlyArray<string>;
   readonly participantTeamIds: ReadonlyArray<string>;
   readonly taskCount: number;
@@ -146,6 +162,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly noteCount: number;
   readonly threadCount: number;
   readonly coordinator?: WorkstreamCoordinator | null;
+  readonly persistentAgent?: WorkstreamPersistentAgent | null;
   readonly createdByUserId: string;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -158,6 +175,10 @@ export interface WorkstreamItemRecord {
   readonly title: string;
   readonly body: string;
   readonly status: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
+  readonly priority?: WorkstreamTaskPriority | null;
+  readonly sortOrder?: number | null;
+  readonly tags?: ReadonlyArray<string>;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly author: WorkstreamAuthor;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -180,6 +201,7 @@ export interface WorkstreamDetail {
   readonly workstream: WorkstreamSummary;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+  readonly coordinatorThread?: WorkstreamLinkedThread | null;
 }
 
 export interface WorkstreamCatchUp {
@@ -207,6 +229,10 @@ export interface WorkstreamContextTask {
   readonly id: string;
   readonly title: string;
   readonly status: WorkstreamTaskStatus;
+  readonly priority?: WorkstreamTaskPriority | null;
+  readonly sortOrder?: number | null;
+  readonly tags?: ReadonlyArray<string>;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly claimedBy: string | null;
 }
 
@@ -233,6 +259,15 @@ export interface OrgPresencePeer {
   readonly updatedAt: number;
 }
 
+export interface OrgMachineStatus {
+  readonly machineId: string;
+  readonly environmentId: string;
+  readonly ownerUserId: string;
+  readonly label: string | null;
+  readonly online: boolean;
+  readonly updatedAt: number;
+}
+
 export interface ThreadLinkedWorkstreamRef {
   readonly id: string;
   readonly title: string;
@@ -251,6 +286,12 @@ export interface ThreadAccessSummary {
   readonly myRole: ThreadAccessRole;
   readonly updatedAt?: number;
   readonly linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>;
+  readonly projectId?: string | null;
+  readonly cloudProjectId?: string | null;
+  readonly projectTitle?: string | null;
+  readonly projectRepoKey?: string | null;
+  readonly projectIcon?: ProjectIconOverride | null;
+  readonly projectFaviconDataUrl?: string | null;
 }
 
 export interface OrgThreadAccessRequest {
@@ -327,6 +368,8 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly reviews?: ReadonlyArray<CloudReview>;
+      readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
       readonly mentions: ReadonlyArray<OrgMentionNotification>;
@@ -337,10 +380,18 @@ export type MultiplayerLiveServerEvent =
       readonly pendingTaskSuggestions: ReadonlyArray<OrgPickupableTask>;
     }
   | { readonly type: "peers"; readonly peers: ReadonlyArray<OrgPresencePeer> }
+  | { readonly type: "machine.status"; readonly machine: OrgMachineStatus }
+  | {
+      readonly type: "machine.removed";
+      readonly machineId: string;
+      readonly ownerUserId: string;
+      readonly environmentId: string | null;
+    }
   | { readonly type: "project.upserted"; readonly project: CloudProject }
   | { readonly type: "project.deleted"; readonly projectId: string }
   | { readonly type: "memory.upserted"; readonly memory: CloudMemory }
   | { readonly type: "memory.deleted"; readonly memoryId: string }
+  | { readonly type: "review.upserted"; readonly review: CloudReview }
   | { readonly type: "workstream.upserted"; readonly workstream: WorkstreamSummary }
   | {
       readonly type: "workstream.deleted";
@@ -361,9 +412,17 @@ export type MultiplayerLiveServerEvent =
       readonly workstream: WorkstreamSummary;
     }
   | {
+      readonly type: "workstream.items.reordered";
+      readonly workstreamId: string;
+      readonly itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>;
+      readonly updatedAt?: number;
+      readonly workstream: WorkstreamSummary;
+    }
+  | {
       readonly type: "workstream.threads.updated";
       readonly workstreamId: string;
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+      readonly coordinatorThread?: WorkstreamLinkedThread | null;
       readonly workstream: WorkstreamSummary;
     }
   | {

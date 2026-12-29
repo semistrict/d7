@@ -8,8 +8,10 @@ import {
   type HotbedThreadCommandsResult,
 } from "@t3tools/contracts/hotbed";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { parseHotbedTokenJson, type HotbedControllerAuth } from "@t3tools/shared/hotbedAuth";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -17,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as DockyardLink from "../cloud/DockyardLink.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
 const EMPTY_RESULT: HotbedThreadCommandsResult = {
@@ -26,6 +29,9 @@ const EMPTY_RESULT: HotbedThreadCommandsResult = {
 };
 
 const MAX_ERROR_DETAIL_CHARS = 200;
+const HOTBED_TOKEN_HIT_TTL_MS = 60_000;
+const HOTBED_TOKEN_MISS_TTL_MS = 15_000;
+const HOTBED_TOKEN_JQ = "{controller,token}";
 
 // Project live commands and bound argv so large inline scripts never blow past maxOutputBytes.
 const SESSION_STATUS_JQ =
@@ -213,27 +219,45 @@ export class HotbedCommands extends Context.Service<
     readonly stopCommand: (
       input: HotbedStopCommandInput,
     ) => Effect.Effect<void, HotbedCommandError>;
+    /** Server-internal ambient auth for embedded Hotbed Cockpit views; never expose over RPC. */
+    readonly getControllerAuth: Effect.Effect<HotbedControllerAuth | null>;
   }
 >()("t3/hotbed/HotbedCommands") {}
 
 const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
+  const resolveController = yield* DockyardLink.makeLinkedHotbedControllerResolver;
   const command = yield* resolveHotbedCommand;
   const scope = yield* Effect.scope;
   const inFlight = new Map<
     ThreadId,
     Deferred.Deferred<HotbedThreadCommandsResult, HotbedCommandError>
   >();
+  let cachedAuth: {
+    readonly value: HotbedControllerAuth | null;
+    readonly expiresAt: number;
+  } | null = null;
+  let authInFlight: Deferred.Deferred<HotbedControllerAuth | null> | null = null;
+
+  const commandEnv = Effect.gen(function* () {
+    const controller = yield* resolveController();
+    const env: NodeJS.ProcessEnv = {
+      HOTBED_SESSION: "",
+      ...(controller ? { HOTBED_CONTROLLER: controller } : {}),
+    };
+    return env;
+  });
 
   const readThreadCommands = Effect.fn("HotbedCommands.readThreadCommands")(function* (
     threadId: ThreadId,
   ): Effect.fn.Return<HotbedThreadCommandsResult, HotbedCommandError> {
     if (!command) return EMPTY_RESULT;
+    const env = yield* commandEnv;
     const result = yield* runner
       .run({
         command,
         args: ["session", "status", "--t3code-thread-id", threadId, "--jq", SESSION_STATUS_JQ],
-        env: { HOTBED_SESSION: "" },
+        env,
         timeout: "6 seconds",
         maxOutputBytes: 64 * 1024,
       })
@@ -294,6 +318,7 @@ const make = Effect.gen(function* () {
       commandId: input.commandId,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     });
+    const env = yield* commandEnv;
     const result = yield* runner
       .run({
         command,
@@ -306,7 +331,7 @@ const make = Effect.gen(function* () {
           "--jq",
           ".id",
         ],
-        env: { HOTBED_SESSION: "" },
+        env,
         timeout: "10 seconds",
         maxOutputBytes: 16 * 1024,
         outputMode: "truncate",
@@ -316,9 +341,61 @@ const make = Effect.gen(function* () {
     return yield* mapCliFailure("stop", result);
   });
 
+  const readControllerAuth = Effect.fn("HotbedCommands.readControllerAuth")(function* () {
+    if (!command) return null;
+    const env = yield* commandEnv;
+    const result = yield* runner
+      .run({
+        command,
+        args: ["token", "--jq", HOTBED_TOKEN_JQ],
+        env,
+        timeout: "3 seconds",
+        maxOutputBytes: 8 * 1024,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (result === null || result.code !== 0) return null;
+    return parseHotbedTokenJson(result.stdout);
+  });
+
+  const getControllerAuth = Effect.gen(function* () {
+    if (!command) return null;
+    const now = yield* Clock.currentTimeMillis;
+    if (cachedAuth !== null && now < cachedAuth.expiresAt) {
+      return cachedAuth.value;
+    }
+    const deferred = yield* Effect.suspend(() => {
+      if (authInFlight !== null) return Effect.succeed(authInFlight);
+      const next = Deferred.makeUnsafe<HotbedControllerAuth | null>();
+      authInFlight = next;
+      return readControllerAuth().pipe(
+        Effect.tap((value) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.map((doneAt) => {
+              cachedAuth = {
+                value,
+                expiresAt:
+                  doneAt + (value !== null ? HOTBED_TOKEN_HIT_TTL_MS : HOTBED_TOKEN_MISS_TTL_MS),
+              };
+            }),
+          ),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (authInFlight === next) authInFlight = null;
+          }),
+        ),
+        Deferred.into(next),
+        Effect.forkIn(scope),
+        Effect.as(next),
+      );
+    }).pipe(Effect.uninterruptible);
+    return yield* Deferred.await(deferred);
+  }).pipe(Effect.withSpan("HotbedCommands.getControllerAuth"));
+
   return HotbedCommands.of({
     getThreadCommands,
     stopCommand,
+    getControllerAuth,
   });
 });
 
@@ -333,5 +410,6 @@ export const layerNoop = Layer.succeed(
     stopCommand: Effect.fn("HotbedCommands.stopCommand")(() =>
       Effect.fail(new HotbedCommandError({ reason: "unavailable" })),
     ),
+    getControllerAuth: Effect.succeed(null),
   }),
 );

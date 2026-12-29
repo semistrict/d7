@@ -5,6 +5,7 @@ import { CallingThread } from "../../../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../../../cloud/DockyardTaskClient.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as SpawnWorkstreams from "../../SpawnWorkstreams.ts";
 import {
   makeWorkstreamOperations,
   type WorkstreamOperations,
@@ -20,13 +21,18 @@ const run =
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const client = yield* DockyardTaskClient.DockyardTaskClient;
+      const threadId = scope.thread?.threadId;
       const operations: WorkstreamOperations = makeWorkstreamOperations(client, {
-        threadId: scope.thread?.threadId,
+        threadId,
         provenance: (relevantPaths) => client.collectProvenance(scope, relevantPaths),
+        ...(threadId === undefined
+          ? {}
+          : {
+              onWorkstreamCreated: (workstreamId) =>
+                SpawnWorkstreams.rememberWorkstream(threadId, workstreamId),
+            }),
       });
-      return yield* operations[name](input).pipe(
-        Effect.provideService(CallingThread, scope.thread?.threadId),
-      );
+      return yield* operations[name](input).pipe(Effect.provideService(CallingThread, threadId));
     });
 
 const read = <Name extends WorkstreamToolName>(name: Name) => McpToolAccess.reads(run(name));
@@ -48,6 +54,7 @@ const handlers = {
   d7_list_members: read("d7_list_members"),
   d7_add_workstream_item: write("d7_add_workstream_item", "add D7 workstream items"),
   d7_update_workstream_item: write("d7_update_workstream_item", "update D7 workstream items"),
+  d7_reorder_workstream_tasks: write("d7_reorder_workstream_tasks", "reorder D7 workstream tasks"),
   d7_delete_workstream_item: write("d7_delete_workstream_item", "delete D7 workstream items"),
   d7_link_workstream_thread: write("d7_link_workstream_thread", "link threads to D7 workstreams"),
   d7_unlink_workstream_thread: write(

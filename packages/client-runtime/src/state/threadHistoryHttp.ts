@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { restoreHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import { hydrateHistoryPageNotificationDetails } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -54,5 +55,7 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
     timeoutMs: input.timeoutMs ?? DEFAULT_THREAD_HISTORY_TIMEOUT_MS,
     request: ({ client, headers }) =>
       client.threadHistoryPage({ ...endpoint, headers: withOrchestrationProtocolHeader(headers) }),
-  }).pipe(Effect.map(restoreHistoryPageBodies));
+  }).pipe(
+    Effect.map((page) => hydrateHistoryPageNotificationDetails(restoreHistoryPageBodies(page))),
+  );
 });

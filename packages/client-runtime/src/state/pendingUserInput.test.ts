@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
+  isPendingUserInputQuestionAnswered,
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
@@ -158,5 +159,68 @@ describe("buildPendingUserInputAnswers", () => {
         scope,
       }),
     ).toBeNull();
+  });
+
+  it("combines selected options and custom text for multi-select questions", () => {
+    const extrasQuestion = {
+      id: "extras",
+      header: "Extras",
+      question: "Which extras do you want?",
+      options: [{ label: "Lint" }, { label: "Tests" }, { label: "CI" }],
+      multiSelect: true,
+    } as const;
+
+    const checked = togglePendingUserInputOptionSelection(extrasQuestion, undefined, "Lint");
+    const withCustom = setPendingUserInputCustomAnswer(extrasQuestion, checked, "Also typecheck");
+    expect(isPendingUserInputOptionSelected(extrasQuestion, withCustom, "Lint")).toBe(true);
+    expect(resolvePendingUserInputAnswer(extrasQuestion, withCustom)).toEqual([
+      "Lint",
+      "Also typecheck",
+    ]);
+
+    const toggledSecond = togglePendingUserInputOptionSelection(extrasQuestion, withCustom, "CI");
+    expect(toggledSecond.customAnswer).toBe("Also typecheck");
+    expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "Lint")).toBe(true);
+    expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "CI")).toBe(true);
+    expect(resolvePendingUserInputAnswer(extrasQuestion, toggledSecond)).toEqual([
+      "Lint",
+      "CI",
+      "Also typecheck",
+    ]);
+
+    const customOnly = setPendingUserInputCustomAnswer(extrasQuestion, undefined, "Just docs");
+    expect(resolvePendingUserInputAnswer(extrasQuestion, customOnly)).toEqual(["Just docs"]);
+
+    const minRequired = { ...extrasQuestion, required: true, minSelections: 2 };
+    expect(resolvePendingUserInputAnswer(minRequired, withCustom)).toBeNull();
+    expect(isPendingUserInputQuestionAnswered(minRequired, withCustom)).toBe(false);
+    expect(resolvePendingUserInputAnswer(minRequired, toggledSecond)).toEqual([
+      "Lint",
+      "CI",
+      "Also typecheck",
+    ]);
+    expect(isPendingUserInputQuestionAnswered(minRequired, toggledSecond)).toBe(true);
+
+    // Optional minSelections validates checked options (never counts custom text toward it),
+    // while still permitting Other alone when zero options are checked.
+    const optionalMin = { ...extrasQuestion, minSelections: 2 };
+    expect(resolvePendingUserInputAnswer(optionalMin, withCustom)).toBeNull();
+    expect(resolvePendingUserInputAnswer(optionalMin, customOnly)).toEqual(["Just docs"]);
+    expect(resolvePendingUserInputAnswer(optionalMin, toggledSecond)).toEqual([
+      "Lint",
+      "CI",
+      "Also typecheck",
+    ]);
+
+    // A provider option whose exact value is "" counts as answered when selected.
+    const emptyValueQuestion = {
+      id: "mode",
+      options: [{ label: "Default", value: "" }],
+      multiSelect: false,
+    } as const;
+    expect(
+      isPendingUserInputQuestionAnswered(emptyValueQuestion, { selectedOptionValues: [""] }),
+    ).toBe(true);
+    expect(isPendingUserInputQuestionAnswered(extrasQuestion, {})).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import type { ClockStore } from "@t3tools/client-runtime/clock";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { getPageViewEpoch, subscribePageViewEpoch } from "./documentActivity";
 import { visibleClock } from "./visibleClock";
 
 function fakeWindow(visibilityState: DocumentVisibilityState) {
@@ -115,5 +116,35 @@ describe("visibleClock", () => {
     setVisibility("visible");
     view.dispatchEvent(new Event("focus"));
     expect(onReturn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("pageViewEpoch", () => {
+  it("returns null while hidden and bumps the epoch once per return across visibility and pageshow", () => {
+    const { view, setVisibility } = fakeWindow("visible");
+    const onChange = vi.fn();
+    const unsubscribe = subscribePageViewEpoch(onChange, view);
+
+    expect(getPageViewEpoch(view)).toBe(1);
+
+    // Cold pageshow with persisted=false does not bump the initial session.
+    view.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
+    expect(getPageViewEpoch(view)).toBe(1);
+
+    // Hide + return via visibilitychange followed by persisted pageshow bumps once.
+    setVisibility("hidden");
+    expect(getPageViewEpoch(view)).toBeNull();
+    setVisibility("visible");
+    expect(getPageViewEpoch(view)).toBe(2);
+    view.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    expect(getPageViewEpoch(view)).toBe(2);
+
+    // pagehide + pageshow without visibilitychange also bumps on return.
+    view.dispatchEvent(new Event("pagehide"));
+    expect(getPageViewEpoch(view)).toBeNull();
+    view.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
+    expect(getPageViewEpoch(view)).toBe(3);
+
+    unsubscribe();
   });
 });

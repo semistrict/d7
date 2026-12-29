@@ -15,11 +15,11 @@ export const ThreadHold = Schema.Struct({
   /** What the thread waits for, as in "Waiting for an answer from Fix login". */
   summary: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
   openedAt: IsoDateTime,
-  /** From then on this environment ends the hold itself, so it cannot outlive the cloud. */
-  expiresAt: IsoDateTime,
-  /** What the agent is told when that happens. */
-  expiredMessage: TrimmedNonEmptyString.check(
-    Schema.isMaxLength(THREAD_HOLD_EXPIRED_MESSAGE_MAX_CHARS),
+  /** From then on this environment ends the hold itself, so it cannot outlive the cloud. Omit when there is no fixed deadline. */
+  expiresAt: Schema.optional(IsoDateTime),
+  /** What the agent is told when that happens. Omit when ending the hold should not wake the thread. */
+  expiredMessage: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(THREAD_HOLD_EXPIRED_MESSAGE_MAX_CHARS)),
   ),
 });
 export type ThreadHold = typeof ThreadHold.Type;

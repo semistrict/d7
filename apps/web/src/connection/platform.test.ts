@@ -17,6 +17,7 @@ import { afterEach, vi } from "vite-plus/test";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
+  Wakeups,
 } from "@t3tools/client-runtime/connection";
 
 import {
@@ -28,6 +29,7 @@ import {
   provisionDesktopSshEnvironment,
   resolveDesktopPrimaryBearerToken,
   secondaryRegistrationsToRetainAfterTopologyRead,
+  webPageReturnWakeup,
 } from "./platform.ts";
 import { APP_VERSION } from "../branding.ts";
 
@@ -560,4 +562,51 @@ describe("desktop primary bearer refresh", () => {
       expect(signal.aborted).toBe(true);
     }),
   );
+});
+
+describe("webPageReturnWakeup", () => {
+  it("emits application-active-long after long suspension or bfcache restore", () => {
+    expect(webPageReturnWakeup(null, 50_000)).toBe("application-active");
+    expect(webPageReturnWakeup(45_000, 50_000)).toBe("application-active");
+    expect(webPageReturnWakeup(40_000, 50_000)).toBe("application-active-long");
+    expect(webPageReturnWakeup(10_000, 50_000)).toBe("application-active-long");
+    expect(webPageReturnWakeup(null, 50_000, true)).toBe("application-active-long");
+  });
+
+  it("emits application-active-probe for short hides on mobile web", () => {
+    expect(webPageReturnWakeup(null, 50_000, false, true)).toBe("application-active-probe");
+    expect(webPageReturnWakeup(45_000, 50_000, false, true)).toBe("application-active-probe");
+    expect(webPageReturnWakeup(40_000, 50_000, false, true)).toBe("application-active-long");
+    expect(webPageReturnWakeup(null, 50_000, true, true)).toBe("application-active-long");
+  });
+
+  it("emits one long wake for short BFCache restores regardless of pageshow/visibilitychange order", () => {
+    // Order 1: persisted pagehide -> visibilitychange(visible) -> persisted pageshow
+    const first = Wakeups.createWebPageReturnTracker({
+      initiallyVisible: true,
+      initialNowMs: 0,
+      mobile: true,
+    });
+    first.onPageHide(1_000, true);
+    expect(first.onVisibilityChange(true, 6_000)).toBe("application-active-long");
+    expect(first.onPageShow(true, 6_010, true)).toBeNull();
+
+    // Order 2: persisted pageshow arrives while hidden -> visibilitychange(visible)
+    const second = Wakeups.createWebPageReturnTracker({
+      initiallyVisible: true,
+      initialNowMs: 0,
+      mobile: true,
+    });
+    second.onVisibilityChange(false, 1_000);
+    expect(second.onPageShow(false, 6_000, true)).toBeNull();
+    expect(second.onVisibilityChange(true, 6_010)).toBe("application-active-long");
+
+    // Order 3: non-persisted cold pageshow does not emit a wakeup
+    const third = Wakeups.createWebPageReturnTracker({
+      initiallyVisible: true,
+      initialNowMs: 0,
+      mobile: false,
+    });
+    expect(third.onPageShow(true, 50, false)).toBeNull();
+  });
 });

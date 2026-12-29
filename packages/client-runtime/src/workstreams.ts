@@ -1,13 +1,46 @@
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import {
+  cloudProjectRepoInfoFromIdentity,
+  normalizeCloudProjectRepoKey,
+  normalizeCloudProjectRepoSlug,
+  type CloudProject,
+} from "@t3tools/contracts/cloudProjects";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  MAX_WORKSTREAM_TASK_PROJECT_REPOS,
+  MAX_WORKSTREAM_TASK_TAGS,
+  WORKSTREAM_TASK_PRIORITIES,
+  formatWorkstreamCoordinatorDescription,
+  formatWorkstreamCoordinatorName,
+  isClosedWorkstreamStatus,
+  isWorkstreamCoordinatorThreadId,
+  isWorkstreamTaskPriority,
+  matchesWorkstreamTaskProjectFilter,
+  matchesWorkstreamTaskTagFilters,
+  normalizeWorkstreamTaskProjectRepo,
+  normalizeWorkstreamTaskTag,
+  parseWorkstreamTaskTag,
+  sanitizeWorkstreamCoordinatorModelSelection,
+  sanitizeWorkstreamTaskProjectRepos,
   sanitizeWorkstreamThreadDefaults,
+  slugifyWorkstreamTitle,
   workstreamCoordinatorAvatarSeed,
+  workstreamTaskPriorityRank,
   type ThreadAccessMode,
   type ThreadAccessRole,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
   type WorkstreamRevision,
+  type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
   type WorkstreamThreadEnvMode,
@@ -15,24 +48,52 @@ import {
   type WorkstreamThreadRuntimeMode,
   type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
+import { createModelSelection } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { foldSearchText } from "@t3tools/shared/path";
+import {
+  buildWorkstreamBrief,
+  workstreamPullRequests,
+  type BriefItem,
+  type BriefLine,
+  type BriefReason,
+} from "@t3tools/shared/workstreamBrief";
 
+import type { LocalProjectLike } from "./cloudProjects.ts";
+import { createSharedThreadProjectLookup, type SharedThreadLike } from "./sharedThreads.ts";
 import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export {
   DEFAULT_THREAD_ACCESS_MODE,
+  MAX_WORKSTREAM_TASK_PROJECT_REPOS,
+  MAX_WORKSTREAM_TASK_TAGS,
+  WORKSTREAM_TASK_PRIORITIES,
+  isClosedWorkstreamStatus,
+  isWorkstreamTaskPriority,
+  normalizeWorkstreamTaskProjectRepo,
+  normalizeWorkstreamTaskTag,
+  parseWorkstreamTaskTag,
+  sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
+  slugifyWorkstreamTitle,
   workstreamCoordinatorAvatarSeed,
   type ThreadAccessMode,
   type ThreadAccessRole,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamCoordinatorModelOption,
+  type WorkstreamCoordinatorModelSelection,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
+  type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
   type WorkstreamThreadEnvMode,
   type WorkstreamThreadRuntimeMode,
 };
+
+export type WorkstreamTaskPriorityFilter = WorkstreamTaskPriority | "none";
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -137,6 +198,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly teamSlug: string | null;
   readonly projectRepos?: ReadonlyArray<string>;
   readonly threadDefaults?: WorkstreamThreadDefaults | null;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
   readonly participantUserIds?: ReadonlyArray<string>;
   readonly participantTeamIds?: ReadonlyArray<string>;
   readonly taskCount?: number;
@@ -148,6 +210,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly noteCount?: number;
   readonly threadCount?: number;
   readonly coordinator?: WorkstreamCoordinator | null;
+  readonly persistentAgent?: WorkstreamPersistentAgent | null;
   readonly createdAt?: string;
   readonly updatedAt?: string;
   readonly createdBy?: MultiplayerAuthor | null;
@@ -160,6 +223,10 @@ export interface WorkstreamItemRecord {
   readonly title: string;
   readonly body: string;
   readonly status: WorkstreamItemStatus;
+  readonly priority?: WorkstreamTaskPriority | null;
+  readonly sortOrder?: number | null;
+  readonly tags?: ReadonlyArray<string>;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly author: MultiplayerAuthor;
   readonly prompt?: string | null;
   readonly filingState?: WorkstreamTaskFilingState;
@@ -202,6 +269,7 @@ export interface WorkstreamDetail {
   readonly workstream: WorkstreamSummary;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+  readonly coordinatorThread?: WorkstreamLinkedThread | null;
 }
 
 export type LocalWorkstreamThreadShell = Pick<
@@ -323,32 +391,189 @@ export function overlayLocalWorkstreamThreads(
   });
 }
 
-const COORDINATOR_NAME_MAX_CHARS = 80;
-const COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
+export function resolveWorkstreamCoordinatorAvatarSeed(workstream: {
+  readonly id: string;
+  readonly coordinator?: Pick<WorkstreamCoordinator, "avatarSeed"> | null | undefined;
+}): string {
+  return (
+    workstream.coordinator?.avatarSeed?.trim() || workstreamCoordinatorAvatarSeed(workstream.id)
+  );
+}
+
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+
+export function toCoordinatorModelSelection(
+  saved: WorkstreamCoordinatorModelSelection | null | undefined,
+): ModelSelection | null {
+  const sanitized = sanitizeWorkstreamCoordinatorModelSelection(saved);
+  if (!sanitized) return null;
+  const instanceId = decodeProviderInstanceId(sanitized.instanceId);
+  if (Option.isNone(instanceId)) return null;
+  return createModelSelection(
+    instanceId.value,
+    sanitized.model,
+    sanitized.options?.map((option) => ({
+      id: TrimmedNonEmptyString.make(option.id),
+      value:
+        typeof option.value === "boolean" ? option.value : TrimmedNonEmptyString.make(option.value),
+    })),
+  );
+}
+
+export interface WorkstreamCoordinatorModelSaveResult {
+  readonly ok: boolean;
+  readonly error?: string | undefined;
+}
+
+/**
+ * Serializes and coalesces coordinator model saves per workstream so rapid picker edits
+ * (e.g. model + effort + tier) never persist out of order on the server.
+ */
+export function createWorkstreamCoordinatorModelSaver<
+  TResult extends WorkstreamCoordinatorModelSaveResult,
+>(
+  save: (workstreamId: string, selection: WorkstreamCoordinatorModelSelection) => Promise<TResult>,
+) {
+  const queues = new Map<
+    string,
+    {
+      inFlight: boolean;
+      pending: {
+        readonly selection: WorkstreamCoordinatorModelSelection;
+        readonly onSettled?: ((result: TResult, isLatest: boolean) => void) | undefined;
+      } | null;
+      waiters: Array<() => void>;
+    }
+  >();
+
+  const drain = async (workstreamId: string): Promise<void> => {
+    const queue = queues.get(workstreamId);
+    if (!queue || queue.inFlight) return;
+    queue.inFlight = true;
+    try {
+      while (queue.pending !== null) {
+        const current = queue.pending;
+        queue.pending = null;
+        const result = await save(workstreamId, current.selection);
+        const isLatest = queue.pending === null;
+        current.onSettled?.(result, isLatest);
+      }
+    } finally {
+      queue.inFlight = false;
+      if (queue.pending !== null) {
+        void drain(workstreamId);
+      } else {
+        const waiters = queue.waiters;
+        queues.delete(workstreamId);
+        for (const resolve of waiters) {
+          resolve();
+        }
+      }
+    }
+  };
+
+  return {
+    enqueue(
+      workstreamId: string,
+      selection: WorkstreamCoordinatorModelSelection,
+      onSettled?: (result: TResult, isLatest: boolean) => void,
+    ): void {
+      let queue = queues.get(workstreamId);
+      if (!queue) {
+        queue = { inFlight: false, pending: null, waiters: [] };
+        queues.set(workstreamId, queue);
+      }
+      queue.pending = { selection, onSettled };
+      if (!queue.inFlight) {
+        void drain(workstreamId);
+      }
+    },
+    hasPendingOrInFlight(workstreamId: string): boolean {
+      const queue = queues.get(workstreamId);
+      return Boolean(queue && (queue.inFlight || queue.pending !== null));
+    },
+    flush(workstreamId: string): Promise<void> {
+      const queue = queues.get(workstreamId);
+      if (!queue || (!queue.inFlight && queue.pending === null)) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        queue.waiters.push(resolve);
+      });
+    },
+  };
+}
+
+/**
+ * Resolves the set of thread IDs associated with a workstream from its detail,
+ * coordinator, pending drafts, and (while detail is loading) thread-access snapshots.
+ */
+export function resolveWorkstreamThreadIds(input: {
+  readonly workstreamId: string;
+  readonly workstream?: Pick<WorkstreamSummary, "id" | "coordinator"> | null | undefined;
+  readonly detail?: Pick<WorkstreamDetail, "threads"> | null | undefined;
+  readonly threadAccessList?:
+    | Iterable<
+        | {
+            readonly threadId: string;
+            readonly linkedWorkstreams?: ReadonlyArray<{ readonly id: string }> | undefined;
+          }
+        | null
+        | undefined
+      >
+    | null
+    | undefined;
+  readonly pendingDraftWorkstreams?:
+    | ReadonlyMap<string, { readonly id: string }>
+    | null
+    | undefined;
+}): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const coordinator = input.workstream?.coordinator ?? null;
+  if (coordinator?.threadId && coordinator.leaseState !== "released") {
+    ids.add(coordinator.threadId);
+  }
+  if (input.pendingDraftWorkstreams) {
+    for (const [threadId, workstream] of input.pendingDraftWorkstreams) {
+      if (workstream.id === input.workstreamId) {
+        ids.add(threadId);
+      }
+    }
+  }
+  if (input.detail) {
+    for (const thread of input.detail.threads) {
+      ids.add(thread.threadId);
+    }
+    return ids;
+  }
+  if (input.threadAccessList) {
+    for (const access of input.threadAccessList) {
+      if (access?.linkedWorkstreams?.some((ws) => ws.id === input.workstreamId)) {
+        ids.add(access.threadId);
+      }
+    }
+  }
+  return ids;
+}
 
 export function buildWorkstreamCoordinatorIdentity(workstream: {
   readonly id: string;
   readonly title: string;
+  readonly goal?: string | null;
   readonly coordinator?: WorkstreamCoordinator | null;
+  readonly persistentAgent?: WorkstreamPersistentAgent | null;
 }): {
   readonly name: string;
   readonly description: string;
   readonly avatarSeed: string;
 } {
-  const cleanTitle = workstream.title.trim() || "Workstream";
-  const suffix = " Coordinator";
-  const maxTitleChars = Math.max(1, COORDINATOR_NAME_MAX_CHARS - suffix.length);
-  const name =
-    cleanTitle.length > maxTitleChars
-      ? `${cleanTitle.slice(0, maxTitleChars - 1).trimEnd()}…${suffix}`
-      : `${cleanTitle}${suffix}`;
-  const description =
-    `Coordinates workstream "${cleanTitle}" (${workstream.id}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`.slice(
-      0,
-      COORDINATOR_DESCRIPTION_MAX_CHARS,
-    );
-  const avatarSeed =
-    workstream.coordinator?.avatarSeed?.trim() || workstreamCoordinatorAvatarSeed(workstream.id);
+  const name = formatWorkstreamCoordinatorName(workstream.title);
+  const description = formatWorkstreamCoordinatorDescription(
+    workstream.id,
+    workstream.title,
+    workstream.persistentAgent?.description || workstream.goal,
+  );
+  const avatarSeed = resolveWorkstreamCoordinatorAvatarSeed(workstream);
   return { name, description, avatarSeed };
 }
 
@@ -407,7 +632,7 @@ function formatCoordinatorHandoffBlock(
 }
 
 export function buildWorkstreamCoordinatorPrompt(input: {
-  readonly workstream: Pick<WorkstreamSummary, "id" | "title" | "goal">;
+  readonly workstream: Pick<WorkstreamSummary, "id" | "title" | "goal" | "persistentAgent">;
   readonly mode: "start" | "restart" | "takeover";
   readonly previousThreadId?: string | null | undefined;
   readonly previousOwnerDisplayName?: string | null | undefined;
@@ -418,6 +643,7 @@ export function buildWorkstreamCoordinatorPrompt(input: {
   const effectivePreviousOwner =
     previousOwnerDisplayName ?? handoff?.previousOwnerDisplayName ?? null;
   const goal = workstream.goal.trim();
+  const persistentAgent = workstream.persistentAgent ?? null;
   const intro =
     mode === "restart"
       ? `You are continuing as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}) in a fresh thread.${effectivePreviousThreadId ? ` Your previous thread was ${effectivePreviousThreadId} (read it with t3_thread_read only if you need prior details beyond the handoff snapshot and workstream state).` : ""}`
@@ -429,13 +655,19 @@ export function buildWorkstreamCoordinatorPrompt(input: {
   return [
     intro,
     ...(goal ? [`Goal: ${goal}`] : []),
+    ...(persistentAgent
+      ? [
+          `Persistent agent role (@${persistentAgent.slug}): ${persistentAgent.description}`,
+          "Other threads across the organization see this workstream in their startup prompt and file tasks here for related issues or requests.",
+        ]
+      : []),
     ...(handoffBlock ? ["", handoffBlock] : []),
     "",
     "Your responsibilities:",
     `1. Call \`d7_get_workstream\` with \`workstreamId: ${JSON.stringify(workstream.id)}\` right now to inspect all tasks, checks, notes, pull requests, and linked threads.`,
     "2. Keep the workstream state accurate: reconcile task and check statuses with what linked threads have actually completed, and settle finished threads you own when their work is done so stale blockers do not linger.",
-    "3. Keep work in flight: nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
-    "4. Save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine can take over seamlessly if this environment goes offline.",
+    "3. Keep work in flight: triage newly filed tasks, nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
+    '4. Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) and save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine or fresh thread can take over seamlessly.',
     "5. Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
   ].join("\n");
 }
@@ -473,8 +705,9 @@ function activeTaskStatusRank(status: WorkstreamItemStatus): number {
 }
 
 /**
- * Splits workstream tasks into active (in-progress first, then review, then to-do, newest first)
- * and completed (most recently completed first) so done tasks can be collapsed at the bottom.
+ * Splits workstream tasks into active (in-progress first, then review, then to-do; within each
+ * status highest priority first, then newest first) and completed (most recently completed first)
+ * so done tasks can be collapsed at the bottom.
  */
 export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemRecord>): {
   readonly active: ReadonlyArray<WorkstreamItemRecord>;
@@ -487,8 +720,20 @@ export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemReco
     else active.push(task);
   }
   active.sort((a, b) => {
+    const aOrder =
+      typeof a.sortOrder === "number" && Number.isFinite(a.sortOrder) ? a.sortOrder : null;
+    const bOrder =
+      typeof b.sortOrder === "number" && Number.isFinite(b.sortOrder) ? b.sortOrder : null;
+    if (aOrder !== null || bOrder !== null) {
+      if (aOrder === null) return 1;
+      if (bOrder === null) return -1;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+    }
     const rankDiff = activeTaskStatusRank(a.status) - activeTaskStatusRank(b.status);
     if (rankDiff !== 0) return rankDiff;
+    const priorityDiff =
+      workstreamTaskPriorityRank(a.priority) - workstreamTaskPriorityRank(b.priority);
+    if (priorityDiff !== 0) return priorityDiff;
     const timeDiff =
       itemTimestampMs(b.createdAt ?? b.updatedAt) - itemTimestampMs(a.createdAt ?? a.updatedAt);
     if (timeDiff !== 0) return timeDiff;
@@ -504,6 +749,348 @@ export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemReco
   return { active, done };
 }
 
+export interface WorkstreamTaskRelativeReorder {
+  readonly taskIds: ReadonlyArray<string>;
+  readonly beforeTaskId?: string | undefined;
+  readonly afterTaskId?: string | undefined;
+  readonly position?: "top" | "bottom" | undefined;
+}
+
+/**
+ * Computes a single-task relative reorder request for dragging `activeId` onto `overId`
+ * within `visibleIds`. Uses `beforeTaskId`/`afterTaskId` so concurrent edits to other tasks
+ * are preserved and backlogs larger than the bulk cap remain reorderable.
+ */
+export function planRelativeTaskDragReorder(
+  visibleIds: ReadonlyArray<string>,
+  activeId: string,
+  overId: string,
+): WorkstreamTaskRelativeReorder | null {
+  if (activeId === overId) return null;
+  const fromVisible = visibleIds.indexOf(activeId);
+  const toVisible = visibleIds.indexOf(overId);
+  if (fromVisible === -1 || toVisible === -1 || fromVisible === toVisible) return null;
+  return fromVisible < toVisible
+    ? { taskIds: [activeId], afterTaskId: overId }
+    : { taskIds: [activeId], beforeTaskId: overId };
+}
+
+/**
+ * Computes a single-task relative reorder request for menu moves within `visibleIds`.
+ * When `isFiltered` is false, top/bottom use `position`; otherwise they anchor to the
+ * visible list bounds so hidden tasks are not unexpectedly jumped.
+ */
+export function planRelativeTaskMenuMove(
+  visibleIds: ReadonlyArray<string>,
+  taskId: string,
+  target: "top" | "up" | "down" | "bottom",
+  isFiltered: boolean,
+): WorkstreamTaskRelativeReorder | null {
+  const index = visibleIds.indexOf(taskId);
+  if (index === -1 || visibleIds.length <= 1) return null;
+  if (target === "top") {
+    if (index === 0) return null;
+    return isFiltered
+      ? { taskIds: [taskId], beforeTaskId: visibleIds[0]! }
+      : { taskIds: [taskId], position: "top" };
+  }
+  if (target === "bottom") {
+    if (index === visibleIds.length - 1) return null;
+    return isFiltered
+      ? { taskIds: [taskId], afterTaskId: visibleIds[visibleIds.length - 1]! }
+      : { taskIds: [taskId], position: "bottom" };
+  }
+  if (target === "up") {
+    if (index === 0) return null;
+    return { taskIds: [taskId], beforeTaskId: visibleIds[index - 1]! };
+  }
+  if (index === visibleIds.length - 1) return null;
+  return { taskIds: [taskId], afterTaskId: visibleIds[index + 1]! };
+}
+
+/** Applies a relative reorder payload locally to `allActiveIds` for optimistic UI projection. */
+export function applyRelativeTaskReorder(
+  allActiveIds: ReadonlyArray<string>,
+  payload: WorkstreamTaskRelativeReorder,
+): ReadonlyArray<string> | null {
+  const movedSet = new Set(payload.taskIds);
+  const remaining = allActiveIds.filter((id) => !movedSet.has(id));
+  if (payload.beforeTaskId !== undefined) {
+    const idx = remaining.indexOf(payload.beforeTaskId);
+    if (idx === -1) return null;
+    return [...remaining.slice(0, idx), ...payload.taskIds, ...remaining.slice(idx)];
+  }
+  if (payload.afterTaskId !== undefined) {
+    const idx = remaining.indexOf(payload.afterTaskId);
+    if (idx === -1) return null;
+    return [...remaining.slice(0, idx + 1), ...payload.taskIds, ...remaining.slice(idx + 1)];
+  }
+  if (payload.position === "bottom") {
+    return [...remaining, ...payload.taskIds];
+  }
+  return [...payload.taskIds, ...remaining];
+}
+
+export interface FilterWorkstreamTasksOptions {
+  readonly searchQuery?: string | undefined;
+  readonly statuses?: ReadonlySet<WorkstreamTaskStatus> | undefined;
+  readonly priorities?: ReadonlySet<WorkstreamTaskPriorityFilter> | undefined;
+  readonly tags?: ReadonlySet<string> | undefined;
+  readonly projectRepos?: ReadonlySet<string> | undefined;
+}
+
+export interface WorkstreamTaskTagFacet {
+  readonly tag: string;
+  readonly count: number;
+}
+
+export interface WorkstreamTaskKeyTagFacetGroup {
+  readonly key: string;
+  readonly count: number;
+  readonly values: ReadonlyArray<{
+    readonly tag: string;
+    readonly value: string;
+    readonly count: number;
+  }>;
+}
+
+export interface WorkstreamTaskTagFacets {
+  readonly freeform: ReadonlyArray<WorkstreamTaskTagFacet>;
+  readonly keyGroups: ReadonlyArray<WorkstreamTaskKeyTagFacetGroup>;
+  readonly allTags: ReadonlyArray<WorkstreamTaskTagFacet>;
+}
+
+export function collectWorkstreamTaskTagFacets(
+  tasks: ReadonlyArray<Pick<WorkstreamItemRecord, "tags">>,
+): WorkstreamTaskTagFacets {
+  const canonicalByLower = new Map<string, string>();
+  const countByLower = new Map<string, number>();
+  const keyCanonicalByLower = new Map<string, string>();
+  const keyTaskCounts = new Map<string, number>();
+
+  for (const task of tasks) {
+    const tags = task.tags ?? [];
+    if (tags.length === 0) continue;
+    const seenTaskTags = new Set<string>();
+    const seenTaskKeys = new Set<string>();
+    for (const rawTag of tags) {
+      const tag = normalizeWorkstreamTaskTag(rawTag);
+      if (!tag) continue;
+      const lower = tag.toLowerCase();
+      if (!canonicalByLower.has(lower)) canonicalByLower.set(lower, tag);
+      if (!seenTaskTags.has(lower)) {
+        seenTaskTags.add(lower);
+        countByLower.set(lower, (countByLower.get(lower) ?? 0) + 1);
+      }
+      const parsed = parseWorkstreamTaskTag(tag);
+      if (parsed.key !== null) {
+        const keyLower = parsed.key.toLowerCase();
+        if (!keyCanonicalByLower.has(keyLower)) keyCanonicalByLower.set(keyLower, parsed.key);
+        if (!seenTaskKeys.has(keyLower)) {
+          seenTaskKeys.add(keyLower);
+          keyTaskCounts.set(keyLower, (keyTaskCounts.get(keyLower) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  const freeform: Array<WorkstreamTaskTagFacet> = [];
+  const groupedValues = new Map<
+    string,
+    Array<{ readonly tag: string; readonly value: string; readonly count: number }>
+  >();
+  const allTags: Array<WorkstreamTaskTagFacet> = [];
+
+  for (const [lower, count] of countByLower) {
+    const tag = canonicalByLower.get(lower)!;
+    allTags.push({ tag, count });
+    const parsed = parseWorkstreamTaskTag(tag);
+    if (parsed.key === null) {
+      freeform.push({ tag, count });
+    } else {
+      const keyLower = parsed.key.toLowerCase();
+      const bucket = groupedValues.get(keyLower);
+      const entry = { tag, value: parsed.value, count };
+      if (bucket) bucket.push(entry);
+      else groupedValues.set(keyLower, [entry]);
+    }
+  }
+
+  const byCountDescAlpha = (
+    a: { readonly count: number },
+    b: { readonly count: number },
+    aStr: string,
+    bStr: string,
+  ) => b.count - a.count || aStr.localeCompare(bStr);
+
+  freeform.sort((a, b) => byCountDescAlpha(a, b, a.tag, b.tag));
+  allTags.sort((a, b) => byCountDescAlpha(a, b, a.tag, b.tag));
+
+  const keyGroups: Array<WorkstreamTaskKeyTagFacetGroup> = [];
+  for (const [keyLower, values] of groupedValues) {
+    values.sort((a, b) => byCountDescAlpha(a, b, a.value, b.value));
+    keyGroups.push({
+      key: keyCanonicalByLower.get(keyLower) ?? keyLower,
+      count: keyTaskCounts.get(keyLower) ?? values.length,
+      values,
+    });
+  }
+  keyGroups.sort((a, b) => a.key.localeCompare(b.key));
+
+  return { freeform, keyGroups, allTags };
+}
+
+export interface WorkstreamTaskProjectFacet {
+  readonly repo: string;
+  readonly count: number;
+  readonly inWorkstream: boolean;
+}
+
+export function collectWorkstreamTaskProjectFacets(
+  tasks: ReadonlyArray<Pick<WorkstreamItemRecord, "projectRepos">>,
+  workstreamProjectRepos?: ReadonlyArray<string> | null | undefined,
+): {
+  readonly projects: ReadonlyArray<WorkstreamTaskProjectFacet>;
+  readonly unassignedCount: number;
+} {
+  const orderedWorkstreamRepos = sanitizeWorkstreamTaskProjectRepos(workstreamProjectRepos);
+  const workstreamLower = new Map<string, string>();
+  for (const repo of orderedWorkstreamRepos) {
+    workstreamLower.set(repo.toLowerCase(), repo);
+  }
+
+  const counts = new Map<string, number>();
+  const extraCanonical = new Map<string, string>();
+  let unassignedCount = 0;
+
+  for (const task of tasks) {
+    const repos = sanitizeWorkstreamTaskProjectRepos(task.projectRepos);
+    if (repos.length === 0) {
+      unassignedCount += 1;
+      continue;
+    }
+    const seen = new Set<string>();
+    for (const repo of repos) {
+      const lower = repo.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      counts.set(lower, (counts.get(lower) ?? 0) + 1);
+      if (!workstreamLower.has(lower) && !extraCanonical.has(lower)) {
+        extraCanonical.set(lower, repo);
+      }
+    }
+  }
+
+  const projects: Array<WorkstreamTaskProjectFacet> = orderedWorkstreamRepos.map((repo) => ({
+    repo,
+    count: counts.get(repo.toLowerCase()) ?? 0,
+    inWorkstream: true,
+  }));
+  const extras = [...extraCanonical.entries()]
+    .map(([lower, repo]) => ({
+      repo,
+      count: counts.get(lower) ?? 0,
+      inWorkstream: false,
+    }))
+    .sort((a, b) => b.count - a.count || a.repo.localeCompare(b.repo));
+
+  return { projects: [...projects, ...extras], unassignedCount };
+}
+
+export function normalizeWorkstreamTaskStatus(
+  status: WorkstreamItemStatus | undefined,
+): WorkstreamTaskStatus {
+  return status === "in_progress" || status === "review" || status === "done" ? status : "todo";
+}
+
+export function filterWorkstreamTasks<TTask extends WorkstreamItemRecord>(
+  tasks: ReadonlyArray<TTask>,
+  options: FilterWorkstreamTasksOptions,
+): ReadonlyArray<TTask> {
+  const statuses = options.statuses;
+  const priorities = options.priorities;
+  const tags = options.tags;
+  const projectRepos = options.projectRepos;
+  const hasStatusFilter = statuses !== undefined && statuses.size > 0;
+  const hasPriorityFilter = priorities !== undefined && priorities.size > 0;
+  const hasTagFilter = tags !== undefined && tags.size > 0;
+  const hasProjectFilter = projectRepos !== undefined && projectRepos.size > 0;
+  const tokens = foldSearchText(options.searchQuery ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+
+  if (
+    !hasStatusFilter &&
+    !hasPriorityFilter &&
+    !hasTagFilter &&
+    !hasProjectFilter &&
+    tokens.length === 0
+  ) {
+    return tasks;
+  }
+
+  return tasks.filter((task) => {
+    if (hasStatusFilter && !statuses.has(normalizeWorkstreamTaskStatus(task.status))) {
+      return false;
+    }
+    if (hasPriorityFilter) {
+      const taskPriority: WorkstreamTaskPriorityFilter = isWorkstreamTaskPriority(task.priority)
+        ? task.priority
+        : "none";
+      if (!priorities.has(taskPriority)) {
+        return false;
+      }
+    }
+    if (hasTagFilter && !matchesWorkstreamTaskTagFilters(task.tags, tags)) {
+      return false;
+    }
+    if (hasProjectFilter) {
+      let matchedProject = false;
+      for (const selectedRepo of projectRepos) {
+        if (matchesWorkstreamTaskProjectFilter(task.projectRepos, selectedRepo)) {
+          matchedProject = true;
+          break;
+        }
+      }
+      if (!matchedProject) {
+        return false;
+      }
+    }
+    if (tokens.length === 0) {
+      return true;
+    }
+    const parts: string[] = [task.title];
+    if (task.body) parts.push(task.body);
+    if (task.prompt) parts.push(task.prompt);
+    if (task.outcomeSummary) parts.push(task.outcomeSummary);
+    if (task.priority) parts.push(task.priority);
+    if (task.tags) {
+      for (const tag of task.tags) {
+        parts.push(tag);
+      }
+    }
+    if (task.projectRepos) {
+      for (const repo of task.projectRepos) {
+        parts.push(repo);
+      }
+    }
+    if (task.author.displayName) parts.push(task.author.displayName);
+    if (task.claim?.displayName) parts.push(task.claim.displayName);
+    if (task.provenance) {
+      for (const path of task.provenance.relevantPaths) {
+        parts.push(path);
+      }
+      for (const checkout of task.provenance.checkouts) {
+        if (checkout.repoFullName) parts.push(checkout.repoFullName);
+        if (checkout.branch) parts.push(checkout.branch);
+      }
+    }
+    const haystack = foldSearchText(parts.join("\n"));
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
+
 export function buildPersistentAgentRestartPrompt(input: {
   readonly name: string;
   readonly description: string;
@@ -514,4 +1101,803 @@ export function buildPersistentAgentRestartPrompt(input: {
     `Role: ${input.description}`,
     `Your previous thread was ${input.previousThreadId}. Your identity and any event subscriptions have been transferred here. Use \`t3_thread_read\` on ${input.previousThreadId} only if you need prior context, check whether anything currently needs attention, and then end your turn ready for incoming work.`,
   ].join("\n\n");
+}
+
+export interface FilterWorkstreamsThreadLike {
+  readonly id: string;
+  readonly environmentId: string;
+  readonly projectId: string;
+}
+
+export interface FilterWorkstreamsOptions<TLocal extends LocalProjectLike = LocalProjectLike> {
+  readonly scopedProjects?: ReadonlyArray<TLocal> | undefined;
+  readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+  readonly cloudProjects?: ReadonlyArray<CloudProject> | undefined;
+  readonly localProjects?: ReadonlyArray<TLocal> | undefined;
+  readonly detailsById?:
+    | ReadonlyMap<string, Pick<WorkstreamDetail, "threads"> | null | undefined>
+    | undefined;
+  readonly threads?: ReadonlyArray<FilterWorkstreamsThreadLike> | undefined;
+  readonly threadAccessById?: ReadonlyMap<string, SharedThreadLike | null> | undefined;
+  readonly pendingDraftWorkstreams?: ReadonlyMap<string, { readonly id: string }> | undefined;
+  readonly searchQuery?: string | undefined;
+}
+
+function workstreamCheckoutKey(environmentId: string, projectId: string): string {
+  return `${environmentId}\0${projectId}`;
+}
+
+function workspaceBasenameLower(workspaceRoot: string): string {
+  const trimmed = workspaceRoot.replace(/[\\/]+$/, "");
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return (lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed).trim().toLowerCase();
+}
+
+function collectLocalProjectIdentifiers(
+  project: LocalProjectLike,
+  repoKeys: Set<string>,
+  repoSlugs: Set<string>,
+  bareNames: Set<string>,
+): void {
+  const identity = project.repositoryIdentity;
+  if (identity) {
+    const info = cloudProjectRepoInfoFromIdentity(identity);
+    if (info.repoCanonicalKey) repoKeys.add(info.repoCanonicalKey);
+    if (info.repoFullName) repoSlugs.add(info.repoFullName.toLowerCase());
+    if (identity.owner && identity.name) {
+      repoSlugs.add(`${identity.owner}/${identity.name}`.toLowerCase());
+    }
+    if (identity.name?.trim()) {
+      bareNames.add(identity.name.trim().toLowerCase());
+    }
+    for (const candidate of [
+      identity.canonicalKey,
+      identity.displayName,
+      identity.locator?.remoteUrl,
+      identity.origin?.canonicalKey,
+      identity.origin?.displayName,
+      identity.origin?.remoteUrl,
+    ]) {
+      const key = normalizeCloudProjectRepoKey(candidate);
+      if (key) repoKeys.add(key);
+      const slug = normalizeCloudProjectRepoSlug(candidate)?.toLowerCase();
+      if (slug) repoSlugs.add(slug);
+    }
+  }
+  const title = project.title.trim().toLowerCase();
+  if (title) bareNames.add(title);
+  const basename = workspaceBasenameLower(project.workspaceRoot);
+  if (basename) bareNames.add(basename);
+}
+
+function collectCloudProjectIdentifiers(
+  project: CloudProject,
+  repoKeys: Set<string>,
+  repoSlugs: Set<string>,
+  bareNames: Set<string>,
+): void {
+  for (const candidate of [project.repoCanonicalKey, project.remoteUrl]) {
+    const key = normalizeCloudProjectRepoKey(candidate);
+    if (key) repoKeys.add(key);
+  }
+  for (const candidate of [project.repoFullName, project.repoCanonicalKey, project.remoteUrl]) {
+    const slug = normalizeCloudProjectRepoSlug(candidate)?.toLowerCase();
+    if (slug) repoSlugs.add(slug);
+  }
+  const title = project.title.trim().toLowerCase();
+  if (title) bareNames.add(title);
+}
+
+function workstreamRepoMatches(
+  rawRepo: string,
+  repoKeys: ReadonlySet<string>,
+  repoSlugs: ReadonlySet<string>,
+  bareNames: ReadonlySet<string>,
+): boolean {
+  const key = normalizeCloudProjectRepoKey(rawRepo);
+  if (key && repoKeys.has(key)) return true;
+  const slug = normalizeCloudProjectRepoSlug(rawRepo)?.toLowerCase();
+  if (slug && repoSlugs.has(slug)) return true;
+  const bare = rawRepo.trim().toLowerCase();
+  return bare.length > 0 && !bare.includes("/") && bareNames.has(bare);
+}
+
+export function filterWorkstreams<
+  TWorkstream extends WorkstreamSummary,
+  TLocal extends LocalProjectLike = LocalProjectLike,
+>(
+  workstreams: ReadonlyArray<TWorkstream>,
+  options: FilterWorkstreamsOptions<TLocal>,
+): ReadonlyArray<TWorkstream> {
+  const {
+    scopedProjects,
+    scopedProjectKeys = null,
+    cloudProjects = [],
+    localProjects = [],
+    detailsById,
+    threads = [],
+    threadAccessById,
+    pendingDraftWorkstreams,
+    searchQuery,
+  } = options;
+
+  const hasProjectFilter =
+    scopedProjectKeys !== null || (scopedProjects !== undefined && scopedProjects.length > 0);
+  const tokens = foldSearchText(searchQuery ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+
+  if (!hasProjectFilter && tokens.length === 0) {
+    return workstreams;
+  }
+
+  const allLocalProjects =
+    localProjects.length > 0 ? localProjects : (scopedProjects ?? ([] as ReadonlyArray<TLocal>));
+
+  const cloudByCheckout = new Map<string, CloudProject>();
+  const cloudByRepoKey = new Map<string, CloudProject>();
+  for (const project of cloudProjects) {
+    for (const checkout of project.checkouts) {
+      cloudByCheckout.set(
+        workstreamCheckoutKey(checkout.environmentId, checkout.localProjectId),
+        project,
+      );
+    }
+    if (project.archivedAt === null && project.repoCanonicalKey) {
+      const normalized = normalizeCloudProjectRepoKey(project.repoCanonicalKey);
+      if (normalized && !cloudByRepoKey.has(normalized)) {
+        cloudByRepoKey.set(normalized, project);
+      }
+    }
+  }
+
+  const localProjectByScopedKey = new Map<string, TLocal>();
+  for (const project of allLocalProjects) {
+    localProjectByScopedKey.set(`${project.environmentId}:${project.id}`, project);
+  }
+
+  const directScopedKeys = new Set<string>(scopedProjectKeys ?? []);
+  const effectiveScopedProjects =
+    scopedProjects ??
+    allLocalProjects.filter((project) =>
+      directScopedKeys.has(`${project.environmentId}:${project.id}`),
+    );
+  const scopedRepoKeys = new Set<string>();
+  const scopedRepoSlugs = new Set<string>();
+  const scopedBareNames = new Set<string>();
+  const scopedCloudProjectIds = new Set<string>();
+  let includesScratch = false;
+
+  if (hasProjectFilter) {
+    for (const project of effectiveScopedProjects) {
+      directScopedKeys.add(`${project.environmentId}:${project.id}`);
+      if (project.isScratch) {
+        includesScratch = true;
+        continue;
+      }
+      collectLocalProjectIdentifiers(project, scopedRepoKeys, scopedRepoSlugs, scopedBareNames);
+      const repoKey = cloudProjectRepoInfoFromIdentity(project.repositoryIdentity).repoCanonicalKey;
+      const matchedCloud =
+        cloudByCheckout.get(workstreamCheckoutKey(project.environmentId, project.id)) ??
+        (repoKey ? cloudByRepoKey.get(repoKey) : undefined);
+      if (matchedCloud) {
+        scopedCloudProjectIds.add(matchedCloud.id);
+        collectCloudProjectIdentifiers(
+          matchedCloud,
+          scopedRepoKeys,
+          scopedRepoSlugs,
+          scopedBareNames,
+        );
+      }
+    }
+  }
+
+  const localThreadsById = new Map<string, FilterWorkstreamsThreadLike[]>();
+  for (const thread of threads) {
+    let list = localThreadsById.get(thread.id);
+    if (!list) {
+      list = [];
+      localThreadsById.set(thread.id, list);
+    }
+    list.push(thread);
+  }
+
+  const accessThreadIdsByWorkstream = new Map<string, Set<string>>();
+  if (threadAccessById) {
+    for (const access of threadAccessById.values()) {
+      if (!access?.linkedWorkstreams) continue;
+      for (const linked of access.linkedWorkstreams) {
+        let ids = accessThreadIdsByWorkstream.get(linked.id);
+        if (!ids) {
+          ids = new Set<string>();
+          accessThreadIdsByWorkstream.set(linked.id, ids);
+        }
+        ids.add(access.threadId);
+      }
+    }
+  }
+
+  const draftThreadIdsByWorkstream = new Map<string, Set<string>>();
+  if (pendingDraftWorkstreams) {
+    for (const [threadId, workstream] of pendingDraftWorkstreams) {
+      let ids = draftThreadIdsByWorkstream.get(workstream.id);
+      if (!ids) {
+        ids = new Set<string>();
+        draftThreadIdsByWorkstream.set(workstream.id, ids);
+      }
+      ids.add(threadId);
+    }
+  }
+
+  const sharedThreadLookup = createSharedThreadProjectLookup(cloudProjects, allLocalProjects);
+
+  const projectTitlesByRepoIdentifier = new Map<string, Set<string>>();
+  if (tokens.length > 0) {
+    const indexTitle = (identifier: string, title: string) => {
+      const cleanTitle = title.trim();
+      if (!cleanTitle) return;
+      let titles = projectTitlesByRepoIdentifier.get(identifier);
+      if (!titles) {
+        titles = new Set<string>();
+        projectTitlesByRepoIdentifier.set(identifier, titles);
+      }
+      titles.add(cleanTitle);
+    };
+    for (const project of allLocalProjects) {
+      if (project.isScratch || project.archivedAt != null) continue;
+      const keys = new Set<string>();
+      const slugs = new Set<string>();
+      const bare = new Set<string>();
+      collectLocalProjectIdentifiers(project, keys, slugs, bare);
+      for (const id of [...keys, ...slugs, ...bare]) {
+        indexTitle(id, project.title);
+      }
+    }
+    for (const project of cloudProjects) {
+      if (project.archivedAt !== null) continue;
+      const keys = new Set<string>();
+      const slugs = new Set<string>();
+      const bare = new Set<string>();
+      collectCloudProjectIdentifiers(project, keys, slugs, bare);
+      for (const id of [...keys, ...slugs, ...bare]) {
+        indexTitle(id, project.title);
+      }
+    }
+  }
+
+  const resolveThreadIds = (workstream: TWorkstream): Set<string> => {
+    const ids = new Set<string>();
+    const coordinator = workstream.coordinator ?? null;
+    if (coordinator?.threadId && coordinator.leaseState !== "released") {
+      ids.add(coordinator.threadId);
+    }
+    const draftIds = draftThreadIdsByWorkstream.get(workstream.id);
+    if (draftIds) {
+      for (const id of draftIds) ids.add(id);
+    }
+    const detail = detailsById?.get(workstream.id);
+    if (detail) {
+      for (const thread of detail.threads) ids.add(thread.threadId);
+    } else {
+      const accessIds = accessThreadIdsByWorkstream.get(workstream.id);
+      if (accessIds) {
+        for (const id of accessIds) ids.add(id);
+      }
+    }
+    return ids;
+  };
+
+  return workstreams.filter((workstream) => {
+    const threadIds = resolveThreadIds(workstream);
+
+    if (hasProjectFilter) {
+      const repos = workstream.projectRepos ?? [];
+      let matchesProject = repos.some((repo) =>
+        workstreamRepoMatches(repo, scopedRepoKeys, scopedRepoSlugs, scopedBareNames),
+      );
+      let hasNonScratchThread = false;
+
+      if (!matchesProject) {
+        for (const threadId of threadIds) {
+          const matchedLocalThreads = localThreadsById.get(threadId);
+          if (matchedLocalThreads) {
+            for (const thread of matchedLocalThreads) {
+              const scopedKey = `${thread.environmentId}:${thread.projectId}`;
+              if (directScopedKeys.has(scopedKey)) {
+                matchesProject = true;
+                break;
+              }
+              const project = localProjectByScopedKey.get(scopedKey);
+              if (project && !project.isScratch) {
+                hasNonScratchThread = true;
+              }
+            }
+          }
+          if (matchesProject) break;
+
+          const access = threadAccessById?.get(threadId);
+          if (access) {
+            const resolved = sharedThreadLookup.resolve(access);
+            const matchesDirect =
+              access.environmentId !== null &&
+              resolved.projectId !== null &&
+              directScopedKeys.has(`${access.environmentId}:${resolved.projectId}`);
+            const matchesCloudId =
+              resolved.cloudProjectId !== null &&
+              scopedCloudProjectIds.has(resolved.cloudProjectId);
+            const matchesRepo =
+              resolved.projectRepoKey !== null && scopedRepoKeys.has(resolved.projectRepoKey);
+            if (matchesDirect || matchesCloudId || matchesRepo) {
+              matchesProject = true;
+              break;
+            }
+            if (
+              resolved.cloudProjectId !== null ||
+              resolved.projectRepoKey !== null ||
+              (resolved.localProject !== null && !resolved.localProject.isScratch)
+            ) {
+              hasNonScratchThread = true;
+            }
+          }
+        }
+      }
+
+      if (!matchesProject && includesScratch && repos.length === 0 && !hasNonScratchThread) {
+        matchesProject = true;
+      }
+
+      if (!matchesProject) {
+        return false;
+      }
+    }
+
+    if (tokens.length === 0) {
+      return true;
+    }
+
+    const parts: string[] = [workstream.title];
+    if (workstream.goal) parts.push(workstream.goal);
+    if (workstream.teamSlug) {
+      parts.push(workstream.teamSlug, `@${workstream.teamSlug}`);
+    }
+    if (workstream.createdBy?.displayName) {
+      parts.push(workstream.createdBy.displayName);
+    }
+    for (const repo of workstream.projectRepos ?? []) {
+      parts.push(repo);
+      const repoKey = normalizeCloudProjectRepoKey(repo);
+      const repoSlug = normalizeCloudProjectRepoSlug(repo)?.toLowerCase();
+      const bare = repo.trim().toLowerCase();
+      for (const lookupKey of [repoKey, repoSlug, bare && !bare.includes("/") ? bare : null]) {
+        if (!lookupKey) continue;
+        const titles = projectTitlesByRepoIdentifier.get(lookupKey);
+        if (titles) {
+          for (const title of titles) parts.push(title);
+        }
+      }
+    }
+    for (const threadId of threadIds) {
+      const matchedLocalThreads = localThreadsById.get(threadId);
+      if (matchedLocalThreads) {
+        for (const thread of matchedLocalThreads) {
+          const project = localProjectByScopedKey.get(
+            `${thread.environmentId}:${thread.projectId}`,
+          );
+          if (project && !project.isScratch && project.title) {
+            parts.push(project.title);
+          }
+        }
+      }
+      const access = threadAccessById?.get(threadId);
+      if (access) {
+        const resolved = sharedThreadLookup.resolve(access);
+        if (resolved.projectTitle) parts.push(resolved.projectTitle);
+        if (resolved.projectRepoKey) parts.push(resolved.projectRepoKey);
+      }
+    }
+
+    const haystack = foldSearchText(parts.join("\n"));
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
+
+export type WorkstreamHoverCoordinatorState =
+  | "working"
+  | "needs-user"
+  | "failed"
+  | "watching"
+  | "stopped"
+  | "offline"
+  | "available";
+
+export interface WorkstreamHoverCoordinatorSummary {
+  readonly state: WorkstreamHoverCoordinatorState;
+  readonly ownerDisplayName: string | null;
+  readonly queuedEvents: number;
+  readonly currentFocus: string | null;
+}
+
+export type WorkstreamHoverHighlightKind = "needs-you" | "blocked" | "in-progress";
+
+export interface WorkstreamHoverHighlight {
+  readonly key: string;
+  readonly kind: WorkstreamHoverHighlightKind;
+  readonly title: string;
+  readonly reason: BriefReason;
+  readonly detail: string | null;
+}
+
+export interface WorkstreamHoverSummary {
+  readonly status: WorkstreamStatus;
+  readonly teamSlug: string | null;
+  readonly description: string | null;
+  readonly repos: {
+    readonly names: ReadonlyArray<string>;
+    readonly overflowCount: number;
+  };
+  readonly tasks: {
+    readonly total: number;
+    readonly done: number;
+    readonly inProgress: number;
+    readonly inReview: number;
+    readonly ready: number;
+  };
+  readonly checks: {
+    readonly total: number;
+    readonly passing: number;
+    readonly failing: number;
+    readonly pending: number;
+  };
+  readonly threads: {
+    readonly total: number;
+    readonly working: number;
+    readonly needsUser: number;
+    readonly failed: number;
+    readonly settled: number;
+    readonly allSettled: boolean;
+  };
+  readonly pullRequests: {
+    readonly open: number;
+    readonly merged: number;
+    readonly closed: number;
+    readonly unknown: number;
+    readonly openChecksFailing: number;
+  };
+  readonly coordinator: WorkstreamHoverCoordinatorSummary | null;
+  readonly highlights: ReadonlyArray<WorkstreamHoverHighlight>;
+  readonly highlightsOverflowCount: number;
+  readonly focusNote: string | null;
+  readonly isEmpty: boolean;
+}
+
+const EMPTY_ENVIRONMENT_IDS: ReadonlySet<string> = new Set();
+const MAX_SAME_OWNER_REPOS = 3;
+const MAX_MIXED_OWNER_REPOS = 2;
+const MAX_HOVER_HIGHLIGHTS = 3;
+
+function summarizeWorkstreamRepos(projectRepos: ReadonlyArray<string> | undefined): {
+  readonly names: ReadonlyArray<string>;
+  readonly overflowCount: number;
+} {
+  if (!projectRepos || projectRepos.length === 0) {
+    return { names: [], overflowCount: 0 };
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of projectRepos) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+  }
+  if (cleaned.length <= 1) {
+    return { names: cleaned, overflowCount: 0 };
+  }
+
+  const split = cleaned.map((entry) => {
+    const slash = entry.lastIndexOf("/");
+    return slash > 0 && slash < entry.length - 1
+      ? { owner: entry.slice(0, slash), name: entry.slice(slash + 1) }
+      : null;
+  });
+  const firstOwner = split[0]?.owner.toLowerCase() ?? null;
+  const allShareOwner =
+    firstOwner !== null &&
+    split.every((part) => part !== null && part.owner.toLowerCase() === firstOwner);
+
+  if (allShareOwner) {
+    const shortNames = split.map((part) => part!.name);
+    return {
+      names: shortNames.slice(0, MAX_SAME_OWNER_REPOS),
+      overflowCount: Math.max(0, shortNames.length - MAX_SAME_OWNER_REPOS),
+    };
+  }
+  return {
+    names: cleaned.slice(0, MAX_MIXED_OWNER_REPOS),
+    overflowCount: Math.max(0, cleaned.length - MAX_MIXED_OWNER_REPOS),
+  };
+}
+
+function isSettledThreadStatus(status: WorkstreamThreadStatus | undefined): boolean {
+  return (
+    status === "settled" || status === "archived" || status === "moved" || status === "deleted"
+  );
+}
+
+function resolveCoordinatorState(
+  leaseState: WorkstreamCoordinatorLeaseState | null,
+  status: WorkstreamThreadStatus | null,
+): WorkstreamHoverCoordinatorState {
+  if (leaseState === "offline_grace") return "offline";
+  if (leaseState === "released") return "available";
+  switch (status) {
+    case "working":
+      return "working";
+    case "needs-user":
+      return "needs-user";
+    case "failed":
+      return "failed";
+    case "settled":
+    case "archived":
+    case "deleted":
+      return "stopped";
+    default:
+      return "watching";
+  }
+}
+
+function toBriefTimestampMs(value: string | number | undefined): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  return 0;
+}
+
+/**
+ * Derives a compact, real-time hover summary for a workstream from its summary,
+ * optional cached detail, and connected local thread shells.
+ */
+export function deriveWorkstreamHoverSummary(input: {
+  readonly workstream: WorkstreamSummary;
+  readonly detail?: WorkstreamDetail | null | undefined;
+  readonly localShells?: ReadonlyArray<LocalWorkstreamThreadShell> | undefined;
+  readonly connectedEnvironmentIds?: ReadonlySet<string> | undefined;
+}): WorkstreamHoverSummary {
+  const { workstream, detail } = input;
+  const shells = input.localShells ?? [];
+  const connectedIds = input.connectedEnvironmentIds ?? EMPTY_ENVIRONMENT_IDS;
+
+  const repos = summarizeWorkstreamRepos(workstream.projectRepos);
+  const currentFocus = workstream.coordinator?.checkpoint?.currentFocus?.trim() || null;
+  const checkpointSummary = workstream.coordinator?.checkpoint?.summary?.trim() || null;
+  const goal = workstream.goal.trim();
+  const description = goal || currentFocus || checkpointSummary || null;
+
+  const filedItems = detail ? detail.items.filter((item) => item.filingState !== "pending") : [];
+  const filedTasks = filedItems.filter((item) => item.kind === "task");
+  const filedChecks = filedItems.filter((item) => item.kind === "check");
+
+  let inProgressTasks = 0;
+  let inReviewTasks = 0;
+  let doneTasksFromItems = 0;
+  for (const task of filedTasks) {
+    const normalized = normalizeWorkstreamTaskStatus(task.status);
+    if (normalized === "done") {
+      doneTasksFromItems += 1;
+    } else if (normalized === "review") {
+      inReviewTasks += 1;
+    } else if (normalized === "in_progress" || task.claim != null) {
+      inProgressTasks += 1;
+    }
+  }
+  const tasksTotal = workstream.taskCount ?? filedTasks.length;
+  const tasksDone = workstream.doneTaskCount ?? doneTasksFromItems;
+  const tasksReady = workstream.readyTaskCount ?? 0;
+
+  const checksTotal = workstream.checkCount ?? filedChecks.length;
+  const checksPassing =
+    workstream.passingCheckCount ??
+    filedChecks.filter((check) => check.status === "passing").length;
+  const checksFailing =
+    workstream.failingCheckCount ??
+    filedChecks.filter((check) => check.status === "failing").length;
+  const checksPending = Math.max(0, checksTotal - checksPassing - checksFailing);
+
+  const overlaidThreads = detail
+    ? overlayLocalWorkstreamThreads(detail.threads, shells, connectedIds)
+    : [];
+  const activeCoordinatorThreadId =
+    workstream.coordinator && workstream.coordinator.leaseState !== "released"
+      ? workstream.coordinator.threadId
+      : null;
+  const memberThreads = overlaidThreads.filter(
+    (thread) =>
+      thread.threadId !== activeCoordinatorThreadId &&
+      !isWorkstreamCoordinatorThreadId(thread.threadId),
+  );
+  const visibleThreads = memberThreads
+    .filter((thread) => thread.myRole !== "none")
+    .map((thread) => ({ ...thread, title: thread.title?.trim() || thread.threadId }));
+
+  let workingThreads = 0;
+  let needsUserThreads = 0;
+  let failedThreads = 0;
+  let settledThreads = 0;
+  for (const thread of visibleThreads) {
+    const status = thread.report?.status;
+    const isOwn =
+      thread.myRole === undefined || thread.myRole === null || thread.myRole === "owner";
+    if (status === "working") workingThreads += 1;
+    else if (status === "needs-user" && isOwn) needsUserThreads += 1;
+    else if (status === "failed") failedThreads += 1;
+    else if (isSettledThreadStatus(status)) settledThreads += 1;
+  }
+  const threadsTotal = Math.max(workstream.threadCount ?? 0, memberThreads.length);
+  const allThreadsSettled =
+    threadsTotal > 0 &&
+    memberThreads.length === threadsTotal &&
+    visibleThreads.length === memberThreads.length &&
+    workingThreads === 0 &&
+    needsUserThreads === 0 &&
+    failedThreads === 0 &&
+    settledThreads === threadsTotal;
+
+  const prs = detail ? workstreamPullRequests(visibleThreads) : [];
+  let openPrs = 0;
+  let mergedPrs = 0;
+  let closedPrs = 0;
+  let unknownPrs = 0;
+  let openChecksFailing = 0;
+  for (const pr of prs) {
+    if (pr.state === "open") {
+      openPrs += 1;
+      if (pr.checks === "failing") openChecksFailing += 1;
+    } else if (pr.state === "merged") {
+      mergedPrs += 1;
+    } else if (pr.state === "closed") {
+      closedPrs += 1;
+    } else {
+      unknownPrs += 1;
+    }
+  }
+
+  let coordinator: WorkstreamHoverCoordinatorSummary | null = null;
+  if (workstream.coordinator) {
+    const coord = workstream.coordinator;
+    const leaseState = coord.leaseState ?? null;
+    let coordinatorStatus: WorkstreamThreadStatus | null = null;
+    if (leaseState !== "offline_grace" && leaseState !== "released" && coord.threadId) {
+      const overlaidCoordinator = detail?.coordinatorThread
+        ? (overlayLocalWorkstreamThreads([detail.coordinatorThread], shells, connectedIds)[0] ??
+          null)
+        : null;
+      const matched =
+        (overlaidCoordinator?.threadId === coord.threadId ? overlaidCoordinator : null) ??
+        overlaidThreads.find((thread) => thread.threadId === coord.threadId) ??
+        null;
+      if (matched?.myRole === "none") {
+        coordinatorStatus = null;
+      } else if (matched?.report) {
+        coordinatorStatus = matched.report.status;
+      } else if (matched === null) {
+        const localShell = shells.find(
+          (shell) =>
+            connectedIds.has(shell.environmentId) &&
+            shell.id === coord.threadId &&
+            (coord.environmentId == null || shell.environmentId === coord.environmentId),
+        );
+        if (localShell) {
+          coordinatorStatus = workstreamThreadStatusFromShell(localShell);
+        }
+      }
+    }
+    coordinator = {
+      state: resolveCoordinatorState(leaseState, coordinatorStatus),
+      ownerDisplayName:
+        leaseState === "released"
+          ? (coord.previousOwnerDisplayName ?? null)
+          : (coord.ownerDisplayName ?? null),
+      queuedEvents:
+        leaseState === "offline_grace" || leaseState === "released"
+          ? (coord.unreadEventCount ?? 0)
+          : 0,
+      currentFocus,
+    };
+  }
+
+  const allHighlights: WorkstreamHoverHighlight[] = [];
+  if (detail) {
+    const briefItems: BriefItem[] = filedItems.map((item) => ({
+      ...item,
+      updatedAt: toBriefTimestampMs(item.updatedAt),
+    }));
+    const brief = buildWorkstreamBrief(visibleThreads, briefItems);
+    const seenSources = new Set<string>();
+    const pushBucket = (kind: WorkstreamHoverHighlightKind, lines: ReadonlyArray<BriefLine>) => {
+      for (const line of lines) {
+        const sourceKey =
+          line.source.type === "thread"
+            ? `thread:${line.source.threadId}`
+            : `item:${line.source.itemId}`;
+        if (seenSources.has(sourceKey)) continue;
+        seenSources.add(sourceKey);
+        allHighlights.push({
+          key: `${sourceKey}:${line.reason}`,
+          kind,
+          title: line.title,
+          reason: line.reason,
+          detail: line.detail,
+        });
+      }
+    };
+    pushBucket("needs-you", brief.needsYou);
+    pushBucket("blocked", brief.blocked);
+    pushBucket("in-progress", brief.inProgress);
+  }
+
+  const highlights = allHighlights.slice(0, MAX_HOVER_HIGHLIGHTS);
+  const highlightsOverflowCount = Math.max(0, allHighlights.length - highlights.length);
+  const focusNote =
+    highlights.length === 0 &&
+    workstream.status === "active" &&
+    currentFocus !== null &&
+    currentFocus !== description
+      ? currentFocus
+      : null;
+
+  const isEmpty =
+    description === null &&
+    repos.names.length === 0 &&
+    tasksTotal === 0 &&
+    checksTotal === 0 &&
+    threadsTotal === 0 &&
+    prs.length === 0 &&
+    coordinator === null &&
+    highlights.length === 0 &&
+    focusNote === null;
+
+  return {
+    status: workstream.status,
+    teamSlug: workstream.teamSlug,
+    description,
+    repos,
+    tasks: {
+      total: tasksTotal,
+      done: tasksDone,
+      inProgress: inProgressTasks,
+      inReview: inReviewTasks,
+      ready: tasksReady,
+    },
+    checks: {
+      total: checksTotal,
+      passing: checksPassing,
+      failing: checksFailing,
+      pending: checksPending,
+    },
+    threads: {
+      total: threadsTotal,
+      working: workingThreads,
+      needsUser: needsUserThreads,
+      failed: failedThreads,
+      settled: settledThreads,
+      allSettled: allThreadsSettled,
+    },
+    pullRequests: {
+      open: openPrs,
+      merged: mergedPrs,
+      closed: closedPrs,
+      unknown: unknownPrs,
+      openChecksFailing,
+    },
+    coordinator,
+    highlights,
+    highlightsOverflowCount,
+    focusNote,
+    isEmpty,
+  };
 }

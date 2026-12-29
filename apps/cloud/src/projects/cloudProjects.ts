@@ -12,7 +12,9 @@ import {
 } from "@t3tools/contracts/cloudProjects";
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ProjectIconOverride, ProjectScript } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { stripRemoteUrlCredentials } from "../lib/multiplayer.ts";
+import { repoOwnerNamespace } from "../lib/synced-shell.ts";
 import { randomToken } from "../lib/crypto.ts";
 import type { WorkstreamShard } from "../workstreams/lunora.ts";
 
@@ -31,6 +33,7 @@ type StoredCloudProjectRow = {
   readonly default_branch: string | null;
   readonly remote_url: string | null;
   readonly project_icon_json: string | null;
+  readonly favicon_data_url: string | null;
   readonly scripts_json: string;
   readonly default_thread_env_mode: string | null;
   readonly archived_at: number | null;
@@ -144,6 +147,7 @@ function projectSelectSql(whereClause = ""): string {
     json_extract(__doc__, '$.default_branch') AS default_branch,
     json_extract(__doc__, '$.remote_url') AS remote_url,
     json_extract(__doc__, '$.project_icon_json') AS project_icon_json,
+    json_extract(__doc__, '$.favicon_data_url') AS favicon_data_url,
     json_extract(__doc__, '$.scripts_json') AS scripts_json,
     json_extract(__doc__, '$.default_thread_env_mode') AS default_thread_env_mode,
     json_extract(__doc__, '$.archived_at') AS archived_at,
@@ -234,6 +238,7 @@ export class CloudProjects {
       defaultBranch: row.default_branch ?? null,
       remoteUrl: row.remote_url ?? null,
       projectIcon: parseProjectIcon(row.project_icon_json),
+      faviconDataUrl: normalizeProjectFaviconDataUrl(row.favicon_data_url),
       scripts: parseProjectScripts(row.scripts_json),
       defaultThreadEnvMode: cleanEnvMode(row.default_thread_env_mode),
       archivedAt: row.archived_at ?? null,
@@ -361,6 +366,17 @@ export class CloudProjects {
     return this.toProject(orgId, row, checkouts.get(row.id) ?? []);
   }
 
+  findProjectIdForCheckoutSync(environmentId: string, localProjectId: string): string | null {
+    const rows = this.checkoutsForLocalProjectSync(environmentId, localProjectId);
+    for (const row of rows) {
+      const project = this.getRowSync(row.cloud_project_id);
+      if (project && project.archived_at === null) {
+        return project.id;
+      }
+    }
+    return null;
+  }
+
   getBatchSync(
     orgId: string,
     ids: ReadonlyArray<string>,
@@ -429,6 +445,7 @@ export class CloudProjects {
     const defaultBranch = cleanText(input.defaultBranch, MAX_BRANCH_CHARS);
     const scripts = sanitizeScripts(input.scripts);
     const projectIconJson = input.projectIcon ? JSON.stringify(input.projectIcon) : null;
+    const faviconDataUrl = normalizeProjectFaviconDataUrl(input.faviconDataUrl);
     const envMode = cleanEnvMode(input.defaultThreadEnvMode);
 
     await this.shard.write((db) =>
@@ -444,6 +461,7 @@ export class CloudProjects {
           default_branch: defaultBranch,
           remote_url: remoteUrl,
           project_icon_json: projectIconJson,
+          favicon_data_url: faviconDataUrl,
           scripts_json: JSON.stringify(scripts),
           default_thread_env_mode: envMode,
           archived_at: null,
@@ -516,6 +534,11 @@ export class CloudProjects {
         ...(patch.projectIcon !== undefined
           ? {
               project_icon_json: patch.projectIcon ? JSON.stringify(patch.projectIcon) : null,
+            }
+          : {}),
+        ...(patch.faviconDataUrl !== undefined
+          ? {
+              favicon_data_url: normalizeProjectFaviconDataUrl(patch.faviconDataUrl),
             }
           : {}),
         ...(patch.scripts !== undefined
@@ -660,6 +683,90 @@ export class CloudProjects {
     return this.getSync(orgId, projectId, actor.userId);
   }
 
+  listMachineScopeSync(
+    environmentId: string,
+    ownerUserId: string,
+  ): {
+    readonly projectRepoKeys: ReadonlyArray<string>;
+    readonly manualLocalProjectIds: ReadonlyArray<string>;
+    readonly hasAnyCheckoutsForMachine: boolean;
+  } {
+    const projectRepoKeys = this.sql
+      .exec<{ repo_canonical_key: string | null }>(
+        `SELECT json_extract(__doc__, '$.repo_canonical_key') AS repo_canonical_key
+         FROM cloudProjects
+         WHERE json_extract(__doc__, '$.archived_at') IS NULL`,
+      )
+      .toArray()
+      .map((row) => row.repo_canonical_key)
+      .filter((key): key is string => typeof key === "string" && key.length > 0);
+    const machineCheckouts = this.checkoutsForEnvironmentSync(environmentId, ownerUserId);
+    const manualLocalProjectIds = machineCheckouts
+      .filter((row) => row.binding_source === "manual")
+      .map((row) => row.local_project_id);
+    return {
+      projectRepoKeys: [...new Set(projectRepoKeys)],
+      manualLocalProjectIds: [...new Set(manualLocalProjectIds)],
+      hasAnyCheckoutsForMachine: machineCheckouts.length > 0,
+    };
+  }
+
+  /**
+   * Removes auto-created cross-org projects leaked by legacy shell fan-out:
+   * non-matching repo owner, empty description, only `auto_repo` checkouts (at least one),
+   * no manual checkouts, and no cloud memories attached.
+   */
+  async pruneAutoLeakedProjects(orgForgeLogin: string): Promise<ReadonlyArray<string>> {
+    const cleanLogin = orgForgeLogin.trim().toLowerCase();
+    if (!cleanLogin) return [];
+    const projectRows = this.sql.exec<StoredCloudProjectRow>(projectSelectSql()).toArray();
+    if (projectRows.length === 0) return [];
+
+    const memoryProjectIds = new Set(
+      this.sql
+        .exec<{ project_id: string | null }>(
+          "SELECT json_extract(__doc__, '$.project_id') AS project_id FROM cloudMemories WHERE json_extract(__doc__, '$.project_id') IS NOT NULL",
+        )
+        .toArray()
+        .map((row) => row.project_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    );
+
+    const checkoutsByProject = new Map<string, StoredCloudProjectCheckoutRow[]>();
+    for (const row of this.sql.exec<StoredCloudProjectCheckoutRow>(checkoutSelectSql()).toArray()) {
+      const list = checkoutsByProject.get(row.cloud_project_id) ?? [];
+      list.push(row);
+      checkoutsByProject.set(row.cloud_project_id, list);
+    }
+
+    const toDeleteProjects: string[] = [];
+    const toDeleteCheckouts: string[] = [];
+    for (const project of projectRows) {
+      if ((project.description ?? "").trim().length > 0) continue;
+      if (memoryProjectIds.has(project.id)) continue;
+      const repoOwner = repoOwnerNamespace(project.repo_full_name, project.repo_canonical_key);
+      if (!repoOwner || repoOwner === cleanLogin) continue;
+      const checkouts = checkoutsByProject.get(project.id) ?? [];
+      if (checkouts.length === 0) continue;
+      if (checkouts.some((checkout) => checkout.binding_source === "manual")) continue;
+      toDeleteProjects.push(project.id);
+      for (const checkout of checkouts) {
+        toDeleteCheckouts.push(checkout.id);
+      }
+    }
+
+    if (toDeleteProjects.length === 0) return [];
+    await this.shard.write(async (db) => {
+      for (const checkoutId of toDeleteCheckouts) {
+        await db.delete("cloudProjectCheckouts", checkoutId);
+      }
+      for (const projectId of toDeleteProjects) {
+        await db.delete("cloudProjects", projectId);
+      }
+    });
+    return toDeleteProjects;
+  }
+
   async syncMachineCheckouts(
     orgId: string,
     input: {
@@ -668,6 +775,12 @@ export class CloudProjects {
       readonly ownerUserId: string;
       readonly ownerDisplayName: string;
       readonly checkouts: ReadonlyArray<CloudProjectMachineCheckoutInput>;
+    },
+    options?: {
+      readonly canAutoCreateRepo?: (
+        repoCanonicalKey: string,
+        repoFullName: string | null,
+      ) => boolean;
     },
   ): Promise<ReadonlyArray<CloudProject>> {
     const existingBindings = this.checkoutsForEnvironmentSync(
@@ -693,8 +806,15 @@ export class CloudProjects {
           readonly remoteUrl: string | null;
           readonly defaultBranch: string | null;
           readonly projectIconJson: string | null;
+          readonly faviconDataUrl: string | null;
           readonly scriptsJson: string;
           readonly defaultThreadEnvMode: ThreadEnvMode | null;
+        }
+      | {
+          readonly kind: "patch_project_media";
+          readonly projectId: string;
+          readonly projectIconJson?: string | null;
+          readonly faviconDataUrl?: string | null;
         }
       | {
           readonly kind: "insert_checkout";
@@ -744,9 +864,31 @@ export class CloudProjects {
         null;
       const defaultBranch = cleanText(item.defaultBranch, MAX_BRANCH_CHARS);
       const workspaceRoot = cleanText(item.workspaceRoot, 2048);
+      const itemProjectIconJson = item.projectIcon ? JSON.stringify(item.projectIcon) : null;
+      const itemFaviconDataUrl = normalizeProjectFaviconDataUrl(item.faviconDataUrl);
       const existing = existingByLocalId.get(localProjectId);
 
       if (existing && existing.binding_source === "manual") {
+        const manualProject = this.getRowSync(existing.cloud_project_id);
+        if (manualProject && manualProject.archived_at === null) {
+          const nextIconJson =
+            itemProjectIconJson !== null && itemProjectIconJson !== manualProject.project_icon_json
+              ? itemProjectIconJson
+              : undefined;
+          const nextFavicon =
+            itemFaviconDataUrl !== null && itemFaviconDataUrl !== manualProject.favicon_data_url
+              ? itemFaviconDataUrl
+              : undefined;
+          if (nextIconJson !== undefined || nextFavicon !== undefined) {
+            ops.push({
+              kind: "patch_project_media",
+              projectId: manualProject.id,
+              ...(nextIconJson !== undefined ? { projectIconJson: nextIconJson } : {}),
+              ...(nextFavicon !== undefined ? { faviconDataUrl: nextFavicon } : {}),
+            });
+            touchedProjectIds.add(manualProject.id);
+          }
+        }
         if (
           existing.machine_label !== machineLabel ||
           existing.workspace_root !== workspaceRoot ||
@@ -797,7 +939,39 @@ export class CloudProjects {
             continue;
           }
           targetProjectId = existingProject.id;
+          const nextIconJson =
+            itemProjectIconJson !== null &&
+            itemProjectIconJson !== existingProject.project_icon_json
+              ? itemProjectIconJson
+              : undefined;
+          const nextFavicon =
+            itemFaviconDataUrl !== null && itemFaviconDataUrl !== existingProject.favicon_data_url
+              ? itemFaviconDataUrl
+              : undefined;
+          if (nextIconJson !== undefined || nextFavicon !== undefined) {
+            ops.push({
+              kind: "patch_project_media",
+              projectId: existingProject.id,
+              ...(nextIconJson !== undefined ? { projectIconJson: nextIconJson } : {}),
+              ...(nextFavicon !== undefined ? { faviconDataUrl: nextFavicon } : {}),
+            });
+            touchedProjectIds.add(existingProject.id);
+          }
         } else {
+          if (
+            options?.canAutoCreateRepo &&
+            !options.canAutoCreateRepo(repoCanonicalKey, repoFullName)
+          ) {
+            if (existing && existing.binding_source === "auto_repo") {
+              ops.push({
+                kind: "delete_checkout",
+                id: existing.id,
+                projectId: existing.cloud_project_id,
+              });
+              touchedProjectIds.add(existing.cloud_project_id);
+            }
+            continue;
+          }
           targetProjectId = `prj_${randomToken(12)}`;
           createdByRepoKey.set(repoCanonicalKey, targetProjectId);
           const title =
@@ -812,7 +986,8 @@ export class CloudProjects {
             repoFullName,
             remoteUrl,
             defaultBranch,
-            projectIconJson: item.projectIcon ? JSON.stringify(item.projectIcon) : null,
+            projectIconJson: itemProjectIconJson,
+            faviconDataUrl: itemFaviconDataUrl,
             scriptsJson: JSON.stringify(sanitizeScripts(item.scripts)),
             defaultThreadEnvMode: cleanEnvMode(item.defaultThreadEnvMode),
           });
@@ -902,6 +1077,7 @@ export class CloudProjects {
                 default_branch: op.defaultBranch,
                 remote_url: op.remoteUrl,
                 project_icon_json: op.projectIconJson,
+                favicon_data_url: op.faviconDataUrl,
                 scripts_json: op.scriptsJson,
                 default_thread_env_mode: op.defaultThreadEnvMode,
                 archived_at: null,
@@ -911,6 +1087,15 @@ export class CloudProjects {
               },
               { allowExplicitId: true },
             );
+            break;
+          case "patch_project_media":
+            await db.patch("cloudProjects", op.projectId, {
+              ...(op.projectIconJson !== undefined
+                ? { project_icon_json: op.projectIconJson }
+                : {}),
+              ...(op.faviconDataUrl !== undefined ? { favicon_data_url: op.faviconDataUrl } : {}),
+              updated_at: now,
+            });
             break;
           case "insert_checkout":
             await db.insert(

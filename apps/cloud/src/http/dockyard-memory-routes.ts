@@ -10,6 +10,7 @@ import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
 import {
   isCloudMemoryConflictError,
+  isCloudMemoryForbiddenError,
   stripCloudMemoryErrorPrefix,
 } from "../memories/cloudMemories.ts";
 
@@ -49,6 +50,9 @@ function parseWhenFiles(raw: unknown): ReadonlyArray<string> | undefined | "inva
 function mapMemoryError(error: unknown): Response {
   if (isCloudMemoryConflictError(error)) {
     return json({ error: stripCloudMemoryErrorPrefix(error) }, 409);
+  }
+  if (isCloudMemoryForbiddenError(error)) {
+    return json({ error: stripCloudMemoryErrorPrefix(error) }, 403);
   }
   if (error instanceof Error) {
     return json({ error: error.message }, 400);

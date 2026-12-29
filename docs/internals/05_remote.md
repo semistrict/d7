@@ -68,13 +68,14 @@ implementation here would have to agree with the Worker about every race.
 - **Senders' modes travel with the message.** A thread refuses a question from an agent whose modes are
   narrower than its own, as a peer link would.
 
-### Hotbed reviews
+### Hotbed integrations
 
 A Bouncer workload proof identifies the calling Hotbed organization.
 A separate, revocable D7 workspace grant limits it to the approving administrator’s synced threads in their personal workspace, or their shared and active workstream threads in a team workspace.
 The [integration object](../../apps/cloud/src/durable-objects/integration-do.ts) keeps the request key and receipt across machine moves and lost acknowledgements.
 The machine checks back with it before dispatch, because the grant or the administrator’s access may have changed while the desktop was offline.
 A receipt records acceptance by the desktop queue, not completion of an agent run.
+Legacy Hotbed review and memory notices are cancelled in favor of native Dockyard 7 Cloud reviews and memories.
 
 ## Hosted web is a client
 

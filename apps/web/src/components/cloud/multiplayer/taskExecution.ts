@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
-import { newMessageId } from "~/lib/utils";
+import { newMessageId, newThreadId } from "~/lib/utils";
 import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { toastManager } from "../../ui/toast";
@@ -27,6 +27,7 @@ import {
   loadOrgTasks,
 } from "./multiplayerLiveStore";
 import {
+  doesLocalProjectMatchRepoSlug,
   matchLocalProjectByRepoSlug,
   useLaunchOnTarget,
   type LaunchTarget,
@@ -82,6 +83,15 @@ export function buildTaskHandoffPrompt(
   }
 
   const contextLines: string[] = [`- Workstream: ${task.workstreamTitle}`];
+  if (item.priority) {
+    contextLines.push(`- Priority: ${item.priority}`);
+  }
+  if (item.projectRepos && item.projectRepos.length > 0) {
+    contextLines.push(`- Projects: ${item.projectRepos.join(", ")}`);
+  }
+  if (item.tags && item.tags.length > 0) {
+    contextLines.push(`- Tags: ${item.tags.join(", ")}`);
+  }
   if (trimmedGoal) {
     contextLines.push(`- Goal: ${trimmedGoal}`);
   }
@@ -172,22 +182,40 @@ export function matchProjectForTask(
     return 0;
   });
 
+  const taskProjectRepos = task.item.projectRepos ?? [];
   const primaryCheckout = task.item.provenance?.checkouts[0] ?? null;
-  const candidateSlugs = [
-    primaryCheckout?.repoFullName,
-    primaryCheckout?.remoteUrl,
-    ...(workstreamProjectRepos ?? []),
+  const candidateGroups: ReadonlyArray<ReadonlyArray<string | null | undefined>> = [
+    taskProjectRepos,
+    [primaryCheckout?.repoFullName, primaryCheckout?.remoteUrl],
+    workstreamProjectRepos ?? [],
   ];
-  for (const candidate of candidateSlugs) {
-    const matched = matchLocalProjectByRepoSlug(candidate, preferredOrder, primaryEnvironmentId);
-    if (matched) {
-      return { kind: "project", project: matched };
+  for (const group of candidateGroups) {
+    // Prefer exact owner/repo identity across the entire group before falling back to basename.
+    for (const candidate of group) {
+      const exact = matchLocalProjectByRepoSlug(candidate, preferredOrder, primaryEnvironmentId, {
+        exactOnly: true,
+      });
+      if (exact) {
+        return { kind: "project", project: exact };
+      }
+    }
+    for (const candidate of group) {
+      if (candidate?.includes("/")) continue;
+      const matched = matchLocalProjectByRepoSlug(candidate, preferredOrder, primaryEnvironmentId);
+      if (matched) {
+        return { kind: "project", project: matched };
+      }
     }
   }
-
-  const fallbackProject = preferredOrder[0];
-  if (fallbackProject) {
-    return { kind: "project", project: fallbackProject };
+  // Last-resort basename fallback for qualified slugs when no exact owner/repo matched anywhere.
+  for (const group of candidateGroups) {
+    for (const candidate of group) {
+      if (!candidate?.includes("/")) continue;
+      const fallback = matchLocalProjectByRepoSlug(candidate, preferredOrder, primaryEnvironmentId);
+      if (fallback) {
+        return { kind: "project", project: fallback };
+      }
+    }
   }
 
   if (primaryEnvironmentId) {
@@ -323,8 +351,42 @@ export function useBeginWorkstreamTask() {
       return true;
     }
 
-    const sourceBranch = claimedTask.item.provenance?.checkouts[0]?.branch?.trim();
+    const accessMode = effectiveThreadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
+    const preallocatedThreadId = newThreadId();
+    const targetEnvironmentId =
+      target.kind === "project" ? target.project.environmentId : target.environmentId;
+    // Persist visibility before launching the thread so a Private pick can never race with shell sync.
+    const preAccessResult = await updateThreadAccess(preallocatedThreadId, {
+      environmentId: targetEnvironmentId,
+      title: claimedTask.item.title,
+      accessMode,
+    }).catch(() => null);
+    if (preAccessResult?.ok) {
+      applyThreadAccessUpdated(preAccessResult.data.access);
+    } else if (accessMode === "private") {
+      setBeginningTaskKey(null);
+      toastManager.add({
+        type: "error",
+        title: gt`Task claimed: thread not started`,
+        description:
+          preAccessResult && !preAccessResult.ok
+            ? preAccessResult.error
+            : gt`Could not save private thread visibility before starting the agent.`,
+      });
+      return true;
+    }
+
+    const matchingCheckout =
+      target.kind === "project"
+        ? (claimedTask.item.provenance?.checkouts.find(
+            (checkout) =>
+              doesLocalProjectMatchRepoSlug(target.project, checkout.repoFullName) ||
+              doesLocalProjectMatchRepoSlug(target.project, checkout.remoteUrl),
+          ) ?? null)
+        : null;
+    const sourceBranch = matchingCheckout?.branch?.trim();
     const launched = await launchOnTarget(target, {
+      threadId: preallocatedThreadId,
       title: claimedTask.item.title.trim().slice(0, 120) || gt`Workstream task`,
       base: sourceBranch ? { branch: sourceBranch, fromOrigin: false } : null,
       threadDefaults: effectiveThreadDefaults,
@@ -354,7 +416,6 @@ export function useBeginWorkstreamTask() {
     }
 
     const { environmentId, threadId: launchedThreadId, branch: launchedBranch } = launched;
-    const accessMode = effectiveThreadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
 
     void claimWorkstreamTask(claimedTask.workstreamId, claimedTask.item.id, {
       linkedThreadId: launchedThreadId,
@@ -370,24 +431,30 @@ export function useBeginWorkstreamTask() {
       }
     });
 
-    void updateThreadAccess(launchedThreadId, {
-      environmentId,
-      title: claimedTask.item.title,
-      accessMode,
-    })
-      .then((accessResult) => {
-        if (accessResult.ok) {
-          applyThreadAccessUpdated(accessResult.data.access);
-        }
-        return linkWorkstreamThread(claimedTask.workstreamId, {
+    const accessPromise = preAccessResult?.ok
+      ? Promise.resolve(preAccessResult)
+      : updateThreadAccess(launchedThreadId, {
+          environmentId,
+          title: claimedTask.item.title,
+          accessMode,
+        }).then((accessResult) => {
+          if (accessResult.ok) {
+            applyThreadAccessUpdated(accessResult.data.access);
+          }
+          return accessResult;
+        });
+
+    void accessPromise
+      .then(() =>
+        linkWorkstreamThread(claimedTask.workstreamId, {
           threadId: launchedThreadId,
           environmentId,
           title: claimedTask.item.title,
           branch: launchedBranch,
           shareWithWorkstream: true,
           accessMode,
-        });
-      })
+        }),
+      )
       .then((linkThreadResult) => {
         if (linkThreadResult.ok) {
           applyWorkstreamThreadsUpdated(

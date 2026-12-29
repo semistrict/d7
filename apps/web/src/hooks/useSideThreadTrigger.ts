@@ -45,6 +45,7 @@ export function useSideThreadTrigger() {
         event.preventDefault();
         open("alternate");
       },
+      "data-touch-menu": "",
       onContextMenu: (event: MouseEvent) => {
         const api = readLocalApi();
         if (!api) return;

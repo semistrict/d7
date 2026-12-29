@@ -16,6 +16,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { MessageAuthorAttribution } from "./composerContext.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import {
   PullRequestChecksState,
@@ -29,9 +30,16 @@ export const DOCKYARD_CALL_PATH = "/_d7/call";
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
-export const DOCKYARD_PROTOCOL_VERSION = 3;
+export const DOCKYARD_PROTOCOL_VERSION = 4;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
+export const DOCKYARD_WATCH_HOLD_HEADER = "X-D7-Watch-Hold";
+export const WorkstreamWatchHoldSync = Schema.Struct({
+  holds: Schema.Array(ThreadHold),
+  seq: NonNegativeInt,
+});
+export type WorkstreamWatchHoldSync = typeof WorkstreamWatchHoldSync.Type;
+export const WorkstreamWatchHoldSyncJson = Schema.fromJsonString(WorkstreamWatchHoldSync);
 export const DockyardThreadTool = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^d7_[a-z][a-z0-9_]{0,60}$/)),
   description: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
@@ -101,6 +109,7 @@ export const Delivery = Schema.Struct({
     Schema.Struct({
       summary: TrimmedNonEmptyString,
       outcome: Schema.Literals(["updated", "failed"]),
+      detail: Schema.optional(Schema.String),
     }),
   ),
   /** The person who wrote it. Without one the message is an agent's, or Dockyard 7's own. */
@@ -116,6 +125,8 @@ export const Delivery = Schema.Struct({
   ),
   /** The hold this message ends, in the same step. Without that hold nobody waits for it. */
   releases: Schema.optional(ThreadHoldId),
+  /** Workstream watch hold generation that produced this wake, if any. */
+  holdId: Schema.optional(ThreadHoldId),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -135,6 +146,10 @@ export const FinishedTurn = Schema.Struct({
   error: Schema.optional(Schema.String),
   /** The delivery that started it, if one did. */
   deliveryId: Schema.optional(DeliveryId),
+  /** True when the turn was triggered by a watch wake (workstream or thread watch). */
+  fromWatch: Schema.optional(Schema.Boolean),
+  /** Thread whose agent interrupted this turn, when a person did not. */
+  stoppedByThreadId: Schema.optional(ThreadId),
   /** The last message its agent wrote. */
   text: Schema.optional(Schema.String),
 });
@@ -224,6 +239,8 @@ export const MachineFrame = Schema.Union([
     state: ThreadState,
     /** Set for the threads the cloud asked to have described, until they are deleted. */
     about: Schema.optional(ThreadAbout),
+    /** Thread that initiated the latest lifecycle change (`settle`/`unsettle`/`archive`/`unarchive`). */
+    lifecycleActorThreadId: Schema.optional(ThreadId),
   }),
   /** Holds the thread does not have, because its user stopped the wait or it was never told. */
   Schema.Struct({
@@ -240,6 +257,8 @@ export const RetireCoordinator = Schema.Struct({
   id: DeliveryId,
   threadId: ThreadId,
   workstreamId: TrimmedNonEmptyString,
+  /** Interrupt any active turn immediately instead of waiting for it to finish. */
+  interrupt: Schema.optional(Schema.Boolean),
 });
 export type RetireCoordinator = typeof RetireCoordinator.Type;
 
@@ -254,6 +273,7 @@ export const StartCoordinator = Schema.Struct({
   projectRepos: Schema.Array(Schema.String),
   avatarSeed: TrimmedNonEmptyString,
   prompt: Schema.String,
+  modelSelection: Schema.optional(ModelSelection),
 });
 export type StartCoordinator = typeof StartCoordinator.Type;
 
@@ -268,7 +288,20 @@ export const CloudFrame = Schema.Union([
     describe: Schema.optional(Schema.Array(DescribedThread)),
     /** Every hold the cloud still means to end. The machine ends its others itself. */
     holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holdIds: Schema.Array(ThreadHoldId) })),
+    /** Cloud-synced holds (such as active workstream watches) that the machine should keep open. */
+    syncHolds: Schema.optional(
+      Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
+    ),
+    /** Monotonic sequence for cloud-synced holds, used to ignore stale out-of-order snapshots. */
+    syncHoldsSeq: Schema.optional(NonNegativeInt),
     /** The cloud's clock, for a hold opened while this was on its way. */
+    now: IsoDateTime,
+  }),
+  /** Replaces the set of cloud-synced holds (such as workstream watches) on this machine. */
+  Schema.Struct({
+    type: Schema.Literal("sync-holds"),
+    holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
+    seq: Schema.optional(NonNegativeInt),
     now: IsoDateTime,
   }),
   /** The threads to report on, replacing the list before. */

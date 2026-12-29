@@ -1,4 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, Var } from "gt-react";
 import { EyeIcon, GlobeIcon, LayersIcon, LockIcon } from "lucide-react";
@@ -43,6 +44,7 @@ import {
   resolveLaunchRuntimeMode,
   resolveWorkstreamDefaultModelSelection,
 } from "./threadLaunchTarget";
+import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 /** Applies a workstream's default thread settings onto an existing draft thread. */
 export function applyWorkstreamThreadDefaultsToDraft(input: {
@@ -100,10 +102,13 @@ function DraftWorkstreamControl({
   const gt = useGT();
   const pendingWorkstream = usePendingDraftWorkstream(threadId);
   const workstreams = useWorkstreams();
-  const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const visibleWorkstreams = workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const composerMenuProps = useComposerMenuProps();
   const [open, setOpen] = useComposerMenuState(use(HiddenThreadContext));
 
+  const selectedWorkstream = pendingWorkstream
+    ? (visibleWorkstreams.find((item) => item.id === pendingWorkstream.id) ?? null)
+    : null;
   const selectedLabel = pendingWorkstream?.title ?? gt`Workstream`;
   const triggerAriaLabel = pendingWorkstream
     ? gt`Workstream: ${{ title: pendingWorkstream.title }}`
@@ -152,7 +157,15 @@ function DraftWorkstreamControl({
           )
         }
       >
-        <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+        {pendingWorkstream ? (
+          <WorkstreamAvatar
+            workstream={selectedWorkstream ?? pendingWorkstream}
+            size={14}
+            className="size-3.5"
+          />
+        ) : (
+          <LayersIcon aria-hidden="true" className="size-3 shrink-0" />
+        )}
         <ComposerContextLabel>
           <span dir="auto">{selectedLabel}</span>
         </ComposerContextLabel>
@@ -167,8 +180,11 @@ function DraftWorkstreamControl({
             onValueChange={handleSelectWorkstream}
           >
             <MenuRadioItem value="" closeOnClick>
-              <span className="min-w-0 truncate">
-                <T>None</T>
+              <span className="flex min-w-0 items-center gap-2">
+                <LayersIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate">
+                  <T>None</T>
+                </span>
               </span>
             </MenuRadioItem>
             {visibleWorkstreams.length === 0 ? (
@@ -180,8 +196,9 @@ function DraftWorkstreamControl({
             ) : (
               visibleWorkstreams.map((workstream) => (
                 <MenuRadioItem key={workstream.id} value={workstream.id} closeOnClick>
-                  <span className="flex w-full min-w-0 items-center justify-between gap-2">
-                    <span className="min-w-0 truncate" dir="auto">
+                  <span className="flex w-full min-w-0 items-center gap-2">
+                    <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
+                    <span className="min-w-0 flex-1 truncate" dir="auto">
                       {workstream.title}
                     </span>
                     {workstream.teamSlug ? (

@@ -8,6 +8,7 @@ import {
   createOlderSettledThreadAtoms,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
+  quietThreadShellList,
 } from "@t3tools/client-runtime/state/threads";
 import {
   createAppReturningAtom,
@@ -175,6 +176,11 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
   const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
   setTimeout(release, OPENING_THREAD_HOLD_MS);
 }
+
+/** Visible thread shells held through streaming ticks so PR rows avoid per-tick re-renders. */
+export const quietVisibleThreadShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+);
 
 /** Saves each listed thread's latest page as it stops working, whatever screen shows. */
 export const installIdleThreadPages = () =>

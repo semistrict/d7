@@ -12,7 +12,9 @@ import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
+  isThreadListedAsSettled,
   isThreadWorking,
+  isWorkstreamCoordinatorThread,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
@@ -44,11 +46,13 @@ export type VisibleThreadListThread = Pick<
 > & {
   readonly projectId: string;
   readonly handoff?: EnvironmentThreadShell["handoff"];
+  readonly movedFrom?: EnvironmentThreadShell["movedFrom"];
 };
 
 export interface FilterVisibleThreadListOptions {
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+  readonly scopedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
 }
 
@@ -129,6 +133,7 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
   const delegatedUnderParent = options.delegatedUnderParent ?? EMPTY_KEYS;
   const environmentId = options.environmentId ?? null;
   const scopedProjectKeys = options.scopedProjectKeys ?? null;
+  const scopedThreadIds = options.scopedThreadIds ?? null;
   const listed = threads.filter(
     (thread) =>
       thread.archivedAt === null &&
@@ -139,7 +144,8 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
       ) &&
       (environmentId === null || thread.environmentId === environmentId) &&
       (scopedProjectKeys === null ||
-        scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
+        scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)) &&
+      (scopedThreadIds === null || scopedThreadIds.has(thread.id)),
   );
   // Only a continuation the list shows hides its source; otherwise both would vanish.
   const movedCopies = movedThreadCopyKeys(listed);
@@ -168,6 +174,8 @@ export function resolveThreadListSection(input: {
 export type PartitionableThread = Pick<
   EnvironmentThreadShell,
   | "archivedAt"
+  | "blockedOnThreadWait"
+  | "connectionPhase"
   | "createdAt"
   | "environmentId"
   | "handoff"
@@ -177,13 +185,16 @@ export type PartitionableThread = Pick<
   | "hasPendingUserInput"
   | "id"
   | "interactionMode"
+  | "lastVisitedAt"
   | "latestRun"
   | "latestUserAuthoredMessageAt"
   | "latestUserMessageAt"
   | "lineage"
+  | "movedFrom"
   | "pendingGuestMessageCount"
   | "pendingSubagentRequest"
   | "pendingUserInputAt"
+  | "persistentIdentity"
   | "pinOrderKey"
   | "pinnedAt"
   | "projectId"
@@ -197,7 +208,11 @@ export type PartitionableThread = Pick<
   | "updatedAt"
   | "activeOrderKey"
 > & {
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  readonly source?: Pick<
+    EnvironmentThreadShell["source"],
+    "pendingRuntimeRequest" | "latestRunPermissionDenied" | "latestRunQuiet" | "lastResultAt"
+  >;
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
@@ -205,6 +220,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly now: string;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+  readonly scopedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
@@ -220,6 +236,11 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
         thread: T,
         threadKey: string,
       ) => { readonly section: ThreadListSection; readonly thread: T } | null)
+    | undefined;
+  /** A row being edited in place: it stays in this section whatever its thread does. */
+  readonly heldRow?:
+    | { readonly key: string; readonly section: ThreadListSection }
+    | null
     | undefined;
 }
 
@@ -240,6 +261,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   const visibleThreads = filterVisibleThreadListThreads(input.threads, {
     environmentId: input.environmentId,
     scopedProjectKeys: input.scopedProjectKeys,
+    scopedThreadIds: input.scopedThreadIds,
     delegatedUnderParent: input.delegatedUnderParent,
   });
   const workingShelfEnabled = input.workingShelfEnabled === true;
@@ -254,10 +276,11 @@ export function partitionThreadList<T extends PartitionableThread>(
   for (const thread of visibleThreads) {
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
     const overridden = input.overrideThread?.(thread, key) ?? null;
-    if (overridden !== null) {
+    const section = input.heldRow?.key === key ? input.heldRow.section : overridden?.section;
+    if (section !== undefined) {
       pushToSection(
-        overridden.section,
-        overridden.thread,
+        section,
+        overridden?.thread ?? thread,
         pinned,
         active,
         working,
@@ -267,22 +290,21 @@ export function partitionThreadList<T extends PartitionableThread>(
       continue;
     }
     const isSnoozed = effectiveSnoozed(thread, { now: input.now });
-    const isSettled = thread.settledOverride === "settled" && queuedThreadKeys?.has(key) !== true;
+    const isWorking = !isSnoozed && checkWorking(thread);
+    const isSettled = isThreadListedAsSettled(thread, {
+      isWorking,
+      queued: queuedThreadKeys?.has(key) === true,
+    });
     const isPinned = thread.pinnedAt != null;
-    const section = resolveThreadListSection({
+    const ownSection = resolveThreadListSection({
       snoozed: isSnoozed,
       settled: isSettled,
       pinned: isPinned,
       // A group stays in place while its members work, so its threads never wait in Working.
       working:
-        !isSnoozed &&
-        !isSettled &&
-        !isPinned &&
-        workingShelfEnabled &&
-        !thread.group &&
-        checkWorking(thread),
+        !isSnoozed && !isSettled && !isPinned && workingShelfEnabled && !thread.group && isWorking,
     });
-    pushToSection(section, thread, pinned, active, working, snoozed, settled);
+    pushToSection(ownSection, thread, pinned, active, working, snoozed, settled);
   }
 
   placePinnedGroups(pinned, active);
@@ -330,7 +352,13 @@ export function separatePersistentAgents(partition: ThreadListPartition<Environm
   const persistentThreads: EnvironmentThreadShell[] = [];
   const takeNonPersistent = (threads: readonly EnvironmentThreadShell[]) =>
     threads.filter((thread) => {
-      if (thread.persistentIdentity == null || thread.pinnedAt != null) return true;
+      if (
+        thread.persistentIdentity == null ||
+        thread.pinnedAt != null ||
+        isWorkstreamCoordinatorThread(thread)
+      ) {
+        return true;
+      }
       persistentThreads.push(thread);
       return false;
     });
