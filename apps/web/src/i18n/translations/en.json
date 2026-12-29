@@ -13810,5 +13810,18 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " of ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Clear",
   "ec68edf44536228d": "No tasks match the current filters.",
-  "3fe9728594a7340c": "Clear filters"
+  "3fe9728594a7340c": "Clear filters",
+  "d19ec09a0f449ff8": "Describe what this domain owns and when other threads should file tasks in this workstream",
+  "39ec4e0be695cf3f": "Published as persistent agent",
+  "1563f786ccb02295": "Removed from persistent agent roster",
+  "2906cba0f477635a": "Persistent agent",
+  "ce6c069a0c8c9629": "Published workstreams appear in every thread's startup prompt across your organization so agents file tasks here for related issues and wake this coordinator.",
+  "5ee508635010d6c3": "Publish in organization persistent-agent roster",
+  "cff48e37f02388fd": "Uncheck to stop listing this workstream in other threads' startup prompts.",
+  "67c6d6c9ffe6f56f": "When to file tasks here",
+  "d7cb67389f313a35": "Defaults to the workstream goal if left blank",
+  "e95b187e0ef64d6a": "Publish as persistent agent",
+  "72283fc968bcadbe": "Other threads across your organization see this workstream and file tasks here for related issues.",
+  "d12c5666e71f45d6": "Roster settings",
+  "63fb496cdaaf270c": "Publish agent"
 }

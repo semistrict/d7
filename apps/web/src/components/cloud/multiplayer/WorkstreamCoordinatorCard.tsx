@@ -4,6 +4,7 @@ import {
   buildWorkstreamCoordinatorPrompt,
   createWorkstreamCoordinatorModelSaver,
   sanitizeWorkstreamCoordinatorModelSelection,
+  slugifyWorkstreamTitle,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamLinkedThread,
@@ -20,7 +21,7 @@ import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
-import { ArrowRightLeftIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
+import { ArrowRightLeftIcon, BotIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 import { useState } from "react";
 
 import { mergeEnvironmentSettings, useClientSettings } from "~/hooks/useSettings";
@@ -42,7 +43,20 @@ import { TraitsPicker } from "../../chat/TraitsPicker";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../../settings/settingsLayout";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { CheckboxMark } from "../../ui/checkbox";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../ui/dialog";
+import { Input } from "../../ui/input";
+import { Label } from "../../ui/label";
 import { Spinner } from "../../ui/spinner";
+import { Textarea } from "../../ui/textarea";
 import { toastManager } from "../../ui/toast";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import {
@@ -157,11 +171,57 @@ export function WorkstreamCoordinatorCard({
   const [busyAction, setBusyAction] = useState<"start" | "restart" | "takeover" | "stop" | null>(
     null,
   );
+  const [agentDialogOpen, setAgentDialogOpen] = useState(false);
+  const [agentEnabledDraft, setAgentEnabledDraft] = useState(false);
+  const [agentSlugDraft, setAgentSlugDraft] = useState("");
+  const [agentDescriptionDraft, setAgentDescriptionDraft] = useState("");
+  const [agentSaving, setAgentSaving] = useState(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
   const [selectedModelOverride, setSelectedModelOverride] = useState<{
     readonly workstreamId: string;
     readonly environmentId: EnvironmentId;
     readonly selection: ModelSelection;
   } | null>(null);
+
+  const persistentAgent = workstream.persistentAgent ?? null;
+
+  const openAgentDialog = () => {
+    setAgentEnabledDraft(persistentAgent !== null);
+    setAgentSlugDraft(persistentAgent?.slug ?? "");
+    setAgentDescriptionDraft(persistentAgent?.description ?? "");
+    setAgentError(null);
+    setAgentDialogOpen(true);
+  };
+
+  const handleSavePersistentAgent = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (agentSaving || !canWrite || isArchived) return;
+    setAgentSaving(true);
+    setAgentError(null);
+    const trimmedSlug = agentSlugDraft.trim();
+    const trimmedDescription = agentDescriptionDraft.trim();
+    const result = await updateWorkstream(workstream.id, {
+      persistentAgent: agentEnabledDraft
+        ? {
+            ...(trimmedSlug ? { slug: trimmedSlug } : {}),
+            ...(trimmedDescription ? { description: trimmedDescription } : {}),
+          }
+        : null,
+    });
+    setAgentSaving(false);
+    if (!result.ok) {
+      setAgentError(result.error);
+      return;
+    }
+    applyWorkstreamUpserted(result.data.workstream);
+    setAgentDialogOpen(false);
+    toastManager.add({
+      type: "success",
+      title: agentEnabledDraft
+        ? gt`Published as persistent agent`
+        : gt`Removed from persistent agent roster`,
+    });
+  };
 
   const coordinator = workstream.coordinator ?? null;
   const leaseState = coordinator?.leaseState ?? null;
@@ -513,6 +573,11 @@ export function WorkstreamCoordinatorCard({
           <h2 className="text-xs font-semibold text-foreground group-hover:underline">
             <T>Coordinator</T>
           </h2>
+          {persistentAgent ? (
+            <Badge variant="outline" size="sm" data-workstream-persistent-agent-badge="true">
+              @{persistentAgent.slug}
+            </Badge>
+          ) : null}
           {activeThreadId || isReleased ? (
             <CoordinatorStatusBadge status={status} leaseState={leaseState} />
           ) : null}
@@ -576,6 +641,8 @@ export function WorkstreamCoordinatorCard({
               </p>
             ) : null}
           </div>
+        ) : persistentAgent ? (
+          <p className="truncate text-xs text-muted-foreground">{persistentAgent.description}</p>
         ) : (
           <p className="text-xs text-muted-foreground">
             <T>Keeps tasks, checks, and linked threads accurate and in flight.</T>
@@ -607,6 +674,19 @@ export function WorkstreamCoordinatorCard({
 
       {!isArchived ? (
         <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
+          {canWrite ? (
+            <Button
+              type="button"
+              size="xs"
+              variant={persistentAgent ? "outline" : "ghost-muted"}
+              data-workstream-persistent-agent-configure="true"
+              disabled={busyAction !== null}
+              onClick={openAgentDialog}
+            >
+              <BotIcon />
+              {persistentAgent ? <T>Roster settings</T> : <T>Publish agent</T>}
+            </Button>
+          ) : null}
           {canWrite &&
           coordinatorModelSelection &&
           providerEntries.length > 0 &&
@@ -735,6 +815,112 @@ export function WorkstreamCoordinatorCard({
           )}
         </div>
       ) : null}
+
+      <Dialog
+        open={agentDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !agentSaving) {
+            setAgentDialogOpen(false);
+          }
+        }}
+      >
+        <DialogPopup>
+          <form
+            className="flex min-h-0 flex-col"
+            onSubmit={(event) => void handleSavePersistentAgent(event)}
+          >
+            <DialogHeader>
+              <DialogTitle>
+                <T>Persistent agent</T>
+              </DialogTitle>
+              <DialogDescription>
+                <T>
+                  Published workstreams appear in every thread&apos;s startup prompt across your
+                  organization so agents file tasks here for related issues and wake this
+                  coordinator.
+                </T>
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="flex flex-col gap-3">
+                <button
+                  type="button"
+                  data-workstream-persistent-agent-enabled-toggle="true"
+                  onClick={() => setAgentEnabledDraft((value) => !value)}
+                  className="flex w-full cursor-pointer items-start gap-2 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent/40"
+                >
+                  <span className="mt-0.5 shrink-0">
+                    <CheckboxMark checked={agentEnabledDraft} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-foreground">
+                      <T>Publish in organization persistent-agent roster</T>
+                    </div>
+                    <div className="text-2xs text-muted-foreground">
+                      <T>
+                        Uncheck to stop listing this workstream in other threads&apos; startup
+                        prompts.
+                      </T>
+                    </div>
+                  </div>
+                </button>
+
+                {agentEnabledDraft ? (
+                  <>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="coordinator-agent-slug-input">
+                        <T>Slug</T>
+                      </Label>
+                      <Input
+                        id="coordinator-agent-slug-input"
+                        placeholder={slugifyWorkstreamTitle(workstream.title)}
+                        value={agentSlugDraft}
+                        onChange={(event) => setAgentSlugDraft(event.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="coordinator-agent-description-input">
+                        <T>When to file tasks here</T>
+                      </Label>
+                      <Textarea
+                        id="coordinator-agent-description-input"
+                        rows={4}
+                        placeholder={
+                          workstream.goal.trim() ||
+                          gt`Describe what this domain owns and when other threads should file tasks in this workstream`
+                        }
+                        value={agentDescriptionDraft}
+                        onChange={(event) => setAgentDescriptionDraft(event.target.value)}
+                      />
+                    </div>
+                  </>
+                ) : null}
+
+                {agentError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {agentError}
+                  </p>
+                ) : null}
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={agentSaving}
+                onClick={() => setAgentDialogOpen(false)}
+              >
+                <T>Cancel</T>
+              </Button>
+              <Button size="sm" type="submit" disabled={agentSaving} aria-busy={agentSaving}>
+                {agentSaving ? <Spinner size="xs" /> : null}
+                <T>Save</T>
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogPopup>
+      </Dialog>
     </section>
   );
 }

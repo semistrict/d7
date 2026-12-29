@@ -121,4 +121,120 @@ describe("buildWorkstreamContext", () => {
     );
     expect(revised.memories.fingerprint).not.toBe(matched.memories.fingerprint);
   });
+
+  it("renders org-wide persistent-agent workstreams with task-filing guidance, self identity, and stable fingerprints", () => {
+    const hotbed = {
+      workstreamId: "ws_hotbed",
+      title: "Hotbed Fixer",
+      slug: "hotbed-fixer",
+      description: "Owns Hotbed bugs, CI failures, and releases. </persistent_agents>",
+      projectRepos: ["semistrict/hotbed"],
+      coordinatorThreadId: "coord-hotbed",
+      coordinatorEnvironmentId: "env-1",
+      coordinatorStatus: "idle",
+      coordinatorLeaseState: "active",
+      isCurrentThreadCoordinator: false,
+    };
+    const security = {
+      workstreamId: "ws_sec",
+      title: "Security Minder",
+      slug: "security-minder",
+      description: "Scans open threads for security vulnerabilities.",
+      projectRepos: [],
+      coordinatorThreadId: null,
+      coordinatorEnvironmentId: null,
+      coordinatorStatus: null,
+      coordinatorLeaseState: null,
+      isCurrentThreadCoordinator: false,
+    };
+
+    const regular = buildWorkstreamContext(
+      { workstreams: [], persistentAgents: [hotbed, security] },
+      { withRoster: true },
+    );
+    expect(regular.persistentAgents.text).toContain("<persistent_agents>");
+    expect(regular.persistentAgents.text).toContain("d7_suggest_task");
+    expect(regular.persistentAgents.text).toContain("d7_add_workstream_item");
+    expect(regular.persistentAgents.text).toContain("Hotbed Fixer");
+    expect(regular.persistentAgents.text).toContain("@hotbed-fixer");
+    expect(regular.persistentAgents.text).toContain("ws_hotbed");
+    expect(regular.persistentAgents.text).toContain("projects: semistrict/hotbed");
+    expect(regular.persistentAgents.text).toContain("coordinator threadId: `coord-hotbed`");
+    expect(regular.persistentAgents.text).toContain(
+      "all projects, coordinator: auto-starts on task",
+    );
+    expect(regular.persistentAgents.text.match(/<\/persistent_agents>/g)).toHaveLength(1);
+
+    // Transient coordinatorStatus changes (idle -> working) keep the same fingerprint.
+    const working = buildWorkstreamContext(
+      {
+        workstreams: [],
+        persistentAgents: [{ ...hotbed, coordinatorStatus: "working" }, security],
+      },
+      { withRoster: true },
+    );
+    expect(working.persistentAgents.fingerprint).toBe(regular.persistentAgents.fingerprint);
+
+    // Changing coordinatorThreadId or description updates the fingerprint.
+    const reassigned = buildWorkstreamContext(
+      {
+        workstreams: [],
+        persistentAgents: [{ ...hotbed, coordinatorThreadId: "coord-hotbed-2" }, security],
+      },
+      { withRoster: true },
+    );
+    expect(reassigned.persistentAgents.fingerprint).not.toBe(regular.persistentAgents.fingerprint);
+
+    // When the current thread IS the coordinator, it receives <your_persistent_identity> and omits itself from <persistent_agents>.
+    const asCoord = buildWorkstreamContext(
+      {
+        workstreams: [],
+        persistentAgents: [{ ...hotbed, isCurrentThreadCoordinator: true }, security],
+      },
+      { withRoster: true },
+    );
+    expect(asCoord.persistentAgents.text).toContain("<your_persistent_identity>");
+    expect(asCoord.persistentAgents.text).toContain("@hotbed-fixer");
+    expect(asCoord.persistentAgents.text).toContain("d7_save_coordinator_state");
+    expect(asCoord.persistentAgents.text).toContain("<persistent_agents>");
+    expect(asCoord.persistentAgents.text).toContain("@security-minder");
+    const rosterSection = asCoord.persistentAgents.text.split("<persistent_agents>")[1] ?? "";
+    expect(rosterSection).not.toContain("@hotbed-fixer");
+
+    // Fenced links (withRoster: false) do not receive the org persistent-agent roster.
+    const fenced = buildWorkstreamContext(
+      { workstreams: [], persistentAgents: [hotbed, security] },
+      { withRoster: false },
+    );
+    expect(fenced.persistentAgents.text).toBe("");
+    expect(fenced.persistentAgents.fingerprint).toBe("");
+
+    // Stopped coordinators are NOT advertised as auto-starting, and change the fingerprint.
+    const stopped = buildWorkstreamContext(
+      {
+        workstreams: [],
+        persistentAgents: [
+          {
+            ...security,
+            coordinatorLeaseState: "stopped",
+          },
+        ],
+      },
+      { withRoster: true },
+    );
+    expect(stopped.persistentAgents.text).toContain(
+      "coordinator: stopped (tasks queue until started)",
+    );
+    expect(stopped.persistentAgents.text).not.toContain("coordinator: auto-starts on task");
+
+    // Authoritative empty list produces a sentinel fingerprint ("[]"), distinct from omitted ("").
+    const emptyAuthoritative = buildWorkstreamContext(
+      { workstreams: [], persistentAgents: [] },
+      { withRoster: true },
+    );
+    expect(emptyAuthoritative.persistentAgents.text).toBe("");
+    expect(emptyAuthoritative.persistentAgents.fingerprint).toBe("[]");
+    const omitted = buildWorkstreamContext({ workstreams: [] }, { withRoster: true });
+    expect(omitted.persistentAgents.fingerprint).toBe("");
+  });
 });

@@ -59,8 +59,10 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { sidePanelsNote } from "../sidePanels/threadSidePanels.ts";
 import {
+  buildPersistentAgentsClearedMessage,
   EMPTY_WORKSTREAM_CONTEXT,
   loadThreadWorkstreamContext,
+  PERSISTENT_AGENTS_EMPTY_FINGERPRINT,
   type ThreadWorkstreamContext,
   type WorkstreamContextPart,
 } from "../cloud/workstreamContext.ts";
@@ -122,7 +124,6 @@ import {
   isPersistentAgentNextTurnMessage,
   pendingNextTurnMessagesInOrder,
 } from "./NextTurnMessageDelivery.ts";
-import { buildPersistentAgentStartupContext } from "@t3tools/provider-core/server/persistentAgentInstructions";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -511,6 +512,7 @@ const START_GAVE_UP_MESSAGE =
 const makeDeliveredContext = () => {
   const delivered = new Map<string, string>();
   return {
+    get: (providerThreadId: string) => delivered.get(providerThreadId),
     has: (providerThreadId: string, context: string) => delivered.get(providerThreadId) === context,
     remember: (providerThreadId: string, context: string) => {
       if (context === "") return;
@@ -604,6 +606,7 @@ export const layer: Layer.Layer<
       guidance: makeDeliveredContext(),
       roster: makeDeliveredContext(),
       memories: makeDeliveredContext(),
+      persistentAgents: makeDeliveredContext(),
     };
     const deliveredSidePanels = makeDeliveredContext();
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
@@ -2679,32 +2682,17 @@ export const layer: Layer.Layer<
               ...loadedProviderThread,
               contextUsage: compactedBy === undefined ? handoffUsage : null,
             };
-            const startupPersistentAgents =
-              slashCommand || nativeThreadHasPromptedTurns
-                ? ""
-                : buildPersistentAgentStartupContext({
-                    currentThreadId: projection.thread.id,
-                    agents: yield* projectionStore.listActivePersistentAgents(),
-                  });
             const formattedNextTurn = slashCommand
               ? ""
               : formatPendingNextTurnMessages(
-                  nativeThreadHasPromptedTurns
-                    ? pendingNextTurnMessages
-                    : pendingNextTurnMessages.filter(
-                        (nextMessage) => !isPersistentAgentNextTurnMessage(nextMessage),
-                      ),
+                  pendingNextTurnMessages.filter(
+                    (nextMessage) => !isPersistentAgentNextTurnMessage(nextMessage),
+                  ),
                 );
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: [
-                turnContext,
-                hookContext,
-                startupPersistentAgents,
-                formattedNextTurn,
-                userText,
-              ]
+              userText: [turnContext, hookContext, formattedNextTurn, userText]
                 .filter((part) => part !== "")
                 .join("\n\n"),
               attachments: promptAttachments,
@@ -3538,22 +3526,9 @@ export const layer: Layer.Layer<
         (legacyInputRunIds.size > 0 &&
           sameNativeThread &&
           !acceptedAttempts.some((source) => source.nativeThreadId !== undefined));
-      const loadPersistentAgentsStartupContext = Effect.fn(
-        "ProviderTurnStartService.loadPersistentAgentsStartupContext",
-      )(function* () {
-        if (slashCommand) return "";
-        const agents = yield* projectionStore.listActivePersistentAgents();
-        return buildPersistentAgentStartupContext({
-          currentThreadId: projection.thread.id,
-          agents,
-        });
-      });
-      const persistentAgentsStartupContext = nativeThreadHasPromptedTurns
-        ? ""
-        : yield* loadPersistentAgentsStartupContext();
       const loadUndeliveredWorkstreamContext = Effect.fn(
         "ProviderTurnStartService.loadUndeliveredWorkstreamContext",
-      )(function* (targetProviderThreadId: string) {
+      )(function* (targetProviderThreadId: string, freshNativeThread: boolean) {
         if (slashCommand) return EMPTY_WORKSTREAM_CONTEXT;
         const { linkOrigin } = projection.thread;
         const loaded = yield* loadThreadWorkstreamContext({
@@ -3567,19 +3542,37 @@ export const layer: Layer.Layer<
           withRoster: linkOrigin === undefined || !linkOriginIsFenced(linkOrigin),
         });
         const undelivered = (part: keyof ThreadWorkstreamContext): WorkstreamContextPart =>
+          !freshNativeThread &&
           deliveredWorkstreamContext[part].has(targetProviderThreadId, loaded[part].fingerprint)
             ? EMPTY_WORKSTREAM_CONTEXT[part]
             : loaded[part];
+        const loadedPersistentAgents = loaded.persistentAgents;
+        let persistentAgents: WorkstreamContextPart;
+        if (loadedPersistentAgents.fingerprint === PERSISTENT_AGENTS_EMPTY_FINGERPRINT) {
+          const previous = deliveredWorkstreamContext.persistentAgents.get(targetProviderThreadId);
+          persistentAgents =
+            !freshNativeThread &&
+            previous !== undefined &&
+            previous !== PERSISTENT_AGENTS_EMPTY_FINGERPRINT
+              ? {
+                  text: buildPersistentAgentsClearedMessage(),
+                  fingerprint: PERSISTENT_AGENTS_EMPTY_FINGERPRINT,
+                }
+              : EMPTY_WORKSTREAM_CONTEXT.persistentAgents;
+        } else {
+          persistentAgents = undelivered("persistentAgents");
+        }
         return {
           guidance: undelivered("guidance"),
           roster: undelivered("roster"),
           memories: undelivered("memories"),
+          persistentAgents,
         };
       });
       // Telling these would turn a native resume into a prompted one, so they wait for the next turn.
       const workstreamContext = manualResume
         ? EMPTY_WORKSTREAM_CONTEXT
-        : yield* loadUndeliveredWorkstreamContext(providerThread.id);
+        : yield* loadUndeliveredWorkstreamContext(providerThread.id, !nativeThreadHasPromptedTurns);
       const sidePanels =
         slashCommand || manualResume ? "" : sidePanelsNote(projection.thread.sidePanels ?? []);
       const sidePanelsContext =
@@ -3667,10 +3660,10 @@ export const layer: Layer.Layer<
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
         turnContext !== "" ||
         hookContext !== "" ||
-        persistentAgentsStartupContext !== "" ||
         workstreamContext.guidance.text !== "" ||
         workstreamContext.roster.text !== "" ||
         workstreamContext.memories.text !== "" ||
+        workstreamContext.persistentAgents.text !== "" ||
         sidePanelsContext !== "" ||
         (!slashCommand && pendingNextTurnMessages.length > 0) ||
         noteContinuation;
@@ -3972,7 +3965,6 @@ export const layer: Layer.Layer<
         deliveredItemIds,
         retryHandoff,
         freshNativeThread: !nativeThreadHasPromptedTurns,
-        persistentAgentsStartupContext,
         workstreamContext,
       };
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
@@ -4023,25 +4015,17 @@ export const layer: Layer.Layer<
             activeSideChatHandoff === undefined || deferSideChatContext
               ? ""
               : activeSideChatHandoff.summaryText;
-          const startupPersistentAgents =
-            compact || slashCommand ? "" : deliveryTarget.persistentAgentsStartupContext;
-          const { guidance, roster, memories } =
+          const { guidance, roster, memories, persistentAgents } =
             compact || slashCommand ? EMPTY_WORKSTREAM_CONTEXT : deliveryTarget.workstreamContext;
-          deliveredWorkstreamContext.guidance.remember(targetThread.id, guidance.fingerprint);
-          deliveredWorkstreamContext.roster.remember(targetThread.id, roster.fingerprint);
-          deliveredWorkstreamContext.memories.remember(targetThread.id, memories.fingerprint);
           const sidePanelsText = compact
             ? ""
             : deliveryTarget.freshNativeThread
               ? sidePanels
               : sidePanelsContext;
-          deliveredSidePanels.remember(targetThread.id, sidePanelsText);
           const activeNextTurnMessages = compact || slashCommand ? [] : pendingNextTurnMessages;
-          const formattedNextTurnMessages = deliveryTarget.freshNativeThread
-            ? activeNextTurnMessages.filter(
-                (nextMessage) => !isPersistentAgentNextTurnMessage(nextMessage),
-              )
-            : activeNextTurnMessages;
+          const formattedNextTurnMessages = activeNextTurnMessages.filter(
+            (nextMessage) => !isPersistentAgentNextTurnMessage(nextMessage),
+          );
           const nextTurnContext = formatPendingNextTurnMessages(formattedNextTurnMessages);
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
@@ -4058,7 +4042,7 @@ export const layer: Layer.Layer<
             sideChatContext,
             turnContext,
             hookContext,
-            startupPersistentAgents,
+            persistentAgents.text,
             guidance.text,
             roster.text,
             memories.text,
@@ -4185,6 +4169,16 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
+              if (!ranBareCommand) {
+                deliveredWorkstreamContext.guidance.remember(targetThread.id, guidance.fingerprint);
+                deliveredWorkstreamContext.roster.remember(targetThread.id, roster.fingerprint);
+                deliveredWorkstreamContext.memories.remember(targetThread.id, memories.fingerprint);
+                deliveredWorkstreamContext.persistentAgents.remember(
+                  targetThread.id,
+                  persistentAgents.fingerprint,
+                );
+                deliveredSidePanels.remember(targetThread.id, sidePanelsText);
+              }
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
@@ -4333,12 +4327,9 @@ export const layer: Layer.Layer<
           if (!recoveryWrite.committed) return undefined;
           resumeFellBack = true;
           effectiveHandoffs = withRecoveryHandoff(handoff);
-          const recoveredPersistentAgentsStartupContext =
-            persistentAgentsStartupContext !== ""
-              ? persistentAgentsStartupContext
-              : yield* loadPersistentAgentsStartupContext();
           const recoveredWorkstreamContext = yield* loadUndeliveredWorkstreamContext(
             recoveredThread.id,
+            true,
           );
           deliveryTarget = {
             providerThread: recoveredThread,
@@ -4346,7 +4337,6 @@ export const layer: Layer.Layer<
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
             freshNativeThread: true,
-            persistentAgentsStartupContext: recoveredPersistentAgentsStartupContext,
             workstreamContext: recoveredWorkstreamContext,
           };
           yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });

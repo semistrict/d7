@@ -14354,5 +14354,18 @@
   "16d86be8274969b7": [{ "i": 1, "v": "v" }, " de ", { "i": 2, "v": "v" }],
   "4f113bb0bc732b3d": "Borrar",
   "ec68edf44536228d": "Ninguna tarea coincide con los filtros actuales.",
-  "3fe9728594a7340c": "Borrar filtros"
+  "3fe9728594a7340c": "Borrar filtros",
+  "d19ec09a0f449ff8": "Describe qué abarca este dominio y cuándo otros hilos deben crear tareas en este workstream",
+  "39ec4e0be695cf3f": "Publicado como agente persistente",
+  "1563f786ccb02295": "Eliminado del directorio de agentes persistentes",
+  "2906cba0f477635a": "Agente persistente",
+  "ce6c069a0c8c9629": "Los workstreams publicados aparecen en el prompt inicial de cada hilo de tu organización para que los agentes creen tareas aquí ante problemas relacionados y despierten a este coordinador.",
+  "5ee508635010d6c3": "Publicar en el directorio de agentes persistentes de la organización",
+  "cff48e37f02388fd": "Desmarca esta opción para dejar de incluir este workstream en los prompts iniciales de otros hilos.",
+  "67c6d6c9ffe6f56f": "Cuándo crear tareas aquí",
+  "d7cb67389f313a35": "Usa el objetivo del workstream por defecto si se deja vacío",
+  "e95b187e0ef64d6a": "Publicar como agente persistente",
+  "72283fc968bcadbe": "Otros hilos de tu organización ven este workstream y crean tareas aquí para problemas relacionados.",
+  "d12c5666e71f45d6": "Ajustes del directorio",
+  "63fb496cdaaf270c": "Publicar agente"
 }

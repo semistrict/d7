@@ -46,6 +46,28 @@ const TEMPLATE = choice(
   ["feature", "migration", "bug_sweep", "research", "custom"],
   "Workstream template.",
 );
+const PERSISTENT_AGENT_CREATE = {
+  type: "object",
+  description:
+    "Publish this workstream to every org thread's persistent-agent roster so its coordinator acts as the domain persistent agent.",
+  properties: {
+    slug: text("Lowercase kebab-case handle (defaults to slugified title)."),
+    description: text(
+      "Domain ownership and when other threads should file tasks here (defaults to goal).",
+    ),
+  },
+};
+const PERSISTENT_AGENT_UPDATE = {
+  type: ["object", "null"],
+  description:
+    "Publish or update this workstream's persistent-agent roster entry, or pass null to remove it from the roster.",
+  properties: {
+    slug: text("Lowercase kebab-case handle (defaults to slugified title)."),
+    description: text(
+      "Domain ownership and when other threads should file tasks here (defaults to goal).",
+    ),
+  },
+};
 
 const TIMING = {
   avoidWeekends: flag("Shift weekend due times to Monday morning."),
@@ -95,6 +117,7 @@ const TOOLS = {
       teamId: text("Team id to associate with the workstream."),
       projectRepos: PROJECT_REPOS,
       coordinatorModelSelection: COORDINATOR_MODEL_SELECTION,
+      persistentAgent: PERSISTENT_AGENT_CREATE,
       linkCurrentThread: flag("Link the active thread to this workstream immediately."),
     },
     required: ["title"],
@@ -152,7 +175,7 @@ const TOOLS = {
   d7_update_workstream: {
     status: "Updating workstream…",
     description:
-      "Update a Dockyard 7 workstream's title, goal, status, template, team, or project repos. Status 'archived' retires it and keeps its history.",
+      "Update a Dockyard 7 workstream's title, goal, status, template, team, project repos, or persistentAgent roster settings (pass null to unpublish). Status 'archived' retires it and keeps its history.",
     properties: {
       workstreamId: WORKSTREAM_ID,
       title: text("New workstream title."),
@@ -163,6 +186,7 @@ const TOOLS = {
       teamId: text("Team id (pass empty string to clear)."),
       projectRepos: PROJECT_REPOS,
       coordinatorModelSelection: COORDINATOR_MODEL_SELECTION,
+      persistentAgent: PERSISTENT_AGENT_UPDATE,
     },
     required: ["workstreamId"],
   },

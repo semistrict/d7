@@ -41,6 +41,10 @@ const WorkstreamTemplateSchema = Schema.Literals([
   "custom",
 ]);
 const WorkstreamStatusSchema = Schema.Literals(["active", "paused", "completed", "archived"]);
+const WorkstreamPersistentAgentInputSchema = Schema.Struct({
+  slug: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+});
 const WorkstreamItemKindSchema = Schema.Literals(["task", "check", "note"]);
 const WorkstreamTaskActionSchema = Schema.Literals([
   "claim",
@@ -238,6 +242,9 @@ const CreateWorkstreamTool = Tool.make("d7_create_workstream", {
         .annotate({ description: "Repo slugs (first is primary)." }),
     ),
     coordinatorModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
+    persistentAgent: Schema.optional(
+      WorkstreamPersistentAgentInputSchema.annotate({ description: "Publish on roster." }),
+    ),
     linkCurrentThread: Schema.optional(
       Schema.Boolean.annotate({ description: "Link current thread immediately." }),
     ),
@@ -293,7 +300,7 @@ const CatchUpTool = Tool.make("d7_catch_up", {
 
 const UpdateWorkstreamTool = Tool.make("d7_update_workstream", {
   description:
-    "Update a workstream's title, goal, status, template, team, or projects. `status: archived` retires it and keeps its history.",
+    "Update a workstream's title, goal, status, template, team, projects, or persistentAgent roster settings (`persistentAgent: null` unpublishes it). `status: archived` retires it and keeps its history.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
@@ -308,6 +315,7 @@ const UpdateWorkstreamTool = Tool.make("d7_update_workstream", {
         .annotate({ description: "Repo slugs (first is primary)." }),
     ),
     coordinatorModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
+    persistentAgent: Schema.optional(Schema.NullOr(WorkstreamPersistentAgentInputSchema)),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,

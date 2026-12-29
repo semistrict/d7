@@ -604,7 +604,7 @@ export function missingWorkspacePath(message: string | null | undefined): string
 }
 
 export const PERSISTENT_THREAD_NAME_MAX_LENGTH = 80;
-export const PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH = 1_000;
+const PERSISTENT_THREAD_DESCRIPTION_MAX_LENGTH = 1_000;
 export const PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH = 120;
 
 export const McpEventSubscription = Schema.Struct({

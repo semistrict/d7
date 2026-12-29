@@ -21,6 +21,8 @@ const FETCH_TIMEOUT_MS = 2_000;
 const MAX_CONTEXT_BYTES = 16_000;
 const MAX_ROSTER_BYTES = 4_000;
 const MAX_MEMORIES_BYTES = 12_000;
+const MAX_PERSISTENT_AGENTS_COUNT = 40;
+const MAX_PERSISTENT_AGENTS_BYTES = 12_000;
 const MAX_GOAL_CHARS = 2_000;
 /** Shared by the goals of all workstreams, so that notes still fit after them. */
 const MAX_GOALS_CHARS = 6_000;
@@ -71,10 +73,24 @@ const ContextMemory = Schema.Struct({
   updatedAt: Schema.Finite,
 });
 type ContextMemory = typeof ContextMemory.Type;
+const ContextPersistentAgent = Schema.Struct({
+  workstreamId: Schema.String,
+  title: Schema.String,
+  slug: Schema.String,
+  description: Schema.String,
+  projectRepos: Schema.Array(Schema.String),
+  coordinatorThreadId: Schema.NullOr(Schema.String),
+  coordinatorEnvironmentId: Schema.NullOr(Schema.String),
+  coordinatorStatus: Schema.NullOr(Schema.String),
+  coordinatorLeaseState: Schema.NullOr(Schema.String),
+  isCurrentThreadCoordinator: Schema.Boolean,
+});
+type ContextPersistentAgent = typeof ContextPersistentAgent.Type;
 const decodeContext = Schema.decodeUnknownOption(
   Schema.Struct({
     workstreams: Schema.Array(ContextWorkstream),
     memories: Schema.optional(Schema.Array(ContextMemory)),
+    persistentAgents: Schema.optional(Schema.Array(ContextPersistentAgent)),
   }),
 );
 
@@ -91,6 +107,8 @@ export interface ThreadWorkstreamContext {
   readonly roster: WorkstreamContextPart;
   /** Native Dockyard 7 cloud memories applicable to this thread's org, project, and user. */
   readonly memories: WorkstreamContextPart;
+  /** Active persistent-agent workstreams published across the organization. */
+  readonly persistentAgents: WorkstreamContextPart;
 }
 
 const EMPTY_PART: WorkstreamContextPart = { text: "", fingerprint: "" };
@@ -98,6 +116,7 @@ export const EMPTY_WORKSTREAM_CONTEXT: ThreadWorkstreamContext = {
   guidance: EMPTY_PART,
   roster: EMPTY_PART,
   memories: EMPTY_PART,
+  persistentAgents: EMPTY_PART,
 };
 
 const clip = (text: string, maxChars: number) => {
@@ -107,10 +126,18 @@ const clip = (text: string, maxChars: number) => {
 
 /** Other people wrote these, so they must not be able to end the block they are in. */
 const inertTags = (text: string) =>
-  text.replaceAll(/<(\/?(?:workstream_(?:skills|status)|d7_memories))>/g, "‹$1›").trim();
+  text
+    .replaceAll(
+      /<(\/?(?:workstream_(?:skills|status)|d7_memories|persistent_agents|your_persistent_identity))>/g,
+      "‹$1›",
+    )
+    .trim();
 
 const singleLine = (text: string, maxChars: number) =>
   clip(text.replaceAll("<", "‹").replaceAll(">", "›").replaceAll(/\s+/g, " ").trim(), maxChars);
+
+const inlineCode = (text: string, maxChars: number) =>
+  singleLine(text.replaceAll("`", "'"), maxChars);
 
 const headingOf = ({ title, workstreamId }: ContextWorkstream) =>
   `## Workstream: ${singleLine(title, 160) || "Untitled"} (${workstreamId})`;
@@ -306,6 +333,119 @@ function buildMemoriesContext(
   };
 }
 
+function formatPersistentAgentProjects(projectRepos: ReadonlyArray<string>): string {
+  const clean = projectRepos.map((repo) => singleLine(repo, 120)).filter((repo) => repo.length > 0);
+  return clean.length > 0 ? `projects: ${clean.join(", ")}` : "all projects";
+}
+
+export const PERSISTENT_AGENTS_EMPTY_FINGERPRINT = "[]";
+
+export function buildPersistentAgentsClearedMessage(): string {
+  return [
+    "<persistent_agents>",
+    "No persistent-agent workstreams are currently published in this organization. Do not route new tasks to previously listed persistent agents, and if this thread previously held a published persistent-agent coordinator identity, it is no longer published.",
+    "</persistent_agents>",
+  ].join("\n");
+}
+
+function buildPersistentAgentsContext(
+  entries: ReadonlyArray<ContextPersistentAgent>,
+  authoritative: boolean,
+): WorkstreamContextPart {
+  if (entries.length === 0) {
+    return authoritative
+      ? { text: "", fingerprint: PERSISTENT_AGENTS_EMPTY_FINGERPRINT }
+      : EMPTY_PART;
+  }
+
+  const sorted = [...entries].sort(
+    (left, right) =>
+      left.title.localeCompare(right.title, undefined, { sensitivity: "base" }) ||
+      left.slug.localeCompare(right.slug) ||
+      left.workstreamId.localeCompare(right.workstreamId),
+  );
+  const selfEntries = sorted.filter((entry) => entry.isCurrentThreadCoordinator);
+  const others = sorted.filter((entry) => !entry.isCurrentThreadCoordinator);
+  const sections: string[] = [];
+
+  for (const self of selfEntries) {
+    const title = singleLine(self.title, 80) || "Workstream";
+    const slug = inlineCode(self.slug, 64);
+    const workstreamId = inlineCode(self.workstreamId, 120);
+    const description = singleLine(self.description, 1_000);
+    const scopePart = formatPersistentAgentProjects(self.projectRepos);
+    sections.push(
+      [
+        "<your_persistent_identity>",
+        `You are the persistent-agent coordinator for **${title}** (\`@${slug}\`, workstreamId: \`${workstreamId}\`, ${scopePart}).`,
+        `Role: ${description}`,
+        "Other threads across all projects in this organization see this workstream in their startup prompt and file tasks in it for related issues, bugs, or requests (or contact you via `t3_thread_send`).",
+        'Keep durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) and maintain your running-state checkpoint with `d7_save_coordinator_state` so context survives compactions, restarts, and takeovers.',
+        "</your_persistent_identity>",
+      ].join("\n"),
+    );
+  }
+
+  if (others.length > 0) {
+    const lines: string[] = [];
+    let bytes = 0;
+    let omitted = 0;
+    for (const agent of others) {
+      if (lines.length >= MAX_PERSISTENT_AGENTS_COUNT) {
+        omitted += 1;
+        continue;
+      }
+      const title = singleLine(agent.title, 80) || "Workstream";
+      const slug = inlineCode(agent.slug, 64);
+      const workstreamId = inlineCode(agent.workstreamId, 120);
+      const description = singleLine(agent.description, 1_000);
+      const scopePart = formatPersistentAgentProjects(agent.projectRepos);
+      const coordPart = agent.coordinatorThreadId
+        ? agent.coordinatorEnvironmentId
+          ? `coordinator threadId: \`${inlineCode(agent.coordinatorThreadId, 240)}\` (env \`${inlineCode(agent.coordinatorEnvironmentId, 120)}\`)`
+          : `coordinator threadId: \`${inlineCode(agent.coordinatorThreadId, 240)}\``
+        : agent.coordinatorLeaseState === "stopped"
+          ? "coordinator: stopped (tasks queue until started)"
+          : "coordinator: auto-starts on task";
+      const line = `- **${title}** (\`@${slug}\`, workstreamId: \`${workstreamId}\`, ${scopePart}, ${coordPart}): ${description}`;
+      const lineBytes = byteLength(line) + 1;
+      if (lines.length > 0 && bytes + lineBytes > MAX_PERSISTENT_AGENTS_BYTES) {
+        omitted += 1;
+        continue;
+      }
+      lines.push(line);
+      bytes += lineBytes;
+    }
+    if (omitted > 0) {
+      lines.push(
+        `- (${omitted} additional persistent-agent ${omitted === 1 ? "workstream" : "workstreams"} omitted; call \`d7_list_workstreams\` to inspect all.)`,
+      );
+    }
+    const intro =
+      'These persistent-agent workstreams are available across projects in this Dockyard 7 organization. Each has an associated coordinator that acts as the persistent agent for its domain. When you encounter a bug, issue, follow-up, or request related to one of these domains or projects, file a task in that workstream using `d7_suggest_task` (with `workstreamId` and `autoFileAfterMs: 0`) or `d7_add_workstream_item` (`kind: "task"`, `workstreamId`). Filing a task keeps the work tracked and wakes or starts an active/auto-startable coordinator (stopped coordinators queue tasks until started). When a coordinator thread is active and direct follow-up is needed, you can also contact it with `t3_thread_send` (or inspect the workstream with `d7_get_workstream`).';
+    sections.push(`<persistent_agents>\n${intro}\n\n${lines.join("\n")}\n</persistent_agents>`);
+  }
+
+  if (sections.length === 0) return EMPTY_PART;
+  return {
+    text: sections.join("\n\n"),
+    // Exclude transient coordinatorStatus (working/idle) so turns don't re-deliver the roster on every reply.
+    fingerprint: JSON.stringify(
+      sorted.map((entry) => [
+        entry.workstreamId,
+        entry.title,
+        entry.slug,
+        entry.description,
+        entry.projectRepos,
+        entry.coordinatorThreadId,
+        entry.coordinatorEnvironmentId,
+        entry.coordinatorLeaseState === "stopped",
+        entry.isCurrentThreadCoordinator,
+      ]),
+    ),
+  };
+}
+
 /** @internal - exported for tests */
 export function buildWorkstreamContext(
   payload: unknown,
@@ -320,17 +460,25 @@ export function buildWorkstreamContext(
   const decoded = Option.getOrUndefined(decodeContext(payload));
   const workstreams = decoded?.workstreams ?? [];
   const rawMemories = decoded?.memories ?? [];
+  const hasAuthoritativePersistentAgents = decoded?.persistentAgents !== undefined;
+  const rawPersistentAgents = decoded?.persistentAgents ?? [];
   const memories = buildMemoriesContext(rawMemories, workspace);
+  const persistentAgents = withRoster
+    ? buildPersistentAgentsContext(rawPersistentAgents, hasAuthoritativePersistentAgents)
+    : EMPTY_PART;
   if (workstreams.length === 0) {
-    return memories.text === ""
+    return memories.text === "" &&
+      persistentAgents.text === "" &&
+      persistentAgents.fingerprint === ""
       ? EMPTY_WORKSTREAM_CONTEXT
-      : { guidance: EMPTY_PART, roster: EMPTY_PART, memories };
+      : { guidance: EMPTY_PART, roster: EMPTY_PART, memories, persistentAgents };
   }
   const roster = withRoster ? buildRoster(workstreams) : EMPTY_PART;
   return {
     guidance: buildGuidance(workstreams, MAX_CONTEXT_BYTES - byteLength(roster.text)),
     roster,
     memories,
+    persistentAgents,
   };
 }
 

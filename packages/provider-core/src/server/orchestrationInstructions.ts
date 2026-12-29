@@ -45,7 +45,7 @@ Ordinary coding tasks need no T3 tools.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. To settle a thread, this one too: \`t3_thread_organize\`.
 - Shared D7 launches wake you on blockers and results. For ongoing workstream, cross-machine, or cross-user thread/PR updates (PR merges/closes, thread settled/unsettled; optional \`threadIds\`/\`events\` filters), use \`d7_watch_workstream\` (link threads first if needed). For local threads or groups, use \`t3_thread_watch\`. Handle current results, then end your turn. Never poll. On wake, report within scope. Stop explicit watches when done.
 - Need another thread's answer: \`t3_thread_ask\`, then end your turn; T3 wakes you with it. Asked a question by another thread: \`t3_thread_answer\` before your turn ends, or with \`dismissed:true\` and why.
-- Asked to make a thread a persistent agent (or update/remove its identity): \`t3_thread_identity\`. Only invoke when the user asks.
+- Persistent agents are D7 workstreams with \`persistentAgent\` (\`d7_create_workstream\`/\`d7_update_workstream\`) and \`d7_set_workstream_coordinator\`; only change when asked.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - In replies, mention a thread by its \`link\`, verbatim, never a title or bare id.
