@@ -1863,6 +1863,7 @@ export async function handleDockyardMultiplayerRoutes(
         "X-D7-Role": access.myRole,
         "X-D7-User-Id": session.userId,
         "X-D7-Org-Id": session.orgId,
+        "X-D7-Session-Id": session.sessionId,
       },
     });
   }

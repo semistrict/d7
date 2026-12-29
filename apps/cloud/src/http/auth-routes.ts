@@ -56,11 +56,40 @@ function withCookies(res: Response, cookies: ReadonlyArray<string>): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-/** Revokes a Dockyard session in its org. */
+/** Revokes a Dockyard session across every organization it touched or cached. */
 async function endDockyardSession(env: AppEnv, session: CloudSession): Promise<void> {
-  await orgStub(env, session.orgId)
-    .revokeSession(session.sessionId, session.userId)
-    .catch(() => {});
+  const orgIds = new Set<string>([session.orgId]);
+  let machineIds: ReadonlyArray<string> = [];
+  if (env.USER_PROFILE_DO) {
+    const profile = userProfileStub(env, session.userId);
+    const [revokedOrgIds, cachedOrgs, machines] = await Promise.all([
+      typeof profile.revokeSession === "function"
+        ? Promise.resolve(profile.revokeSession(session.sessionId)).catch(() => [] as Array<string>)
+        : Promise.resolve([] as Array<string>),
+      typeof profile.listCachedOrgs === "function"
+        ? Promise.resolve(profile.listCachedOrgs()).catch(() => [])
+        : Promise.resolve([]),
+      typeof profile.machineList === "function"
+        ? Promise.resolve(profile.machineList()).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    for (const orgId of revokedOrgIds) orgIds.add(orgId);
+    for (const org of cachedOrgs) orgIds.add(org.orgId);
+    machineIds = machines.map((m) => m.id);
+  }
+  await Promise.allSettled([
+    ...[...orgIds].map((orgId) =>
+      orgStub(env, orgId).revokeSession(session.sessionId, session.userId),
+    ),
+    ...(env.MACHINE_DO
+      ? machineIds.map((machineId) =>
+          env.MACHINE_DO.getByName(machineId).revokeCollabSessionSockets(
+            session.sessionId,
+            session.userId,
+          ),
+        )
+      : []),
+  ]);
 }
 
 function isDevLocalLoginEnabled(env: AppEnv): boolean {
@@ -574,10 +603,11 @@ export async function handleAuthRoutes(
       profileStub.setActiveOrgId(orgRecord.orgId),
     ]);
 
+    const sessionId = `ses_${randomToken(12)}`;
     const { cookie } = await sealSessionCookie(
       env,
       {
-        sessionId: `ses_${randomToken(12)}`,
+        sessionId,
         userId,
         orgId: orgRecord.orgId,
         orgSlug: orgRecord.slug,
@@ -594,6 +624,7 @@ export async function handleAuthRoutes(
       secure,
       hostInfo.cookieDomain,
     );
+    await profileStub.recordSessionOrg(sessionId, orgRecord.orgId).catch(() => {});
 
     const headers = new Headers();
     headers.append("Set-Cookie", cookie);

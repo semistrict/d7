@@ -256,12 +256,16 @@ export async function handleDockyardRoutes(
       }
     }
 
-    const [orgMembers, savedProfile, forgeMeta, cachedOrgs] = await Promise.all([
+    const [orgMembers, savedProfile, forgeMeta, cachedOrgs, stillActive] = await Promise.all([
       orgDo.listMembers(),
       profileStub.getProfile().catch(() => null),
       orgDo.getForgeMeta().catch(() => null),
       profileStub.listCachedOrgs().catch(() => []),
+      orgDo.isActiveMember(session.userId).catch(() => true),
     ]);
+    if (!stillActive) {
+      return json({ error: "You are no longer an active member of this organization." }, 403);
+    }
 
     const currentOrgMember = orgMembers.find((m) => m.userId === session.userId) ?? null;
     const login =
@@ -467,6 +471,10 @@ export async function handleDockyardRoutes(
         accessToken: forgeToken.accessToken,
         currentUser,
       });
+
+      if (!activeEntry && !(await orgDo.isActiveMember(session.userId))) {
+        return json({ error: "You are no longer an active member of this organization." }, 403);
+      }
 
       return json({
         syncedAt: directory.syncedAt,

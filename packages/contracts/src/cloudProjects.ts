@@ -160,8 +160,8 @@ export function cloudProjectRepoInfoFromIdentity(identity: RepositoryIdentity | 
       : (identity.origin?.displayName ??
         identity.displayName ??
         identity.origin?.remoteUrl ??
-        identity.locator.remoteUrl);
+        identity.locator?.remoteUrl);
   const repoFullName = normalizeCloudProjectRepoSlug(rawSlug);
-  const remoteUrl = identity.origin?.remoteUrl ?? identity.locator.remoteUrl ?? null;
+  const remoteUrl = identity.origin?.remoteUrl ?? identity.locator?.remoteUrl ?? null;
   return { repoCanonicalKey, repoFullName, remoteUrl };
 }

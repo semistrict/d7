@@ -667,9 +667,18 @@ describe("Hotbed deliveries", () => {
       clientId: "https://hotbed.semistrict.com",
       organizationId: "hotbed-org",
     });
-    const start = await send(api + "/links", { method: "POST", headers });
+    const start = await send(api + "/links", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ organizationName: "Semistrict Hotbed", requestedBy: "alice" }),
+    });
     expect(start.status).toBe(201);
-    const { id, approvalUrl } = (await start.json()) as { id: string; approvalUrl: string };
+    const { id, approvalUrl, confirmationCode } = (await start.json()) as {
+      id: string;
+      approvalUrl: string;
+      confirmationCode: string;
+    };
+    expect(confirmationCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     const { cookie } = await sealSessionCookie(
       cloud.env,
       {
@@ -689,15 +698,25 @@ describe("Hotbed deliveries", () => {
     );
     expect((await send(approvalUrl + "wrong", { headers: { cookie } })).status).toBe(404);
     const read = await send(approvalUrl, { headers: { cookie } });
-    const form = (await read.text())
+    const html = await read.text();
+    expect(html).toContain("Semistrict Hotbed");
+    expect(html).toContain("hotbed-org");
+    expect(html).toContain("alice");
+    const form = html
       .match(/<form\b(?=[^>]*\bmethod="post")[^>]*\baction="([^"]+)"/)?.[1]
       ?.replaceAll("&amp;", "&");
     if (!form) throw new Error("Missing consent form");
-    const approve = (from: string) =>
-      send(form, { method: "POST", headers: { Origin: from, cookie } });
-    expect((await approve("https://other.d7.semistrict.com")).status).toBe(403);
-    expect((await approve(origin)).status).toBe(303);
-    expect((await approve(origin)).status).toBe(409);
+    const approve = (from: string, confirm?: string) => {
+      const body = new FormData();
+      if (confirm !== undefined) body.set("confirm", confirm);
+      return send(form, { method: "POST", headers: { Origin: from, cookie }, body });
+    };
+    expect((await approve("https://other.d7.semistrict.com", confirmationCode)).status).toBe(403);
+    // Missing or wrong confirmation is rejected without activating the link.
+    expect((await approve(origin)).status).toBe(400);
+    expect((await approve(origin, "WRONG-CODE")).status).toBe(400);
+    expect((await approve(origin, confirmationCode)).status).toBe(303);
+    expect((await approve(origin, confirmationCode)).status).toBe(409);
     const thread = api + "/threads/reviewed";
     const linkHeaders = { ...headers, "D7-Link-Id": id, "Idempotency-Key": "batch" };
     expect(
@@ -899,9 +918,16 @@ describe("Hotbed deliveries", () => {
     machine.disconnect();
     const link = cloud.integration;
     link.propose("link", "hotbed-org", "proof");
-    expect(link.approve("wrong", { orgId: "org", owner: OWNER })).toBe(false);
-    expect(link.approve("proof", { orgId: "org", owner: OWNER })).toBe(true);
-    expect(link.approve("proof", { orgId: "other", owner: "other" })).toBe(false);
+    expect(
+      link.approve("wrong", { orgId: "org", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("conflict");
+    expect(link.approve("proof", { orgId: "org", owner: OWNER })).toBe("invalid_confirmation");
+    expect(
+      link.approve("proof", { orgId: "org", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("approved");
+    expect(
+      link.approve("proof", { orgId: "other", owner: "other" }, { confirmText: "hotbed-org" }),
+    ).toBe("conflict");
     const result = await link.submit("batch", address, "review");
     if (typeof result === "number") throw new Error("Review rejected " + result);
     await link.alarm();
@@ -971,7 +997,9 @@ describe("Hotbed deliveries", () => {
     machine.disconnect();
     const link = cloud.integration;
     link.propose("link", "hotbed-org", "proof");
-    link.approve("proof", { orgId: "team", owner: OWNER });
+    expect(
+      link.approve("proof", { orgId: "team", owner: OWNER }, { confirmText: "hotbed-org" }),
+    ).toBe("approved");
     expect(await link.submit("batch", address, "review")).toBe(403);
     team.linked.push("reviewed");
     expect(await link.submit("batch", address, "review")).toMatchObject({ status: "queued" });

@@ -1,7 +1,11 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createInMemoryQueryCache } from "@lunora/client";
 import { expect, it, vi } from "vite-plus/test";
-import { WorkstreamCache } from "./workstreamCache.ts";
+import {
+  WorkstreamCache,
+  evictStaleDockyardQueryCaches,
+  purgeAllDockyardQueryCaches,
+} from "./workstreamCache.ts";
 import {
   buildWorkstreamCoordinatorPrompt,
   overlayLocalWorkstreamThreads,
@@ -506,4 +510,69 @@ it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent h
   expect(prompt).toContain("CI checks started on PR #99.");
   expect(prompt).toContain('#5 [task.created] Task created: "Verify canary"');
   expect(prompt).toContain("d7_save_coordinator_state");
+});
+
+it("evicts removed-org entries and purges all Dockyard query cache databases on lost access", async () => {
+  const storage = createInMemoryQueryCache();
+  await storage.put(JSON.stringify(["u_alice", "org_kept"]), {
+    identity: JSON.stringify(["u_alice", "org_kept"]),
+    version: "1",
+    ts: 1,
+    value: [workstream],
+  });
+  await storage.put(JSON.stringify(["u_alice", "org_removed"]), {
+    identity: JSON.stringify(["u_alice", "org_removed"]),
+    version: "1",
+    ts: 1,
+    value: [workstream],
+  });
+
+  const deletedDbs: string[] = [];
+  const existingDbs = [
+    { name: "d7:workstreams:u_alice" },
+    { name: "d7:projects:u_alice" },
+    { name: "d7:workstreams:u_other" },
+    { name: "unrelated-db" },
+  ];
+  const fakeIndexedDb = {
+    databases: async () => existingDbs,
+    deleteDatabase: (name: string) => {
+      deletedDbs.push(name);
+      const req: { onsuccess?: () => void } = {};
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  };
+  const originalIndexedDb = globalThis.indexedDB;
+  Object.defineProperty(globalThis, "indexedDB", {
+    value: fakeIndexedDb,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    await evictStaleDockyardQueryCaches({
+      activeUserId: "u_alice",
+      allowedOrgIds: new Set(["org_kept"]),
+      storages: [storage],
+    });
+    const remaining = await storage.load();
+    expect(remaining.map((r) => r.key)).toEqual([JSON.stringify(["u_alice", "org_kept"])]);
+    expect(deletedDbs).toEqual(["d7:workstreams:u_other"]);
+
+    deletedDbs.length = 0;
+    // Simulates expired/revoked session on reload with no signed-in userId loaded.
+    await purgeAllDockyardQueryCaches();
+    expect(deletedDbs.sort()).toEqual([
+      "d7:projects:u_alice",
+      "d7:workstreams:u_alice",
+      "d7:workstreams:u_other",
+    ]);
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", {
+      value: originalIndexedDb,
+      configurable: true,
+      writable: true,
+    });
+  }
 });

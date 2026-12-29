@@ -62,6 +62,7 @@ type StoredCloudMemoryRevisionRow = {
 };
 
 const CONFLICT_PREFIX = "CLOUD_MEMORY_CONFLICT:";
+const FORBIDDEN_PREFIX = "CLOUD_MEMORY_FORBIDDEN:";
 
 export function createCloudMemoryConflictError(message: string): Error {
   return new Error(`${CONFLICT_PREFIX}${message}`);
@@ -71,10 +72,22 @@ export function isCloudMemoryConflictError(error: unknown): error is Error {
   return error instanceof Error && error.message.startsWith(CONFLICT_PREFIX);
 }
 
+export function createCloudMemoryForbiddenError(message: string): Error {
+  return new Error(`${FORBIDDEN_PREFIX}${message}`);
+}
+
+export function isCloudMemoryForbiddenError(error: unknown): error is Error {
+  return error instanceof Error && error.message.startsWith(FORBIDDEN_PREFIX);
+}
+
 export function stripCloudMemoryErrorPrefix(error: Error): string {
-  return error.message.startsWith(CONFLICT_PREFIX)
-    ? error.message.slice(CONFLICT_PREFIX.length)
-    : error.message;
+  if (error.message.startsWith(CONFLICT_PREFIX)) {
+    return error.message.slice(CONFLICT_PREFIX.length);
+  }
+  if (error.message.startsWith(FORBIDDEN_PREFIX)) {
+    return error.message.slice(FORBIDDEN_PREFIX.length);
+  }
+  return error.message;
 }
 
 export interface CloudMemoryActor {
@@ -385,6 +398,10 @@ export class CloudMemories {
     input: CloudMemoryCreateInput,
     actor: CloudMemoryActor,
     resolveUserDisplayName: (userId: string) => string | null,
+    validators?: {
+      readonly isActiveMember?: (userId: string) => boolean;
+      readonly projectExists?: (projectId: string) => boolean;
+    },
   ): Promise<CloudMemory> {
     const slug = normalizeCloudMemorySlug(input.slug);
     if (!slug) throw new Error("Memory slug is required.");
@@ -404,6 +421,22 @@ export class CloudMemories {
     }
     const normalizedProjectId = scope === "org" ? null : projectId;
     const normalizedTargetUserId = scope === "user" ? targetUserId : null;
+    if (
+      normalizedTargetUserId &&
+      validators?.isActiveMember &&
+      !validators.isActiveMember(normalizedTargetUserId)
+    ) {
+      throw createCloudMemoryForbiddenError(
+        "Target user must be an active member of this organization.",
+      );
+    }
+    if (
+      normalizedProjectId &&
+      validators?.projectExists &&
+      !validators.projectExists(normalizedProjectId)
+    ) {
+      throw new Error("Project not found in this organization.");
+    }
     const targetUserDisplayName = normalizedTargetUserId
       ? (resolveUserDisplayName(normalizedTargetUserId) ?? normalizedTargetUserId)
       : null;
@@ -488,6 +521,10 @@ export class CloudMemories {
     patch: CloudMemoryUpdatePatch,
     actor: CloudMemoryActor,
     resolveUserDisplayName: (userId: string) => string | null,
+    validators?: {
+      readonly isActiveMember?: (userId: string) => boolean;
+      readonly projectExists?: (projectId: string) => boolean;
+    },
   ): Promise<CloudMemory | null> {
     const existing = this.getRowSync(memoryId);
     if (!existing) return null;
@@ -526,6 +563,18 @@ export class CloudMemories {
     }
     const nextProjectId = nextScope === "org" ? null : rawProjectId;
     const nextTargetUserId = nextScope === "user" ? rawTargetUserId : null;
+    if (
+      nextTargetUserId &&
+      validators?.isActiveMember &&
+      !validators.isActiveMember(nextTargetUserId)
+    ) {
+      throw createCloudMemoryForbiddenError(
+        "Target user must be an active member of this organization.",
+      );
+    }
+    if (nextProjectId && validators?.projectExists && !validators.projectExists(nextProjectId)) {
+      throw new Error("Project not found in this organization.");
+    }
     const nextTargetDisplayName = nextTargetUserId
       ? (resolveUserDisplayName(nextTargetUserId) ?? nextTargetUserId)
       : null;
@@ -737,6 +786,8 @@ export class CloudMemories {
     helpers: {
       readonly resolveProjectId: (entry: CloudMemoryImportEntry) => string | null;
       readonly resolveUserDisplayName: (userId: string) => string | null;
+      readonly isActiveMember?: (userId: string) => boolean;
+      readonly projectExists?: (projectId: string) => boolean;
     },
   ): Promise<{
     readonly imported: ReadonlyArray<CloudMemory>;
@@ -759,6 +810,15 @@ export class CloudMemories {
         continue;
       }
       if (scope === "user" && !targetUserId) {
+        skipped += 1;
+        continue;
+      }
+      if (
+        scope === "user" &&
+        targetUserId &&
+        helpers.isActiveMember &&
+        !helpers.isActiveMember(targetUserId)
+      ) {
         skipped += 1;
         continue;
       }
@@ -786,6 +846,10 @@ export class CloudMemories {
         },
         actor,
         helpers.resolveUserDisplayName,
+        {
+          ...(helpers.isActiveMember ? { isActiveMember: helpers.isActiveMember } : {}),
+          ...(helpers.projectExists ? { projectExists: helpers.projectExists } : {}),
+        },
       );
       imported.push(created);
     }

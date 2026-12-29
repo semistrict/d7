@@ -1738,19 +1738,26 @@ export function useComposerSend(input: ComposerSendInput) {
           if (accessResult?.ok) {
             applyThreadAccessUpdated(accessResult.data.access);
           } else if (draftAccessModeForSend === "private") {
+            const errorDetail =
+              accessResult && !accessResult.ok
+                ? accessResult.error
+                : m(msg("Could not save private thread visibility."));
+            const privateFailure = await settlePromise(async () => {
+              throw new Error(errorDetail);
+            });
+            if (privateFailure._tag === "Failure") {
+              failure = privateFailure;
+            }
             toastManager.add(
               stackedThreadToast({
-                type: "warning",
-                title: m(msg("Could not save private thread visibility")),
-                description:
-                  accessResult && !accessResult.ok
-                    ? accessResult.error
-                    : m(msg("Check the thread's Share & access settings after it starts.")),
+                type: "error",
+                title: m(msg("Message not sent: could not save private visibility")),
+                description: errorDetail,
               }),
             );
           }
         }
-        if (pendingWorkstreamForSend) {
+        if (failure === null && pendingWorkstreamForSend) {
           const workstreamToLink = pendingWorkstreamForSend;
           clearPendingDraftWorkstream(threadIdForSend);
           // Link before turn start so turn 1 immediately inherits workstream notes as skills.
@@ -1772,177 +1779,179 @@ export function useComposerSend(input: ComposerSendInput) {
             .catch(() => undefined);
         }
       }
-      const sendGroup = draftSendGroup(draftThread?.group, environmentId);
-      const bootstrap =
-        isLocalDraftThread || prepareWorktree
-          ? {
-              ...(isLocalDraftThread
-                ? {
-                    createThread: {
-                      projectId: activeProject.id,
-                      title,
-                      modelSelection: threadCreateModelSelection,
-                      runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
-                      branch: activeThreadBranch,
-                      worktreePath: activeThread.worktreePath,
-                      createdAt: activeThread.createdAt,
-                      ...(sendGroup ? { group: sendGroup } : {}),
-                    },
-                  }
-                : {
-                    existingThread: {
-                      projectId: activeProject.id,
-                      title: activeThread.title,
-                    },
-                  }),
-              ...(prepareWorktree
-                ? {
-                    prepareWorktree: {
-                      projectCwd: activeProject.workspaceRoot,
-                      ...(baseBranchForWorktree === undefined
-                        ? plainProjectBaseBranch && { plainProjectBaseBranch }
-                        : { baseBranch: baseBranchForWorktree }),
-                      ...(startFromOrigin ? { startFromOrigin: true } : {}),
-                      ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
-                    },
-                    runSetupScript: true,
-                  }
-                : {}),
-            }
-          : undefined;
-      const backgroundThreadRef =
-        submissionIntent === "background" && isLocalDraftThread
-          ? scopeThreadRef(environmentId, threadIdForSend)
+      if (failure === null) {
+        const sendGroup = draftSendGroup(draftThread?.group, environmentId);
+        const bootstrap =
+          isLocalDraftThread || prepareWorktree
+            ? {
+                ...(isLocalDraftThread
+                  ? {
+                      createThread: {
+                        projectId: activeProject.id,
+                        title,
+                        modelSelection: threadCreateModelSelection,
+                        runtimeMode,
+                        interactionMode: DEFAULT_INTERACTION_MODE,
+                        branch: activeThreadBranch,
+                        worktreePath: activeThread.worktreePath,
+                        createdAt: activeThread.createdAt,
+                        ...(sendGroup ? { group: sendGroup } : {}),
+                      },
+                    }
+                  : {
+                      existingThread: {
+                        projectId: activeProject.id,
+                        title: activeThread.title,
+                      },
+                    }),
+                ...(prepareWorktree
+                  ? {
+                      prepareWorktree: {
+                        projectCwd: activeProject.workspaceRoot,
+                        ...(baseBranchForWorktree === undefined
+                          ? plainProjectBaseBranch && { plainProjectBaseBranch }
+                          : { baseBranch: baseBranchForWorktree }),
+                        ...(startFromOrigin ? { startFromOrigin: true } : {}),
+                        ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
+                      },
+                      runSetupScript: true,
+                    }
+                  : {}),
+              }
+            : undefined;
+        const backgroundThreadRef =
+          submissionIntent === "background" && isLocalDraftThread
+            ? scopeThreadRef(environmentId, threadIdForSend)
+            : null;
+        // Read the live session, not the render snapshot: the draft is finalized away once the
+        // thread exists.
+        const checkoutPullRequestUrl = isLocalDraftThread
+          ? checkoutPullRequestUrlToLink(
+              draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
+            )
           : null;
-      // Read the live session, not the render snapshot: the draft is finalized away once the
-      // thread exists.
-      const checkoutPullRequestUrl = isLocalDraftThread
-        ? checkoutPullRequestUrlToLink(
-            draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
-          )
-        : null;
-      if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
-      const finishProjectCheck =
-        baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
-          ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
-          : undefined;
-      const launch = startThreadTurn({
-        environmentId,
-        input: {
-          threadId: threadIdForSend,
-          message: {
-            messageId: messageIdForSend,
-            role: "user",
-            attachments: turnAttachmentsResult.value,
-            ...withMessageContext({
-              text: outgoingMessageText,
-              context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
-              ),
-            }),
-          },
-          modelSelection: ctxSelectedModelSelection,
-          titleSeed: title,
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: turnDispatchMode,
-          ...(freshArm === undefined ? {} : { freshContext: true }),
-          ...(bootstrap ? { bootstrap } : {}),
-          createdAt: messageCreatedAt,
-          waitForSession: true,
-          onSent: markMessageSent,
-        },
-      });
-      const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
-      if (backgroundThreadRef) {
-        try {
-          backgroundDraftOpened = Boolean(
-            await handleNewThread(
-              scopeProjectRef(activeProject.environmentId, activeProject.id),
-              resolveBackgroundDraftWorkspaceOptions({
-                envMode: sendEnvMode,
-                branch: activeThreadBranch,
-                startFromOrigin,
+        if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
+        const finishProjectCheck =
+          baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
+            ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
+            : undefined;
+        const launch = startThreadTurn({
+          environmentId,
+          input: {
+            threadId: threadIdForSend,
+            message: {
+              messageId: messageIdForSend,
+              role: "user",
+              attachments: turnAttachmentsResult.value,
+              ...withMessageContext({
+                text: outgoingMessageText,
+                context: buildOutgoingMessageContext(
+                  boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+                ),
               }),
-            ),
-          );
-        } catch (error) {
-          clearBackgroundDraftSubmissionByRef(backgroundThreadRef);
-          toastManager.add(
-            stackedThreadToast({
-              type: "warning",
-              title: m(msg("Could not open a fresh composer")),
-              description: thrownErrorMessage(error, m) ?? undefined,
-            }),
-          );
-        }
-      }
-      const startResult = await startPromise;
-      if (startResult._tag === "Failure") {
-        failure = startResult;
-      } else {
-        turnStartSucceeded = true;
-        if (isSkillReloadCommand(trimmed)) {
-          void refreshProviders({
-            environmentId,
-            input: {
-              instanceId: ctxSelectedModelSelection.instanceId,
-              cwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
-              fresh: true,
             },
-          });
-        }
-        if (checkoutPullRequestUrl) {
-          linkCheckoutPullRequest(
-            scopeThreadRef(environmentId, threadIdForSend),
-            checkoutPullRequestUrl,
-          );
-        }
-        // Like the fresh-session arm, a toggle made during this send belongs to the next message.
-        if (keepFullHistory) setKeepFullHistory(routeThreadKey, false);
-        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
-        clearUsageLimitsFor(routeThreadKey);
-        if (turnUsesAttachmentUploads) {
-          releaseDraftAttachments(composerAttachmentsSnapshot);
-        }
-        acknowledgeActiveThreadWoke();
-        // A draft still on screen finalizes once its thread route takes over.
-        if (sentDraftThreadRef) {
-          if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
-            finalizePromotedDraftThreadByRef(sentDraftThreadRef);
-          } else {
-            clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+            modelSelection: ctxSelectedModelSelection,
+            titleSeed: title,
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            dispatchMode: turnDispatchMode,
+            ...(freshArm === undefined ? {} : { freshContext: true }),
+            ...(bootstrap ? { bootstrap } : {}),
+            createdAt: messageCreatedAt,
+            waitForSession: true,
+            onSent: markMessageSent,
+          },
+        });
+        const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
+        if (backgroundThreadRef) {
+          try {
+            backgroundDraftOpened = Boolean(
+              await handleNewThread(
+                scopeProjectRef(activeProject.environmentId, activeProject.id),
+                resolveBackgroundDraftWorkspaceOptions({
+                  envMode: sendEnvMode,
+                  branch: activeThreadBranch,
+                  startFromOrigin,
+                }),
+              ),
+            );
+          } catch (error) {
+            clearBackgroundDraftSubmissionByRef(backgroundThreadRef);
+            toastManager.add(
+              stackedThreadToast({
+                type: "warning",
+                title: m(msg("Could not open a fresh composer")),
+                description: thrownErrorMessage(error, m) ?? undefined,
+              }),
+            );
           }
         }
-        if (backgroundThreadRef) {
-          if (backgroundDraftOpened) {
-            toastManager.add({
-              type: "success",
-              title: m(msg("Started in background")),
-              timeout: 5_000,
-              actionProps: {
-                children: m(msg({ context: "verb, opens the background thread" })`Open`),
-                onClick: () => {
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(backgroundThreadRef),
-                  });
-                },
+        const startResult = await startPromise;
+        if (startResult._tag === "Failure") {
+          failure = startResult;
+        } else {
+          turnStartSucceeded = true;
+          if (isSkillReloadCommand(trimmed)) {
+            void refreshProviders({
+              environmentId,
+              input: {
+                instanceId: ctxSelectedModelSelection.instanceId,
+                cwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
+                fresh: true,
               },
             });
           }
-        } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          if (submissionIntent === "background") handleNewThreadInActiveProject();
-          else advanceToNextThread?.();
+          if (checkoutPullRequestUrl) {
+            linkCheckoutPullRequest(
+              scopeThreadRef(environmentId, threadIdForSend),
+              checkoutPullRequestUrl,
+            );
+          }
+          // Like the fresh-session arm, a toggle made during this send belongs to the next message.
+          if (keepFullHistory) setKeepFullHistory(routeThreadKey, false);
+          if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
+          clearUsageLimitsFor(routeThreadKey);
+          if (turnUsesAttachmentUploads) {
+            releaseDraftAttachments(composerAttachmentsSnapshot);
+          }
+          acknowledgeActiveThreadWoke();
+          // A draft still on screen finalizes once its thread route takes over.
+          if (sentDraftThreadRef) {
+            if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
+              finalizePromotedDraftThreadByRef(sentDraftThreadRef);
+            } else {
+              clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+            }
+          }
+          if (backgroundThreadRef) {
+            if (backgroundDraftOpened) {
+              toastManager.add({
+                type: "success",
+                title: m(msg("Started in background")),
+                timeout: 5_000,
+                actionProps: {
+                  children: m(msg({ context: "verb, opens the background thread" })`Open`),
+                  onClick: () => {
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(backgroundThreadRef),
+                    });
+                  },
+                },
+              });
+            }
+          } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
+            if (submissionIntent === "background") handleNewThreadInActiveProject();
+            else advanceToNextThread?.();
+          }
+          void recordPromptSent(environmentId);
+          onMessageDispatched?.({
+            threadId: threadIdForSend,
+            environmentId,
+            title: activeThread.title.trim() || title,
+            text: sendSnapshot.draftText,
+          });
         }
-        void recordPromptSent(environmentId);
-        onMessageDispatched?.({
-          threadId: threadIdForSend,
-          environmentId,
-          title: activeThread.title.trim() || title,
-          text: sendSnapshot.draftText,
-        });
       }
     }
 

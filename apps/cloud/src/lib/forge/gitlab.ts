@@ -129,6 +129,40 @@ export class GitLabForgeProvider implements ForgeProvider {
     return (await res.json()) as T;
   }
 
+  private async apiGetPaginated<T>(
+    accessToken: string,
+    path: string,
+    maxPages = 50,
+  ): Promise<ReadonlyArray<T>> {
+    const results: T[] = [];
+    for (let page = 1; page <= maxPages; page += 1) {
+      const pagePath = page === 1 ? path : `${path}${path.includes("?") ? "&" : "?"}page=${page}`;
+      const res = await this.fetchImpl(`${this.apiBase}${pagePath}`, {
+        headers: this.apiHeaders(accessToken),
+      });
+      if (!res.ok) {
+        throw new Error(`GitLab API GET ${pagePath} failed: HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as unknown;
+      if (!Array.isArray(data) || data.length === 0) break;
+      results.push(...(data as ReadonlyArray<T>));
+      const nextPageHeader = res.headers.get("X-Next-Page")?.trim() ?? "";
+      const linkHeader = res.headers.get("Link");
+      if (nextPageHeader.length > 0) {
+        continue;
+      }
+      if (res.headers.has("X-Next-Page") && nextPageHeader.length === 0) {
+        break;
+      }
+      if (linkHeader !== null) {
+        if (!/rel=["']?next["']?/i.test(linkHeader)) break;
+      } else if (data.length < 100) {
+        break;
+      }
+    }
+    return results;
+  }
+
   private mapMember(item: GitLabApiMember): ForgeOrgMember {
     const externalId = String(item.id);
     const accessLevel = item.access_level ?? 0;
@@ -389,7 +423,7 @@ export class GitLabForgeProvider implements ForgeProvider {
   ): Promise<ReadonlyArray<ForgeOrgMember>> {
     if (org.isPersonal) return [];
     const encGroup = encodeURIComponent(org.login);
-    const members = await this.apiGet<ReadonlyArray<GitLabApiMember>>(
+    const members = await this.apiGetPaginated<GitLabApiMember>(
       accessToken,
       `/groups/${encGroup}/members/all?per_page=100`,
     );

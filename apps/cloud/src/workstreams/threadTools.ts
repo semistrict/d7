@@ -1,5 +1,9 @@
 import type { DockyardThreadTool } from "@t3tools/contracts/dockyardProtocol";
 import type { orgStub } from "../env.ts";
+import {
+  isCloudMemoryForbiddenError,
+  stripCloudMemoryErrorPrefix,
+} from "../memories/cloudMemories.ts";
 import type { Watcher } from "./workstreamWatches.ts";
 
 interface ThreadTool extends DockyardThreadTool {
@@ -455,9 +459,15 @@ const addMemory: ThreadTool = {
       );
       return Response.json({ memory }, { status: 201 });
     } catch (error) {
+      const status = isCloudMemoryForbiddenError(error) ? 403 : 400;
       return Response.json(
-        { error: error instanceof Error ? error.message : "Could not create cloud memory." },
-        { status: 400 },
+        {
+          error:
+            error instanceof Error
+              ? stripCloudMemoryErrorPrefix(error)
+              : "Could not create cloud memory.",
+        },
+        { status },
       );
     }
   },
@@ -521,9 +531,15 @@ const updateMemory: ThreadTool = {
         ? Response.json({ memory })
         : Response.json({ error: "Cloud memory not found." }, { status: 404 });
     } catch (error) {
+      const status = isCloudMemoryForbiddenError(error) ? 403 : 400;
       return Response.json(
-        { error: error instanceof Error ? error.message : "Could not update cloud memory." },
-        { status: 400 },
+        {
+          error:
+            error instanceof Error
+              ? stripCloudMemoryErrorPrefix(error)
+              : "Could not update cloud memory.",
+        },
+        { status },
       );
     }
   },

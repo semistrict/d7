@@ -660,6 +660,34 @@ export class CloudProjects {
     return this.getSync(orgId, projectId, actor.userId);
   }
 
+  listMachineScopeSync(
+    environmentId: string,
+    ownerUserId: string,
+  ): {
+    readonly projectRepoKeys: ReadonlyArray<string>;
+    readonly manualLocalProjectIds: ReadonlyArray<string>;
+    readonly hasAnyCheckoutsForMachine: boolean;
+  } {
+    const projectRepoKeys = this.sql
+      .exec<{ repo_canonical_key: string | null }>(
+        `SELECT json_extract(__doc__, '$.repo_canonical_key') AS repo_canonical_key
+         FROM cloudProjects
+         WHERE json_extract(__doc__, '$.archived_at') IS NULL`,
+      )
+      .toArray()
+      .map((row) => row.repo_canonical_key)
+      .filter((key): key is string => typeof key === "string" && key.length > 0);
+    const machineCheckouts = this.checkoutsForEnvironmentSync(environmentId, ownerUserId);
+    const manualLocalProjectIds = machineCheckouts
+      .filter((row) => row.binding_source === "manual")
+      .map((row) => row.local_project_id);
+    return {
+      projectRepoKeys: [...new Set(projectRepoKeys)],
+      manualLocalProjectIds: [...new Set(manualLocalProjectIds)],
+      hasAnyCheckoutsForMachine: machineCheckouts.length > 0,
+    };
+  }
+
   async syncMachineCheckouts(
     orgId: string,
     input: {
@@ -668,6 +696,12 @@ export class CloudProjects {
       readonly ownerUserId: string;
       readonly ownerDisplayName: string;
       readonly checkouts: ReadonlyArray<CloudProjectMachineCheckoutInput>;
+    },
+    options?: {
+      readonly canAutoCreateRepo?: (
+        repoCanonicalKey: string,
+        repoFullName: string | null,
+      ) => boolean;
     },
   ): Promise<ReadonlyArray<CloudProject>> {
     const existingBindings = this.checkoutsForEnvironmentSync(
@@ -798,6 +832,20 @@ export class CloudProjects {
           }
           targetProjectId = existingProject.id;
         } else {
+          if (
+            options?.canAutoCreateRepo &&
+            !options.canAutoCreateRepo(repoCanonicalKey, repoFullName)
+          ) {
+            if (existing && existing.binding_source === "auto_repo") {
+              ops.push({
+                kind: "delete_checkout",
+                id: existing.id,
+                projectId: existing.cloud_project_id,
+              });
+              touchedProjectIds.add(existing.cloud_project_id);
+            }
+            continue;
+          }
           targetProjectId = `prj_${randomToken(12)}`;
           createdByRepoKey.set(repoCanonicalKey, targetProjectId);
           const title =

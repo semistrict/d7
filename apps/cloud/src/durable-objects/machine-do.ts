@@ -30,6 +30,7 @@ import {
 } from "../lib/machine-history.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
+  repoOwnerNamespace,
   syncedRunningThreadsForMemory,
   syncedShellListedThreads,
   syncedShellProjects,
@@ -65,6 +66,7 @@ type CollabSocketAttachment = {
   threadId: string;
   userId: string;
   orgId: string;
+  sessionId?: string;
   role: CollabRole;
   ownerUserId?: string;
   ownerDisplayName?: string;
@@ -572,17 +574,40 @@ export class MachineDO extends DurableObject<AppEnv> {
     readonly text: string;
     readonly excludeThreadId?: string | undefined;
     readonly scopedToProject: boolean;
-    readonly localProjectIds: ReadonlyArray<string>;
-    readonly repoCanonicalKey: string | null;
+    readonly allowedCheckouts?: ReadonlyArray<{
+      readonly environmentId: string;
+      readonly localProjectId: string;
+    }>;
+    readonly localProjectIds?: ReadonlyArray<string>;
+    readonly repoCanonicalKey?: string | null;
+    readonly repoCanonicalKeys?: ReadonlyArray<string>;
+    readonly allowedThreadIds?: ReadonlyArray<string>;
+    readonly orgForgeLogin?: string | null;
   }): Promise<number> {
     if (this.machine?.owner !== input.owner || !this.link.connected) return 0;
     const shell = await this.history(input.owner, "shell");
     if (!shell) return 0;
+    const machineEnvId = this.machine.environmentId;
+    const localProjectIds = new Set<string>(input.localProjectIds ?? []);
+    if (machineEnvId && input.allowedCheckouts) {
+      for (const checkout of input.allowedCheckouts) {
+        if (checkout.environmentId === machineEnvId) {
+          localProjectIds.add(checkout.localProjectId);
+        }
+      }
+    }
+    const repoCanonicalKeys = new Set<string>(input.repoCanonicalKeys ?? []);
+    if (input.repoCanonicalKey) {
+      repoCanonicalKeys.add(input.repoCanonicalKey);
+    }
+    const allowedThreadIds = input.allowedThreadIds ? new Set(input.allowedThreadIds) : undefined;
     const targets = syncedRunningThreadsForMemory(shell, {
       excludeThreadId: input.excludeThreadId,
       scopedToProject: input.scopedToProject,
-      localProjectIds: new Set(input.localProjectIds),
-      repoCanonicalKey: input.repoCanonicalKey,
+      localProjectIds,
+      repoCanonicalKeys,
+      allowedThreadIds,
+      orgForgeLogin: input.orgForgeLogin ?? null,
     });
     for (const target of targets) {
       this.link.deliver({
@@ -912,6 +937,58 @@ export class MachineDO extends DurableObject<AppEnv> {
     return true;
   }
 
+  private async resolveActiveOrgProjectScopes(
+    environmentId: string,
+    ownerUserId: string,
+    orgs: ReadonlyArray<{
+      readonly orgId: string;
+      readonly login?: string;
+      readonly isPersonal?: boolean;
+    }>,
+  ) {
+    const settled = await Promise.allSettled(
+      orgs.map(async (org) => {
+        const stub = orgStub(this.env, org.orgId);
+        const scope =
+          typeof stub.getMachineProjectScope === "function"
+            ? await stub.getMachineProjectScope(environmentId, ownerUserId)
+            : {
+                isPersonal: Boolean(org.isPersonal),
+                forgeLogin: org.login?.trim().toLowerCase() || null,
+                projectRepoKeys: [] as ReadonlyArray<string>,
+                manualLocalProjectIds: [] as ReadonlyArray<string>,
+                hasAnyCheckoutsForMachine: false,
+              };
+        return { orgId: org.orgId, scope };
+      }),
+    );
+    const allResolved = settled.every((result) => result.status === "fulfilled");
+    const activeScopes = settled
+      .filter(
+        (
+          result,
+        ): result is PromiseFulfilledResult<{
+          readonly orgId: string;
+          readonly scope: {
+            readonly isPersonal: boolean;
+            readonly forgeLogin: string | null;
+            readonly projectRepoKeys: ReadonlyArray<string>;
+            readonly manualLocalProjectIds: ReadonlyArray<string>;
+            readonly hasAnyCheckoutsForMachine: boolean;
+          } | null;
+        }> => result.status === "fulfilled" && result.value.scope !== null,
+      )
+      .map((result) => ({
+        orgId: result.value.orgId,
+        isPersonal: result.value.scope!.isPersonal,
+        forgeLogin: result.value.scope!.forgeLogin?.trim().toLowerCase() || null,
+        projectRepoKeys: new Set(result.value.scope!.projectRepoKeys),
+        manualLocalProjectIds: new Set(result.value.scope!.manualLocalProjectIds),
+        hasAnyCheckoutsForMachine: result.value.scope!.hasAnyCheckoutsForMachine,
+      }));
+    return { allResolved, activeScopes };
+  }
+
   private async syncNewThreadsDefaultAccessToOrgs(
     environmentId: string,
     threads: ReadonlyArray<SyncedListedThread>,
@@ -923,14 +1000,64 @@ export class MachineDO extends DurableObject<AppEnv> {
       const profile = userProfileStub(this.env, machine.owner);
       const [user, orgs] = await Promise.all([profile.getProfile(), profile.listCachedOrgs()]);
       const ownerDisplayName = user?.displayName?.trim() || user?.login?.trim() || machine.owner;
+      const { allResolved, activeScopes } = await this.resolveActiveOrgProjectScopes(
+        environmentId,
+        machine.owner,
+        orgs,
+      );
+      if (!allResolved) return;
+
+      const sharedScopes = activeScopes.filter((scope) => !scope.isPersonal);
+      const personalScopes = activeScopes.filter((scope) => scope.isPersonal);
+      const sharedForgeLogins = new Set(
+        sharedScopes
+          .map((scope) => scope.forgeLogin)
+          .filter((login): login is string => Boolean(login)),
+      );
+
+      const threadsByOrgId = new Map<string, SyncedListedThread[]>();
+      for (const entry of threads) {
+        const repoOwner = repoOwnerNamespace(entry.repoFullName, entry.repoCanonicalKey);
+        const manualMatches = sharedScopes.filter(
+          (scope) =>
+            entry.localProjectId !== null && scope.manualLocalProjectIds.has(entry.localProjectId),
+        );
+        let matchedShared = manualMatches;
+        if (matchedShared.length === 0 && repoOwner && sharedForgeLogins.has(repoOwner)) {
+          matchedShared = sharedScopes.filter((scope) => scope.forgeLogin === repoOwner);
+        }
+        if (matchedShared.length === 0 && entry.repoCanonicalKey) {
+          matchedShared = sharedScopes.filter((scope) =>
+            scope.projectRepoKeys.has(entry.repoCanonicalKey!),
+          );
+        }
+
+        // Only auto-publish when a thread maps unambiguously to a single organization.
+        if (matchedShared.length === 1) {
+          const targetOrgId = matchedShared[0]!.orgId;
+          const bucket = threadsByOrgId.get(targetOrgId) ?? [];
+          bucket.push(entry);
+          threadsByOrgId.set(targetOrgId, bucket);
+        } else if (
+          matchedShared.length === 0 &&
+          personalScopes.length === 1 &&
+          (!repoOwner || !sharedForgeLogins.has(repoOwner))
+        ) {
+          const targetOrgId = personalScopes[0]!.orgId;
+          const bucket = threadsByOrgId.get(targetOrgId) ?? [];
+          bucket.push(entry);
+          threadsByOrgId.set(targetOrgId, bucket);
+        }
+      }
+
       const results = await Promise.allSettled(
-        orgs.map((org) =>
-          orgStub(this.env, org.orgId).ensureDefaultThreadAccess({
+        [...threadsByOrgId.entries()].map(([orgId, scopedThreads]) =>
+          orgStub(this.env, orgId).ensureDefaultThreadAccess({
             environmentId,
             ownerUserId: machine.owner,
             ownerDisplayName,
             ownerAvatarUrl: user?.avatarUrl ?? null,
-            threads,
+            threads: scopedThreads,
           }),
         ),
       );
@@ -956,16 +1083,52 @@ export class MachineDO extends DurableObject<AppEnv> {
       const profile = userProfileStub(this.env, machine.owner);
       const [user, orgs] = await Promise.all([profile.getProfile(), profile.listCachedOrgs()]);
       const ownerDisplayName = user?.displayName?.trim() || user?.login?.trim() || machine.owner;
+      const { allResolved, activeScopes } = await this.resolveActiveOrgProjectScopes(
+        environmentId,
+        machine.owner,
+        orgs,
+      );
+      if (!allResolved) return;
+
+      const sharedForgeLogins = new Set(
+        activeScopes
+          .filter((scope) => !scope.isPersonal)
+          .map((scope) => scope.forgeLogin)
+          .filter((login): login is string => Boolean(login)),
+      );
+
       const results = await Promise.allSettled(
-        orgs.map((org) =>
-          orgStub(this.env, org.orgId).syncMachineCloudProjects({
+        activeScopes.map((scope) => {
+          const scopedCheckouts = checkouts.filter((checkout) => {
+            if (scope.manualLocalProjectIds.has(checkout.localProjectId)) return true;
+            const repoOwner = repoOwnerNamespace(checkout.repoFullName, checkout.repoCanonicalKey);
+            if (!scope.isPersonal) {
+              if (repoOwner && scope.forgeLogin && repoOwner === scope.forgeLogin) return true;
+              if (
+                checkout.repoCanonicalKey &&
+                scope.projectRepoKeys.has(checkout.repoCanonicalKey) &&
+                (!repoOwner || !sharedForgeLogins.has(repoOwner) || repoOwner === scope.forgeLogin)
+              ) {
+                return true;
+              }
+              return false;
+            }
+            if (checkout.repoCanonicalKey && scope.projectRepoKeys.has(checkout.repoCanonicalKey)) {
+              return true;
+            }
+            return !repoOwner || !sharedForgeLogins.has(repoOwner);
+          });
+          if (scopedCheckouts.length === 0 && !scope.hasAnyCheckoutsForMachine) {
+            return Promise.resolve(0);
+          }
+          return orgStub(this.env, scope.orgId).syncMachineCloudProjects({
             environmentId,
             machineLabel: machine.label,
             ownerUserId: machine.owner,
             ownerDisplayName,
-            checkouts,
-          }),
-        ),
+            checkouts: scopedCheckouts,
+          });
+        }),
       );
       if (results.every((result) => result.status === "fulfilled")) {
         this.ctx.storage.sql.exec(
@@ -1132,6 +1295,27 @@ export class MachineDO extends DurableObject<AppEnv> {
       }
     }
   }
+  revokeCollabSessionSockets(sessionId: string, userId: string) {
+    const host = this.host;
+    for (const ws of this.ctx.getWebSockets(`collab-session:${sessionId}`)) {
+      const att: unknown = ws.deserializeAttachment();
+      if (!isCollabAttachment(att)) continue;
+      if (userId && att.userId !== userId) continue;
+      try {
+        ws.close(4401, "Session revoked");
+      } catch {
+        // Ignore close errors on already-closing sockets.
+      }
+      if (host) {
+        try {
+          host.send(JSON.stringify(["collab-close", att.id]));
+        } catch {
+          // Ignore send errors on closing host socket.
+        }
+      }
+    }
+  }
+
   revokeCollabThreadAccess(input: {
     ownerUserId: string;
     threadId: string;
@@ -1209,6 +1393,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       const rawRole = request.headers.get("X-D7-Role")?.trim() ?? "";
       const userId = request.headers.get("X-D7-User-Id")?.trim() ?? "";
       const orgId = request.headers.get("X-D7-Org-Id")?.trim() ?? "";
+      const sessionId = request.headers.get("X-D7-Session-Id")?.trim() || undefined;
       if (!threadId || !ownerUserId || !userId || !orgId || !isCollabRole(rawRole)) {
         return new Response(null, { status: 400 });
       }
@@ -1226,11 +1411,17 @@ export class MachineDO extends DurableObject<AppEnv> {
         threadId,
         userId,
         orgId,
+        ...(sessionId ? { sessionId } : {}),
         role: rawRole,
         ownerUserId,
         ownerDisplayName,
       };
-      this.ctx.acceptWebSocket(pair[1], ["collab", collabId, `collab-thread:${threadId}`]);
+      this.ctx.acceptWebSocket(pair[1], [
+        "collab",
+        collabId,
+        `collab-thread:${threadId}`,
+        ...(sessionId ? [`collab-session:${sessionId}`] : []),
+      ]);
       pair[1].serializeAttachment(attachment);
       const liveHost = this.host;
       pair[1].send(

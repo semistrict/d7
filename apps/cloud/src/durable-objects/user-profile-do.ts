@@ -126,6 +126,22 @@ const MIGRATIONS: ReadonlyArray<SqlMigration> = [
       `ALTER TABLE user_forge_meta ADD COLUMN verified_emails_json TEXT NOT NULL DEFAULT '[]'`,
     ],
   },
+  {
+    id: "009_session_revocations",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS revoked_sessions (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        revoked_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS session_orgs (
+        session_id TEXT NOT NULL,
+        org_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, org_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_session_orgs_session ON session_orgs(session_id)`,
+    ],
+  },
 ];
 
 function parseVerifiedEmailsJson(raw: string | null | undefined): Array<string> {
@@ -564,6 +580,19 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     );
   }
 
+  async removeCachedOrg(orgId: string): Promise<void> {
+    const cleanOrgId = orgId.trim();
+    if (!cleanOrgId) return;
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM user_orgs_cache WHERE org_id = ?", cleanOrgId);
+      sql.exec(
+        "UPDATE user_forge_meta SET active_org_id = NULL WHERE id = 'primary' AND active_org_id = ?",
+        cleanOrgId,
+      );
+    });
+  }
+
   async listCachedOrgs(): Promise<Array<ForgeOrg>> {
     return this.ctx.storage.sql
       .exec<{
@@ -618,6 +647,72 @@ export class UserProfileDO extends DurableObject<AppEnv> {
       )
       .toArray()[0];
     return row?.active_org_id ?? null;
+  }
+
+  async recordSessionOrg(sessionId: string, orgId: string): Promise<void> {
+    const cleanSessionId = sessionId.trim();
+    const cleanOrgId = orgId.trim();
+    if (!cleanSessionId || !cleanOrgId) return;
+    const now = DateTime.nowUnsafe().epochMilliseconds;
+    const cutoff = now - 35 * 24 * 60 * 60 * 1000;
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO session_orgs (session_id, org_id, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(session_id, org_id) DO UPDATE SET updated_at = excluded.updated_at`,
+        cleanSessionId,
+        cleanOrgId,
+        now,
+      );
+      this.ctx.storage.sql.exec("DELETE FROM session_orgs WHERE updated_at < ?", cutoff);
+    });
+  }
+
+  async revokeSession(sessionId: string): Promise<Array<string>> {
+    const cleanSessionId = sessionId.trim();
+    if (!cleanSessionId) return [];
+    const now = DateTime.nowUnsafe().epochMilliseconds;
+    const cutoff = now - 35 * 24 * 60 * 60 * 1000;
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO revoked_sessions (session_id, revoked_at) VALUES (?, ?)",
+        cleanSessionId,
+        now,
+      );
+      const sessionOrgIds = this.ctx.storage.sql
+        .exec<{ org_id: string }>(
+          "SELECT org_id FROM session_orgs WHERE session_id = ?",
+          cleanSessionId,
+        )
+        .toArray()
+        .map((row) => row.org_id);
+      const cachedOrgIds = this.ctx.storage.sql
+        .exec<{ org_id: string }>("SELECT org_id FROM user_orgs_cache")
+        .toArray()
+        .map((row) => row.org_id);
+      const activeOrgId = this.ctx.storage.sql
+        .exec<{ active_org_id: string | null }>(
+          "SELECT active_org_id FROM user_forge_meta WHERE id = 'primary' LIMIT 1",
+        )
+        .toArray()[0]?.active_org_id;
+      this.ctx.storage.sql.exec("DELETE FROM session_orgs WHERE session_id = ?", cleanSessionId);
+      this.ctx.storage.sql.exec("DELETE FROM revoked_sessions WHERE revoked_at < ?", cutoff);
+      const all = new Set<string>([...sessionOrgIds, ...cachedOrgIds]);
+      if (activeOrgId) all.add(activeOrgId);
+      return [...all];
+    });
+  }
+
+  async isSessionRevoked(sessionId: string): Promise<boolean> {
+    const cleanSessionId = sessionId.trim();
+    if (!cleanSessionId) return false;
+    const row = this.ctx.storage.sql
+      .exec<{ session_id: string }>(
+        "SELECT session_id FROM revoked_sessions WHERE session_id = ? LIMIT 1",
+        cleanSessionId,
+      )
+      .toArray()[0];
+    return Boolean(row);
   }
 
   private async getLegacyGitHubToken(): Promise<{

@@ -1,7 +1,7 @@
 import type { AuthEnvironmentScope, ServerAuthSessionMethod } from "@t3tools/contracts/auth";
 import { verifyDpopProof, type DpopVerificationResult } from "@t3tools/shared/dpop";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
-import { orgStub, type AppEnv } from "../env.ts";
+import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { decryptJson, encryptJson } from "./crypto.ts";
 import { isDockyardOrgAdmin } from "./permissions.ts";
 
@@ -235,11 +235,17 @@ export async function readSessionFromRequest(
   if (decoded.expiresAt <= Date.now()) return null;
   if (!decoded.userId || !decoded.orgId || !decoded.sessionId) return null;
   const effectiveOrgId = hostOrg?.orgId ?? decoded.orgId;
-  const check = await orgStub(env, effectiveOrgId).validateActiveSession({
-    sessionId: decoded.sessionId,
-    userId: decoded.userId,
-  });
-  if (!check.valid) return null;
+  const profileStub = env.USER_PROFILE_DO ? userProfileStub(env, decoded.userId) : null;
+  const [check, globallyRevoked] = await Promise.all([
+    orgStub(env, effectiveOrgId).validateActiveSession({
+      sessionId: decoded.sessionId,
+      userId: decoded.userId,
+    }),
+    profileStub && typeof profileStub.isSessionRevoked === "function"
+      ? profileStub.isSessionRevoked(decoded.sessionId).catch(() => false)
+      : Promise.resolve(false),
+  ]);
+  if (!check.valid || globallyRevoked) return null;
   return {
     ...decoded,
     orgId: effectiveOrgId,

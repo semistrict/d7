@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
-import { newMessageId } from "~/lib/utils";
+import { newMessageId, newThreadId } from "~/lib/utils";
 import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { toastManager } from "../../ui/toast";
@@ -323,8 +323,34 @@ export function useBeginWorkstreamTask() {
       return true;
     }
 
+    const accessMode = effectiveThreadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
+    const preallocatedThreadId = newThreadId();
+    const targetEnvironmentId =
+      target.kind === "project" ? target.project.environmentId : target.environmentId;
+    // Persist visibility before launching the thread so a Private pick can never race with shell sync.
+    const preAccessResult = await updateThreadAccess(preallocatedThreadId, {
+      environmentId: targetEnvironmentId,
+      title: claimedTask.item.title,
+      accessMode,
+    }).catch(() => null);
+    if (preAccessResult?.ok) {
+      applyThreadAccessUpdated(preAccessResult.data.access);
+    } else if (accessMode === "private") {
+      setBeginningTaskKey(null);
+      toastManager.add({
+        type: "error",
+        title: gt`Task claimed: thread not started`,
+        description:
+          preAccessResult && !preAccessResult.ok
+            ? preAccessResult.error
+            : gt`Could not save private thread visibility before starting the agent.`,
+      });
+      return true;
+    }
+
     const sourceBranch = claimedTask.item.provenance?.checkouts[0]?.branch?.trim();
     const launched = await launchOnTarget(target, {
+      threadId: preallocatedThreadId,
       title: claimedTask.item.title.trim().slice(0, 120) || gt`Workstream task`,
       base: sourceBranch ? { branch: sourceBranch, fromOrigin: false } : null,
       threadDefaults: effectiveThreadDefaults,
@@ -354,7 +380,6 @@ export function useBeginWorkstreamTask() {
     }
 
     const { environmentId, threadId: launchedThreadId, branch: launchedBranch } = launched;
-    const accessMode = effectiveThreadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
 
     void claimWorkstreamTask(claimedTask.workstreamId, claimedTask.item.id, {
       linkedThreadId: launchedThreadId,
@@ -370,24 +395,30 @@ export function useBeginWorkstreamTask() {
       }
     });
 
-    void updateThreadAccess(launchedThreadId, {
-      environmentId,
-      title: claimedTask.item.title,
-      accessMode,
-    })
-      .then((accessResult) => {
-        if (accessResult.ok) {
-          applyThreadAccessUpdated(accessResult.data.access);
-        }
-        return linkWorkstreamThread(claimedTask.workstreamId, {
+    const accessPromise = preAccessResult?.ok
+      ? Promise.resolve(preAccessResult)
+      : updateThreadAccess(launchedThreadId, {
+          environmentId,
+          title: claimedTask.item.title,
+          accessMode,
+        }).then((accessResult) => {
+          if (accessResult.ok) {
+            applyThreadAccessUpdated(accessResult.data.access);
+          }
+          return accessResult;
+        });
+
+    void accessPromise
+      .then(() =>
+        linkWorkstreamThread(claimedTask.workstreamId, {
           threadId: launchedThreadId,
           environmentId,
           title: claimedTask.item.title,
           branch: launchedBranch,
           shareWithWorkstream: true,
           accessMode,
-        });
-      })
+        }),
+      )
       .then((linkThreadResult) => {
         if (linkThreadResult.ok) {
           applyWorkstreamThreadsUpdated(

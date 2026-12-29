@@ -35,6 +35,172 @@ export function workstreamStorage(userId: string) {
   }
 }
 
+const DOCKYARD_CACHE_DB_PREFIXES = ["d7:workstreams:", "d7:projects:", "d7:memories:"] as const;
+const TRACKED_CACHE_USERS_KEY = "d7:cached-user-ids:v1";
+
+function readTrackedCacheUserIds(): string[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(TRACKED_CACHE_USERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeTrackedCacheUserIds(userIds: ReadonlyArray<string>): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const unique = [...new Set(userIds.map((id) => id.trim()).filter(Boolean))];
+    if (unique.length === 0) {
+      localStorage.removeItem(TRACKED_CACHE_USERS_KEY);
+    } else {
+      localStorage.setItem(TRACKED_CACHE_USERS_KEY, JSON.stringify(unique));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function deleteIndexedDbDatabase(name: string): Promise<void> {
+  if (typeof indexedDB === "undefined") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = finish;
+      req.onerror = finish;
+      req.onblocked = finish;
+      // oxlint-disable-next-line effecttsgo/global-timers -- Browser IndexedDB deletion fallback timeout runs outside an Effect runtime.
+      globalThis.setTimeout(finish, 250);
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function listDockyardCacheDatabaseNames(): Promise<string[]> {
+  if (typeof indexedDB === "undefined") return [];
+  const idb = indexedDB as IDBFactory & {
+    databases?: () => Promise<ReadonlyArray<{ name?: string | undefined }>>;
+  };
+  if (typeof idb.databases !== "function") return [];
+  try {
+    const dbs = await idb.databases();
+    return dbs
+      .map((entry) => entry.name)
+      .filter(
+        (name): name is string =>
+          typeof name === "string" &&
+          DOCKYARD_CACHE_DB_PREFIXES.some((prefix) => name.startsWith(prefix)),
+      );
+  } catch {
+    return [];
+  }
+}
+
+function parseCacheIdentity(
+  identity: string | null | undefined,
+): { readonly userId: string | null; readonly orgId: string | null } | null {
+  if (!identity) return null;
+  try {
+    const parsed = JSON.parse(identity) as unknown;
+    if (!Array.isArray(parsed) || parsed.length !== 2) return null;
+    const [userId, orgId] = parsed;
+    if (
+      (userId !== null && typeof userId !== "string") ||
+      (orgId !== null && typeof orgId !== "string")
+    ) {
+      return null;
+    }
+    return { userId, orgId };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Deletes every Dockyard IndexedDB query cache database (`d7:workstreams:*`, `d7:projects:*`,
+ * `d7:memories:*`), even when no signed-in context was loaded in the current page.
+ */
+export async function purgeAllDockyardQueryCaches(
+  extraUserIds: ReadonlyArray<string> = [],
+): Promise<void> {
+  const dbNames = new Set<string>(await listDockyardCacheDatabaseNames());
+  for (const userId of [...readTrackedCacheUserIds(), ...extraUserIds]) {
+    const clean = userId.trim();
+    if (!clean) continue;
+    for (const prefix of DOCKYARD_CACHE_DB_PREFIXES) {
+      dbNames.add(`${prefix}${clean}`);
+    }
+  }
+  writeTrackedCacheUserIds([]);
+  await Promise.all([...dbNames].map((name) => deleteIndexedDbDatabase(name)));
+}
+
+/**
+ * Evicts cached entries for organizations the active user no longer belongs to, and removes
+ * any IndexedDB query caches belonging to other users on the same browser profile.
+ */
+export async function evictStaleDockyardQueryCaches(input: {
+  readonly activeUserId: string;
+  readonly allowedOrgIds: ReadonlySet<string>;
+  readonly storages: ReadonlyArray<QueryCacheAdapter | undefined>;
+}): Promise<void> {
+  const activeUserId = input.activeUserId.trim();
+  if (!activeUserId) return;
+
+  const activeDbNames = new Set(
+    DOCKYARD_CACHE_DB_PREFIXES.map((prefix) => `${prefix}${activeUserId}`),
+  );
+  const staleDbNames = new Set<string>();
+  for (const name of await listDockyardCacheDatabaseNames()) {
+    if (!activeDbNames.has(name)) staleDbNames.add(name);
+  }
+  for (const trackedUserId of readTrackedCacheUserIds()) {
+    if (trackedUserId !== activeUserId) {
+      for (const prefix of DOCKYARD_CACHE_DB_PREFIXES) {
+        staleDbNames.add(`${prefix}${trackedUserId}`);
+      }
+    }
+  }
+  writeTrackedCacheUserIds([activeUserId]);
+  await Promise.all([...staleDbNames].map((name) => deleteIndexedDbDatabase(name)));
+
+  await Promise.all(
+    input.storages.map(async (storage) => {
+      if (!storage) return;
+      try {
+        const rows = await storage.load();
+        const removals: Array<Promise<void>> = [];
+        for (const row of rows) {
+          const parsed = parseCacheIdentity(row.identity);
+          const keep =
+            parsed !== null &&
+            parsed.userId === activeUserId &&
+            parsed.orgId !== null &&
+            input.allowedOrgIds.has(parsed.orgId);
+          if (!keep) {
+            removals.push(storage.remove(row.key).catch(() => {}));
+          }
+        }
+        await Promise.all(removals);
+      } catch {
+        // ignore storage errors
+      }
+    }),
+  );
+}
+
 function parseTimestampMs(value: string | number | null | undefined): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string") {

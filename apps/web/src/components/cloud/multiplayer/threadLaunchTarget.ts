@@ -182,6 +182,7 @@ export interface LaunchRequest extends Pick<
   OrchestrationV2ThreadLaunchInput,
   "history" | "initialMessage"
 > {
+  readonly threadId?: ThreadId | undefined;
   readonly title: string;
   /**
    * The branch the work was on; a checkout that lacks it starts from its current commit.
@@ -258,7 +259,7 @@ export function useLaunchOnTarget() {
     }
     strategies.push({ type: "root" });
 
-    const threadId = newThreadId();
+    const threadId = request.threadId ?? newThreadId();
     for (const [index, workspaceStrategy] of strategies.entries()) {
       const result = await runLaunchThread({
         environmentId,

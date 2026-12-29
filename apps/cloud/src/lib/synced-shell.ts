@@ -97,13 +97,36 @@ export function syncedShellProjects(
   return checkouts;
 }
 
+export function repoOwnerNamespace(
+  repoFullName: string | null | undefined,
+  repoCanonicalKey?: string | null | undefined,
+): string | null {
+  if (repoFullName) {
+    const owner = repoFullName.trim().split("/")[0]?.trim().toLowerCase();
+    if (owner) return owner;
+  }
+  if (repoCanonicalKey) {
+    const parts = repoCanonicalKey
+      .trim()
+      .split("/")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    // Canonical keys are `<host>/<owner>/<repo...>` (e.g. `github.com/semistrict/d7`).
+    const owner = parts.length >= 3 ? parts[1]?.toLowerCase() : parts[0]?.toLowerCase();
+    if (owner) return owner;
+  }
+  return null;
+}
+
 export function syncedRunningThreadsForMemory(
   shell: ArrayBuffer,
   filter: {
     readonly excludeThreadId?: string | undefined;
     readonly scopedToProject: boolean;
     readonly localProjectIds: ReadonlySet<string>;
-    readonly repoCanonicalKey: string | null;
+    readonly repoCanonicalKeys: ReadonlySet<string>;
+    readonly allowedThreadIds?: ReadonlySet<string> | undefined;
+    readonly orgForgeLogin?: string | null | undefined;
   },
 ): ReadonlyArray<{ readonly threadId: string; readonly activeRunId: string }> {
   const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
@@ -111,20 +134,29 @@ export function syncedRunningThreadsForMemory(
   for (const project of parsed.projects ?? []) {
     projectsById.set(project.id, project);
   }
+  const normalizedOrgLogin = filter.orgForgeLogin?.trim().toLowerCase() || null;
   const matches: Array<{ readonly threadId: string; readonly activeRunId: string }> = [];
   for (const thread of parsed.threads ?? []) {
     if (!thread.activeRunId) continue;
     if (filter.excludeThreadId && thread.id === filter.excludeThreadId) continue;
     if (thread.handoff?.state === "departed") continue;
+
+    const localProject = projectsById.get(thread.projectId);
+    const repo = cloudProjectRepoInfoFromIdentity(localProject?.repositoryIdentity);
+    const matchesProject =
+      filter.localProjectIds.has(thread.projectId) ||
+      (repo.repoCanonicalKey !== null && filter.repoCanonicalKeys.has(repo.repoCanonicalKey));
+
     if (filter.scopedToProject) {
-      let matched = filter.localProjectIds.has(thread.projectId);
-      if (!matched && filter.repoCanonicalKey) {
-        const localProject = projectsById.get(thread.projectId);
-        const repo = cloudProjectRepoInfoFromIdentity(localProject?.repositoryIdentity);
-        matched = repo.repoCanonicalKey === filter.repoCanonicalKey;
-      }
-      if (!matched) continue;
+      if (!matchesProject) continue;
+    } else {
+      const matchesThread = filter.allowedThreadIds?.has(thread.id) === true;
+      const matchesOrgOwner =
+        normalizedOrgLogin !== null &&
+        repoOwnerNamespace(repo.repoFullName, repo.repoCanonicalKey) === normalizedOrgLogin;
+      if (!matchesProject && !matchesThread && !matchesOrgOwner) continue;
     }
+
     matches.push({ threadId: thread.id, activeRunId: thread.activeRunId });
   }
   return matches;
@@ -133,11 +165,18 @@ export function syncedRunningThreadsForMemory(
 export interface SyncedListedThread {
   readonly threadId: string;
   readonly title: string;
+  readonly localProjectId: string | null;
+  readonly repoCanonicalKey: string | null;
+  readonly repoFullName: string | null;
 }
 
 /** Active top-level threads in a machine's shell (excludes subagents, side chats, workflow steps, and departed threads). */
 export function syncedShellListedThreads(shell: ArrayBuffer): ReadonlyArray<SyncedListedThread> {
   const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const projectsById = new Map<string, SyncedProject>();
+  for (const project of parsed.projects ?? []) {
+    if (project.id) projectsById.set(project.id, project);
+  }
   const out: SyncedListedThread[] = [];
   for (const thread of parsed.threads ?? []) {
     if (!thread.id) continue;
@@ -151,9 +190,14 @@ export function syncedShellListedThreads(shell: ArrayBuffer): ReadonlyArray<Sync
     ) {
       continue;
     }
+    const localProject = thread.projectId ? projectsById.get(thread.projectId) : undefined;
+    const repo = cloudProjectRepoInfoFromIdentity(localProject?.repositoryIdentity);
     out.push({
       threadId: thread.id,
       title: thread.title?.trim() ?? "",
+      localProjectId: thread.projectId || null,
+      repoCanonicalKey: repo.repoCanonicalKey,
+      repoFullName: repo.repoFullName,
     });
   }
   return out;

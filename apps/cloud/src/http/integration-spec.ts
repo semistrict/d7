@@ -14,6 +14,11 @@ const link = {
       format: "uri",
       description: "Private one-use URL. Only returned on creation. Expires after ten minutes.",
     },
+    confirmationCode: {
+      type: "string",
+      description:
+        "Short confirmation code displayed in the originating Hotbed session and entered on the approval page.",
+    },
   },
 };
 const receipt = {

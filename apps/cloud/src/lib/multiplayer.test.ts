@@ -1012,6 +1012,7 @@ describe("collaborator live ws and prompt endpoints", () => {
         "X-D7-Role": "view",
         "X-D7-User-Id": "gt:bob",
         "X-D7-Org-Id": "gt_org_acme",
+        "X-D7-Session-Id": bobSession.sessionId,
       },
     });
 
@@ -1077,23 +1078,34 @@ describe("collaborator live ws and prompt endpoints", () => {
 
 interface MockLiveSocket {
   readyState: number;
+  closed: boolean;
+  closeCode: number | undefined;
   readonly sent: Array<MultiplayerLiveServerEvent>;
   accept(): void;
   send(data: string): void;
+  close(code?: number): void;
   addEventListener(type: string, handler: (...args: unknown[]) => void): void;
 }
 
 function createMockSocket(): MockLiveSocket {
   const sent: MultiplayerLiveServerEvent[] = [];
-  return {
+  const socket: MockLiveSocket = {
     readyState: 1,
+    closed: false,
+    closeCode: undefined,
     sent,
     accept() {},
     send(data: string) {
       sent.push(JSON.parse(data) as MultiplayerLiveServerEvent);
     },
+    close(code?: number) {
+      socket.readyState = 3;
+      socket.closed = true;
+      socket.closeCode = code;
+    },
     addEventListener() {},
   };
+  return socket;
 }
 
 async function createTestOrgHarness(
@@ -1297,6 +1309,7 @@ async function createTestOrgHarness(
     readonly userId: string;
     readonly login: string;
     readonly displayName: string;
+    readonly sessionId?: string;
   }): Promise<MockLiveSocket> => {
     const serverSocket = createMockSocket();
     const clientSocket = createMockSocket();
@@ -1320,7 +1333,7 @@ async function createTestOrgHarness(
           headers: {
             Upgrade: "websocket",
             "X-D7-User-Id": user.userId,
-            "X-D7-Session-Id": `ws_${user.login}`,
+            "X-D7-Session-Id": user.sessionId ?? `ws_${user.login}`,
             "X-D7-User-Login": encodeURIComponent(user.login),
             "X-D7-Display-Name": encodeURIComponent(user.displayName),
             "X-D7-Can-Write": "1",
@@ -6043,9 +6056,14 @@ it("defaults new threads to org_collaborate via ensureDefaultThreadAccess and wo
   expect(patchedBody.workstream.threadDefaults).toBeNull();
 });
 
-it("tracks and broadcasts server-side machine online/offline status across org users", async () => {
+it("tracks server-side machine online/offline status strictly per owner without cross-user broadcast", async () => {
   const { orgDo, orgEnv, env, alice, bob, connectLiveSocket } = await createTestOrgHarness();
 
+  const aliceInitialSocket = await connectLiveSocket({
+    userId: alice.userId,
+    login: alice.githubLogin,
+    displayName: alice.displayName,
+  });
   const bobSocket = await connectLiveSocket({
     userId: bob.userId,
     login: bob.githubLogin,
@@ -6059,7 +6077,8 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     seq: 2,
   });
 
-  expect(bobSocket.sent).toContainEqual({
+  // Alice receives her own machine status; Bob never sees Alice's machines.
+  expect(aliceInitialSocket.sent).toContainEqual({
     type: "machine.status",
     machine: expect.objectContaining({
       machineId: "m_mac",
@@ -6069,6 +6088,14 @@ it("tracks and broadcasts server-side machine online/offline status across org u
       online: true,
     }),
   });
+  expect(
+    bobSocket.sent.some(
+      (event) =>
+        (event as { type?: string; machine?: { ownerUserId?: string } }).type ===
+          "machine.status" &&
+        (event as { machine?: { ownerUserId?: string } }).machine?.ownerUserId === alice.userId,
+    ),
+  ).toBe(false);
 
   // Out-of-order lower sequence number is ignored.
   await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", false, {
@@ -6077,7 +6104,7 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     kind: "host",
     seq: 1,
   });
-  expect(await orgDo.listMachineStatuses()).toContainEqual(
+  expect(await orgDo.listMachineStatuses(alice.userId)).toContainEqual(
     expect.objectContaining({
       machineId: "m_mac",
       ownerUserId: alice.userId,
@@ -6085,7 +6112,7 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     }),
   );
 
-  // Newer sequence applies cleanly.
+  // Newer sequence applies cleanly and goes only to Alice.
   await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", false, {
     environmentId: "env_mac",
     label: "Ramon's MacBook Pro",
@@ -6093,7 +6120,7 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     seq: 3,
   });
 
-  expect(bobSocket.sent).toContainEqual({
+  expect(aliceInitialSocket.sent).toContainEqual({
     type: "machine.status",
     machine: expect.objectContaining({
       machineId: "m_mac",
@@ -6104,13 +6131,18 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     }),
   });
 
-  // Two org members with the same environmentId do not collide.
+  // Two org members with the same environmentId do not collide, and each sees only their own.
   await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", true, {
     environmentId: "env_mac",
     label: "Bob's MacBook Pro",
     kind: "host",
     seq: 1,
   });
+  const aliceOnlyStatuses = await orgDo.listMachineStatuses(alice.userId);
+  expect(aliceOnlyStatuses?.every((m) => m.ownerUserId === alice.userId)).toBe(true);
+  const bobOnlyStatuses = await orgDo.listMachineStatuses(bob.userId);
+  expect(bobOnlyStatuses?.every((m) => m.ownerUserId === bob.userId)).toBe(true);
+
   const bothStatuses = await orgDo.listMachineStatuses();
   expect(bothStatuses).toContainEqual(
     expect.objectContaining({
@@ -6170,11 +6202,13 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     machineStatuses?: Array<{
       machineId: string;
       environmentId: string;
+      ownerUserId: string;
       online: boolean;
       label: string | null;
     }>;
   };
   expect(initialSnapshot.type).toBe("snapshot");
+  expect(initialSnapshot.machineStatuses?.every((m) => m.ownerUserId === alice.userId)).toBe(true);
   expect(initialSnapshot.machineStatuses).toContainEqual(
     expect.objectContaining({
       machineId: "m_alice_new",
@@ -6184,7 +6218,7 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     }),
   );
 
-  // Unlink removes the row and broadcasts machine.removed, and preserves a tombstone
+  // Unlink removes the row and notifies only the owner, and preserves a tombstone
   // so stale notifications with older sequence numbers cannot resurrect the machine.
   await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob_mac", false, {
     environmentId: "env_mac",
@@ -6206,14 +6240,9 @@ it("tracks and broadcasts server-side machine online/offline status across org u
   });
   expect((await orgDo.listMachineStatuses())?.some((m) => m.machineId === "m_bob_mac")).toBe(false);
 
-  // Removing a member retires their machine statuses, broadcasts removal, and denies status GET.
+  // Removing a member retires their machine statuses, closes their live sockets, and denies status GET.
   await orgDo.setMemberStatus(alice.userId, "removed");
-  expect(bobSocket.sent).toContainEqual({
-    type: "machine.removed",
-    machineId: "m_mac",
-    ownerUserId: alice.userId,
-    environmentId: "env_mac",
-  });
+  expect(aliceSocket.closed).toBe(true);
   // Inactive/removed member cannot re-insert machine status.
   await orgDo.handleMachineConnectivityChanged(alice.userId, "m_mac", true, {
     environmentId: "env_mac",
@@ -6238,6 +6267,10 @@ it("tracks and broadcasts server-side machine online/offline status across org u
     bob,
   );
   expect(statusRes?.status).toBe(200);
+  const bobStatusBody = (await statusRes!.json()) as {
+    machines: Array<{ ownerUserId: string }>;
+  };
+  expect(bobStatusBody.machines.every((m) => m.ownerUserId === bob.userId)).toBe(true);
 
   // MachineDO statusSeq survives shell upload pruning and stays monotonic across disconnect.
   const machineState = createDurableObjectState();
@@ -6255,4 +6288,212 @@ it("tracks and broadcasts server-side machine online/offline status across org u
   expect(machineDo.describe(bob.userId)?.statusSeq).toBe(seqAfterConnect);
   machineDo.webSocketClose(hostWs as unknown as WebSocket);
   expect(machineDo.describe(bob.userId)?.statusSeq).toBeGreaterThan(seqAfterConnect);
+});
+
+it("does not reactivate removed members during forge sync, supports >100 members, evicts cached orgs, and reconciles domain-mapped orgs", async () => {
+  const removedCachedOrgs: Array<{ userId: string; orgId: string }> = [];
+  const verifiedEmailsByUser = new Map<string, ReadonlyArray<string>>([
+    ["gh:domain_user", ["dev@company.example"]],
+    ["gh:former_employee", ["former@gmail.com"]],
+  ]);
+  const { orgDo, orgEnv } = await createTestOrgHarness();
+  Object.assign(orgEnv, {
+    WAITLIST_ALLOWED_DOMAINS: "company.example",
+    WAITLIST_DOMAIN_ORGS: "company.example=acme",
+    USER_PROFILE_DO: {
+      getByName: (userId: string) => ({
+        getVerifiedEmails: async () => verifiedEmailsByUser.get(userId) ?? [],
+        removeCachedOrg: async (orgId: string) => {
+          removedCachedOrgs.push({ userId, orgId });
+        },
+      }),
+    },
+  });
+
+  await orgDo.upsertMember({
+    userId: "gh:removed_caller",
+    githubLogin: "removed_caller",
+    displayName: "Removed Caller",
+    role: "member",
+    roles: ["member"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+  await orgDo.upsertMember({
+    userId: "gh:domain_user",
+    githubLogin: "domain_user",
+    displayName: "Domain User",
+    role: "member",
+    roles: ["member"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+  await orgDo.upsertMember({
+    userId: "gh:former_employee",
+    githubLogin: "former_employee",
+    displayName: "Former Employee",
+    role: "member",
+    roles: ["member"],
+    permissions: ["threads:write"],
+    status: "active",
+  });
+
+  // Complete forge list with 120 members (>100) that omits gh:removed_caller and gh:former_employee.
+  const forgeMembers = Array.from({ length: 120 }, (_, i) => ({
+    externalId: String(1000 + i),
+    userId: `gh:${1000 + i}`,
+    login: `member_${i}`,
+    displayName: `Member ${i}`,
+    avatarUrl: null,
+    profileUrl: `https://github.com/member_${i}`,
+    role: "member" as const,
+  }));
+
+  await orgDo.syncMembersFromForge(forgeMembers, {
+    complete: true,
+    preserveExisting: false,
+    domainMappedOrgLogin: "acme",
+  });
+
+  expect(await orgDo.isActiveMember("gh:removed_caller")).toBe(false);
+  expect(await orgDo.isActiveMember("gh:former_employee")).toBe(false);
+  // Verified @company.example member is retained in the domain-mapped org.
+  expect(await orgDo.isActiveMember("gh:domain_user")).toBe(true);
+  expect(await orgDo.isActiveMember("gh:1119")).toBe(true);
+  // Removed users had the org evicted from their UserProfileDO cache.
+  expect(removedCachedOrgs.map((entry) => entry.userId)).toEqual(
+    expect.arrayContaining(["gh:former_employee", "gh:removed_caller"]),
+  );
+  expect(removedCachedOrgs.some((entry) => entry.userId === "gh:domain_user")).toBe(false);
+});
+
+it("revokes logout sessions across all organizations and closes live WebSockets in every org", async () => {
+  const { handleAuthRoutes } = await import("../http/auth-routes.ts");
+  const { readSessionFromRequest, sealSessionCookie } = await import("./session.ts");
+  const { UserProfileDO } = await import("../durable-objects/user-profile-do.ts");
+
+  const harnessA = await createTestOrgHarness();
+  harnessA.db.exec("UPDATE org_profile SET org_id = 'org_a', slug = 'orga', name = 'Org A'");
+  const harnessB = await createTestOrgHarness();
+  harnessB.db.exec("UPDATE org_profile SET org_id = 'org_b', slug = 'orgb', name = 'Org B'");
+  const profileState = createDurableObjectState();
+  let profileReady: Promise<void> = Promise.resolve();
+  Object.assign(profileState, {
+    blockConcurrencyWhile(fn: () => Promise<void> | void) {
+      profileReady = Promise.resolve(fn());
+      return profileReady;
+    },
+  });
+  const profileDo = new UserProfileDO(profileState, {} as AppEnv);
+  await profileReady;
+
+  const sharedSessionId = "ses_multi_org_logout";
+  const orgMap = new Map([
+    ["org_a", harnessA.orgDo],
+    ["org_b", harnessB.orgDo],
+  ]);
+
+  const sharedEnv = {
+    SESSION_SECRET: "test-session-secret-at-least-32-bytes!!",
+    CREDENTIAL_ENCRYPTION_KEY: "test-cred-key-at-least-32-bytes-long!!",
+    BASE_DOMAIN: "d7.example",
+    ORG_DO: { getByName: (id: string) => orgMap.get(id)! },
+    USER_PROFILE_DO: { getByName: () => profileDo },
+  } as unknown as AppEnv;
+
+  Object.assign(harnessA.orgEnv, { USER_PROFILE_DO: sharedEnv.USER_PROFILE_DO });
+  Object.assign(harnessB.orgEnv, { USER_PROFILE_DO: sharedEnv.USER_PROFILE_DO });
+
+  const wsA = await harnessA.connectLiveSocket({
+    userId: harnessA.alice.userId,
+    login: harnessA.alice.githubLogin,
+    displayName: harnessA.alice.displayName,
+    sessionId: sharedSessionId,
+  });
+  const wsB = await harnessB.connectLiveSocket({
+    userId: harnessB.alice.userId,
+    login: harnessB.alice.githubLogin,
+    displayName: harnessB.alice.displayName,
+    sessionId: sharedSessionId,
+  });
+  await profileDo.recordSessionOrg(sharedSessionId, "org_a");
+  await profileDo.recordSessionOrg(sharedSessionId, "org_b");
+
+  const { cookie } = await sealSessionCookie(
+    sharedEnv,
+    {
+      sessionId: sharedSessionId,
+      userId: harnessA.alice.userId,
+      orgId: "org_a",
+      orgSlug: "orga",
+      orgName: "Org A",
+      role: "admin",
+      githubLogin: harnessA.alice.githubLogin,
+      displayName: harnessA.alice.displayName,
+      avatarUrl: null,
+      email: null,
+      authProvider: "github",
+    },
+    true,
+  );
+
+  const orgARecord = {
+    orgId: "org_a",
+    slug: "orga",
+    name: "Org A",
+    isPersonal: false,
+    ownerUserId: harnessA.alice.userId,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const orgBRecord = {
+    orgId: "org_b",
+    slug: "orgb",
+    name: "Org B",
+    isPersonal: false,
+    ownerUserId: harnessB.alice.userId,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  // Before logout, session cookie is valid in both Org A and Org B.
+  expect(
+    await readSessionFromRequest(
+      new Request("https://orga.d7.example/api/dockyard/context", { headers: { Cookie: cookie } }),
+      sharedEnv,
+      orgARecord,
+    ),
+  ).not.toBeNull();
+  expect(
+    await readSessionFromRequest(
+      new Request("https://orgb.d7.example/api/dockyard/context", { headers: { Cookie: cookie } }),
+      sharedEnv,
+      orgBRecord,
+    ),
+  ).not.toBeNull();
+
+  // Logging out in Org A must revoke the session and close live sockets in BOTH Org A and Org B.
+  const logoutRes = await handleAuthRoutes(
+    new Request("https://orga.d7.example/api/auth/logout", {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: "https://orga.d7.example",
+      },
+    }),
+    sharedEnv,
+    orgARecord,
+  );
+  expect(logoutRes?.status).toBe(303);
+  expect(wsA.closed).toBe(true);
+  expect(wsB.closed).toBe(true);
+  expect(await profileDo.isSessionRevoked(sharedSessionId)).toBe(true);
+
+  expect(
+    await readSessionFromRequest(
+      new Request("https://orgb.d7.example/api/dockyard/context", { headers: { Cookie: cookie } }),
+      sharedEnv,
+      orgBRecord,
+    ),
+  ).toBeNull();
 });
