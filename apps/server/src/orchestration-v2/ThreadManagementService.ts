@@ -666,6 +666,7 @@ export interface ThreadManagementServiceShape {
     readonly projectId: ProjectId;
     readonly threadId: ThreadId;
     readonly runId: RunId;
+    readonly allowInterrupted?: boolean;
   }) => Effect.Effect<void, ThreadManagementFailure>;
   /** Settles or archives a thread; from its own running agent, only once the turn ends. */
   readonly closeThread: (input: {
@@ -673,6 +674,7 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    readonly allowInterrupted?: boolean;
   }) => Effect.Effect<
     | { readonly sequence: number }
     | { readonly settlesWhenTurnEnds: true }
@@ -2097,7 +2099,12 @@ const make = Effect.gen(function* () {
     const requestedAt = yield* DateTime.now;
     const requestedSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
     const { run } = yield* waitForThread({ ...input, timeoutMs: AFTER_RUN_WAIT_MS });
-    if (run?.status !== "completed") return;
+    if (
+      run?.status !== "completed" &&
+      !(input.allowInterrupted === true && run?.status === "interrupted")
+    ) {
+      return;
+    }
     // Closing now would cancel a restart's rerun of an earlier run's work, which the wait skips.
     if (yield* orchestrator.restartContinuationPending(run))
       yield* orchestrator.awaitRestartContinuation(run);
@@ -2253,6 +2260,7 @@ const make = Effect.gen(function* () {
         projectId: shell.projectId,
         threadId: shell.id,
         runId: shell.activeRunId,
+        ...(input.allowInterrupted === true ? { allowInterrupted: true } : {}),
       }).pipe(
         Effect.ignoreCause({ log: true }),
         FiberMap.run(pendingCloses, `${input.action}:${shell.id}`),

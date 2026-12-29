@@ -136,6 +136,7 @@ import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 import {
   getPrimaryProjectRepoSlug,
   matchLocalProjectByRepoSlug,
+  resolveWorkstreamProjectOrScratchTarget,
   useLaunchOnTarget,
   type LaunchTarget,
 } from "./threadLaunchTarget";
@@ -1966,22 +1967,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   };
 
   const resolveWorkstreamLaunchTarget = (explicitRepo?: string | null): LaunchTarget | null => {
-    if (explicitRepo !== null) {
-      const preferredRepo = explicitRepo ?? workstreamProjectRepos[0] ?? null;
-      const matchedProject =
-        (preferredRepo
-          ? matchLocalProjectByRepoSlug(preferredRepo, usableLocalProjects, primaryEnvironmentId)
-          : null) ??
-        usableLocalProjects[0] ??
-        null;
-      if (matchedProject) {
-        return { kind: "project", project: matchedProject };
-      }
+    if (explicitRepo === null) {
+      return primaryEnvironmentId ? { kind: "scratch", environmentId: primaryEnvironmentId } : null;
     }
-    if (primaryEnvironmentId) {
-      return { kind: "scratch", environmentId: primaryEnvironmentId };
-    }
-    return null;
+    return resolveWorkstreamProjectOrScratchTarget(
+      explicitRepo ? [explicitRepo] : workstreamProjectRepos,
+      projects,
+      primaryEnvironmentId,
+    );
   };
 
   const handleStartNewThread = async (explicitRepo?: string | null, initialPrompt?: string) => {
@@ -1990,15 +1983,16 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
 
     let targetRef = (() => {
       if (explicitRepo !== null) {
-        const preferredRepo = explicitRepo ?? workstreamProjectRepos[0] ?? null;
-        const matchedProject =
-          (preferredRepo
-            ? matchLocalProjectByRepoSlug(preferredRepo, usableLocalProjects, primaryEnvironmentId)
-            : null) ??
-          usableLocalProjects[0] ??
-          null;
-        if (matchedProject) {
-          return scopeProjectRef(matchedProject.environmentId, matchedProject.id);
+        const candidateRepos = explicitRepo ? [explicitRepo] : workstreamProjectRepos;
+        for (const repo of candidateRepos) {
+          const matchedProject = matchLocalProjectByRepoSlug(
+            repo,
+            usableLocalProjects,
+            primaryEnvironmentId,
+          );
+          if (matchedProject) {
+            return scopeProjectRef(matchedProject.environmentId, matchedProject.id);
+          }
         }
       }
       const existingScratch =

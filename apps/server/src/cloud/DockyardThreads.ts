@@ -367,6 +367,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     threadId,
     workstreamId,
     id,
+    interrupt,
   }: RetireCoordinator) {
     const thread = yield* projections.findThread(threadId);
     // An existing agent can volunteer to coordinate without giving up its own identity.
@@ -384,13 +385,24 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       threadId,
       persistentIdentity: null,
     });
+    if (interrupt === true) {
+      yield* threads
+        .interruptThread({
+          projectId: thread.projectId,
+          commandId: CommandId.make(`server:${id}:interrupt`),
+          threadId,
+          reason: "Coordinator stopped",
+        })
+        .pipe(Effect.catch(() => Effect.void));
+    }
     if (thread.archivedAt === null && thread.settledOverride !== "settled") {
-      // The coordinator may be archiving its own workstream mid-turn.
+      // When archiving, the coordinator may be closing its own workstream mid-turn.
       yield* threads.closeThread({
         action: "settle",
         commandId: CommandId.make(`server:${id}:settle`),
         threadId,
         byOwnAgent: true,
+        ...(interrupt === true ? { allowInterrupted: true } : {}),
       });
     }
     return accepted(sequence);
@@ -433,14 +445,18 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     const projectSettings = settings
       ? resolveProjectSettings(settings, projectId, scratchProject).settings
       : null;
-    const configuredSelection =
-      settings && projectSettings
-        ? replaceHiddenModel(
-            { settings, providers },
-            projectId,
-            projectSettings.defaultModelSelection,
-          )
-        : null;
+    const configuredSelection = settings
+      ? (replaceHiddenModel(
+          { settings, providers },
+          projectId,
+          settings.workstreamCoordinatorModelSelection,
+        ) ??
+        replaceHiddenModel(
+          { settings, providers },
+          projectId,
+          projectSettings?.defaultModelSelection ?? settings.defaultModelSelection,
+        ))
+      : null;
     const fallbackProvider = providers.find(
       (provider) =>
         provider.status !== "disabled" &&

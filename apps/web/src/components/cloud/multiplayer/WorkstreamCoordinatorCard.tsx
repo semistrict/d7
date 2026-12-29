@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   buildWorkstreamCoordinatorIdentity,
   buildWorkstreamCoordinatorPrompt,
@@ -6,18 +7,37 @@ import {
   type WorkstreamLinkedThread,
   type WorkstreamSummary,
 } from "@t3tools/client-runtime/workstreams";
-import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import {
+  type EnvironmentId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowRightLeftIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 import { useState } from "react";
 
+import { mergeEnvironmentSettings, useClientSettings } from "~/hooks/useSettings";
 import { newMessageId } from "~/lib/utils";
+import { getCustomModelOptionsByInstance } from "~/modelSelection";
+import { providerInstanceEntriesFor } from "~/providerInstances";
 import { useQuietThreadShells } from "~/state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
+import { environmentPresentations } from "~/state/presentation";
+import {
+  EMPTY_SERVER_PROVIDERS,
+  environmentServerConfigsAtom,
+  serverEnvironment,
+} from "~/state/server";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { ProviderModelPicker } from "../../chat/ProviderModelPicker";
+import { TraitsPicker } from "../../chat/TraitsPicker";
+import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../../settings/settingsLayout";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Spinner } from "../../ui/spinner";
@@ -25,7 +45,11 @@ import { toastManager } from "../../ui/toast";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { clearWorkstreamCoordinator, setWorkstreamCoordinator } from "./multiplayerApi";
 import { applyWorkstreamThreadsUpdated, applyWorkstreamUpserted } from "./multiplayerLiveStore";
-import { useLaunchOnTarget, type LaunchTarget } from "./threadLaunchTarget";
+import {
+  resolveCoordinatorModelSelection,
+  useLaunchOnTarget,
+  type LaunchTarget,
+} from "./threadLaunchTarget";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
 function CoordinatorStatusBadge({
@@ -109,10 +133,21 @@ export function WorkstreamCoordinatorCard({
     reportFailure: false,
   });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const settleThread = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+  const clientSettings = useClientSettings();
+  const serverConfigsByEnv = useAtomValue(environmentServerConfigsAtom);
+  const providersByEnv = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
   const [busyAction, setBusyAction] = useState<"start" | "restart" | "takeover" | "stop" | null>(
     null,
   );
+  const [selectedModelOverride, setSelectedModelOverride] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly selection: ModelSelection;
+  } | null>(null);
 
   const coordinator = workstream.coordinator ?? null;
   const leaseState = coordinator?.leaseState ?? null;
@@ -147,17 +182,54 @@ export function WorkstreamCoordinatorCard({
   const openEnvironmentId = linked?.environmentId ?? coordinator?.environmentId ?? null;
   const isArchived = workstream.status === "archived";
 
-  const resolveLaunchTarget = (): LaunchTarget | null => {
-    const environmentId =
-      (primaryEnvironmentId !== null && connectedEnvironmentIds.includes(primaryEnvironmentId)
-        ? primaryEnvironmentId
-        : connectedEnvironmentIds[0]) ?? primaryEnvironmentId;
-    return environmentId ? { kind: "scratch", environmentId } : null;
+  const targetEnvironmentId =
+    (primaryEnvironmentId !== null && connectedEnvironmentIds.includes(primaryEnvironmentId)
+      ? primaryEnvironmentId
+      : connectedEnvironmentIds[0]) ?? primaryEnvironmentId;
+  const launchTarget: LaunchTarget | null = targetEnvironmentId
+    ? { kind: "scratch", environmentId: targetEnvironmentId }
+    : null;
+  const targetServerConfig = targetEnvironmentId
+    ? serverConfigsByEnv.get(targetEnvironmentId)
+    : undefined;
+  const targetSettings = targetServerConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
+  const targetProviders =
+    (targetEnvironmentId ? providersByEnv.get(targetEnvironmentId) : undefined) ??
+    EMPTY_SERVER_PROVIDERS;
+  const resolvedCoordinatorModel = resolveCoordinatorModelSelection(
+    targetProviders,
+    targetServerConfig,
+    null,
+    workstream.threadDefaults,
+  );
+  const coordinatorModelSelection =
+    (targetEnvironmentId !== null && selectedModelOverride?.environmentId === targetEnvironmentId
+      ? selectedModelOverride.selection
+      : null) ?? resolvedCoordinatorModel;
+  const providerEntries = providerInstanceEntriesFor(targetProviders, targetSettings, null);
+  const modelOptionsByInstance = getCustomModelOptionsByInstance(
+    mergeEnvironmentSettings(targetSettings, clientSettings),
+    targetProviders,
+    coordinatorModelSelection?.instanceId,
+    coordinatorModelSelection?.model,
+  );
+  const activeProviderEntry = coordinatorModelSelection
+    ? (providerEntries.find((entry) => entry.instanceId === coordinatorModelSelection.instanceId) ??
+      null)
+    : null;
+
+  const handleSelectCoordinatorModel = (nextSelection: ModelSelection) => {
+    if (!targetEnvironmentId) return;
+    setSelectedModelOverride({ environmentId: targetEnvironmentId, selection: nextSelection });
+    void updateServerSettings({
+      environmentId: targetEnvironmentId,
+      input: { workstreamCoordinatorModelSelection: nextSelection },
+    });
   };
 
   const handleAssignCoordinator = async (mode: "start" | "restart" | "takeover") => {
     if (busyAction !== null || !canWrite || isArchived) return;
-    const target = resolveLaunchTarget();
+    const target = launchTarget;
     if (!target) {
       toastManager.add({
         type: "info",
@@ -173,6 +245,7 @@ export function WorkstreamCoordinatorCard({
       base: null,
       workspaceMode: "root",
       threadDefaults: workstream.threadDefaults,
+      modelSelection: coordinatorModelSelection,
     });
     if (!launched.ok) {
       setBusyAction(null);
@@ -253,6 +326,10 @@ export function WorkstreamCoordinatorCard({
       isWorkstreamCoordinatorIdentity(previousLocalShell) &&
       previousLocalShell.id !== launched.threadId
     ) {
+      void interruptTurn({
+        environmentId: previousLocalShell.environmentId,
+        input: { threadId: previousLocalShell.id },
+      });
       void settleThread({
         environmentId: previousLocalShell.environmentId,
         input: { threadId: previousLocalShell.id },
@@ -310,10 +387,33 @@ export function WorkstreamCoordinatorCard({
         (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,
       );
       if (isWorkstreamCoordinatorIdentity(local)) {
-        void setPersistentIdentity({
-          environmentId: local.environmentId,
-          input: { threadId: ThreadId.make(activeThreadId), persistentIdentity: null },
-        });
+        const localThreadId = ThreadId.make(activeThreadId);
+        const runtimeStatus = local.runtime?.status;
+        const isWorking =
+          runtimeStatus === "preparing" ||
+          runtimeStatus === "starting" ||
+          runtimeStatus === "running" ||
+          runtimeStatus === "waiting" ||
+          runtimeStatus === "queued";
+        if (isWorking) {
+          // Interrupt immediately; keep the coordinator identity intact so cloud retire-coordinator
+          // settles the thread cleanly as soon as the interrupted turn finishes.
+          void interruptTurn({
+            environmentId: local.environmentId,
+            input: { threadId: localThreadId },
+          });
+        } else {
+          void setPersistentIdentity({
+            environmentId: local.environmentId,
+            input: { threadId: localThreadId, persistentIdentity: null },
+          });
+          if (local.archivedAt === null && local.settledOverride !== "settled") {
+            void settleThread({
+              environmentId: local.environmentId,
+              input: { threadId: localThreadId },
+            });
+          }
+        }
       }
     }
   };
@@ -425,6 +525,63 @@ export function WorkstreamCoordinatorCard({
 
       {!isArchived ? (
         <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
+          {canWrite &&
+          coordinatorModelSelection &&
+          providerEntries.length > 0 &&
+          targetEnvironmentId ? (
+            <div
+              className="flex items-center gap-1"
+              data-workstream-coordinator-model-picker="true"
+            >
+              <ProviderModelPicker
+                environmentId={targetEnvironmentId}
+                activeInstanceId={coordinatorModelSelection.instanceId}
+                model={coordinatorModelSelection.model}
+                lockedProvider={null}
+                instanceEntries={providerEntries}
+                modelOptionsByInstance={modelOptionsByInstance}
+                size="xs"
+                popupAlign="end"
+                isComposerOwned={false}
+                disabled={busyAction !== null}
+                triggerAriaLabel={gt`Coordinator model`}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                onOpenProviderSetup={(instanceId) => {
+                  void navigate({
+                    to: "/settings/providers",
+                    search: { environmentId: targetEnvironmentId, instanceId },
+                  });
+                }}
+                onInstanceModelChange={(instanceId, model) =>
+                  handleSelectCoordinatorModel(
+                    pickModelSelection(coordinatorModelSelection, instanceId, model),
+                  )
+                }
+              />
+              {activeProviderEntry ? (
+                <TraitsPicker
+                  size="xs"
+                  provider={activeProviderEntry.driverKind}
+                  models={activeProviderEntry.models}
+                  model={coordinatorModelSelection.model}
+                  modelOptions={coordinatorModelSelection.options ?? []}
+                  closeOnClick={false}
+                  allowPromptInjectedEffort={false}
+                  disabled={busyAction !== null}
+                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                  onModelOptionsChange={(options) =>
+                    handleSelectCoordinatorModel(
+                      createModelSelection(
+                        coordinatorModelSelection.instanceId,
+                        coordinatorModelSelection.model,
+                        options,
+                      ),
+                    )
+                  }
+                />
+              ) : null}
+            </div>
+          ) : null}
           {!activeThreadId ? (
             canWrite ? (
               <Button

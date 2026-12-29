@@ -66,6 +66,7 @@ import {
   subscribeTaskDue,
 } from "./multiplayerLiveStore";
 import { buildTaskHandoffPrompt, matchProjectForTask } from "./taskExecution";
+import { resolveWorkstreamProjectOrScratchTarget } from "./threadLaunchTarget";
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -1459,6 +1460,53 @@ describe("multiplayerLiveStore", () => {
     expect(matchProjectForTask(sampleTask, [], "env_local" as never)).toEqual({
       kind: "scratch",
       environmentId: "env_local",
+    });
+
+    const unrelatedProject = {
+      id: "proj_lnx",
+      environmentId: "env_local",
+      title: "lnx",
+      workspaceRoot: "/Users/ramon/src/lnx",
+      archivedAt: null,
+      isScratch: false,
+      repositoryIdentity: {
+        owner: "ramon",
+        name: "lnx",
+        displayName: "ramon/lnx",
+        canonicalKey: "github.com/ramon/lnx",
+        locator: { remoteUrl: "https://github.com/ramon/lnx.git" },
+        origin: null,
+      },
+    } as never;
+    expect(matchProjectForTask(sampleTask, [unrelatedProject], "env_local" as never)).toEqual({
+      kind: "scratch",
+      environmentId: "env_local",
+    });
+    expect(
+      resolveWorkstreamProjectOrScratchTarget([], [unrelatedProject], "env_local" as never),
+    ).toEqual({
+      kind: "scratch",
+      environmentId: "env_local",
+    });
+    expect(
+      resolveWorkstreamProjectOrScratchTarget(
+        ["semistrict/d7"],
+        [unrelatedProject],
+        "env_local" as never,
+      ),
+    ).toEqual({
+      kind: "scratch",
+      environmentId: "env_local",
+    });
+    expect(
+      resolveWorkstreamProjectOrScratchTarget(
+        ["ramon/lnx"],
+        [unrelatedProject],
+        "env_local" as never,
+      ),
+    ).toEqual({
+      kind: "project",
+      project: unrelatedProject,
     });
   });
 

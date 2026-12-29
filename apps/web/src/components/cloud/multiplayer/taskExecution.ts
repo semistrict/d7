@@ -185,11 +185,6 @@ export function matchProjectForTask(
     }
   }
 
-  const fallbackProject = preferredOrder[0];
-  if (fallbackProject) {
-    return { kind: "project", project: fallbackProject };
-  }
-
   if (primaryEnvironmentId) {
     return { kind: "scratch", environmentId: primaryEnvironmentId };
   }

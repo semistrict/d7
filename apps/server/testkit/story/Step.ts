@@ -259,9 +259,19 @@ export const cloudDelivers = (
     });
   });
 
-export const cloudRetiresCoordinator = (threadId: ThreadId, workstreamId: string): Step =>
+export const cloudRetiresCoordinator = (
+  threadId: ThreadId,
+  workstreamId: string,
+  options?: { readonly interrupt?: boolean },
+): Step =>
   cloudStep(`cloud retires coordinator of ${workstreamId}`, ({ cloud }) =>
-    cloud.say({ type: "retire-coordinator", id: `retire:${workstreamId}`, threadId, workstreamId }),
+    cloud.say({
+      type: "retire-coordinator",
+      id: `retire:${workstreamId}${options?.interrupt ? ":interrupt" : ""}`,
+      threadId,
+      workstreamId,
+      ...(options?.interrupt ? { interrupt: true } : {}),
+    }),
   );
 
 export const cloudOffers = (

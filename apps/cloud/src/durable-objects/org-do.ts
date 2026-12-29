@@ -654,6 +654,12 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
 
 const MAX_WORKSTREAM_PROJECT_REPOS = 12;
 
+type StoredCoordinatorLeaseState = WorkstreamCoordinatorLeaseState | "stopped";
+
+function isUnassignedLeaseState(state: StoredCoordinatorLeaseState | undefined): boolean {
+  return state === "released" || state === "stopped";
+}
+
 interface StoredWorkstreamCoordinator {
   readonly avatarSeed: string;
   readonly threadId: string | null;
@@ -664,7 +670,7 @@ interface StoredWorkstreamCoordinator {
   readonly ownerLogin: string | null;
   readonly machineId: string | null;
   readonly assignedAt: number | null;
-  readonly leaseState?: WorkstreamCoordinatorLeaseState;
+  readonly leaseState?: StoredCoordinatorLeaseState;
   readonly leaseGeneration?: number;
   readonly offlineSince?: number | null;
   readonly leaseExpiresAt?: number | null;
@@ -679,8 +685,8 @@ interface StoredWorkstreamCoordinator {
   readonly pendingLaunches?: ReadonlyArray<string>;
 }
 
-function parseLeaseState(value: unknown): WorkstreamCoordinatorLeaseState {
-  if (value === "offline_grace" || value === "released") return value;
+function parseLeaseState(value: unknown): StoredCoordinatorLeaseState {
+  if (value === "offline_grace" || value === "released" || value === "stopped") return value;
   return "active";
 }
 
@@ -692,6 +698,7 @@ function parseStoredCoordinator(
     const parsed = JSON.parse(raw) as Partial<StoredWorkstreamCoordinator> | null;
     if (!parsed || typeof parsed !== "object") return null;
     const leaseState = parseLeaseState(parsed.leaseState);
+    const unassigned = isUnassignedLeaseState(leaseState);
     const threadId =
       typeof parsed.threadId === "string" && parsed.threadId.trim() ? parsed.threadId.trim() : null;
     const ownerUserId =
@@ -703,7 +710,7 @@ function parseStoredCoordinator(
         ? parsed.avatarSeed.trim()
         : threadId;
     if (!avatarSeed) return null;
-    if (leaseState !== "released" && (!threadId || !ownerUserId)) return null;
+    if (!unassigned && (!threadId || !ownerUserId)) return null;
     const checkpoint = sanitizeCoordinatorCheckpoint(
       parsed.checkpoint,
       threadId ?? (typeof parsed.previousThreadId === "string" ? parsed.previousThreadId : null),
@@ -716,44 +723,30 @@ function parseStoredCoordinator(
       : undefined;
     return {
       avatarSeed,
-      threadId: leaseState === "released" ? null : threadId,
-      environmentId:
-        leaseState === "released"
-          ? null
-          : typeof parsed.environmentId === "string"
-            ? parsed.environmentId
-            : null,
-      ownerUserId: leaseState === "released" ? null : ownerUserId,
-      ownerDisplayName:
-        leaseState === "released"
-          ? null
-          : typeof parsed.ownerDisplayName === "string" && parsed.ownerDisplayName.trim()
-            ? parsed.ownerDisplayName.trim()
-            : ownerUserId,
-      ownerAvatarUrl:
-        leaseState === "released"
-          ? null
-          : typeof parsed.ownerAvatarUrl === "string"
-            ? parsed.ownerAvatarUrl
-            : null,
-      ownerLogin:
-        leaseState === "released"
-          ? null
-          : typeof parsed.ownerLogin === "string"
-            ? parsed.ownerLogin
-            : "",
-      machineId:
-        leaseState === "released"
-          ? null
-          : typeof parsed.machineId === "string"
-            ? parsed.machineId
-            : null,
-      assignedAt:
-        leaseState === "released"
-          ? null
-          : typeof parsed.assignedAt === "number"
-            ? parsed.assignedAt
-            : 0,
+      threadId: unassigned ? null : threadId,
+      environmentId: unassigned
+        ? null
+        : typeof parsed.environmentId === "string"
+          ? parsed.environmentId
+          : null,
+      ownerUserId: unassigned ? null : ownerUserId,
+      ownerDisplayName: unassigned
+        ? null
+        : typeof parsed.ownerDisplayName === "string" && parsed.ownerDisplayName.trim()
+          ? parsed.ownerDisplayName.trim()
+          : ownerUserId,
+      ownerAvatarUrl: unassigned
+        ? null
+        : typeof parsed.ownerAvatarUrl === "string"
+          ? parsed.ownerAvatarUrl
+          : null,
+      ownerLogin: unassigned
+        ? null
+        : typeof parsed.ownerLogin === "string"
+          ? parsed.ownerLogin
+          : "",
+      machineId: unassigned ? null : typeof parsed.machineId === "string" ? parsed.machineId : null,
+      assignedAt: unassigned ? null : typeof parsed.assignedAt === "number" ? parsed.assignedAt : 0,
       leaseState,
       leaseGeneration:
         typeof parsed.leaseGeneration === "number" && Number.isFinite(parsed.leaseGeneration)
@@ -808,7 +801,7 @@ function toPublicCoordinator(
   stored: StoredWorkstreamCoordinator | null,
   latestEventSeq = 0,
 ): WorkstreamCoordinator | null {
-  if (!stored) return null;
+  if (!stored || stored.leaseState === "stopped") return null;
   const lastAckedEventSeq = stored.lastAckedEventSeq ?? 0;
   return {
     avatarSeed: stored.avatarSeed,
@@ -831,7 +824,7 @@ function toPublicCoordinator(
 
 function toWatcher(stored: StoredWorkstreamCoordinator): Watcher | null {
   if (
-    stored.leaseState === "released" ||
+    isUnassignedLeaseState(stored.leaseState) ||
     !stored.machineId ||
     !stored.threadId ||
     !stored.ownerUserId
@@ -2604,7 +2597,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   private async releaseCoordinator(
     wsId: string,
     stored: StoredWorkstreamCoordinator | null,
-    options?: { readonly skipRetire?: boolean },
+    options?: { readonly skipRetire?: boolean; readonly interrupt?: boolean },
   ): Promise<void> {
     const watcher = stored ? toWatcher(stored) : null;
     if (!watcher) return;
@@ -2612,17 +2605,28 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (options?.skipRetire) return;
     const machine = this.env.MACHINE_DO.getByName(watcher.machine);
     await Promise.resolve()
-      .then(() => machine.retireWorkstreamCoordinator(watcher.owner, watcher.watcher, wsId))
+      .then(() =>
+        machine.retireWorkstreamCoordinator(
+          watcher.owner,
+          watcher.watcher,
+          wsId,
+          options?.interrupt ? { interrupt: true } : undefined,
+        ),
+      )
       .catch(() => undefined);
   }
 
   private isCoordinatorAliveSync(wsRow: WorkstreamRow): boolean {
     const coordinator = parseStoredCoordinator(wsRow.coordinator_json);
-    if (!coordinator?.threadId || coordinator.leaseState === "released") return false;
+    if (!coordinator?.threadId || isUnassignedLeaseState(coordinator.leaseState)) return false;
     const status = this.threadReports.get(coordinator.threadId)?.status;
     return (
       status !== "settled" && status !== "archived" && status !== "deleted" && status !== "moved"
     );
+  }
+
+  private isCoordinatorStoppedSync(wsRow: WorkstreamRow): boolean {
+    return parseStoredCoordinator(wsRow.coordinator_json)?.leaseState === "stopped";
   }
 
   private async buildCoordinatorHandoff(
@@ -2938,7 +2942,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const existing = this.getWorkstreamRowSync(wsId);
     if (!existing) return;
     const coord = parseStoredCoordinator(existing.coordinator_json);
-    if (!coord || coord.threadId !== threadId || coord.leaseState === "released") return;
+    if (!coord || coord.threadId !== threadId || isUnassignedLeaseState(coord.leaseState)) return;
     const ackSeq = Math.max(
       coord.lastAckedEventSeq ?? 0,
       coord.pendingStartAckSeq ?? this.workstreamEvents.latestSeq(wsId),
@@ -2965,7 +2969,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const existing = this.getWorkstreamRowSync(wsId);
     if (!existing) return;
     const coord = parseStoredCoordinator(existing.coordinator_json);
-    if (!coord || coord.threadId !== threadId || coord.leaseState === "released") return;
+    if (!coord || coord.threadId !== threadId || isUnassignedLeaseState(coord.leaseState)) return;
     const nextAck = Math.max(coord.lastAckedEventSeq ?? 0, Math.floor(upToSeq));
     if (nextAck <= (coord.lastAckedEventSeq ?? 0)) return;
     const next: StoredWorkstreamCoordinator = {
@@ -3391,7 +3395,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const coord = parseStoredCoordinator(row.coordinator_json);
       if (
         !coord ||
-        coord.leaseState === "released" ||
+        isUnassignedLeaseState(coord.leaseState) ||
         coord.machineId !== machineId ||
         coord.ownerUserId !== owner ||
         !coord.threadId
@@ -3497,7 +3501,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       null;
 
     // Fence the departed coordinator so it retires cleanly if its machine reconnects later.
-    await this.releaseCoordinator(wsRow.id, coord);
+    await this.releaseCoordinator(wsRow.id, coord, { interrupt: true });
 
     const released: StoredWorkstreamCoordinator = {
       avatarSeed: coord.avatarSeed,
@@ -3567,14 +3571,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
     const coord = parseStoredCoordinator(existing.coordinator_json);
     if (caller) {
-      if (!coord || coord.leaseState === "released" || coord.threadId !== caller.watcher) {
+      if (!coord || isUnassignedLeaseState(coord.leaseState) || coord.threadId !== caller.watcher) {
         return {
           ok: false,
           status: 409,
           error: "This thread does not hold the active coordinator lease.",
         };
       }
-    } else if (!coord) {
+    } else if (!coord || coord.leaseState === "stopped") {
       return { ok: false, status: 404, error: "Workstream has no coordinator." };
     }
     const now = Date.now();
@@ -3628,7 +3632,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (this.pendingCoordinatorStarts.has(wsId)) return null;
     const initialRow = this.getWorkstreamRowSync(wsId);
     if (!initialRow || initialRow.status !== "active") return null;
-    if (this.isCoordinatorAliveSync(initialRow)) return null;
+    if (this.isCoordinatorAliveSync(initialRow) || this.isCoordinatorStoppedSync(initialRow)) {
+      return null;
+    }
 
     const access = this.readActiveMemberAccessSync(origin.userId);
     if (!access || !hasDockyardPermission(access, "threads:write")) return null;
@@ -3660,9 +3666,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
       if (!targetMachine || !this.env.MACHINE_DO) return null;
 
-      // Re-check after awaiting machine resolution in case the workstream was archived or taken over.
+      // Re-check after awaiting machine resolution in case the workstream was archived, stopped, or taken over.
       const wsRow = this.getWorkstreamRowSync(wsId);
-      if (!wsRow || wsRow.status !== "active" || this.isCoordinatorAliveSync(wsRow)) return null;
+      if (
+        !wsRow ||
+        wsRow.status !== "active" ||
+        this.isCoordinatorAliveSync(wsRow) ||
+        this.isCoordinatorStoppedSync(wsRow)
+      )
+        return null;
 
       const machineStub = this.env.MACHINE_DO.getByName(targetMachine.machineId);
       if (typeof machineStub.startWorkstreamCoordinator !== "function") return null;
@@ -3932,13 +3944,41 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const now = Date.now();
 
     if (input === null) {
+      const previousStatus =
+        (previous?.threadId ? this.threadReports.get(previous.threadId)?.status : null) ??
+        previous?.previousStatus ??
+        null;
+      const stopped: StoredWorkstreamCoordinator = {
+        avatarSeed: previous?.avatarSeed || workstreamCoordinatorAvatarSeed(wsId),
+        threadId: null,
+        environmentId: null,
+        ownerUserId: null,
+        ownerDisplayName: null,
+        ownerAvatarUrl: null,
+        ownerLogin: null,
+        machineId: null,
+        assignedAt: null,
+        leaseState: "stopped",
+        leaseGeneration: (previous?.leaseGeneration ?? 0) + 1,
+        offlineSince: null,
+        leaseExpiresAt: null,
+        lastAckedEventSeq: previous?.lastAckedEventSeq ?? this.workstreamEvents.latestSeq(wsId),
+        pendingStartAckSeq: null,
+        previousThreadId: previous?.threadId ?? previous?.previousThreadId ?? null,
+        previousMachineId: previous?.machineId ?? previous?.previousMachineId ?? null,
+        previousOwnerUserId: previous?.ownerUserId ?? previous?.previousOwnerUserId ?? null,
+        previousOwnerDisplayName:
+          previous?.ownerDisplayName ?? previous?.previousOwnerDisplayName ?? null,
+        previousStatus,
+        checkpoint: previous?.checkpoint ?? null,
+      };
       await this.workstreams.write((db) =>
         db.patch("workstreams", wsId, {
-          coordinator_json: null,
+          coordinator_json: JSON.stringify(stopped),
           updated_at: now,
         }),
       );
-      await this.releaseCoordinator(wsId, previous);
+      await this.releaseCoordinator(wsId, previous, { interrupt: true });
       const updated = this.getWorkstreamRowSync(wsId)!;
       const workstream = this.buildWorkstreamSummarySync(updated);
       const threads = this.listWorkstreamThreadsSync(wsId, viewer);
@@ -4097,7 +4137,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       previous.threadId !== null &&
       (previous.threadId !== next.threadId || previous.machineId !== next.machineId)
     ) {
-      await this.releaseCoordinator(wsId, previous);
+      await this.releaseCoordinator(wsId, previous, { interrupt: true });
     }
 
     const nextWatcher = toWatcher(next);

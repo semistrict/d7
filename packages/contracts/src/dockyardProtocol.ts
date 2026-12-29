@@ -243,6 +243,8 @@ export const RetireCoordinator = Schema.Struct({
   id: DeliveryId,
   threadId: ThreadId,
   workstreamId: TrimmedNonEmptyString,
+  /** Interrupt any active turn immediately instead of waiting for it to finish. */
+  interrupt: Schema.optional(Schema.Boolean),
 });
 export type RetireCoordinator = typeof RetireCoordinator.Type;
 

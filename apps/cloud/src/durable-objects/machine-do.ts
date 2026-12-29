@@ -531,7 +531,12 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.owner === owner) this.link.recallMatching(threadId, watchPrefix(workstream));
   }
 
-  retireWorkstreamCoordinator(owner: string, threadId: string, workstreamId: string) {
+  retireWorkstreamCoordinator(
+    owner: string,
+    threadId: string,
+    workstreamId: string,
+    options?: { readonly interrupt?: boolean },
+  ) {
     if (this.machine?.owner !== owner) return;
     this.recallWorkstreamNotice(owner, threadId, workstreamId);
     this.link.deliver({
@@ -539,6 +544,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       id: "retire-coordinator:" + randomToken(),
       threadId: ThreadId.make(threadId),
       workstreamId,
+      ...(options?.interrupt ? { interrupt: true } : {}),
     });
   }
 

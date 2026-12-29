@@ -130,6 +130,32 @@ export type LaunchTarget =
   | { readonly kind: "project"; readonly project: EnvironmentProject }
   | { readonly kind: "scratch"; readonly environmentId: EnvironmentId };
 
+/**
+ * Resolves a workstream's launch target from its configured repos, falling back to scratch
+ * ("No project") instead of picking an unrelated local repository checkout.
+ */
+export function resolveWorkstreamProjectOrScratchTarget(
+  projectRepos: ReadonlyArray<string> | null | undefined,
+  projects: ReadonlyArray<EnvironmentProject>,
+  primaryEnvironmentId: EnvironmentId | null,
+): LaunchTarget | null {
+  const usableProjects = projects.filter(
+    (project) => project.archivedAt == null && project.isScratch !== true,
+  );
+  for (const repo of projectRepos ?? []) {
+    const matched = matchLocalProjectByRepoSlug(repo, usableProjects, primaryEnvironmentId);
+    if (matched) return { kind: "project", project: matched };
+  }
+  const scratchEnvironmentId =
+    primaryEnvironmentId ??
+    projects.find((project) => project.archivedAt == null)?.environmentId ??
+    null;
+  if (scratchEnvironmentId) {
+    return { kind: "scratch", environmentId: scratchEnvironmentId };
+  }
+  return null;
+}
+
 export function resolveWorkstreamDefaultModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   threadDefaults: WorkstreamThreadDefaults | null | undefined,
@@ -165,6 +191,20 @@ function resolveLaunchModelSelection(
   );
 }
 
+export function resolveCoordinatorModelSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  serverConfig: ServerConfig | undefined,
+  project: EnvironmentProject | null,
+  threadDefaults?: WorkstreamThreadDefaults | null,
+): ModelSelection | null {
+  const savedCoordinatorModel = serverConfig?.settings?.workstreamCoordinatorModelSelection ?? null;
+  if (savedCoordinatorModel) {
+    const matched = resolveDefaultProviderModelSelection(providers, savedCoordinatorModel);
+    if (matched) return matched;
+  }
+  return resolveLaunchModelSelection(providers, serverConfig, project, threadDefaults);
+}
+
 export function resolveLaunchRuntimeMode(
   serverConfig: ServerConfig | undefined,
   threadDefaults?: WorkstreamThreadDefaults | null,
@@ -191,6 +231,7 @@ export interface LaunchRequest extends Pick<
   readonly base: { readonly branch: string; readonly fromOrigin: boolean } | null;
   readonly workspaceMode?: "root" | "worktree" | undefined;
   readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
+  readonly modelSelection?: ModelSelection | null | undefined;
 }
 
 export type LaunchOutcome =
@@ -227,12 +268,12 @@ export function useLaunchOnTarget() {
       if (scratch._tag !== "Success") return { ok: false, reason: "unavailable" };
       projectId = scratch.value.projectId;
     }
-    const modelSelection = resolveLaunchModelSelection(
-      providers,
-      serverConfig,
-      project,
-      request.threadDefaults,
-    );
+    const explicitModelSelection = request.modelSelection
+      ? resolveDefaultProviderModelSelection(providers, request.modelSelection)
+      : null;
+    const modelSelection =
+      explicitModelSelection ??
+      resolveLaunchModelSelection(providers, serverConfig, project, request.threadDefaults);
     if (!modelSelection) return { ok: false, reason: "unavailable" };
 
     const runtimeMode = resolveLaunchRuntimeMode(serverConfig, request.threadDefaults);

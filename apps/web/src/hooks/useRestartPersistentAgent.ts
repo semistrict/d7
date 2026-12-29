@@ -14,12 +14,16 @@ import {
   getWorkstreamsSnapshot,
 } from "~/components/cloud/multiplayer/multiplayerLiveStore";
 import {
+  resolveCoordinatorModelSelection,
   useLaunchOnTarget,
   type LaunchTarget,
 } from "~/components/cloud/multiplayer/threadLaunchTarget";
 import { toastManager } from "~/components/ui/toast";
 import { newMessageId } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readProjects } from "~/state/entities";
+import { environmentPresentations } from "~/state/presentation";
+import { environmentServerConfigsAtom } from "~/state/server";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 
@@ -31,6 +35,7 @@ export function useRestartPersistentAgent() {
     reportFailure: false,
   });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const settleThread = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
 
   return async (thread: EnvironmentThreadShell): Promise<boolean> => {
@@ -55,7 +60,6 @@ export function useRestartPersistentAgent() {
               (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
           );
     const primaryWorkstream = targetWorkstreams[0] ?? null;
-
     const project =
       primaryWorkstream !== null
         ? undefined
@@ -63,9 +67,20 @@ export function useRestartPersistentAgent() {
             (candidate) =>
               candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
           );
-    const target: LaunchTarget = project
-      ? { kind: "project", project }
-      : { kind: "scratch", environmentId: thread.environmentId };
+    const target: LaunchTarget =
+      project && project.isScratch !== true
+        ? { kind: "project", project }
+        : { kind: "scratch", environmentId: thread.environmentId };
+    const coordinatorModelSelection = primaryWorkstream
+      ? resolveCoordinatorModelSelection(
+          appAtomRegistry
+            .get(environmentPresentations.providersByEnvironmentAtom)
+            .get(thread.environmentId) ?? [],
+          appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId),
+          null,
+          primaryWorkstream.threadDefaults,
+        )
+      : null;
 
     const launched = await launchOnTarget(target, {
       title: identity.name,
@@ -74,6 +89,7 @@ export function useRestartPersistentAgent() {
         ? { workspaceMode: "root" as const }
         : {}),
       ...(primaryWorkstream !== null ? { threadDefaults: primaryWorkstream.threadDefaults } : {}),
+      ...(coordinatorModelSelection ? { modelSelection: coordinatorModelSelection } : {}),
     });
     if (!launched.ok) {
       toastManager.add({
@@ -145,6 +161,10 @@ export function useRestartPersistentAgent() {
       },
     });
 
+    void interruptTurn({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id },
+    });
     void settleThread({
       environmentId: thread.environmentId,
       input: { threadId: thread.id },

@@ -3469,7 +3469,13 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
 
   it("assigns, transfers, and stops a workstream coordinator while preserving its avatar seed and watch lease", async () => {
     const { orgDo, orgEnv, env, alice, bob } = await createTestOrgHarness();
-    const retired: Array<{ owner: string; threadId: string; workstreamId: string }> = [];
+    const retired: Array<{
+      owner: string;
+      threadId: string;
+      workstreamId: string;
+      interrupt?: boolean;
+    }> = [];
+    const autoStarted: Array<{ owner: string; workstreamId: string; threadId: string }> = [];
     const machineDo = {
       getByName: (machineId: string) => ({
         describe: async (owner: string) =>
@@ -3481,8 +3487,21 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
           owner: string,
           threadId: string,
           workstreamId: string,
+          options?: { readonly interrupt?: boolean },
         ) => {
-          retired.push({ owner, threadId, workstreamId });
+          retired.push({
+            owner,
+            threadId,
+            workstreamId,
+            ...(options?.interrupt ? { interrupt: true } : {}),
+          });
+        },
+        startWorkstreamCoordinator: async (
+          owner: string,
+          input: { readonly workstreamId: string; readonly threadId: string },
+        ) => {
+          autoStarted.push({ owner, workstreamId: input.workstreamId, threadId: input.threadId });
+          return { started: true as const, environmentId: `env_${owner}` };
         },
         queueWorkstreamNotice: () => true,
       }),
@@ -3561,9 +3580,10 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       owner: alice.userId,
       threadId: "coord-1",
       workstreamId: ws.id,
+      interrupt: true,
     });
 
-    // Stopping clears the coordinator lease and recalls pending wakes.
+    // Stopping clears the coordinator lease, interrupts the running coordinator, and blocks auto-restart.
     const stopRes = await handleDockyardRoutes(
       new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/coordinator`, {
         method: "DELETE",
@@ -3578,11 +3598,43 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     };
     expect(stopped.previousThreadId).toBe("coord-2");
     expect(stopped.workstream.coordinator).toBeNull();
+    expect(retired).toContainEqual({
+      owner: bob.userId,
+      threadId: "coord-2",
+      workstreamId: ws.id,
+      interrupt: true,
+    });
+
+    // Failing checks and new tasks must not auto-restart a coordinator that was explicitly stopped.
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "check",
+      title: "CI passes",
+      body: "",
+      status: "failing",
+      author: { userId: bob.userId, displayName: "Bob", avatarUrl: null },
+    });
+    await orgDo.addWorkstreamItem(ws.id, {
+      kind: "task",
+      title: "Follow-up task",
+      body: "",
+      author: { userId: bob.userId, displayName: "Bob", avatarUrl: null },
+    });
+    expect(autoStarted).toHaveLength(0);
+    const afterEvents = await orgDo.getWorkstream(ws.id, {
+      userId: bob.userId,
+      userLogin: bob.githubLogin,
+      canWrite: true,
+    });
+    expect(afterEvents?.workstream.coordinator).toBeNull();
 
     await assign(alice, { threadId: "coord-3", environmentId: `env_${alice.userId}` });
     const archived = await orgDo.updateWorkstream(ws.id, { status: "archived" });
     expect(archived?.coordinator).toBeNull();
-    expect(retired.map(({ threadId }) => threadId)).toEqual(["coord-1", "coord-2", "coord-3"]);
+    expect(retired.map(({ threadId, interrupt }) => ({ threadId, interrupt }))).toEqual([
+      { threadId: "coord-1", interrupt: true },
+      { threadId: "coord-2", interrupt: true },
+      { threadId: "coord-3", interrupt: undefined },
+    ]);
   });
 
   it("leaves coordinator unassigned on workstream creation until explicitly assigned separately", async () => {

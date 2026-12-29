@@ -14626,6 +14626,7 @@
   "d1da85355dfcbe94": "Could not stop coordinator",
   "dcef16564790636e": [["count", "plural", { "one": [["count"], " событие в очереди"], "few": [["count"], " события в очереди"], "other": [["count"], " событий в очереди"] }]],
   "1f7891a239f2d492": "a teammate",
+  "169a5e256b6b89b3": "Модель координатора",
   "80f43ba0256c94bc": "Open Dockyard 7 on a connected computer to start a thread in this workstream.",
   "ae0bcbc5548ee0b4": "Could not link thread",
   "dc4dcb0516e9f9f9": "Could not unlink thread",
