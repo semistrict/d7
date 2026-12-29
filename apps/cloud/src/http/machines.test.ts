@@ -1,7 +1,26 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+import { MachineDO } from "../durable-objects/machine-do.ts";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardThemeAsset, resolvePublicIconAssetPath } from "../lib/dockyard-theme.ts";
+import {
+  MACHINE_HISTORY_MAX_THREAD_BYTES,
+  pruneThreadHistory,
+  totalThreadHistoryBytes,
+} from "../lib/machine-history.ts";
+import { createDurableObjectState } from "../testing/durableObject.ts";
 import { machineTransport } from "./machines.ts";
 
 const MACHINE_ID = "a".repeat(48);
@@ -138,5 +157,147 @@ describe("dockyard web app icons", () => {
         expect.objectContaining({ src: "/icon-512x512.png", type: "image/png", sizes: "512x512" }),
       ]),
     );
+  });
+});
+
+describe("machine history storage budget and recovery", () => {
+  it("prunes oldest thread history blobs first while preserving shell and revisions", () => {
+    const state = createDurableObjectState();
+    const machine = new MachineDO(state, {} as AppEnv);
+    machine.enroll("gh:1");
+    state.storage.sql.exec("UPDATE machine SET environmentId='env-1', label='Mac'");
+
+    const shellBuf = new TextEncoder().encode(
+      JSON.stringify({ projects: [], threads: [], archivedThreads: [] }),
+    ).buffer;
+    expect(machine.save("env-1", "shell", "1", shellBuf)).toBe(true);
+    expect(
+      machine.save("env-1", "thread:old", "2026-01-01T00:00:00.000Z", new ArrayBuffer(1000)),
+    ).toBe(true);
+    expect(
+      machine.save("env-1", "thread:mid", "2026-06-01T00:00:00.000Z", new ArrayBuffer(1000)),
+    ).toBe(true);
+    expect(
+      machine.save("env-1", "thread:new", "2026-12-28T00:00:00.000Z", new ArrayBuffer(1000)),
+    ).toBe(true);
+
+    const first = pruneThreadHistory(state.storage.sql, {
+      targetBytes: 1200,
+      maxDeleteBytes: 1000,
+    });
+    expect(first).toEqual({ deletedBytes: 1000, remainingBytes: 2000, moreToPrune: true });
+    expect(machine.history("gh:1", "thread:old")).toBeNull();
+    expect(machine.history("gh:1", "thread:mid")).not.toBeNull();
+    expect(machine.history("gh:1", "thread:new")).not.toBeNull();
+    expect(machine.history("gh:1", "shell")).not.toBeNull();
+    // Revisions stay intact so older servers do not re-upload evicted threads.
+    expect(machine.revisions("env-1")).toEqual({
+      shell: "1",
+      "thread:old": "2026-01-01T00:00:00.000Z",
+      "thread:mid": "2026-06-01T00:00:00.000Z",
+      "thread:new": "2026-12-28T00:00:00.000Z",
+    });
+
+    const second = pruneThreadHistory(state.storage.sql, {
+      targetBytes: 1200,
+      maxDeleteBytes: 2000,
+    });
+    expect(second).toEqual({ deletedBytes: 1000, remainingBytes: 1000, moreToPrune: false });
+    expect(machine.history("gh:1", "thread:mid")).toBeNull();
+    expect(machine.history("gh:1", "thread:new")).not.toBeNull();
+    expect(totalThreadHistoryBytes(state.storage.sql)).toBe(1000);
+  });
+
+  it("records revisions without storing oversized thread snapshots", () => {
+    const state = createDurableObjectState();
+    const machine = new MachineDO(state, {} as AppEnv);
+    machine.enroll("gh:1");
+    state.storage.sql.exec("UPDATE machine SET environmentId='env-1', label='Mac'");
+
+    expect(
+      machine.save("env-1", "thread:big", "2026-12-01T00:00:00.000Z", new ArrayBuffer(1024)),
+    ).toBe(true);
+    expect(machine.history("gh:1", "thread:big")).not.toBeNull();
+
+    // Passing an empty buffer (or > max cap) evicts stale body and still advances revision.
+    expect(
+      machine.save("env-1", "thread:big", "2026-12-28T00:00:00.000Z", new ArrayBuffer(0)),
+    ).toBe(true);
+    expect(machine.history("gh:1", "thread:big")).toBeNull();
+    expect(machine.revisions("env-1")).toEqual({
+      "thread:big": "2026-12-28T00:00:00.000Z",
+    });
+  });
+
+  it("drops oversized thread PUT bodies at the HTTP boundary while still recording revision", async () => {
+    const calls: Array<{ name: string; revision: string; byteLength: number }> = [];
+    const env = {
+      BASE_DOMAIN: "d7.semistrict.com",
+      MACHINE_DO: {
+        getByName: () => ({
+          save: (_envId: string, name: string, revision: string, body: ArrayBuffer) => {
+            calls.push({ name, revision, byteLength: body.byteLength });
+            return true;
+          },
+        }),
+      },
+    } as unknown as AppEnv;
+
+    const url = new URL(
+      "https://d7.semistrict.com/_d7/host?id=env-1&name=thread%3Abig&revision=2026-12-28T00%3A00%3A00.000Z",
+    );
+    const res = await machineTransport(
+      new Request(url, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${"a".repeat(43)}`,
+          "Content-Length": String(MACHINE_HISTORY_MAX_THREAD_BYTES + 1),
+        },
+        body: "ignored",
+      }),
+      env,
+      url,
+    );
+    expect(res?.status).toBe(200);
+    expect(calls).toEqual([
+      { name: "thread:big", revision: "2026-12-28T00:00:00.000Z", byteLength: 0 },
+    ]);
+  });
+
+  it("recovers in MachineDO constructor when migrations hit Exceeded the maximum database size", () => {
+    const state = createDurableObjectState();
+    const rawSql = state.storage.sql;
+    rawSql.exec(
+      "CREATE TABLE IF NOT EXISTS _dockyard_migrations (id TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL)",
+    );
+    rawSql.exec(
+      "CREATE TABLE IF NOT EXISTS machine (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, environmentId TEXT, label TEXT)",
+    );
+    rawSql.exec(
+      "CREATE TABLE IF NOT EXISTS history (name TEXT, part INTEGER, content BLOB, PRIMARY KEY(name,part))",
+    );
+    rawSql.exec(
+      "CREATE TABLE IF NOT EXISTS revisions (name TEXT PRIMARY KEY, revision TEXT NOT NULL)",
+    );
+    rawSql.exec("INSERT INTO machine VALUES(1, 'gh:1', 'env-1', 'Mac')");
+    rawSql.exec("INSERT INTO history VALUES('thread:stale', 0, ?)", new ArrayBuffer(2048));
+    rawSql.exec("INSERT INTO revisions VALUES('thread:stale', '2026-01-01T00:00:00.000Z')");
+
+    const originalExec = rawSql.exec.bind(rawSql);
+    let simulatedFull = true;
+    rawSql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (simulatedFull && /CREATE TABLE IF NOT EXISTS machine_status_seq/i.test(query)) {
+        throw new Error("Exceeded the maximum database size.");
+      }
+      if (/DELETE FROM history/i.test(query)) {
+        simulatedFull = false;
+      }
+      return originalExec(query, ...bindings);
+    }) as SqlStorage["exec"];
+
+    const machine = new MachineDO(state, {} as AppEnv);
+    expect(machine.describe("gh:1")?.environmentId).toBe("env-1");
+    expect(machine.history("gh:1", "thread:stale")).toBeNull();
+    expect(machine.revisions("env-1")).toEqual({ "thread:stale": "2026-01-01T00:00:00.000Z" });
   });
 });

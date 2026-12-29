@@ -21,6 +21,7 @@ import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.
 import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
+import { MACHINE_HISTORY_MAX_THREAD_BYTES } from "../lib/machine-history.ts";
 import { syncedThreadRepository } from "../lib/synced-shell.ts";
 
 const MACHINE_PROXY_BLOCKED_PATHS = new Set([
@@ -37,6 +38,41 @@ const missing = () => new Response(null, { status: 404 });
 const json = (data: unknown) =>
   Response.json(data, { headers: { "Cache-Control": "private, no-store" } });
 const machineId = async (key: string) => (await sha256Hex(key)).slice(0, 48);
+
+async function readBoundedHistoryBody(request: Request, maxBytes: number): Promise<ArrayBuffer> {
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await request.body?.cancel().catch(() => undefined);
+    return new ArrayBuffer(0);
+  }
+  const stream = request.body;
+  if (!stream) return new ArrayBuffer(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return new ArrayBuffer(0);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
 type Grant = { owner: string; origin: string; expires: number; proof?: string; scope?: string };
 type LocalBrowserGrant = {
   id: string;
@@ -847,7 +883,9 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     if (request.method !== "PUT") return denied();
     const name = url.searchParams.get("name");
     if (!name || (name !== "shell" && !name.startsWith("thread:"))) return denied();
-    const body = await request.arrayBuffer();
+    const body = name.startsWith("thread:")
+      ? await readBoundedHistoryBody(request, MACHINE_HISTORY_MAX_THREAD_BYTES)
+      : await request.arrayBuffer();
     const shell =
       name === "shell"
         ? (JSON.parse(new TextDecoder().decode(body)) as {

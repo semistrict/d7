@@ -22,6 +22,7 @@ import { loadUndici } from "../outboundHttp.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import {
+  buildBoundedThreadProjection,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "../orchestration-v2/threadHistoryPaging.ts";
@@ -350,11 +351,23 @@ export const layer = Layer.effect(
       return yield* encodeShell({ ...snapshot, eventLogId: events.eventLogId, projects: list });
     });
     const readThread = Effect.fn("DockyardMachine.thread")(function* (id: ThreadId) {
-      const snapshot = yield* threads.getThreadSnapshot(id);
+      const snapshot = yield* threads.getThreadSnapshotWindow(id, {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+        pruneOffWindowMessages: false,
+      });
+      const bounded = buildBoundedThreadProjection({
+        projection: snapshot.projection,
+        snapshotSequence: snapshot.snapshotSequence,
+        pruneOffWindowMessages: false,
+      });
       return {
         snapshotSequence: snapshot.snapshotSequence,
         eventLogId: events.eventLogId,
-        projection: yield* encodeProjection(snapshot.projection),
+        projection: yield* encodeProjection(bounded.projection),
+        historyCursor: bounded.historyCursor,
+        hasMoreHistory: bounded.hasMoreHistory,
+        latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
       };
     });
     const openCollab = Effect.fn("DockyardMachine.openCollab")(function* (
@@ -492,7 +505,10 @@ export const layer = Layer.effect(
                 try {
                   const shell = await run(readShell(), { signal });
                   await put("shell", String(sequence), shell);
-                  for (const thread of [...shell.threads, ...shell.archivedThreads]) {
+                  const candidates = [...shell.threads, ...shell.archivedThreads].toSorted((a, b) =>
+                    String(b.updatedAt).localeCompare(String(a.updatedAt)),
+                  );
+                  for (const thread of candidates) {
                     const name = "thread:" + thread.id;
                     const revision = String(thread.updatedAt);
                     if (!changed.has(ThreadId.make(thread.id)) && revisions[name] === revision)

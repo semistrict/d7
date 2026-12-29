@@ -15,6 +15,17 @@ import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
+import {
+  ALARM_HISTORY_PRUNE_MAX_BYTES,
+  CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+  HISTORY_PRUNE_ALARM_DELAY_MS,
+  MACHINE_HISTORY_MAX_THREAD_BYTES,
+  MACHINE_HISTORY_THREAD_BUDGET_BYTES,
+  deleteHistoryEntryInChunks,
+  isSqliteStorageFullError,
+  pruneThreadHistory,
+  totalThreadHistoryBytes,
+} from "../lib/machine-history.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
   syncedRunningThreadsForMemory,
@@ -108,9 +119,16 @@ export class MachineDO extends DurableObject<AppEnv> {
   private readonly questions: Questions;
   private readonly prompts: WebPrompts;
   private readonly workstreams: WorkstreamThreads;
+  private historyPruneAt: number | null = null;
+  private readonly wakeChanged: () => void;
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
-    runSqlMigrations(ctx.storage.sql, [
+    // Recover before migrations so a DO already at Cloudflare's 10 GB SQLite cap can still boot.
+    const initialPrune = pruneThreadHistory(ctx.storage.sql, {
+      targetBytes: MACHINE_HISTORY_THREAD_BUDGET_BYTES,
+      maxDeleteBytes: CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+    });
+    const migrations = [
       {
         id: "004_status_seq",
         statements: [
@@ -139,15 +157,31 @@ export class MachineDO extends DurableObject<AppEnv> {
       questionsMigration,
       webPromptsMigration,
       workstreamThreadsMigration,
-    ]);
-    const wakeChanged = () => {
-      const wakes = [this.questions, this.prompts, this.workstreams]
-        .map((feature) => feature.nextWake())
-        .filter((at) => at !== null);
-      void (wakes.length === 0
-        ? ctx.storage.deleteAlarm()
-        : ctx.storage.setAlarm(Math.min(...wakes)));
+    ];
+    let needsMorePrune = initialPrune.moreToPrune;
+    try {
+      runSqlMigrations(ctx.storage.sql, migrations);
+    } catch (error) {
+      if (!isSqliteStorageFullError(error)) throw error;
+      const emergency = pruneThreadHistory(ctx.storage.sql, {
+        targetBytes: 0,
+        maxDeleteBytes: CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+      });
+      needsMorePrune = needsMorePrune || emergency.moreToPrune;
+      runSqlMigrations(ctx.storage.sql, migrations);
+    }
+    this.wakeChanged = () => {
+      const wakes = [
+        this.questions?.nextWake() ?? null,
+        this.prompts?.nextWake() ?? null,
+        this.workstreams?.nextWake() ?? null,
+        this.historyPruneAt,
+      ].filter((at): at is number => at !== null);
+      const update =
+        wakes.length === 0 ? ctx.storage.deleteAlarm() : ctx.storage.setAlarm(Math.min(...wakes));
+      ctx.waitUntil(Promise.resolve(update).catch(() => undefined));
     };
+    const wakeChanged = this.wakeChanged;
     this.questions = new Questions(ctx, {
       owner: () => this.machine?.owner ?? null,
       environmentId: () => this.machine?.environmentId ?? null,
@@ -308,6 +342,16 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.questions.link = this.link;
     this.prompts.link = this.link;
     this.workstreams.link = this.link;
+    if (needsMorePrune) {
+      this.scheduleHistoryPrune();
+    }
+  }
+
+  private scheduleHistoryPrune(): void {
+    const nextAt = Date.now() + HISTORY_PRUNE_ALARM_DELAY_MS;
+    if (this.historyPruneAt !== null && this.historyPruneAt <= nextAt) return;
+    this.historyPruneAt = nextAt;
+    this.wakeChanged();
   }
   private get machine() {
     return this.ctx.storage.sql
@@ -441,10 +485,22 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.link.forget();
     });
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
+    this.historyPruneAt = null;
     await this.ctx.storage.deleteAlarm();
   }
 
   override async alarm() {
+    if (this.historyPruneAt !== null && this.historyPruneAt <= Date.now()) {
+      this.historyPruneAt = null;
+      const result = pruneThreadHistory(this.ctx.storage.sql, {
+        targetBytes: MACHINE_HISTORY_THREAD_BUDGET_BYTES,
+        maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+      });
+      if (result.moreToPrune) {
+        this.historyPruneAt = Date.now() + HISTORY_PRUNE_ALARM_DELAY_MS;
+      }
+      this.wakeChanged();
+    }
     this.prompts.tick();
     await Promise.all([this.questions.tick(), this.workstreams.tick()]);
   }
@@ -721,36 +777,125 @@ export class MachineDO extends DurableObject<AppEnv> {
         nextKnownThreadsJson = null;
       }
     }
-    this.ctx.storage.transactionSync(() => {
-      sql.exec("DELETE FROM history WHERE name=?", name);
-      for (let start = 0; start < body.byteLength; start += 512 * 1024) {
-        sql.exec(
-          "INSERT INTO history VALUES(?,?,?)",
-          name,
-          start,
-          body.slice(start, start + 512 * 1024),
-        );
+    if (name !== "shell") {
+      if (body.byteLength === 0 || body.byteLength > MACHINE_HISTORY_MAX_THREAD_BYTES) {
+        deleteHistoryEntryInChunks(sql, name);
+        try {
+          sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+        } catch (error) {
+          if (!isSqliteStorageFullError(error)) throw error;
+          pruneThreadHistory(sql, {
+            targetBytes: Math.floor(MACHINE_HISTORY_THREAD_BUDGET_BYTES / 2),
+            maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+            excludeName: name,
+          });
+          this.scheduleHistoryPrune();
+          sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+        }
+        return true;
       }
-      sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
-      if (seedKnownThreadsJson !== null) {
-        sql.exec(
-          "INSERT OR REPLACE INTO revisions VALUES('__known_threads_v1', ?)",
-          seedKnownThreadsJson,
-        );
-      }
-      if (keep && name === "shell") {
-        const keys = new Set(keep);
-        for (const row of sql
-          .exec<{ name: string }>(
-            "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
-          )
-          .toArray()) {
-          if (keys.has(row.name)) continue;
-          sql.exec("DELETE FROM history WHERE name=?", row.name);
-          sql.exec("DELETE FROM revisions WHERE name=?", row.name);
+      let storeBody = true;
+      const otherBytes = totalThreadHistoryBytes(sql, name);
+      if (otherBytes + body.byteLength > MACHINE_HISTORY_THREAD_BUDGET_BYTES) {
+        const pruned = pruneThreadHistory(sql, {
+          targetBytes: Math.max(0, MACHINE_HISTORY_THREAD_BUDGET_BYTES - body.byteLength),
+          maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+          excludeName: name,
+        });
+        if (pruned.moreToPrune) {
+          this.scheduleHistoryPrune();
+          if (pruned.deletedBytes < body.byteLength) {
+            storeBody = false;
+          }
         }
       }
-    });
+      const writeThread = (includeBody: boolean) => {
+        this.ctx.storage.transactionSync(() => {
+          sql.exec("DELETE FROM history WHERE name=?", name);
+          if (includeBody) {
+            for (let start = 0; start < body.byteLength; start += 512 * 1024) {
+              sql.exec(
+                "INSERT INTO history VALUES(?,?,?)",
+                name,
+                start,
+                body.slice(start, start + 512 * 1024),
+              );
+            }
+          }
+          sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+        });
+      };
+      try {
+        writeThread(storeBody);
+      } catch (error) {
+        if (!isSqliteStorageFullError(error)) throw error;
+        pruneThreadHistory(sql, {
+          targetBytes: Math.floor(MACHINE_HISTORY_THREAD_BUDGET_BYTES / 2),
+          maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+          excludeName: name,
+        });
+        this.scheduleHistoryPrune();
+        deleteHistoryEntryInChunks(sql, name);
+        sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+      }
+      return true;
+    }
+
+    if (keep) {
+      const keys = new Set(keep);
+      for (const row of sql
+        .exec<{ name: string }>(
+          "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
+        )
+        .toArray()) {
+        if (keys.has(row.name)) continue;
+        deleteHistoryEntryInChunks(sql, row.name);
+        sql.exec("DELETE FROM revisions WHERE name=?", row.name);
+      }
+    }
+    if (totalThreadHistoryBytes(sql) > MACHINE_HISTORY_THREAD_BUDGET_BYTES) {
+      const pruned = pruneThreadHistory(sql, {
+        targetBytes: MACHINE_HISTORY_THREAD_BUDGET_BYTES,
+        maxDeleteBytes: Math.min(
+          ALARM_HISTORY_PRUNE_MAX_BYTES,
+          Math.max(body.byteLength * 2, 16 * 1024 * 1024),
+        ),
+      });
+      if (pruned.moreToPrune) {
+        this.scheduleHistoryPrune();
+      }
+    }
+    const writeShell = () => {
+      this.ctx.storage.transactionSync(() => {
+        sql.exec("DELETE FROM history WHERE name=?", name);
+        for (let start = 0; start < body.byteLength; start += 512 * 1024) {
+          sql.exec(
+            "INSERT INTO history VALUES(?,?,?)",
+            name,
+            start,
+            body.slice(start, start + 512 * 1024),
+          );
+        }
+        sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+        if (seedKnownThreadsJson !== null) {
+          sql.exec(
+            "INSERT OR REPLACE INTO revisions VALUES('__known_threads_v1', ?)",
+            seedKnownThreadsJson,
+          );
+        }
+      });
+    };
+    try {
+      writeShell();
+    } catch (error) {
+      if (!isSqliteStorageFullError(error)) throw error;
+      pruneThreadHistory(sql, {
+        targetBytes: 0,
+        maxDeleteBytes: CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+      });
+      this.scheduleHistoryPrune();
+      writeShell();
+    }
     if (changedProjects !== null) {
       this.ctx.waitUntil(this.syncCloudProjectsToOrgs(environmentId, changedProjects));
     }
