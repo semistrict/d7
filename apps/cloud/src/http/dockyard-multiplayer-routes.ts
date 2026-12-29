@@ -71,7 +71,10 @@ async function readOptionalJsonObject(request: Request): Promise<Record<string, 
   }
 }
 
-function parseOptionalTaskFields(body: Record<string, unknown>):
+function parseOptionalTaskFields(
+  body: Record<string, unknown>,
+  kind: "task" | "check" | "note" = "task",
+):
   | {
       readonly ok: true;
       readonly priority?: WorkstreamTaskPriority | null;
@@ -82,18 +85,12 @@ function parseOptionalTaskFields(body: Record<string, unknown>):
     }
   | { readonly ok: false; readonly error: string } {
   let priority: WorkstreamTaskPriority | null | undefined;
-  const hasPriority = body.priority !== undefined;
-  if (hasPriority) {
-    if (body.priority === null) {
-      priority = null;
-    } else if (isWorkstreamTaskPriority(body.priority)) {
-      priority = body.priority;
-    } else {
-      return {
-        ok: false,
-        error: `Invalid task priority. Expected one of: ${WORKSTREAM_TASK_PRIORITIES.join(", ")}, or null.`,
-      };
+  if (body.priority !== undefined) {
+    const checked = validateWorkstreamItemPriority(kind, body.priority);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
     }
+    priority = checked.priority;
   }
 
   let prompt: string | null | undefined;
@@ -387,8 +384,9 @@ export async function handleDockyardMultiplayerRoutes(
     const workstreamIdParam = url.searchParams.get("workstreamId")?.trim() || null;
     const statusParam = url.searchParams.get("status")?.trim() || null;
     const priorityParam = url.searchParams.get("priority")?.trim() || null;
-    const searchParam =
+    const rawSearchParam =
       (url.searchParams.get("search") ?? url.searchParams.get("q"))?.trim() || null;
+    const searchParam = rawSearchParam ? rawSearchParam.slice(0, 200) : null;
     const VALID_TASK_FILTERS = new Set([
       "ready",
       "scheduled",
@@ -736,11 +734,7 @@ export async function handleDockyardMultiplayerRoutes(
     if (!statusCheck.ok) {
       return json({ error: statusCheck.error }, 400);
     }
-    const priorityCheck = validateWorkstreamItemPriority(body.kind, body.priority);
-    if (!priorityCheck.ok) {
-      return json({ error: priorityCheck.error }, 400);
-    }
-    const taskFields = parseOptionalTaskFields(body);
+    const taskFields = parseOptionalTaskFields(body, body.kind);
     if (!taskFields.ok) {
       return json({ error: taskFields.error }, 400);
     }

@@ -1,5 +1,6 @@
 import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
@@ -17,8 +18,8 @@ const dependencies = [
 
 const TaskGateMode = Schema.Literals(["none", "warn_on_failing_checks"]);
 const TaskTriggerKind = Schema.Literals(["immediate", "at_time", "after_task"]);
-const TaskPrioritySchema = Schema.Literals(["urgent", "high", "medium", "low"]);
-const TaskListPriority = Schema.Literals(["urgent", "high", "medium", "low", "none"]);
+const TaskPrioritySchema = Schema.Literals([...WORKSTREAM_TASK_PRIORITIES]);
+const TaskListPriority = Schema.Literals([...WORKSTREAM_TASK_PRIORITIES, "none"]);
 const TaskListStatus = Schema.Literals([
   "ready",
   "scheduled",

@@ -1,16 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import {
-  ArrowDownIcon,
-  ArrowUpIcon,
-  BotIcon,
-  CalendarClockIcon,
-  CheckIcon,
-  MinusIcon,
-  OctagonAlertIcon,
-  PlayIcon,
-  XIcon,
-} from "lucide-react";
+import { BotIcon, CalendarClockIcon, CheckIcon, PlayIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";
@@ -33,6 +23,7 @@ import {
   usePendingTaskSuggestions,
 } from "./multiplayerLiveStore";
 import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
@@ -313,42 +304,7 @@ function SuggestedTaskCard({
                 <BotIcon />
                 <T>Suggested task</T>
               </Badge>
-              {task.item.priority ? (
-                <Badge
-                  variant={
-                    task.item.priority === "urgent"
-                      ? "error"
-                      : task.item.priority === "high"
-                        ? "warning"
-                        : task.item.priority === "medium"
-                          ? "info"
-                          : "secondary"
-                  }
-                  size="sm"
-                >
-                  {task.item.priority === "urgent" ? (
-                    <>
-                      <OctagonAlertIcon />
-                      <T>Urgent</T>
-                    </>
-                  ) : task.item.priority === "high" ? (
-                    <>
-                      <ArrowUpIcon />
-                      <T>High</T>
-                    </>
-                  ) : task.item.priority === "medium" ? (
-                    <>
-                      <MinusIcon />
-                      <T>Medium</T>
-                    </>
-                  ) : (
-                    <>
-                      <ArrowDownIcon />
-                      <T>Low</T>
-                    </>
-                  )}
-                </Badge>
-              ) : null}
+              {task.item.priority ? <TaskPriorityBadge priority={task.item.priority} /> : null}
               <Link
                 to="/workstreams/$workstreamId"
                 params={{ workstreamId: task.workstreamId }}

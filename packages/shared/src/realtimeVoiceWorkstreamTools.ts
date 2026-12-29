@@ -1,3 +1,5 @@
+import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
+
 export interface RealtimeFunctionToolDefinition {
   readonly type: "function";
   readonly name: string;
@@ -20,12 +22,9 @@ const ITEM_ID = text("Id of the task, check, or note.");
 const THREAD_IDS = list("Thread ids. Defaults to the active thread.");
 const PROJECT_REPOS = list("Repo slugs (e.g. 'owner/repo'); first is primary.");
 const RELEVANT_PATHS = list("Relevant file paths or path:line refs.");
-const PRIORITY = choice(
-  ["urgent", "high", "medium", "low"],
-  "Task priority: urgent, high, medium, or low.",
-);
+const PRIORITY = choice(WORKSTREAM_TASK_PRIORITIES, "Task priority: urgent, high, medium, or low.");
 const PRIORITY_OR_CLEAR = choice(
-  ["urgent", "high", "medium", "low", "none"],
+  [...WORKSTREAM_TASK_PRIORITIES, "none"],
   "Task priority: urgent, high, medium, low, or 'none' to clear.",
 );
 const TEMPLATE = choice(
@@ -293,7 +292,7 @@ const TOOLS = {
         "Task status filter.",
       ),
       priority: choice(
-        ["urgent", "high", "medium", "low", "none"],
+        [...WORKSTREAM_TASK_PRIORITIES, "none"],
         "Task priority filter ('none' for unprioritized tasks).",
       ),
       search: text("Search text matching task title, body, prompt, or assignee."),

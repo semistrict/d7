@@ -957,6 +957,7 @@ const MAX_PENDING_PROMPT_SUGGESTIONS_PER_THREAD = 50;
 const MAX_PROMPT_SUGGESTION_CHARS = 8_000;
 const UNLINKED_TASK_CLAIM_TTL_MS = 45 * 60_000;
 const MAX_ORG_PICKUP_TASKS = 100;
+const TASK_PRIORITY_ORDER_SQL = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`;
 const MAX_AUTO_FILE_DELAY_MS = 24 * 60 * 60_000;
 const MAX_CONTEXT_THREADS = 50;
 const MAX_CATCH_UP_WORKSTREAMS = 10;
@@ -5882,11 +5883,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       queryParams.push(filterPriority);
     }
     for (const token of searchTokens) {
-      const escaped = token.replace(/[\\%_]/g, "\\$&");
       whereClauses.push(
-        "lower(i.title || ' ' || i.body || ' ' || COALESCE(i.prompt, '') || ' ' || COALESCE(i.priority, '') || ' ' || COALESCE(i.author_display_name, '') || ' ' || COALESCE(i.claimed_by_display_name, '')) LIKE ? ESCAPE '\\'",
+        "instr(lower(i.title || ' ' || i.body || ' ' || COALESCE(i.prompt, '') || ' ' || COALESCE(i.priority, '') || ' ' || COALESCE(i.author_display_name, '') || ' ' || COALESCE(i.claimed_by_display_name, '')), ?) > 0",
       );
-      queryParams.push(`%${escaped}%`);
+      queryParams.push(token);
     }
     queryParams.push(MAX_ORG_PICKUP_TASKS);
 
@@ -5907,13 +5907,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
              WHEN i.schedule_state = 'paused' THEN 6
              ELSE 7
            END ASC,
-           CASE i.priority
-             WHEN 'urgent' THEN 0
-             WHEN 'high' THEN 1
-             WHEN 'medium' THEN 2
-             WHEN 'low' THEN 3
-             ELSE 4
-           END ASC,
+           ${TASK_PRIORITY_ORDER_SQL.replace("priority", "i.priority")} ASC,
            COALESCE(i.due_at, 9999999999999) ASC,
            i.updated_at DESC,
            i.created_at DESC,
@@ -5966,6 +5960,22 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const controllingUserId = this.getControllingUserIdSync(row);
       if (controllingUserId !== viewerUserId && row.author_user_id !== viewerUserId) {
         continue;
+      }
+      const rowPriority = isWorkstreamTaskPriority(row.priority) ? row.priority : null;
+      if (filterPriority === "none" && rowPriority !== null) continue;
+      if (isWorkstreamTaskPriority(filterPriority) && rowPriority !== filterPriority) continue;
+      if (searchTokens.length > 0) {
+        const haystack = [
+          row.title,
+          row.body,
+          row.prompt ?? "",
+          rowPriority ?? "",
+          row.author_display_name,
+          row.claimed_by_display_name ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!searchTokens.every((token) => haystack.includes(token))) continue;
       }
       const ws = wsById.get(row.workstream_id);
       if (!ws) continue;
@@ -6368,10 +6378,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         (actor
           ? this.originFromUserSync(actor.userId, actor.displayName, actor.avatarUrl, source)
           : undefined);
+      const previousPriority = isWorkstreamTaskPriority(existingRow.priority)
+        ? existingRow.priority
+        : null;
+      const nextPriorityLabel = item.priority ?? null;
+      const prioritySuffix =
+        previousPriority === nextPriorityLabel
+          ? ""
+          : `, priority ${previousPriority ?? "none"} → ${nextPriorityLabel ?? "none"}`;
       await this.emitWorkstreamEvent({
         workstreamId: wsId,
         type: "task.updated",
-        summary: `Task updated: "${item.title}" (${item.status ?? "todo"})`,
+        summary: `Task updated: "${item.title}" (${item.status ?? "todo"}${prioritySuffix})`,
         actorUserId: actor?.userId ?? source?.owner ?? null,
         actorDisplayName: actor?.displayName ?? null,
         itemId: item.id,
@@ -6379,10 +6397,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           kind: "task",
           status: item.status,
           previousStatus: existingRow.status,
-          priority: item.priority ?? null,
-          previousPriority: isWorkstreamTaskPriority(existingRow.priority)
-            ? existingRow.priority
-            : null,
+          priority: nextPriorityLabel,
+          previousPriority,
           title: item.title,
         },
         source,
@@ -7790,13 +7806,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
              WHERE workstream_id = ? AND kind = 'task' AND filing_state = 'filed'
                AND COALESCE(status, 'todo') != 'done'
              ORDER BY
-               CASE priority
-                 WHEN 'urgent' THEN 0
-                 WHEN 'high' THEN 1
-                 WHEN 'medium' THEN 2
-                 WHEN 'low' THEN 3
-                 ELSE 4
-               END ASC,
+               ${TASK_PRIORITY_ORDER_SQL} ASC,
                created_at ASC,
                id ASC
              LIMIT ?`,

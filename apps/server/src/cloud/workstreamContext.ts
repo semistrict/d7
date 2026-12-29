@@ -38,6 +38,7 @@ const ContextTask = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   status: Schema.String,
+  priority: Schema.optional(Schema.NullOr(Schema.String)),
   claimedBy: Schema.NullOr(Schema.String),
 });
 const ContextNote = Schema.Struct({
@@ -182,8 +183,8 @@ function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamC
     );
     const taskLines = fit(
       openTasks.map(
-        ({ id, title, status, claimedBy }) =>
-          `- ${singleLine(title, 120)} (task ${id}, ${status.replaceAll("_", " ")}${claimedBy === null ? "" : `, claimed by ${singleLine(claimedBy, 60)}`})`,
+        ({ id, title, status, priority, claimedBy }) =>
+          `- ${singleLine(title, 120)} (task ${id}, ${status.replaceAll("_", " ")}${priority ? `, ${singleLine(priority, 16)} priority` : ""}${claimedBy === null ? "" : `, claimed by ${singleLine(claimedBy, 60)}`})`,
       ),
     );
     if (threadLines.length + taskLines.length === 0) return [];
@@ -204,7 +205,12 @@ function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamC
       workstreams.map(({ workstreamId, threads = [], openTasks = [] }) => [
         workstreamId,
         threads.map((thread) => [thread.threadId, thread.branch, isActive(thread)]),
-        openTasks.map(({ id, status, claimedBy }) => [id, status, claimedBy]),
+        openTasks.map(({ id, status, priority, claimedBy }) => [
+          id,
+          status,
+          priority ?? null,
+          claimedBy,
+        ]),
       ]),
     ),
   };

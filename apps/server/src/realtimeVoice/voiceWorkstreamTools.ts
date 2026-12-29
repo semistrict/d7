@@ -55,7 +55,6 @@ function withoutBlanks(value: unknown, name: WorkstreamToolName): unknown {
     if (entry !== null && entry !== "") kept[key] = entry;
     else if (entry === "" && CLEARABLE_TEXT.has(key)) kept[key] = entry;
     else if (name === "d7_update_workstream" && CLEARABLE_TEAM.has(key)) kept[key] = null;
-    else if (name === "d7_update_workstream_item" && key === "priority") kept[key] = "none";
   }
   return kept;
 }

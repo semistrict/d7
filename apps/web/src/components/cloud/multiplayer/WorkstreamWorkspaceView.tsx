@@ -12,7 +12,6 @@ import {
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
-  ArrowDownIcon,
   ArrowUpIcon,
   BellRingIcon,
   CalendarClockIcon,
@@ -31,8 +30,6 @@ import {
   Link2Icon,
   LogOutIcon,
   MessageSquareIcon,
-  MinusIcon,
-  OctagonAlertIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -144,6 +141,7 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskPriorityBadge, TaskPriorityIcon, TaskPriorityLabel } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 import {
@@ -373,73 +371,6 @@ function taskStatusBadgeVariant(status: WorkstreamTaskStatus) {
       return "warning" as const;
     case "todo":
       return "secondary" as const;
-  }
-}
-
-function taskPriorityBadgeVariant(priority: WorkstreamTaskPriority) {
-  switch (priority) {
-    case "urgent":
-      return "error" as const;
-    case "high":
-      return "warning" as const;
-    case "medium":
-      return "info" as const;
-    case "low":
-      return "secondary" as const;
-  }
-}
-
-function TaskPriorityIcon({ priority }: { readonly priority: WorkstreamTaskPriority | "none" }) {
-  switch (priority) {
-    case "urgent":
-      return (
-        <OctagonAlertIcon
-          aria-hidden="true"
-          className="size-3.5 shrink-0 text-destructive-foreground"
-        />
-      );
-    case "high":
-      return (
-        <ArrowUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning-foreground" />
-      );
-    case "medium":
-      return <MinusIcon aria-hidden="true" className="size-3.5 shrink-0 text-info-foreground" />;
-    case "low":
-      return (
-        <ArrowDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-      );
-    case "none":
-      return (
-        <CircleDashedIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-      );
-  }
-}
-
-function TaskPriorityBadgeIcon({ priority }: { readonly priority: WorkstreamTaskPriority }) {
-  switch (priority) {
-    case "urgent":
-      return <OctagonAlertIcon aria-hidden="true" />;
-    case "high":
-      return <ArrowUpIcon aria-hidden="true" />;
-    case "medium":
-      return <MinusIcon aria-hidden="true" />;
-    case "low":
-      return <ArrowDownIcon aria-hidden="true" />;
-  }
-}
-
-function TaskPriorityLabel({ priority }: { readonly priority: WorkstreamTaskPriority | "none" }) {
-  switch (priority) {
-    case "urgent":
-      return <T>Urgent</T>;
-    case "high":
-      return <T>High</T>;
-    case "medium":
-      return <T>Medium</T>;
-    case "low":
-      return <T>Low</T>;
-    case "none":
-      return <T>No priority</T>;
   }
 }
 
@@ -1233,10 +1164,7 @@ function WorkstreamTaskRow({
                       data-task-priority-trigger={item.id}
                       aria-label={gt`Change task priority`}
                     >
-                      <Badge variant={taskPriorityBadgeVariant(priority)} size="sm">
-                        <TaskPriorityBadgeIcon priority={priority} />
-                        <TaskPriorityLabel priority={priority} />
-                      </Badge>
+                      <TaskPriorityBadge priority={priority} />
                     </Button>
                   ) : (
                     <Button
@@ -3477,6 +3405,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                 size="compact"
                                 variant={selectedTaskPriorities.size > 0 ? "secondary" : "outline"}
                                 data-workstream-task-priority-filter="true"
+                                aria-label={gt`Filter tasks by priority`}
                               >
                                 {selectedTaskPriorityList.length === 0 ? (
                                   <T>Priority</T>
@@ -3529,6 +3458,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                                 size="compact"
                                 variant={selectedTaskStatuses.size > 0 ? "secondary" : "outline"}
                                 data-workstream-task-status-filter="true"
+                                aria-label={gt`Filter tasks by status`}
                               >
                                 {selectedTaskStatusList.length === 0 ? (
                                   <T>Status</T>
@@ -3678,29 +3608,40 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               className="flex flex-col gap-2 pt-1"
                               data-workstream-done-tasks="true"
                             >
-                              <button
-                                type="button"
-                                aria-expanded={doneTasksExpanded}
-                                data-workstream-done-tasks-toggle="true"
-                                onClick={() =>
-                                  setExpandedDoneWorkstreamId((current) =>
-                                    current === workstreamId ? null : workstreamId,
-                                  )
-                                }
-                                className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                              >
-                                <CircleCheckIcon
-                                  aria-hidden="true"
-                                  className="size-3.5 text-success-foreground"
-                                />
-                                <T>Done</T>
-                                <span className="text-2xs tabular-nums">{doneTasks.length}</span>
-                                {doneTasksExpanded ? (
-                                  <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-                                ) : (
-                                  <ChevronRightIcon aria-hidden="true" className="size-3.5" />
-                                )}
-                              </button>
+                              {hasActiveTaskFilters ? (
+                                <div className="flex w-fit items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                                  <CircleCheckIcon
+                                    aria-hidden="true"
+                                    className="size-3.5 text-success-foreground"
+                                  />
+                                  <T>Done</T>
+                                  <span className="text-2xs tabular-nums">{doneTasks.length}</span>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-expanded={doneTasksExpanded}
+                                  data-workstream-done-tasks-toggle="true"
+                                  onClick={() =>
+                                    setExpandedDoneWorkstreamId((current) =>
+                                      current === workstreamId ? null : workstreamId,
+                                    )
+                                  }
+                                  className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                >
+                                  <CircleCheckIcon
+                                    aria-hidden="true"
+                                    className="size-3.5 text-success-foreground"
+                                  />
+                                  <T>Done</T>
+                                  <span className="text-2xs tabular-nums">{doneTasks.length}</span>
+                                  {doneTasksExpanded ? (
+                                    <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                                  ) : (
+                                    <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+                                  )}
+                                </button>
+                              )}
                               {doneTasksExpanded ? (
                                 <div className="flex flex-col gap-2">
                                   {doneTasks.map((item) => (

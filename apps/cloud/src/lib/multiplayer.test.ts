@@ -8596,4 +8596,32 @@ it("persists, updates, clears, and filters workstream task priorities over HTTP 
   expect(clearPriority?.status).toBe(200);
   const clearedUpdated = (await clearPriority!.json()) as { item: WorkstreamItemRecord };
   expect(clearedUpdated.item.priority).toBeNull();
+
+  // Long search tokens (>50 bytes, where Cloudflare DO SQLite LIKE would throw) work cleanly via instr().
+  const longToken = "apps/cloud/src/workstreams/very_long_file_path_over_fifty_bytes.ts";
+  const createLong = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "task",
+        title: `Inspect ${longToken}`,
+        priority: "low",
+      }),
+    }),
+    env,
+    session,
+  );
+  expect(createLong?.status).toBe(201);
+  const longCreated = (await createLong!.json()) as { item: WorkstreamItemRecord };
+  const byLongToken = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws.id}&search=${encodeURIComponent(longToken)}`,
+    ),
+    env,
+    session,
+  );
+  expect(byLongToken?.status).toBe(200);
+  const longMatches = (await byLongToken!.json()) as { tasks: ReadonlyArray<OrgPickupableTask> };
+  expect(longMatches.tasks.map((t) => t.item.id)).toEqual([longCreated.item.id]);
 });
