@@ -9,10 +9,10 @@ const MAX_TRACKED_THREADS = 512;
 
 export interface ClientActivityReportOptions {
   readonly hasInteractionTimestamp?: boolean;
-  readonly threadInteraction?: {
+  readonly threadInteractions?: ReadonlyArray<{
     readonly threadId: ThreadId;
     readonly idleMs: number;
-  };
+  }>;
 }
 
 interface ClientActivityState {
@@ -123,13 +123,15 @@ const make = Effect.gen(function* () {
       }
 
       let lastThreadActivityAt = state.lastThreadActivityAt;
-      if (options?.threadInteraction !== undefined) {
-        const effectiveThreadAt = now - Math.max(0, options.threadInteraction.idleMs);
-        lastThreadActivityAt = upsertThreadActivity(
-          lastThreadActivityAt,
-          options.threadInteraction.threadId,
-          effectiveThreadAt,
-        );
+      if (options?.threadInteractions !== undefined) {
+        for (const interaction of options.threadInteractions) {
+          const effectiveThreadAt = now - Math.max(0, interaction.idleMs);
+          lastThreadActivityAt = upsertThreadActivity(
+            lastThreadActivityAt,
+            interaction.threadId,
+            effectiveThreadAt,
+          );
+        }
       }
 
       return {

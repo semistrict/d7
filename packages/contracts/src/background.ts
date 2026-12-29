@@ -83,7 +83,7 @@ export const ClientActivityReportInput = Schema.Struct({
   ttlMs: Schema.optionalKey(Schema.Number),
   observedAt: Schema.DateTimeUtc,
   lastInteractionAt: Schema.optionalKey(Schema.DateTimeUtc),
-  lastThreadInteraction: Schema.optionalKey(ClientThreadInteraction),
+  threadInteractions: Schema.optionalKey(Schema.Array(ClientThreadInteraction)),
 });
 export type ClientActivityReportInput = typeof ClientActivityReportInput.Type;
 

@@ -3013,17 +3013,18 @@ export const layerServerLifecycleAndTelemetryWsRpc = (
                         ),
                     {
                       hasInteractionTimestamp: input.lastInteractionAt !== undefined,
-                      ...(input.lastThreadInteraction === undefined
+                      ...(input.threadInteractions === undefined ||
+                      input.threadInteractions.length === 0
                         ? {}
                         : {
-                            threadInteraction: {
-                              threadId: input.lastThreadInteraction.threadId,
+                            threadInteractions: input.threadInteractions.slice(0, 16).map((ti) => ({
+                              threadId: ti.threadId,
                               idleMs: Math.max(
                                 0,
                                 DateTime.toEpochMillis(input.observedAt) -
-                                  DateTime.toEpochMillis(input.lastThreadInteraction.at),
+                                  DateTime.toEpochMillis(ti.at),
                               ),
-                            },
+                            })),
                           }),
                     },
                   )

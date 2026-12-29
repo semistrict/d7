@@ -1166,11 +1166,6 @@ export default function ChatView(props: ChatViewProps) {
       )
     : undefined;
   const isServerThread = serverThread !== null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this window's active thread for per-thread interaction tracking
-  useEffect(() => {
-    if (embedded || !isServerThread) return;
-    return registerThreadInteractionSurface(view, environmentId, threadId);
-  }, [embedded, environmentId, isServerThread, threadId, view]);
   const serverThreadProviders = serverThread
     ? (providersByEnvironment.get(serverThread.environmentId) ?? [])
     : [];
@@ -2132,6 +2127,19 @@ export default function ChatView(props: ChatViewProps) {
   const filesHead = gitStatusQuery.data?.headSha ?? gitStatusQuery.data?.refName ?? null;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this foreground thread container for per-thread interaction tracking
+  useEffect(() => {
+    if (embedded || backgroundThread || !isServerThread || workspaceLayoutElement === null) return;
+    return registerThreadInteractionSurface(view, environmentId, threadId, workspaceLayoutElement);
+  }, [
+    backgroundThread,
+    embedded,
+    environmentId,
+    isServerThread,
+    threadId,
+    view,
+    workspaceLayoutElement,
+  ]);
   const ownerDocument = view.document;
   const scriptKeybindings =
     environmentById.get(environmentId)?.serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;

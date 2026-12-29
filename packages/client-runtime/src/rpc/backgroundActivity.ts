@@ -32,6 +32,7 @@ const LEASE_TTL_MS = 120_000;
 // + 2s lookup + 15s RPC timeout + 2s retry delay + 2s retry lookup = 111s < 120s) fits the lease.
 const UNCHANGED_SKIP_WINDOW_NANOS = 15_000_000_000n;
 const INTERACTION_PRESENCE_THROTTLE_MS = 15_000;
+const MAX_THREAD_INTERACTIONS_PER_REPORT = 16;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
 
 interface ThreadInteractionRecord {
@@ -41,7 +42,38 @@ interface ThreadInteractionRecord {
 
 interface InteractionSnapshot {
   readonly lastInteractionAtMs: number | undefined;
-  readonly lastThreadInteraction: ThreadInteractionRecord | undefined;
+  readonly threadInteractions: ReadonlyArray<ThreadInteractionRecord>;
+}
+
+function collectPendingThreadInteractions(
+  pendingByThread: ReadonlyMap<ThreadId, number> | undefined,
+): ReadonlyArray<ThreadInteractionRecord> {
+  if (pendingByThread === undefined || pendingByThread.size === 0) return [];
+  const entries: Array<ThreadInteractionRecord> = [];
+  for (const [threadId, atMs] of pendingByThread) {
+    entries.push({ threadId, atMs });
+  }
+  entries.sort((a, b) => b.atMs - a.atMs);
+  return entries.slice(0, MAX_THREAD_INTERACTIONS_PER_REPORT);
+}
+
+function hasNewerThreadInteractions(
+  sent: ReadonlyArray<ThreadInteractionRecord>,
+  current: ReadonlyArray<ThreadInteractionRecord>,
+  throttleMs: number,
+): boolean {
+  if (current.length === 0) return false;
+  const sentByThread = new Map<ThreadId, number>();
+  for (const entry of sent) {
+    sentByThread.set(entry.threadId, entry.atMs);
+  }
+  for (const entry of current) {
+    const sentAt = sentByThread.get(entry.threadId);
+    if (sentAt === undefined || entry.atMs - sentAt >= throttleMs) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasUnsentFreshInteraction(
@@ -56,11 +88,10 @@ function hasUnsentFreshInteraction(
   ) {
     return true;
   }
-  if (current.lastThreadInteraction === undefined) return false;
-  if (sent.lastThreadInteraction === undefined) return true;
-  return (
-    current.lastThreadInteraction.threadId !== sent.lastThreadInteraction.threadId ||
-    current.lastThreadInteraction.atMs - sent.lastThreadInteraction.atMs >= throttleMs
+  return hasNewerThreadInteractions(
+    sent.threadInteractions,
+    current.threadInteractions,
+    throttleMs,
   );
 }
 
@@ -169,8 +200,9 @@ export function makeBackgroundActivity<R>(options: {
   const retained = new Map<string, RetainedScope>();
   const listeners = new Set<() => void>();
   let lastInteractionAtMs: number | undefined;
-  let lastInteractionRequestAtMs: number | undefined;
-  const lastThreadInteractionByEnv = new Map<EnvironmentId, ThreadInteractionRecord>();
+  let lastGlobalInteractionRequestAtMs: number | undefined;
+  const lastInteractionRequestAtByScope = new Map<string, number>();
+  const pendingThreadInteractionsByEnv = new Map<EnvironmentId, Map<ThreadId, number>>();
   let activeClock: Clock.Clock | undefined;
   const interactionListeners = new Set<() => void>();
   const notify = () => {
@@ -187,21 +219,30 @@ export function makeBackgroundActivity<R>(options: {
     if (activeClock === undefined) return;
     const observedAtMs = activeClock.currentTimeMillisUnsafe();
     lastInteractionAtMs = observedAtMs;
-    let switchedThread = false;
-    if (target !== undefined) {
-      const previous = lastThreadInteractionByEnv.get(target.environmentId);
-      switchedThread = previous?.threadId !== target.threadId;
-      lastThreadInteractionByEnv.set(target.environmentId, {
-        threadId: target.threadId,
-        atMs: observedAtMs,
-      });
+    let shouldRequest =
+      lastGlobalInteractionRequestAtMs === undefined ||
+      observedAtMs - lastGlobalInteractionRequestAtMs >= INTERACTION_PRESENCE_THROTTLE_MS;
+    if (shouldRequest) {
+      lastGlobalInteractionRequestAtMs = observedAtMs;
     }
-    if (
-      switchedThread ||
-      lastInteractionRequestAtMs === undefined ||
-      observedAtMs - lastInteractionRequestAtMs >= INTERACTION_PRESENCE_THROTTLE_MS
-    ) {
-      lastInteractionRequestAtMs = observedAtMs;
+    if (target !== undefined) {
+      let pendingForEnv = pendingThreadInteractionsByEnv.get(target.environmentId);
+      if (pendingForEnv === undefined) {
+        pendingForEnv = new Map();
+        pendingThreadInteractionsByEnv.set(target.environmentId, pendingForEnv);
+      }
+      pendingForEnv.set(target.threadId, observedAtMs);
+      const scopeKey = `${target.environmentId}:${target.threadId}`;
+      const lastScopeRequestAt = lastInteractionRequestAtByScope.get(scopeKey);
+      if (
+        lastScopeRequestAt === undefined ||
+        observedAtMs - lastScopeRequestAt >= INTERACTION_PRESENCE_THROTTLE_MS
+      ) {
+        lastInteractionRequestAtByScope.set(scopeKey, observedAtMs);
+        shouldRequest = true;
+      }
+    }
+    if (shouldRequest) {
       for (const listener of interactionListeners) {
         try {
           listener();
@@ -211,7 +252,9 @@ export function makeBackgroundActivity<R>(options: {
   };
   const currentInteractionSnapshot = (environmentId: EnvironmentId): InteractionSnapshot => ({
     lastInteractionAtMs,
-    lastThreadInteraction: lastThreadInteractionByEnv.get(environmentId),
+    threadInteractions: collectPendingThreadInteractions(
+      pendingThreadInteractionsByEnv.get(environmentId),
+    ),
   });
 
   const retainedScopes = (environmentId: EnvironmentId): ReadonlyArray<BackgroundScope> => {
@@ -540,13 +583,13 @@ export function makeBackgroundActivity<R>(options: {
                 : {
                     lastInteractionAt: DateTime.makeUnsafe(payloadInteraction.lastInteractionAtMs),
                   }),
-              ...(payloadInteraction.lastThreadInteraction === undefined
+              ...(payloadInteraction.threadInteractions.length === 0
                 ? {}
                 : {
-                    lastThreadInteraction: {
-                      threadId: payloadInteraction.lastThreadInteraction.threadId,
-                      at: DateTime.makeUnsafe(payloadInteraction.lastThreadInteraction.atMs),
-                    },
+                    threadInteractions: payloadInteraction.threadInteractions.map((entry) => ({
+                      threadId: entry.threadId,
+                      at: DateTime.makeUnsafe(entry.atMs),
+                    })),
                   }),
             };
             const fingerprint = reportFingerprint(payload);
@@ -581,7 +624,12 @@ export function makeBackgroundActivity<R>(options: {
               inFlight.generation === generation &&
               inFlight.lifecycleVersion === attemptLifecycleVersion &&
               inFlight.reassertEpoch === attemptReassertEpoch &&
-              inFlight.fingerprint === fingerprint;
+              inFlight.fingerprint === fingerprint &&
+              !hasUnsentFreshInteraction(
+                inFlight,
+                payloadInteraction,
+                INTERACTION_PRESENCE_THROTTLE_MS,
+              );
             if (sameInFlight) {
               return;
             }
@@ -596,7 +644,7 @@ export function makeBackgroundActivity<R>(options: {
               fingerprint,
               isRetry: attemptIsRetry,
               lastInteractionAtMs: payloadInteraction.lastInteractionAtMs,
-              lastThreadInteraction: payloadInteraction.lastThreadInteraction,
+              threadInteractions: payloadInteraction.threadInteractions,
             };
             latestAttemptByEnvironment.set(environmentId, attempt);
             lastSentByEnvironment.delete(environmentId);
@@ -612,6 +660,19 @@ export function makeBackgroundActivity<R>(options: {
                 Effect.gen(function* () {
                   if (inFlightByEnvironment.get(environmentId)?.attemptSeq === attemptSeq) {
                     inFlightByEnvironment.delete(environmentId);
+                  }
+                  if (Exit.isSuccess(exit)) {
+                    const pending = pendingThreadInteractionsByEnv.get(environmentId);
+                    if (pending !== undefined) {
+                      for (const sent of payloadInteraction.threadInteractions) {
+                        if (pending.get(sent.threadId) === sent.atMs) {
+                          pending.delete(sent.threadId);
+                        }
+                      }
+                      if (pending.size === 0) {
+                        pendingThreadInteractionsByEnv.delete(environmentId);
+                      }
+                    }
                   }
                   const latest = latestAttemptByEnvironment.get(environmentId);
                   if (latest === undefined) return;
@@ -662,7 +723,7 @@ export function makeBackgroundActivity<R>(options: {
                       fingerprint,
                       sentAtNanos: observedAtNanos,
                       lastInteractionAtMs: payloadInteraction.lastInteractionAtMs,
-                      lastThreadInteraction: payloadInteraction.lastThreadInteraction,
+                      threadInteractions: payloadInteraction.threadInteractions,
                     });
                     if (
                       hasUnsentFreshInteraction(

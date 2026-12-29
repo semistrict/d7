@@ -680,7 +680,7 @@ describe("IdleGuidanceReactor", () => {
           yield* TestClock.adjust("60 seconds");
           yield* activity.reportClientActivity("client-1", true, 0, {
             hasInteractionTimestamp: true,
-            threadInteraction: { threadId, idleMs: 0 },
+            threadInteractions: [{ threadId, idleMs: 0 }],
           });
 
           // A hidden transition at t=150s that carries a fresh interaction timestamp must still
@@ -689,7 +689,7 @@ describe("IdleGuidanceReactor", () => {
           expect(dispatched).toHaveLength(0);
           yield* activity.reportClientActivity("client-1", false, 0, {
             hasInteractionTimestamp: true,
-            threadInteraction: { threadId, idleMs: 0 },
+            threadInteractions: [{ threadId, idleMs: 0 }],
           });
 
           // A stale hidden heartbeat at t=225s reporting the t=150s interaction (idleMs=75s)
@@ -697,7 +697,7 @@ describe("IdleGuidanceReactor", () => {
           yield* TestClock.adjust("75 seconds");
           yield* activity.reportClientActivity("client-1", false, 75_000, {
             hasInteractionTimestamp: true,
-            threadInteraction: { threadId, idleMs: 75_000 },
+            threadInteractions: [{ threadId, idleMs: 75_000 }],
           });
 
           // A timestamp-less lease renewal (e.g. idle mobile heartbeat) must NOT reset it.
@@ -707,7 +707,7 @@ describe("IdleGuidanceReactor", () => {
           yield* activity.recordActivity("client-2", ThreadId.make("other-thread"));
           yield* activity.reportClientActivity("client-2", true, 0, {
             hasInteractionTimestamp: true,
-            threadInteraction: { threadId: ThreadId.make("other-thread"), idleMs: 0 },
+            threadInteractions: [{ threadId: ThreadId.make("other-thread"), idleMs: 0 }],
           });
 
           // t=269s: still within 2 minutes of the t=150s interaction.
