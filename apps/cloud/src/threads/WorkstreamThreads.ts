@@ -91,7 +91,9 @@ const statusOf = (state: ThreadState): WorkstreamThreadStatus => {
 
 const newsOf = ({ state, about }: ThreadReport): WorkstreamThreadNews => ({
   status: statusOf(state),
-  ...(state.type === "idle" && state.lastTurn?.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX)
+  ...(state.type === "idle" &&
+  (state.lastTurn?.fromWatch === true ||
+    state.lastTurn?.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX))
     ? { fromWatch: true }
     : {}),
   finishedAt:

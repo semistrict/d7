@@ -1,5 +1,6 @@
 import { runSqlMigrations } from "../db/migrate.ts";
 import {
+  type CloudFrame,
   CloudFrameJson,
   DOCKYARD_THREAD_TOOLS_PATH,
   MachineFrameJson,
@@ -22,6 +23,7 @@ import {
   upgradeSocket,
 } from "../testing/durableObject.ts";
 import { encryptJson } from "./crypto.ts";
+import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
 import { buildMentionSnippet, extractMentionHandles } from "./mentions.ts";
 import {
   formatCollaboratorPromptText,
@@ -4236,6 +4238,139 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
         .slice(beforeFromWatchCount)
         .filter((f) => f.type === "deliver" && f.delivery.threadId === "watcher-1"),
     ).toHaveLength(0);
+    // Watch-originated routine recaps do not pollute the workstream event log either.
+    expect(
+      orgDo
+        .listWorkstreamEvents(ws1.id, {
+          userId: alice.userId,
+          userLogin: alice.githubLogin,
+          canWrite: true,
+        })
+        ?.events.some(
+          (e) =>
+            e.type === "thread.recap_updated" &&
+            (e.payload as { recap?: { turnId?: string } } | null)?.recap?.turnId ===
+              "turn-from-watch",
+        ),
+    ).toBe(false);
+
+    // Same-turn synthetic recap clearing/reversion and in-flight working progress recaps
+    // update the stored snapshot without emitting bogus events or waking watchers.
+    const beforeWorkingRecapCount = frames().length;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "working",
+        finishedAt: clock,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-working-1",
+            done: "Still uploading artifacts.",
+            next: "Wait for upload to finish.",
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    // Same-turn cleared recap (as sent while awaiting the next turn's recap) must not emit or wake.
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "working",
+        finishedAt: clock + 1_000,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-working-1",
+            done: "Still uploading artifacts.",
+            next: null,
+            blocked: null,
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    expect(
+      frames()
+        .slice(beforeWorkingRecapCount)
+        .filter((f) => f.type === "deliver" && f.delivery.threadId === "watcher-1"),
+    ).toHaveLength(0);
+    const workingRecapEvents =
+      orgDo
+        .listWorkstreamEvents(ws1.id, {
+          userId: alice.userId,
+          userLogin: alice.githubLogin,
+          canWrite: true,
+        })
+        ?.events.filter(
+          (e) =>
+            e.type === "thread.recap_updated" &&
+            (e.payload as { recap?: { turnId?: string } } | null)?.recap?.turnId ===
+              "turn-working-1",
+        ) ?? [];
+    expect(workingRecapEvents).toHaveLength(1);
+
+    // A new blocker surfaced while still working DOES wake watchers.
+    const beforeBlockerRecapCount = frames().length;
+    await orgDo.recordWorkstreamThread(
+      alice.userId,
+      "private-source",
+      {
+        status: "working",
+        finishedAt: clock + 2_000,
+        about: {
+          title: "Private Source",
+          branch: null,
+          pullRequests: [],
+          recap: {
+            turnId: "turn-working-2",
+            done: "Upload failed with 502.",
+            next: null,
+            blocked: "Upstream bridge returned HTTP 502.",
+            needsUser: null,
+          },
+        },
+      },
+      "m_alice",
+    );
+    clock += 20_000;
+    await orgDo.alarm();
+    const blockerWakes = frames()
+      .slice(beforeBlockerRecapCount)
+      .filter(
+        (f): f is Extract<CloudFrame, { type: "deliver" }> =>
+          f.type === "deliver" && f.delivery.threadId === "watcher-1",
+      );
+    expect(blockerWakes).toHaveLength(1);
+    const blockerWake = blockerWakes[0]!;
+    const parsedWakeSeq = parseWatchDeliverySeq(blockerWake.delivery.id);
+    expect(parsedWakeSeq).toEqual({
+      workstreamId: ws1.id,
+      maxSeq: expect.any(Number),
+    });
+    expect(parsedWakeSeq!.maxSeq).toBeGreaterThan(0);
+    // Acknowledge delivery so MachineLink releases the thread for subsequent watch deliveries.
+    machine.webSocketMessage(
+      threadsSocket as unknown as WebSocket,
+      encodeMachineFrame({
+        type: "delivered",
+        deliveryId: blockerWake.delivery.id,
+        outcome: { type: "accepted", sequence: 1 },
+      }),
+    );
+    await state.background();
 
     // Unlinking private-source wakes watcher-1.
     const beforeUnlinkCount = frames().length;

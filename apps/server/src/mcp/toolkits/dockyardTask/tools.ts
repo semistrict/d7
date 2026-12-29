@@ -310,7 +310,11 @@ const AddWorkstreamItemTool = Tool.make("d7_add_workstream_item", {
     kind: WorkstreamItemKindSchema,
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
     body: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))),
-    status: Schema.optional(TrimmedNonEmptyString),
+    status: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: "Task: todo, in_progress, review, done. Check: pending, passing, failing.",
+      }),
+    ),
     prompt: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(50_000))),
     schedule: Schema.optional(SuggestTaskScheduleInput),
     relevantPaths: Schema.optional(

@@ -547,6 +547,28 @@ describe("threads in workstreams", () => {
     await machine.record.workstreamsChanged(OWNER);
     await vi.waitFor(() => expect(beta.news.get("t")).toMatchObject({ about: { recap } }));
 
+    // Local thread-watch turns carry fromWatch: true without a Dockyard deliveryId.
+    machine.report(
+      "t",
+      {
+        type: "idle",
+        lastTurn: {
+          id: "run-2",
+          outcome: "completed",
+          endedAt: "2026-12-25T12:05:00.000Z",
+          fromWatch: true,
+        },
+      },
+      about,
+    );
+    await vi.waitFor(() =>
+      expect(acme.news.get("t")).toMatchObject({
+        status: "idle",
+        fromWatch: true,
+        finishedAt: Date.parse("2026-12-25T12:05:00Z"),
+      }),
+    );
+
     acme.linked = [];
     beta.linked = [];
     await machine.record.workstreamsChanged(OWNER);

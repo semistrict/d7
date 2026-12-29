@@ -4221,6 +4221,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const recapChanged =
       news.about?.recap !== undefined &&
       JSON.stringify(previous?.recap ?? null) !== JSON.stringify(nextRecap);
+    // Same-turn recap updates only happen when a machine clears or reverts stale fields
+    // before the next turn's recap lands; keep the snapshot fresh without event/wake churn.
+    const recapAdvancedTurn =
+      recapChanged && nextRecap !== null && nextRecap.turnId !== previous?.recap?.turnId;
+    const hasNewRecapAlert =
+      recapAdvancedTurn &&
+      ((nextRecap.blocked !== null && nextRecap.blocked !== (previous?.recap?.blocked ?? null)) ||
+        (nextRecap.needsUser !== null &&
+          nextRecap.needsUser !== (previous?.recap?.needsUser ?? null)));
+    const recordRecapEvent = recapAdvancedTurn && (!news.fromWatch || hasNewRecapAlert);
+    const wakeForRecap =
+      !news.fromWatch && recapAdvancedTurn && (news.status !== "working" || hasNewRecapAlert);
     const prChanges = diffWorkstreamPullRequests(
       previous?.pullRequests ?? [],
       nextPullRequests,
@@ -4291,7 +4303,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           });
           statusSeqByWorkstream.set(link.workstream_id, recordedStatus.seq);
         }
-        if (recapChanged) {
+        if (recordRecapEvent) {
           const recordedRecap = await this.workstreamEvents.recordInTx(db, {
             workstreamId: link.workstream_id,
             type: "thread.recap_updated",
@@ -4416,13 +4428,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           })) ?? undefined;
       }
 
-      // Suppress recap wakes for watch-originated turns to prevent ping-pong loops between watchers.
+      // Suppress recap wakes for watch-originated or in-flight working turns (unless a new blocker/needsUser appears).
       const statusEventSeq = statusSeqByWorkstream.get(row.workstream_id);
       const recapEventSeq = recapSeqByWorkstream.get(row.workstream_id);
       await this.watches.report(row.workstream_id, threadId, report, previous, {
         fromWatch: news.fromWatch,
         ...(statusEventSeq !== undefined ? { statusEventSeq } : {}),
-        recapChanged: !news.fromWatch && recapChanged,
+        recapChanged: wakeForRecap,
         ...(recapEventSeq !== undefined ? { recapEventSeq } : {}),
         prEventToWatchers: prForWatchers,
         ...(startedCoordinatorWatcher ? { excludeWatcher: startedCoordinatorWatcher } : {}),

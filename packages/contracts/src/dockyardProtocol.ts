@@ -136,6 +136,8 @@ export const FinishedTurn = Schema.Struct({
   error: Schema.optional(Schema.String),
   /** The delivery that started it, if one did. */
   deliveryId: Schema.optional(DeliveryId),
+  /** True when the turn was triggered by a watch wake (workstream or thread watch). */
+  fromWatch: Schema.optional(Schema.Boolean),
   /** The last message its agent wrote. */
   text: Schema.optional(Schema.String),
 });

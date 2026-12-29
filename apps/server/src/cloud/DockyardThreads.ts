@@ -751,15 +751,20 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     ): ThreadAbout | undefined => {
       const known = described.get(thread.id);
       if (known === undefined || thread.deletedAt !== null) return undefined;
-      // Drop stale blockers and next steps once a newer turn finishes, until its recap lands.
-      const recapForReport =
+      // Drop stale blockers and next steps once a newer turn finishes idle, until its recap lands.
+      let recapForReport = known;
+      if (
         known !== null &&
         state.type === "idle" &&
+        state.backgroundWork !== true &&
         state.lastTurn !== null &&
         state.lastTurn.outcome !== "removed" &&
-        known.turnId !== state.lastTurn.id
-          ? { ...known, next: null, blocked: null, needsUser: null }
-          : known;
+        known.turnId !== state.lastTurn.id &&
+        (known.next !== null || known.blocked !== null || known.needsUser !== null)
+      ) {
+        recapForReport = { ...known, next: null, blocked: null, needsUser: null };
+        described.set(thread.id, recapForReport);
+      }
       return {
         ...threadAbout(thread),
         ...(recapForReport === null ? {} : { recap: recapForReport }),

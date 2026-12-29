@@ -1,10 +1,11 @@
 import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  Delivery,
-  DeliveryPolicy,
-  ReportedPullRequest,
-  ThreadAbout,
-  ThreadState,
+import {
+  WORKSTREAM_WATCH_PREFIX,
+  type Delivery,
+  type DeliveryPolicy,
+  type ReportedPullRequest,
+  type ThreadAbout,
+  type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import type {
   OrchestrationV2Run,
@@ -19,6 +20,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 
 const DELIVERY_MESSAGE_PREFIX = "message:dockyard-delivery:";
+const THREAD_WATCH_MESSAGE_PREFIX = "message:thread-watch:";
 
 export const deliveryMessageId = (deliveryId: Delivery["id"]) =>
   MessageId.make(`${DELIVERY_MESSAGE_PREFIX}${deliveryId}`);
@@ -108,6 +110,10 @@ export function threadState(
   if (thread.limitRecovery?.autoResume === true) return { type: "working" };
 
   const deliveryId = latest === null ? null : deliveryOf(latest);
+  const fromWatch =
+    latest !== null &&
+    (deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX) === true ||
+      latest.userMessageId.startsWith(THREAD_WATCH_MESSAGE_PREFIX));
   return {
     type: "idle",
     lastTurn:
@@ -119,6 +125,7 @@ export function threadState(
             endedAt: DateTime.formatIso(latest.completedAt ?? latest.requestedAt),
             ...(latest.status === "failed" && thread.lastError ? { error: thread.lastError } : {}),
             ...(deliveryId === null ? {} : { deliveryId }),
+            ...(fromWatch ? { fromWatch: true } : {}),
           },
     ...(backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
       ? { backgroundWork: true }
