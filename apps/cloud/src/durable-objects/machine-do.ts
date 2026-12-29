@@ -16,15 +16,17 @@ import { DurableObject } from "cloudflare:workers";
 import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import {
-  ALARM_HISTORY_PRUNE_MAX_BYTES,
-  CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+  ALARM_HISTORY_PRUNE_MAX_CHUNKS,
+  CONSTRUCTOR_HISTORY_PRUNE_MAX_CHUNKS,
   HISTORY_PRUNE_ALARM_DELAY_MS,
+  MACHINE_HISTORY_CHUNK_BYTES,
   MACHINE_HISTORY_MAX_THREAD_BYTES,
-  MACHINE_HISTORY_THREAD_BUDGET_BYTES,
+  MACHINE_HISTORY_MAX_THREAD_CHUNKS,
   deleteHistoryEntryInChunks,
+  historyChunkCountForBytes,
   isSqliteStorageFullError,
   pruneThreadHistory,
-  totalThreadHistoryBytes,
+  totalThreadHistoryChunks,
 } from "../lib/machine-history.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
@@ -125,8 +127,8 @@ export class MachineDO extends DurableObject<AppEnv> {
     super(ctx, env);
     // Recover before migrations so a DO already at Cloudflare's 10 GB SQLite cap can still boot.
     const initialPrune = pruneThreadHistory(ctx.storage.sql, {
-      targetBytes: MACHINE_HISTORY_THREAD_BUDGET_BYTES,
-      maxDeleteBytes: CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+      targetChunks: MACHINE_HISTORY_MAX_THREAD_CHUNKS,
+      maxDeleteChunks: CONSTRUCTOR_HISTORY_PRUNE_MAX_CHUNKS,
     });
     const migrations = [
       {
@@ -164,8 +166,8 @@ export class MachineDO extends DurableObject<AppEnv> {
     } catch (error) {
       if (!isSqliteStorageFullError(error)) throw error;
       const emergency = pruneThreadHistory(ctx.storage.sql, {
-        targetBytes: 0,
-        maxDeleteBytes: CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+        targetChunks: 0,
+        maxDeleteChunks: CONSTRUCTOR_HISTORY_PRUNE_MAX_CHUNKS,
       });
       needsMorePrune = needsMorePrune || emergency.moreToPrune;
       runSqlMigrations(ctx.storage.sql, migrations);
@@ -493,8 +495,8 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.historyPruneAt !== null && this.historyPruneAt <= Date.now()) {
       this.historyPruneAt = null;
       const result = pruneThreadHistory(this.ctx.storage.sql, {
-        targetBytes: MACHINE_HISTORY_THREAD_BUDGET_BYTES,
-        maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+        targetChunks: MACHINE_HISTORY_MAX_THREAD_CHUNKS,
+        maxDeleteChunks: ALARM_HISTORY_PRUNE_MAX_CHUNKS,
       });
       if (result.moreToPrune) {
         this.historyPruneAt = Date.now() + HISTORY_PRUNE_ALARM_DELAY_MS;
@@ -785,8 +787,8 @@ export class MachineDO extends DurableObject<AppEnv> {
         } catch (error) {
           if (!isSqliteStorageFullError(error)) throw error;
           pruneThreadHistory(sql, {
-            targetBytes: Math.floor(MACHINE_HISTORY_THREAD_BUDGET_BYTES / 2),
-            maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+            targetChunks: Math.floor(MACHINE_HISTORY_MAX_THREAD_CHUNKS / 2),
+            maxDeleteChunks: ALARM_HISTORY_PRUNE_MAX_CHUNKS,
             excludeName: name,
           });
           this.scheduleHistoryPrune();
@@ -795,16 +797,17 @@ export class MachineDO extends DurableObject<AppEnv> {
         return true;
       }
       let storeBody = true;
-      const otherBytes = totalThreadHistoryBytes(sql, name);
-      if (otherBytes + body.byteLength > MACHINE_HISTORY_THREAD_BUDGET_BYTES) {
+      const incomingChunks = historyChunkCountForBytes(body.byteLength);
+      const otherChunks = totalThreadHistoryChunks(sql, name);
+      if (otherChunks + incomingChunks > MACHINE_HISTORY_MAX_THREAD_CHUNKS) {
         const pruned = pruneThreadHistory(sql, {
-          targetBytes: Math.max(0, MACHINE_HISTORY_THREAD_BUDGET_BYTES - body.byteLength),
-          maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+          targetChunks: Math.max(0, MACHINE_HISTORY_MAX_THREAD_CHUNKS - incomingChunks),
+          maxDeleteChunks: ALARM_HISTORY_PRUNE_MAX_CHUNKS,
           excludeName: name,
         });
         if (pruned.moreToPrune) {
           this.scheduleHistoryPrune();
-          if (pruned.deletedBytes < body.byteLength) {
+          if (pruned.deletedChunks < incomingChunks) {
             storeBody = false;
           }
         }
@@ -813,12 +816,12 @@ export class MachineDO extends DurableObject<AppEnv> {
         this.ctx.storage.transactionSync(() => {
           sql.exec("DELETE FROM history WHERE name=?", name);
           if (includeBody) {
-            for (let start = 0; start < body.byteLength; start += 512 * 1024) {
+            for (let start = 0; start < body.byteLength; start += MACHINE_HISTORY_CHUNK_BYTES) {
               sql.exec(
                 "INSERT INTO history VALUES(?,?,?)",
                 name,
                 start,
-                body.slice(start, start + 512 * 1024),
+                body.slice(start, start + MACHINE_HISTORY_CHUNK_BYTES),
               );
             }
           }
@@ -830,8 +833,8 @@ export class MachineDO extends DurableObject<AppEnv> {
       } catch (error) {
         if (!isSqliteStorageFullError(error)) throw error;
         pruneThreadHistory(sql, {
-          targetBytes: Math.floor(MACHINE_HISTORY_THREAD_BUDGET_BYTES / 2),
-          maxDeleteBytes: ALARM_HISTORY_PRUNE_MAX_BYTES,
+          targetChunks: Math.floor(MACHINE_HISTORY_MAX_THREAD_CHUNKS / 2),
+          maxDeleteChunks: ALARM_HISTORY_PRUNE_MAX_CHUNKS,
           excludeName: name,
         });
         this.scheduleHistoryPrune();
@@ -853,13 +856,11 @@ export class MachineDO extends DurableObject<AppEnv> {
         sql.exec("DELETE FROM revisions WHERE name=?", row.name);
       }
     }
-    if (totalThreadHistoryBytes(sql) > MACHINE_HISTORY_THREAD_BUDGET_BYTES) {
+    if (totalThreadHistoryChunks(sql) > MACHINE_HISTORY_MAX_THREAD_CHUNKS) {
+      const shellChunks = historyChunkCountForBytes(body.byteLength);
       const pruned = pruneThreadHistory(sql, {
-        targetBytes: MACHINE_HISTORY_THREAD_BUDGET_BYTES,
-        maxDeleteBytes: Math.min(
-          ALARM_HISTORY_PRUNE_MAX_BYTES,
-          Math.max(body.byteLength * 2, 16 * 1024 * 1024),
-        ),
+        targetChunks: MACHINE_HISTORY_MAX_THREAD_CHUNKS,
+        maxDeleteChunks: Math.min(ALARM_HISTORY_PRUNE_MAX_CHUNKS, Math.max(shellChunks * 2, 32)),
       });
       if (pruned.moreToPrune) {
         this.scheduleHistoryPrune();
@@ -868,12 +869,12 @@ export class MachineDO extends DurableObject<AppEnv> {
     const writeShell = () => {
       this.ctx.storage.transactionSync(() => {
         sql.exec("DELETE FROM history WHERE name=?", name);
-        for (let start = 0; start < body.byteLength; start += 512 * 1024) {
+        for (let start = 0; start < body.byteLength; start += MACHINE_HISTORY_CHUNK_BYTES) {
           sql.exec(
             "INSERT INTO history VALUES(?,?,?)",
             name,
             start,
-            body.slice(start, start + 512 * 1024),
+            body.slice(start, start + MACHINE_HISTORY_CHUNK_BYTES),
           );
         }
         sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
@@ -890,8 +891,8 @@ export class MachineDO extends DurableObject<AppEnv> {
     } catch (error) {
       if (!isSqliteStorageFullError(error)) throw error;
       pruneThreadHistory(sql, {
-        targetBytes: 0,
-        maxDeleteBytes: CONSTRUCTOR_HISTORY_PRUNE_MAX_BYTES,
+        targetChunks: 0,
+        maxDeleteChunks: CONSTRUCTOR_HISTORY_PRUNE_MAX_CHUNKS,
       });
       this.scheduleHistoryPrune();
       writeShell();
@@ -990,12 +991,14 @@ export class MachineDO extends DurableObject<AppEnv> {
   history(owner: string, name: string) {
     if (this.machine?.owner !== owner) return null;
     const rows = this.ctx.storage.sql
-      .exec<{ content: ArrayBuffer }>(
-        "SELECT content FROM history WHERE name=? ORDER BY part",
+      .exec<{ part: number; content: ArrayBuffer }>(
+        "SELECT part, content FROM history WHERE name=? ORDER BY part",
         name,
       )
       .toArray();
-    return rows.length ? new Blob(rows.map((row) => row.content)).arrayBuffer() : null;
+    return rows.length && rows[0]!.part === 0
+      ? new Blob(rows.map((row) => row.content)).arrayBuffer()
+      : null;
   }
   private call(op: string, payload: unknown): Promise<Reply> {
     const ws = this.host;

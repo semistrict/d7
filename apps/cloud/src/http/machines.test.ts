@@ -16,9 +16,10 @@ import { MachineDO } from "../durable-objects/machine-do.ts";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardThemeAsset, resolvePublicIconAssetPath } from "../lib/dockyard-theme.ts";
 import {
+  MACHINE_HISTORY_CHUNK_BYTES,
   MACHINE_HISTORY_MAX_THREAD_BYTES,
   pruneThreadHistory,
-  totalThreadHistoryBytes,
+  totalThreadHistoryChunks,
 } from "../lib/machine-history.ts";
 import { createDurableObjectState } from "../testing/durableObject.ts";
 import { machineTransport } from "./machines.ts";
@@ -182,10 +183,10 @@ describe("machine history storage budget and recovery", () => {
     ).toBe(true);
 
     const first = pruneThreadHistory(state.storage.sql, {
-      targetBytes: 1200,
-      maxDeleteBytes: 1000,
+      targetChunks: 1,
+      maxDeleteChunks: 1,
     });
-    expect(first).toEqual({ deletedBytes: 1000, remainingBytes: 2000, moreToPrune: true });
+    expect(first).toEqual({ deletedChunks: 1, remainingChunks: 2, moreToPrune: true });
     expect(machine.history("gh:1", "thread:old")).toBeNull();
     expect(machine.history("gh:1", "thread:mid")).not.toBeNull();
     expect(machine.history("gh:1", "thread:new")).not.toBeNull();
@@ -199,13 +200,40 @@ describe("machine history storage budget and recovery", () => {
     });
 
     const second = pruneThreadHistory(state.storage.sql, {
-      targetBytes: 1200,
-      maxDeleteBytes: 2000,
+      targetChunks: 1,
+      maxDeleteChunks: 4,
     });
-    expect(second).toEqual({ deletedBytes: 1000, remainingBytes: 1000, moreToPrune: false });
+    expect(second).toEqual({ deletedChunks: 1, remainingChunks: 1, moreToPrune: false });
     expect(machine.history("gh:1", "thread:mid")).toBeNull();
     expect(machine.history("gh:1", "thread:new")).not.toBeNull();
-    expect(totalThreadHistoryBytes(state.storage.sql)).toBe(1000);
+    expect(totalThreadHistoryChunks(state.storage.sql)).toBe(1);
+  });
+
+  it("bounds chunk deletion for multi-chunk threads and hides partially evicted bodies", () => {
+    const state = createDurableObjectState();
+    const machine = new MachineDO(state, {} as AppEnv);
+    machine.enroll("gh:1");
+    state.storage.sql.exec("UPDATE machine SET environmentId='env-1', label='Mac'");
+
+    // Three 512 KiB chunks for one thread.
+    const multiChunk = new ArrayBuffer(MACHINE_HISTORY_CHUNK_BYTES * 2 + 128);
+    expect(machine.save("env-1", "thread:huge", "2026-01-01T00:00:00.000Z", multiChunk)).toBe(true);
+    expect(totalThreadHistoryChunks(state.storage.sql)).toBe(3);
+
+    const partial = pruneThreadHistory(state.storage.sql, {
+      targetChunks: 0,
+      maxDeleteChunks: 1,
+    });
+    expect(partial).toEqual({ deletedChunks: 1, remainingChunks: 2, moreToPrune: true });
+    // Chunk 0 was removed first so history() never returns truncated JSON while draining.
+    expect(machine.history("gh:1", "thread:huge")).toBeNull();
+
+    const finish = pruneThreadHistory(state.storage.sql, {
+      targetChunks: 0,
+      maxDeleteChunks: 10,
+    });
+    expect(finish).toEqual({ deletedChunks: 2, remainingChunks: 0, moreToPrune: false });
+    expect(totalThreadHistoryChunks(state.storage.sql)).toBe(0);
   });
 
   it("records revisions without storing oversized thread snapshots", () => {
