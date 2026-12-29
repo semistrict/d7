@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   buildWorkstreamCoordinatorIdentity,
   buildWorkstreamCoordinatorPrompt,
+  createWorkstreamCoordinatorModelSaver,
   sanitizeWorkstreamCoordinatorModelSelection,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorLeaseState,
@@ -20,7 +21,7 @@ import { createModelSelection, pickModelSelection } from "@t3tools/shared/model"
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowRightLeftIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import { mergeEnvironmentSettings, useClientSettings } from "~/hooks/useSettings";
 import { newMessageId } from "~/lib/utils";
@@ -56,6 +57,11 @@ import {
   type LaunchTarget,
 } from "./threadLaunchTarget";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
+
+const coordinatorModelSaver = createWorkstreamCoordinatorModelSaver(
+  (workstreamId, coordinatorModelSelection) =>
+    updateWorkstream(workstreamId, { coordinatorModelSelection }),
+);
 
 function CoordinatorStatusBadge({
   status,
@@ -156,7 +162,6 @@ export function WorkstreamCoordinatorCard({
     readonly environmentId: EnvironmentId;
     readonly selection: ModelSelection;
   } | null>(null);
-  const selectionSaveSeqRef = useRef(0);
 
   const coordinator = workstream.coordinator ?? null;
   const leaseState = coordinator?.leaseState ?? null;
@@ -221,12 +226,12 @@ export function WorkstreamCoordinatorCard({
     workstream.coordinatorModelSelection,
     activeLocalCoordinatorShell?.modelSelection ?? null,
   );
-  const coordinatorModelSelection =
-    (targetEnvironmentId !== null &&
+  const hasExplicitModelOverride =
+    targetEnvironmentId !== null &&
     selectedModelOverride?.workstreamId === workstream.id &&
-    selectedModelOverride.environmentId === targetEnvironmentId
-      ? selectedModelOverride.selection
-      : null) ?? resolvedCoordinatorModel;
+    selectedModelOverride.environmentId === targetEnvironmentId;
+  const coordinatorModelSelection =
+    (hasExplicitModelOverride ? selectedModelOverride.selection : null) ?? resolvedCoordinatorModel;
   const providerEntries = providerInstanceEntriesFor(targetProviders, targetSettings, null);
   const modelOptionsByInstance = getCustomModelOptionsByInstance(
     mergeEnvironmentSettings(targetSettings, clientSettings),
@@ -242,8 +247,6 @@ export function WorkstreamCoordinatorCard({
   const handleSelectCoordinatorModel = (nextSelection: ModelSelection) => {
     if (!targetEnvironmentId) return;
     const workstreamId = workstream.id;
-    const saveSeq = selectionSaveSeqRef.current + 1;
-    selectionSaveSeqRef.current = saveSeq;
     setSelectedModelOverride({
       workstreamId,
       environmentId: targetEnvironmentId,
@@ -255,10 +258,8 @@ export function WorkstreamCoordinatorCard({
     });
     const persistedSelection = sanitizeWorkstreamCoordinatorModelSelection(nextSelection);
     if (!persistedSelection) return;
-    void updateWorkstream(workstreamId, {
-      coordinatorModelSelection: persistedSelection,
-    }).then((result) => {
-      if (selectionSaveSeqRef.current !== saveSeq) return;
+    coordinatorModelSaver.enqueue(workstreamId, persistedSelection, (result, isLatest) => {
+      if (!isLatest) return;
       setSelectedModelOverride((current) =>
         current?.workstreamId === workstreamId && current.environmentId === targetEnvironmentId
           ? null
@@ -288,6 +289,8 @@ export function WorkstreamCoordinatorCard({
       return;
     }
 
+    const shouldPersistModelSelection =
+      hasExplicitModelOverride || !workstream.coordinatorModelSelection;
     setBusyAction(mode);
     const launched = await launchOnTarget(target, {
       title: identity.name,
@@ -350,8 +353,10 @@ export function WorkstreamCoordinatorCard({
       });
     }
 
-    const persistedModelSelection =
-      sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection);
+    await coordinatorModelSaver.flush(workstream.id);
+    const persistedModelSelection = shouldPersistModelSelection
+      ? sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection)
+      : null;
     const assigned = await setWorkstreamCoordinator(workstream.id, {
       threadId: launched.threadId,
       environmentId: launched.environmentId,
@@ -444,14 +449,16 @@ export function WorkstreamCoordinatorCard({
       result.data.workstream,
       result.data.coordinatorThread ?? null,
     );
-    if (!result.data.workstream.coordinatorModelSelection && coordinatorModelSelection) {
+    if (
+      !result.data.workstream.coordinatorModelSelection &&
+      coordinatorModelSelection &&
+      !coordinatorModelSaver.hasPendingOrInFlight(workstream.id)
+    ) {
       const persistedSelection =
         sanitizeWorkstreamCoordinatorModelSelection(coordinatorModelSelection);
       if (persistedSelection) {
-        void updateWorkstream(workstream.id, {
-          coordinatorModelSelection: persistedSelection,
-        }).then((saved) => {
-          if (saved.ok) {
+        coordinatorModelSaver.enqueue(workstream.id, persistedSelection, (saved, isLatest) => {
+          if (saved.ok && isLatest) {
             applyWorkstreamUpserted(saved.data.workstream);
           }
         });

@@ -40,7 +40,7 @@ import {
   workstreamCoordinatorAvatarSeed,
 } from "@t3tools/contracts/workstreams";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { replaceHiddenModel } from "@t3tools/shared/listedModels";
+import { isCoordinatorProviderUsable, replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { formatLegacyNotificationDetail } from "@t3tools/shared/orchestrationV2NotificationDetail";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -633,7 +633,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       return providers.some(
         (provider) =>
           provider.instanceId === selection.instanceId &&
-          provider.status !== "disabled" &&
+          isCoordinatorProviderUsable(provider) &&
           (!settings ||
             resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)),
       );
@@ -656,13 +656,21 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
           projectSettings?.defaultModelSelection ?? settings.defaultModelSelection,
         ))
       : workstreamSelection;
-    const fallbackProvider = providers.find(
-      (provider) =>
-        provider.status !== "disabled" &&
-        (!settings ||
-          resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)) &&
-        provider.models.length > 0,
-    );
+    const fallbackProvider =
+      providers.find(
+        (provider) =>
+          isCoordinatorProviderUsable(provider) &&
+          (!settings ||
+            resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)) &&
+          provider.models.length > 0,
+      ) ??
+      providers.find(
+        (provider) =>
+          provider.status !== "disabled" &&
+          (!settings ||
+            resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)) &&
+          provider.models.length > 0,
+      );
     const modelSelection =
       configuredSelection ??
       (fallbackProvider && fallbackProvider.models[0]

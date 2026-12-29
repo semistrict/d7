@@ -1,7 +1,7 @@
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  parseWorkstreamCoordinatorModelSelectionInput,
   parseWorkstreamWatchFilter,
-  sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
   WORKSTREAM_SYNC_BATCH,
   type WorkstreamCoordinatorModelSelection,
@@ -303,16 +303,12 @@ export async function handleDockyardMultiplayerRoutes(
       typeof body?.avatarSeed === "string" ? body.avatarSeed.trim() || null : null;
     let modelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
     if (body?.modelSelection !== undefined) {
-      if (
-        body.modelSelection !== null &&
-        (typeof body.modelSelection !== "object" || Array.isArray(body.modelSelection))
-      ) {
-        return json({ error: "modelSelection must be an object or null." }, 400);
-      }
-      modelSelection =
-        body.modelSelection === null
-          ? null
-          : sanitizeWorkstreamCoordinatorModelSelection(body.modelSelection);
+      const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+        body.modelSelection,
+        "modelSelection",
+      );
+      if (!parsed.ok) return json({ error: parsed.error }, 400);
+      modelSelection = parsed.value;
     }
 
     const existingAccess = await orgDo
@@ -676,17 +672,12 @@ export async function handleDockyardMultiplayerRoutes(
       }
       let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
       if (body.coordinatorModelSelection !== undefined) {
-        if (
-          body.coordinatorModelSelection !== null &&
-          (typeof body.coordinatorModelSelection !== "object" ||
-            Array.isArray(body.coordinatorModelSelection))
-        ) {
-          return json({ error: "coordinatorModelSelection must be an object or null." }, 400);
-        }
-        coordinatorModelSelection =
-          body.coordinatorModelSelection === null
-            ? null
-            : sanitizeWorkstreamCoordinatorModelSelection(body.coordinatorModelSelection);
+        const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+          body.coordinatorModelSelection,
+          "coordinatorModelSelection",
+        );
+        if (!parsed.ok) return json({ error: parsed.error }, 400);
+        coordinatorModelSelection = parsed.value;
       }
 
       const workstream = await orgDo.createWorkstream({
@@ -1392,17 +1383,12 @@ export async function handleDockyardMultiplayerRoutes(
       }
       let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null | undefined;
       if (body.coordinatorModelSelection !== undefined) {
-        if (
-          body.coordinatorModelSelection !== null &&
-          (typeof body.coordinatorModelSelection !== "object" ||
-            Array.isArray(body.coordinatorModelSelection))
-        ) {
-          return json({ error: "coordinatorModelSelection must be an object or null." }, 400);
-        }
-        coordinatorModelSelection =
-          body.coordinatorModelSelection === null
-            ? null
-            : sanitizeWorkstreamCoordinatorModelSelection(body.coordinatorModelSelection);
+        const parsed = parseWorkstreamCoordinatorModelSelectionInput(
+          body.coordinatorModelSelection,
+          "coordinatorModelSelection",
+        );
+        if (!parsed.ok) return json({ error: parsed.error }, 400);
+        coordinatorModelSelection = parsed.value;
       }
       const updated = await orgDo.updateWorkstream(
         wsId,

@@ -17,6 +17,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { isCoordinatorProviderUsable } from "@t3tools/shared/listedModels";
 import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { newThreadId, randomUUID } from "~/lib/utils";
@@ -200,6 +201,8 @@ function matchSelectableModelSelection(
   selection: ModelSelection | null | undefined,
 ): ModelSelection | null {
   if (!selection) return null;
+  const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
+  if (!provider || !isCoordinatorProviderUsable(provider)) return null;
   const matched = resolveDefaultProviderModelSelection(providers, selection);
   return matched && matched.instanceId === selection.instanceId ? matched : null;
 }

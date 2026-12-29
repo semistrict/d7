@@ -387,6 +387,90 @@ export function toCoordinatorModelSelection(
   );
 }
 
+export interface WorkstreamCoordinatorModelSaveResult {
+  readonly ok: boolean;
+  readonly error?: string | undefined;
+}
+
+/**
+ * Serializes and coalesces coordinator model saves per workstream so rapid picker edits
+ * (e.g. model + effort + tier) never persist out of order on the server.
+ */
+export function createWorkstreamCoordinatorModelSaver<
+  TResult extends WorkstreamCoordinatorModelSaveResult,
+>(
+  save: (workstreamId: string, selection: WorkstreamCoordinatorModelSelection) => Promise<TResult>,
+) {
+  const queues = new Map<
+    string,
+    {
+      inFlight: boolean;
+      pending: {
+        readonly selection: WorkstreamCoordinatorModelSelection;
+        readonly onSettled?: ((result: TResult, isLatest: boolean) => void) | undefined;
+      } | null;
+      waiters: Array<() => void>;
+    }
+  >();
+
+  const drain = async (workstreamId: string): Promise<void> => {
+    const queue = queues.get(workstreamId);
+    if (!queue || queue.inFlight) return;
+    queue.inFlight = true;
+    try {
+      while (queue.pending !== null) {
+        const current = queue.pending;
+        queue.pending = null;
+        const result = await save(workstreamId, current.selection);
+        const isLatest = queue.pending === null;
+        current.onSettled?.(result, isLatest);
+      }
+    } finally {
+      queue.inFlight = false;
+      if (queue.pending !== null) {
+        void drain(workstreamId);
+      } else {
+        const waiters = queue.waiters;
+        queues.delete(workstreamId);
+        for (const resolve of waiters) {
+          resolve();
+        }
+      }
+    }
+  };
+
+  return {
+    enqueue(
+      workstreamId: string,
+      selection: WorkstreamCoordinatorModelSelection,
+      onSettled?: (result: TResult, isLatest: boolean) => void,
+    ): void {
+      let queue = queues.get(workstreamId);
+      if (!queue) {
+        queue = { inFlight: false, pending: null, waiters: [] };
+        queues.set(workstreamId, queue);
+      }
+      queue.pending = { selection, onSettled };
+      if (!queue.inFlight) {
+        void drain(workstreamId);
+      }
+    },
+    hasPendingOrInFlight(workstreamId: string): boolean {
+      const queue = queues.get(workstreamId);
+      return Boolean(queue && (queue.inFlight || queue.pending !== null));
+    },
+    flush(workstreamId: string): Promise<void> {
+      const queue = queues.get(workstreamId);
+      if (!queue || (!queue.inFlight && queue.pending === null)) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        queue.waiters.push(resolve);
+      });
+    },
+  };
+}
+
 /**
  * Resolves the set of thread IDs associated with a workstream from its detail,
  * coordinator, pending drafts, and (while detail is loading) thread-access snapshots.

@@ -1,3 +1,4 @@
+import { createWorkstreamCoordinatorModelSaver } from "@t3tools/client-runtime/workstreams";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   clearDockyardContext,
@@ -1621,5 +1622,123 @@ describe("multiplayerLiveStore", () => {
       model: "claude-opus-4-6",
       options: [{ id: "reasoningEffort", value: "medium" }],
     });
+
+    // Reject a provider whose CLI is definitively missing (installed=false, status=error),
+    // while still allowing a provider still awaiting its first probe (status=warning).
+    const providersWithMissingCli = [
+      {
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        displayName: "Claude",
+        enabled: true,
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unknown" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "claude-opus-4-6", name: "Opus 4.6", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "gpt-6.3-astra", name: "6.3 Astra", isDefault: true, isCustom: false }],
+        slashCommands: [],
+        skills: [],
+      },
+    ] as never;
+    const codexDefaultConfig = {
+      settings: {
+        workstreamCoordinatorModelSelection: {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+        },
+      },
+    } as never;
+    expect(
+      resolveCoordinatorModelSelection(providersWithMissingCli, codexDefaultConfig, null, null, {
+        instanceId: "claudeAgent",
+        model: "claude-opus-4-6",
+      }),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+    });
+  });
+
+  it("serializes and coalesces rapid coordinator model saves per workstream", async () => {
+    const dispatched: Array<{
+      readonly selection: unknown;
+      readonly resolve: (result: { readonly ok: true }) => void;
+    }> = [];
+    const settled: Array<{ readonly model: string; readonly isLatest: boolean }> = [];
+    const saver = createWorkstreamCoordinatorModelSaver(
+      (_workstreamId, selection) =>
+        new Promise<{ readonly ok: true }>((resolve) => {
+          dispatched.push({ selection, resolve });
+        }),
+    );
+
+    saver.enqueue("ws_1", { instanceId: "codex", model: "model-1" }, (_result, isLatest) =>
+      settled.push({ model: "model-1", isLatest }),
+    );
+    saver.enqueue(
+      "ws_1",
+      {
+        instanceId: "codex",
+        model: "model-2",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      },
+      (_result, isLatest) => settled.push({ model: "model-2", isLatest }),
+    );
+    saver.enqueue(
+      "ws_1",
+      {
+        instanceId: "codex",
+        model: "model-2",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "fast" },
+        ],
+      },
+      (_result, isLatest) => settled.push({ model: "model-2-final", isLatest }),
+    );
+
+    // Only the first save is dispatched immediately; the next two coalesce until it finishes.
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.selection).toEqual({ instanceId: "codex", model: "model-1" });
+
+    dispatched[0]!.resolve({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[1]?.selection).toEqual({
+      instanceId: "codex",
+      model: "model-2",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "serviceTier", value: "fast" },
+      ],
+    });
+    expect(settled).toEqual([{ model: "model-1", isLatest: false }]);
+
+    const flushPromise = saver.flush("ws_1");
+    dispatched[1]!.resolve({ ok: true });
+    await flushPromise;
+
+    expect(settled).toEqual([
+      { model: "model-1", isLatest: false },
+      { model: "model-2-final", isLatest: true },
+    ]);
+    expect(saver.hasPendingOrInFlight("ws_1")).toBe(false);
   });
 });

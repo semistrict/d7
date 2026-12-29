@@ -129,7 +129,9 @@ export function useRestartPersistentAgent() {
         title: identity.name,
         branch: launched.branch,
         avatarSeed: identity.avatarSeed,
-        ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
+        ...(!workstream.coordinatorModelSelection && persistedModelSelection
+          ? { modelSelection: persistedModelSelection }
+          : {}),
       });
       if (updated.ok) {
         applyWorkstreamThreadsUpdated(

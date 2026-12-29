@@ -21,6 +21,7 @@ import {
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
   workstreamCoordinatorAvatarSeed,
+  type WorkstreamCoordinatorModelSelection,
   type WorkstreamTaskPriority,
 } from "@t3tools/contracts/workstreams";
 import * as Cache from "effect/Cache";
@@ -165,6 +166,7 @@ export interface DockyardCreateWorkstreamPayload {
   readonly teamSlug?: string | null | undefined;
   readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
 }
 
 export interface DockyardUpdateWorkstreamPayload {
@@ -175,6 +177,7 @@ export interface DockyardUpdateWorkstreamPayload {
   readonly teamSlug?: string | null | undefined;
   readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
+  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
 }
 
 export interface DockyardAddWorkstreamItemPayload {

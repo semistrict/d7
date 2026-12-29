@@ -370,6 +370,8 @@ export interface WorkstreamCoordinatorModelSelection {
 }
 
 const MAX_COORDINATOR_MODEL_OPTIONS = 32;
+const COORDINATOR_INSTANCE_ID_MAX_CHARS = 64;
+const COORDINATOR_INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 export function sanitizeWorkstreamCoordinatorModelSelection(
   raw: unknown,
@@ -382,9 +384,16 @@ export function sanitizeWorkstreamCoordinatorModelSelection(
       : typeof obj.provider === "string"
         ? obj.provider
         : "";
-  const instanceId = rawInstanceId.trim().slice(0, 256);
+  const instanceId = rawInstanceId.trim();
   const model = typeof obj.model === "string" ? obj.model.trim().slice(0, 256) : "";
-  if (!instanceId || !model) return null;
+  if (
+    !instanceId ||
+    instanceId.length > COORDINATOR_INSTANCE_ID_MAX_CHARS ||
+    !COORDINATOR_INSTANCE_ID_PATTERN.test(instanceId) ||
+    !model
+  ) {
+    return null;
+  }
 
   const options: Array<WorkstreamCoordinatorModelOption> = [];
   const seenIds = new Set<string>();
@@ -417,6 +426,28 @@ export function sanitizeWorkstreamCoordinatorModelSelection(
   }
 
   return options.length > 0 ? { instanceId, model, options } : { instanceId, model };
+}
+
+export function parseWorkstreamCoordinatorModelSelectionInput(
+  raw: unknown,
+  fieldName = "coordinatorModelSelection",
+):
+  | { readonly ok: true; readonly value: WorkstreamCoordinatorModelSelection | null }
+  | { readonly ok: false; readonly error: string } {
+  if (raw === null) {
+    return { ok: true, value: null };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: `${fieldName} must be an object or null.` };
+  }
+  const sanitized = sanitizeWorkstreamCoordinatorModelSelection(raw);
+  if (!sanitized) {
+    return {
+      ok: false,
+      error: `${fieldName} must include a valid instanceId and non-empty model.`,
+    };
+  }
+  return { ok: true, value: sanitized };
 }
 
 /** Per-workstream defaults applied when starting new threads or running workstream tasks. */

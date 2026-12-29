@@ -7841,6 +7841,52 @@ it("remembers coordinatorModelSelection on workstreams across edits, stops, and 
   const stopped = (await stopRes!.json()) as { workstream: WorkstreamSummary };
   expect(stopped.workstream.coordinator).toBeNull();
   expect(stopped.workstream.coordinatorModelSelection).toEqual(assignSelection);
+
+  // Malformed non-null coordinatorModelSelection returns 400 and preserves the saved preference.
+  const emptyPatchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ coordinatorModelSelection: {} }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(emptyPatchRes?.status).toBe(400);
+
+  const badInstancePatchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        coordinatorModelSelection: { instanceId: "bad id", model: "gpt-6.3-astra" },
+      }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(badInstancePatchRes?.status).toBe(400);
+
+  const preservedDetail = await orgDo.getWorkstream(wsId, {
+    userId: alice.userId,
+    userLogin: alice.githubLogin,
+    canWrite: true,
+  });
+  expect(preservedDetail?.workstream.coordinatorModelSelection).toEqual(assignSelection);
+
+  // Explicit null clears the saved preference cleanly.
+  const clearPatchRes = await handleDockyardRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${wsId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ coordinatorModelSelection: null }),
+    }),
+    envWithMachines,
+    alice,
+  );
+  expect(clearPatchRes?.status).toBe(200);
+  const cleared = (await clearPatchRes!.json()) as { workstream: WorkstreamSummary };
+  expect(cleared.workstream.coordinatorModelSelection).toBeNull();
 });
 
 it("tracks server-side machine online/offline status strictly per owner without cross-user broadcast", async () => {
