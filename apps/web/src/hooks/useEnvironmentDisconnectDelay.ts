@@ -3,6 +3,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useState } from "react";
 
 import { useDeadlinePassed } from "./useDeadline";
+import { usePageViewEpoch } from "./usePageViewEpoch";
 
 const DISCONNECT_DELAY_MS = 20_000;
 
@@ -11,17 +12,29 @@ export function useEnvironmentDisconnectDelay(unavailableEnvironmentId: Environm
 }
 
 /**
- * Whether `environmentId` has stayed the same non-null value for `delayMs`. Every change starts a
- * new delay, so leaving and returning to an id restarts it.
+ * Whether `environmentId` has stayed the same non-null value for `delayMs` while the page is in
+ * view. Every id change or return from background starts a new delay, so suspended time never
+ * consumes a reconnect grace period.
  */
 export function useEnvironmentStateHeldFor(environmentId: EnvironmentId | null, delayMs: number) {
-  const [held, setHeld] = useState(() => ({
-    environmentId,
-    deadline: deadlineAfter(delayMs),
-  }));
-  if (held.environmentId !== environmentId) {
-    setHeld({ environmentId, deadline: deadlineAfter(delayMs) });
+  const viewEpoch = usePageViewEpoch();
+  const activeEnvironmentId = viewEpoch === null ? null : environmentId;
+  const readHeld = () => ({
+    environmentId: activeEnvironmentId,
+    viewEpoch,
+    deadline: activeEnvironmentId === null ? null : deadlineAfter(delayMs),
+  });
+  const [held, setHeld] = useState(readHeld);
+  // Compute the deadline inside a lazy updater so the React Compiler cannot cache an earlier
+  // `deadlineAfter(delayMs)` reading across a `viewEpoch` change with the same `environmentId`.
+  if (held.environmentId !== activeEnvironmentId || held.viewEpoch !== viewEpoch) {
+    setHeld(readHeld);
   }
-  const elapsed = useDeadlinePassed(held.environmentId === null ? null : held.deadline);
-  return environmentId !== null && held.environmentId === environmentId && elapsed;
+  const elapsed = useDeadlinePassed(held.deadline);
+  return (
+    activeEnvironmentId !== null &&
+    held.environmentId === activeEnvironmentId &&
+    held.viewEpoch === viewEpoch &&
+    elapsed
+  );
 }

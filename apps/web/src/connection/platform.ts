@@ -131,18 +131,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
-const WEB_LONG_HIDDEN_AFTER_MS = 10_000;
-
-export function webPageReturnWakeup(
-  hiddenAtMs: number | null,
-  activeAtMs: number,
-  persisted = false,
-): "application-active" | "application-active-long" {
-  if (persisted) return "application-active-long";
-  return hiddenAtMs !== null && activeAtMs - hiddenAtMs >= WEB_LONG_HIDDEN_AFTER_MS
-    ? "application-active-long"
-    : "application-active";
-}
+export const webPageReturnWakeup = Wakeups.classifyWebPageReturnWakeup;
 
 const layerWakeups = Layer.effect(
   Wakeups.ConnectionWakeups,
@@ -159,39 +148,27 @@ const layerWakeups = Layer.effect(
           (unsubscribe) => Effect.sync(() => unsubscribe?.()),
         ).pipe(Effect.asVoid),
       ),
-      Stream.callback<"application-active" | "application-active-long">((queue) =>
+      Stream.callback<Wakeups.WebPageReturnWakeup>((queue) =>
         Effect.acquireRelease(
           Effect.gen(function* () {
             if (typeof window === "undefined") return () => {};
-            const nowMs = yield* Clock.currentTimeMillis;
-            let hiddenAtMs: number | null = isPageInView(window) ? null : nowMs;
-            let wasInView = isPageInView(window);
-            const emitReturn = (persisted: boolean) => {
-              const reason = webPageReturnWakeup(hiddenAtMs, Date.now(), persisted);
-              hiddenAtMs = null;
-              Queue.offerUnsafe(queue, reason);
+            const deviceType = currentClientMetadata().deviceType;
+            const tracker = Wakeups.createWebPageReturnTracker({
+              initiallyVisible: isPageInView(window),
+              initialNowMs: yield* Clock.currentTimeMillis,
+              mobile: deviceType === "mobile" || deviceType === "tablet",
+            });
+            const offer = (reason: Wakeups.WebPageReturnWakeup | null) => {
+              if (reason !== null) Queue.offerUnsafe(queue, reason);
             };
             const unsubscribeVisibility = subscribePageInView(() => {
-              const inView = isPageInView(window);
-              if (!inView) {
-                if (hiddenAtMs === null) hiddenAtMs = Date.now();
-                wasInView = false;
-                return;
-              }
-              if (!wasInView) {
-                wasInView = true;
-                emitReturn(false);
-              }
+              offer(tracker.onVisibilityChange(isPageInView(window), Date.now()));
             }, window);
-            const onPageHide = () => {
-              if (hiddenAtMs === null) hiddenAtMs = Date.now();
-              wasInView = false;
+            const onPageHide = (event: PageTransitionEvent) => {
+              tracker.onPageHide(Date.now(), event.persisted);
             };
             const onPageShow = (event: PageTransitionEvent) => {
-              if (event.persisted && isPageInView(window)) {
-                wasInView = true;
-                emitReturn(true);
-              }
+              offer(tracker.onPageShow(isPageInView(window), Date.now(), event.persisted));
             };
             window.addEventListener("pagehide", onPageHide);
             window.addEventListener("pageshow", onPageShow);
