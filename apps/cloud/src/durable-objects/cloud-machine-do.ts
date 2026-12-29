@@ -109,6 +109,14 @@ import {
 import { createCloudPiBrowserExtension } from "../lib/cloud-pi-browser-tools.ts";
 import { createCloudPiForgeExtension } from "../lib/cloud-pi-forge-tools.ts";
 import {
+  buildGithubWorkspaceContext,
+  createCloudPiGithubWorkspaceExtension,
+  listGitHubDirectoryEntries,
+  readGitHubFileContents,
+  searchGitHubProjectEntries,
+  type CloudGithubWorkspaceContext,
+} from "../lib/cloud-pi-github-workspace-tools.ts";
+import {
   CLOUD_THREAD_TOOLS_MIGRATIONS,
   createCloudPiThreadExtension,
   deleteCloudScheduledTaskRpc,
@@ -173,6 +181,8 @@ interface ActiveTurnContext {
   readonly piSessionId: string;
   readonly canMutate: boolean;
   readonly isLiveCaller: boolean;
+  readonly workspaceRoot: string;
+  readonly repoContext: CloudGithubWorkspaceContext | null;
   readonly onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
   readonly onToolEnd?: (call: {
     readonly name: string;
@@ -594,6 +604,54 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       return this.#activeTurns.values().next().value ?? null;
     }
     return null;
+  }
+
+  #resolveThreadWorkspaceSync(threadId: string): {
+    readonly workspaceRoot: string;
+    readonly repoContext: CloudGithubWorkspaceContext | null;
+  } {
+    let workspaceRoot = "/home/agent/workspace";
+    let projectId: string | null = null;
+    let branch: string | null = null;
+    try {
+      const threadRow = this.ctx.storage.sql
+        .exec<{ project_id: string; payload_json: string }>(
+          "SELECT project_id, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ? LIMIT 1",
+          threadId,
+        )
+        .toArray()[0];
+      if (threadRow) {
+        projectId = threadRow.project_id;
+        try {
+          const parsed = JSON.parse(threadRow.payload_json) as { branch?: unknown };
+          if (typeof parsed.branch === "string" && parsed.branch.trim()) {
+            branch = parsed.branch.trim();
+          }
+        } catch {
+          // Ignore malformed thread payload JSON.
+        }
+      }
+      if (projectId) {
+        const projRow = this.ctx.storage.sql
+          .exec<{ workspace_root: string }>(
+            "SELECT workspace_root FROM projection_projects WHERE project_id = ? LIMIT 1",
+            projectId,
+          )
+          .toArray()[0];
+        if (projRow?.workspace_root) {
+          workspaceRoot = projRow.workspace_root;
+        }
+      }
+    } catch {
+      // Orchestration V2 projection tables may not be initialized yet.
+    }
+    const repoRow =
+      (projectId ? readCloudProjectRepoByProjectId(this.#sql, projectId) : null) ??
+      readCloudProjectRepoByWorkspaceRoot(this.#sql, workspaceRoot);
+    return {
+      workspaceRoot,
+      repoContext: repoRow ? buildGithubWorkspaceContext(repoRow, branch) : null,
+    };
   }
 
   #canMutateSession(conversationId?: string): boolean {
@@ -1921,11 +1979,25 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             registry.install(
               createCloudPiLinuxExtension({
                 getVm: () => this.#getVm(),
+                getWorkspaceRoot: (conversationId) =>
+                  this.#resolveTurnContext(conversationId)?.workspaceRoot ??
+                  "/home/agent/workspace",
                 getExtraEnv: () => ({
                   ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
                   ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
                 }),
                 canMutate,
+                onToolStart,
+                onToolEnd,
+              }),
+            );
+          } else {
+            registry.install(
+              createCloudPiGithubWorkspaceExtension({
+                env: this.env,
+                getOwner: () => this.#machine?.owner ?? null,
+                getWorkspaceContext: (conversationId) =>
+                  this.#resolveTurnContext(conversationId)?.repoContext ?? null,
                 onToolStart,
                 onToolEnd,
               }),
@@ -2241,12 +2313,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     let toolSeq = 0;
     const activeToolIds = new Map<string, string>();
+    const workspace = this.#resolveThreadWorkspaceSync(String(input.threadId));
     const turnCtx: ActiveTurnContext = {
       threadId: String(input.threadId),
       runId: runIdStr,
       piSessionId: session.id,
       canMutate,
       isLiveCaller: true,
+      workspaceRoot: workspace.workspaceRoot,
+      repoContext: workspace.repoContext,
       onToolStart: (call) => {
         const id = `${input.runId}-t${++toolSeq}`;
         activeToolIds.set(call.input, id);
@@ -2401,12 +2476,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     for (const row of rows) {
       if (this.#activeTurns.has(row.pi_session_id)) continue;
       const canMutate = row.interaction_mode !== "plan" && row.runtime_mode !== "approval-required";
+      const workspace = this.#resolveThreadWorkspaceSync(row.thread_id);
       this.#activeTurns.set(row.pi_session_id, {
         threadId: row.thread_id,
         runId: row.run_id,
         piSessionId: row.pi_session_id,
         canMutate,
         isLiveCaller: false,
+        workspaceRoot: workspace.workspaceRoot,
+        repoContext: workspace.repoContext,
       });
       if (!this.#activeSessionByThread.has(row.thread_id)) {
         this.#activeSessionByThread.set(row.thread_id, {
@@ -3288,6 +3366,64 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           refs,
           isRepo: listed.isRepo,
           hasPrimaryRemote: listed.hasOriginRemote,
+        };
+      },
+      listProjectEntries: async (input) => {
+        const repo = this.#findRepoByCwd(input.cwd);
+        if (!repo) {
+          return { entries: [], truncated: false };
+        }
+        const ctx = buildGithubWorkspaceContext(repo);
+        const result = await listGitHubDirectoryEntries({
+          env: this.env,
+          ownerUserId: machine.owner,
+          owner: ctx.owner,
+          repo: ctx.name,
+          ref: ctx.ref,
+          ...(input.directoryPath !== undefined ? { directoryPath: input.directoryPath } : {}),
+          subdirectory: ctx.subdirectory,
+        });
+        return {
+          entries: result.entries.map(({ path, kind }) => ({ path, kind })),
+          truncated: result.truncated,
+        };
+      },
+      searchProjectEntries: async (input) => {
+        const repo = this.#findRepoByCwd(input.cwd);
+        if (!repo) {
+          return { entries: [], truncated: false };
+        }
+        const ctx = buildGithubWorkspaceContext(repo);
+        return searchGitHubProjectEntries({
+          env: this.env,
+          ownerUserId: machine.owner,
+          owner: ctx.owner,
+          repo: ctx.name,
+          ref: ctx.ref,
+          query: input.query,
+          limit: input.limit,
+          ...(input.kind ? { kind: input.kind } : {}),
+          subdirectory: ctx.subdirectory,
+        });
+      },
+      readProjectFile: async (input) => {
+        const repo = this.#findRepoByCwd(input.cwd);
+        if (!repo) {
+          throw new Error(`No repository found for workspace ${input.cwd}.`);
+        }
+        const ctx = buildGithubWorkspaceContext(repo);
+        const res = await readGitHubFileContents({
+          env: this.env,
+          ownerUserId: machine.owner,
+          owner: ctx.owner,
+          repo: ctx.name,
+          ref: ctx.ref,
+          relativePath: input.relativePath,
+          subdirectory: ctx.subdirectory,
+        });
+        return {
+          ...res,
+          readOnly: !registeredVmFactory,
         };
       },
       writeProjectFile: async (input) => {

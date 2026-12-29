@@ -23,6 +23,10 @@ import {
 import { createCloudPiBrowserExtension } from "../lib/cloud-pi-browser-tools.ts";
 import { createCloudPiForgeExtension } from "../lib/cloud-pi-forge-tools.ts";
 import {
+  buildGithubWorkspaceContext,
+  createCloudPiGithubWorkspaceExtension,
+} from "../lib/cloud-pi-github-workspace-tools.ts";
+import {
   CLOUD_THREAD_TOOLS_MIGRATIONS,
   computeNextCronRunAt,
   createCloudPiThreadExtension,
@@ -2117,6 +2121,175 @@ describe("CloudMachineDO", () => {
       expect(writeChunks.every((chunk) => chunk.length <= 48_000)).toBe(true);
     } finally {
       registerCloudMachineVmFactory(null);
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("provides GitHub-backed ls/read/find/grep tools and project entry/file RPCs for cloned cloud repos", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://api.github.com/repos/semistrict/d7") {
+        return Response.json({
+          full_name: "semistrict/d7",
+          default_branch: "main",
+          html_url: "https://github.com/semistrict/d7",
+          private: true,
+        });
+      }
+      if (url === "https://api.github.com/repos/semistrict/d7/contents?ref=main") {
+        return Response.json([
+          { path: "README.md", name: "README.md", type: "file", size: 42 },
+          { path: "apps", name: "apps", type: "dir" },
+        ]);
+      }
+      if (url === "https://api.github.com/repos/semistrict/d7/contents/README.md?ref=main") {
+        return new Response("# Dockyard 7\nCloud workspace\n", { status: 200 });
+      }
+      if (url === "https://api.github.com/repos/semistrict/d7/git/trees/main?recursive=1") {
+        return Response.json({
+          truncated: false,
+          tree: [
+            { path: "README.md", type: "blob" },
+            { path: "apps", type: "tree" },
+            { path: "apps/cloud/src/server.ts", type: "blob" },
+          ],
+        });
+      }
+      if (url.startsWith("https://api.github.com/search/code?")) {
+        return Response.json({
+          total_count: 1,
+          items: [
+            {
+              path: "apps/cloud/src/server.ts",
+              text_matches: [{ fragment: "export { CloudMachineDO }" }],
+            },
+          ],
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    try {
+      const state = createDurableObjectState();
+      const env = makeTestEnv({
+        USER_PROFILE_DO: {
+          getByName: () => ({
+            getFreshForgeToken: async () => ({
+              provider: "github",
+              accessToken: "gho_workspace_token",
+            }),
+            getProfile: async () => ({ login: "ramon" }),
+            listCachedOrgs: async () => [],
+          }),
+        } as unknown as AppEnv["USER_PROFILE_DO"],
+      });
+      const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
+      expect(machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_ws")).toBe(true);
+
+      const messages: Array<string> = [];
+      let attachment: unknown = {};
+      const socket = {
+        send: (raw: string) => messages.push(raw),
+        close: () => {},
+        serializeAttachment: (next: unknown) => {
+          attachment = next;
+        },
+        deserializeAttachment: () => attachment,
+      } as unknown as WebSocket;
+
+      const rpcCall = async (id: string, tag: string, payload: Record<string, unknown> = {}) => {
+        const startIdx = messages.length;
+        await machine.webSocketMessage(
+          socket,
+          JSON.stringify({ _tag: "Request", id, tag, payload }),
+        );
+        return messages
+          .slice(startIdx)
+          .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+          .find((m) => m._tag === "Exit" && m.requestId === id)?.exit as
+          | { _tag: string; value?: unknown }
+          | undefined;
+      };
+
+      const started = await rpcCall("clone-ws", WS_METHODS.projectCloneStart, {
+        projectId: "proj-d7-ws",
+        title: "d7",
+        createdAt: "2026-12-29T00:00:00.000Z",
+        remoteUrl: "https://github.com/semistrict/d7.git",
+        destinationPath: "/home/agent/workspace/d7",
+      });
+      expect(started?._tag).toBe("Success");
+
+      // projects.listEntries, projects.searchEntries, and projects.readFile serve GitHub files.
+      const listed = await rpcCall("list-1", WS_METHODS.projectsListEntries, {
+        cwd: "/home/agent/workspace/d7",
+      });
+      expect(listed?.value).toEqual({
+        entries: [
+          { path: "apps", kind: "directory" },
+          { path: "README.md", kind: "file" },
+        ],
+        truncated: false,
+      });
+
+      const searched = await rpcCall("search-1", WS_METHODS.projectsSearchEntries, {
+        cwd: "/home/agent/workspace/d7",
+        query: "server.ts",
+        limit: 10,
+      });
+      expect(searched?.value).toEqual({
+        entries: [{ path: "apps/cloud/src/server.ts", kind: "file" }],
+        truncated: false,
+      });
+
+      const readRpc = await rpcCall("read-1", WS_METHODS.projectsReadFile, {
+        cwd: "/home/agent/workspace/d7",
+        relativePath: "README.md",
+      });
+      expect(readRpc?.value).toMatchObject({
+        relativePath: "README.md",
+        contents: "# Dockyard 7\nCloud workspace\n",
+        exists: true,
+        readOnly: true,
+      });
+
+      // Pi extension tools (ls, read, find, grep) default to the thread's cloned repo without needing repository arg.
+      const repoCtx = buildGithubWorkspaceContext({
+        project_id: "proj-d7-ws",
+        workspace_root: "/home/agent/workspace/d7",
+        repo_root: "/home/agent/workspace/d7",
+        canonical_key: "github.com/semistrict/d7",
+        provider: "github",
+        owner: "semistrict",
+        name: "d7",
+        remote_url: "https://github.com/semistrict/d7.git",
+        web_url: "https://github.com/semistrict/d7",
+        default_branch: "main",
+        created_at: 1,
+      });
+      const ext = createCloudPiGithubWorkspaceExtension({
+        env,
+        getOwner: () => "usr_alice",
+        getWorkspaceContext: () => repoCtx,
+        fetch: fetchMock as unknown as typeof globalThis.fetch,
+      });
+      const runExtTool = async (name: string, args: Record<string, unknown>) => {
+        const tool = ext.tools!.find((t) => t.name === name)!;
+        const out = (await tool.execute(args as never, {} as never, {} as never)) as {
+          output: Array<{ text?: string }>;
+          isError?: boolean;
+        };
+        expect(out.isError).toBeUndefined();
+        return out.output[0]?.text ?? "";
+      };
+
+      expect(await runExtTool("ls", {})).toContain("apps/\nREADME.md (42 bytes)");
+      expect(await runExtTool("read", { path: "README.md" })).toContain("1\t# Dockyard 7");
+      expect(await runExtTool("find", { pattern: "*.ts" })).toBe("apps/cloud/src/server.ts");
+      expect(await runExtTool("grep", { pattern: "CloudMachineDO" })).toContain(
+        "apps/cloud/src/server.ts",
+      );
+    } finally {
       fetchMock.mockRestore();
     }
   });
