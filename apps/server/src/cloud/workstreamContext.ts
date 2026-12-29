@@ -45,6 +45,7 @@ const ContextTask = Schema.Struct({
   tags: Schema.optional(Schema.Array(Schema.String)),
   projectRepos: Schema.optional(Schema.Array(Schema.String)),
   claimedBy: Schema.NullOr(Schema.String),
+  claimedByThreadId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const ContextNote = Schema.Struct({
   id: Schema.String,
@@ -96,6 +97,38 @@ const decodeContext = Schema.decodeUnknownOption(
     persistentAgents: Schema.optional(Schema.Array(ContextPersistentAgent)),
   }),
 );
+
+const ClaimedTasksResponse = Schema.Struct({
+  tasks: Schema.Array(
+    Schema.Struct({
+      workstreamId: Schema.String,
+      workstreamTitle: Schema.String,
+      item: Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        status: Schema.optional(Schema.NullOr(Schema.String)),
+        claim: Schema.optional(
+          Schema.NullOr(
+            Schema.Struct({
+              claimedAt: Schema.optional(Schema.NullOr(Schema.Finite)),
+              linkedThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+            }),
+          ),
+        ),
+      }),
+    }),
+  ),
+});
+const decodeClaimedTasks = Schema.decodeUnknownOption(ClaimedTasksResponse);
+
+export interface ThreadClaimedTask {
+  readonly workstreamId: string;
+  readonly workstreamTitle: string;
+  readonly itemId: string;
+  readonly title: string;
+  readonly status: string;
+  readonly claimedAt: number | null;
+}
 
 /** Text for the agent, told again when its fingerprint changes. */
 export interface WorkstreamContextPart {
@@ -190,7 +223,10 @@ const RESTING_STATUSES = new Set(["settled", "archived", "moved", "deleted"]);
 const isActive = ({ status }: typeof ContextThread.Type) =>
   status === null || !RESTING_STATUSES.has(status);
 
-function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamContextPart {
+function buildRoster(
+  workstreams: ReadonlyArray<ContextWorkstream>,
+  threadId?: string | null,
+): WorkstreamContextPart {
   let bytes = 0;
   let omitted = 0;
   const fit = (lines: ReadonlyArray<string>) =>
@@ -212,18 +248,24 @@ function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamC
       ),
     );
     const taskLines = fit(
-      openTasks.map(({ id, title, status, priority, tags, projectRepos, claimedBy }) => {
-        const meta: string[] = [`task ${id}`, status.replaceAll("_", " ")];
-        if (priority) meta.push(`${singleLine(priority, 16)} priority`);
-        if (projectRepos && projectRepos.length > 0) {
-          meta.push(`projects: ${projectRepos.map((repo) => singleLine(repo, 60)).join(", ")}`);
-        }
-        if (tags && tags.length > 0) {
-          meta.push(`tags: ${tags.map((tag) => singleLine(tag, 40)).join(", ")}`);
-        }
-        if (claimedBy !== null) meta.push(`claimed by ${singleLine(claimedBy, 60)}`);
-        return `- ${singleLine(title, 120)} (${meta.join(", ")})`;
-      }),
+      openTasks.map(
+        ({ id, title, status, priority, tags, projectRepos, claimedBy, claimedByThreadId }) => {
+          const meta: string[] = [`task ${id}`, status.replaceAll("_", " ")];
+          if (priority) meta.push(`${singleLine(priority, 16)} priority`);
+          if (projectRepos && projectRepos.length > 0) {
+            meta.push(`projects: ${projectRepos.map((repo) => singleLine(repo, 60)).join(", ")}`);
+          }
+          if (tags && tags.length > 0) {
+            meta.push(`tags: ${tags.map((tag) => singleLine(tag, 40)).join(", ")}`);
+          }
+          if (threadId && claimedByThreadId === threadId) {
+            meta.push("claimed by this thread");
+          } else if (claimedBy !== null) {
+            meta.push(`claimed by ${singleLine(claimedBy, 60)}`);
+          }
+          return `- ${singleLine(title, 120)} (${meta.join(", ")})`;
+        },
+      ),
     );
     if (threadLines.length + taskLines.length === 0) return [];
     return [
@@ -243,15 +285,27 @@ function buildRoster(workstreams: ReadonlyArray<ContextWorkstream>): WorkstreamC
       workstreams.map(({ workstreamId, threads = [], openTasks = [] }) => [
         workstreamId,
         threads.map((thread) => [thread.threadId, thread.branch, isActive(thread)]),
-        openTasks.map(({ id, status, priority, sortOrder, tags, projectRepos, claimedBy }) => [
-          id,
-          status,
-          priority ?? null,
-          sortOrder ?? null,
-          tags ?? [],
-          projectRepos ?? [],
-          claimedBy,
-        ]),
+        openTasks.map(
+          ({
+            id,
+            status,
+            priority,
+            sortOrder,
+            tags,
+            projectRepos,
+            claimedBy,
+            claimedByThreadId,
+          }) => [
+            id,
+            status,
+            priority ?? null,
+            sortOrder ?? null,
+            tags ?? [],
+            projectRepos ?? [],
+            claimedBy,
+            ...(threadId ? [claimedByThreadId === threadId] : []),
+          ],
+        ),
       ]),
     ),
   };
@@ -466,9 +520,11 @@ export function buildWorkstreamContext(
   {
     withRoster,
     workspace = null,
+    threadId = null,
   }: {
     readonly withRoster: boolean;
     readonly workspace?: WorkspaceFileSummary | null | undefined;
+    readonly threadId?: string | null | undefined;
   },
 ): ThreadWorkstreamContext {
   const decoded = Option.getOrUndefined(decodeContext(payload));
@@ -487,7 +543,7 @@ export function buildWorkstreamContext(
       ? EMPTY_WORKSTREAM_CONTEXT
       : { guidance: EMPTY_PART, roster: EMPTY_PART, memories, persistentAgents };
   }
-  const roster = withRoster ? buildRoster(workstreams) : EMPTY_PART;
+  const roster = withRoster ? buildRoster(workstreams, threadId) : EMPTY_PART;
   return {
     guidance: buildGuidance(workstreams, MAX_CONTEXT_BYTES - byteLength(roster.text)),
     roster,
@@ -495,6 +551,51 @@ export function buildWorkstreamContext(
     persistentAgents,
   };
 }
+
+const readDockyardMachineAuth = Effect.fn("workstreamContext.readDockyardMachineAuth")(function* (
+  secrets: Option.Option<Context.Service.Shape<typeof ServerSecretStore>>,
+  environment: Option.Option<Context.Service.Shape<typeof ServerEnvironment>>,
+) {
+  if (Option.isNone(secrets) || Option.isNone(environment)) return null;
+  const saved = yield* secrets.value
+    .get(DOCKYARD_SECRET_NAME)
+    .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
+  if (Option.isNone(saved)) return null;
+  const bytes = Buffer.from(saved.value);
+  if (bytes.length !== 32) return null;
+  const descriptor = yield* environment.value.getDescriptor.pipe(Effect.orElseSucceed(() => null));
+  if (!descriptor) return null;
+  return { key: bytes.toString("base64url"), environmentId: descriptor.environmentId };
+});
+
+const fetchDockyardJson = Effect.fn("workstreamContext.fetchDockyardJson")(function* (input: {
+  readonly secrets: Option.Option<Context.Service.Shape<typeof ServerSecretStore>>;
+  readonly environment: Option.Option<Context.Service.Shape<typeof ServerEnvironment>>;
+  readonly threadId: string;
+  readonly pathnameAndQuery: string;
+}) {
+  const auth = yield* readDockyardMachineAuth(input.secrets, input.environment);
+  if (!auth) return null;
+  const url = `${dockyardOrigin}${input.pathnameAndQuery}`;
+  return yield* Effect.tryPromise({
+    try: async () => {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `D7-Machine ${auth.key}`,
+          "X-D7-Environment-Id": auth.environmentId,
+          "X-D7-Thread-Id": input.threadId,
+          Origin: dockyardOrigin,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
+      return (await response.json()) as unknown;
+    },
+    catch: () => null,
+  }).pipe(Effect.orElseSucceed(() => null));
+});
 
 export const loadThreadWorkstreamContext = Effect.fn(
   "workstreamContext.loadThreadWorkstreamContext",
@@ -509,50 +610,15 @@ export const loadThreadWorkstreamContext = Effect.fn(
   /** False for a thread that must not learn about other threads. */
   readonly withRoster: boolean;
 }): Effect.fn.Return<ThreadWorkstreamContext> {
-  if (Option.isNone(input.secrets) || Option.isNone(input.environment)) {
-    return EMPTY_WORKSTREAM_CONTEXT;
-  }
-  const saved = yield* input.secrets.value
-    .get(DOCKYARD_SECRET_NAME)
-    .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
-  if (Option.isNone(saved)) {
-    return EMPTY_WORKSTREAM_CONTEXT;
-  }
-  const bytes = Buffer.from(saved.value);
-  if (bytes.length !== 32) {
-    return EMPTY_WORKSTREAM_CONTEXT;
-  }
-  const key = bytes.toString("base64url");
-  const descriptor = yield* input.environment.value.getDescriptor.pipe(
-    Effect.orElseSucceed(() => null),
-  );
-  if (!descriptor) {
-    return EMPTY_WORKSTREAM_CONTEXT;
-  }
-  const environmentId = descriptor.environmentId;
   const query = new URLSearchParams();
   if (input.projectId) query.set("projectId", input.projectId);
   const qs = query.toString();
-  const url = `${dockyardOrigin}/api/dockyard/threads/${encodeURIComponent(input.threadId)}/workstream-context${qs ? `?${qs}` : ""}`;
-
-  const fetched = yield* Effect.tryPromise({
-    try: async () => {
-      const response = await fetch(url, {
-        method: "GET",
-        headers: {
-          Authorization: `D7-Machine ${key}`,
-          "X-D7-Environment-Id": environmentId,
-          "X-D7-Thread-Id": input.threadId,
-          Origin: dockyardOrigin,
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
-      if (!response.ok) return null;
-      return (await response.json()) as unknown;
-    },
-    catch: () => null,
-  }).pipe(Effect.orElseSucceed(() => null));
+  const fetched = yield* fetchDockyardJson({
+    secrets: input.secrets,
+    environment: input.environment,
+    threadId: input.threadId,
+    pathnameAndQuery: `/api/dockyard/threads/${encodeURIComponent(input.threadId)}/workstream-context${qs ? `?${qs}` : ""}`,
+  });
 
   if (!fetched) {
     return EMPTY_WORKSTREAM_CONTEXT;
@@ -565,5 +631,48 @@ export const loadThreadWorkstreamContext = Effect.fn(
     needsWorkspaceScan && input.cwd && input.fileSystem && input.path
       ? yield* scanWorkspaceForWhenFiles(input.fileSystem, input.path, input.cwd)
       : null;
-  return buildWorkstreamContext(fetched, { withRoster: input.withRoster, workspace });
+  return buildWorkstreamContext(fetched, {
+    withRoster: input.withRoster,
+    workspace,
+    threadId: input.threadId,
+  });
 });
+
+export const loadThreadClaimedTasks = Effect.fn("workstreamContext.loadThreadClaimedTasks")(
+  function* (input: {
+    readonly secrets: Option.Option<Context.Service.Shape<typeof ServerSecretStore>>;
+    readonly environment: Option.Option<Context.Service.Shape<typeof ServerEnvironment>>;
+    readonly threadId: string;
+  }): Effect.fn.Return<ReadonlyArray<ThreadClaimedTask>> {
+    const params = new URLSearchParams({
+      status: "claimed",
+      linkedThreadId: input.threadId,
+    });
+    const fetched = yield* fetchDockyardJson({
+      secrets: input.secrets,
+      environment: input.environment,
+      threadId: input.threadId,
+      pathnameAndQuery: `/api/dockyard/tasks?${params.toString()}`,
+    });
+    if (!fetched) return [];
+    const decoded = Option.getOrUndefined(decodeClaimedTasks(fetched));
+    if (!decoded) return [];
+    return decoded.tasks
+      .filter((task) => {
+        const status = task.item.status ?? "todo";
+        return (
+          task.item.claim?.linkedThreadId === input.threadId &&
+          status !== "done" &&
+          status !== "review"
+        );
+      })
+      .map((task) => ({
+        workstreamId: task.workstreamId,
+        workstreamTitle: task.workstreamTitle,
+        itemId: task.item.id,
+        title: task.item.title,
+        status: task.item.status ?? "in_progress",
+        claimedAt: task.item.claim?.claimedAt ?? null,
+      }));
+  },
+);

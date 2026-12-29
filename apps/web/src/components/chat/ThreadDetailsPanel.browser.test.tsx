@@ -28,6 +28,8 @@ const state = vi.hoisted(() => ({
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
+  dockyardSignedIn: false,
+  claimedTasks: [] as unknown[],
   commitHook: Promise.withResolvers<{ createdBranch?: string }>(),
 }));
 
@@ -110,7 +112,10 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
                 EnvironmentId.make("environment"),
                 {
                   scratchWorkspaceRoot: SCRATCH_ROOT,
-                  environment: { capabilities: { pullRequests: true } },
+                  environment: {
+                    capabilities: { pullRequests: true },
+                    platform: { os: "darwin" },
+                  },
                 },
               ],
             ]
@@ -215,6 +220,63 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
   };
 });
 
+vi.mock(import("~/components/cloud/DockyardOrgSwitcher"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useDockyardContext: (() =>
+      state.dockyardSignedIn
+        ? {
+            org: { id: "org_1", slug: "semistrict", name: "Semistrict" },
+            user: { userId: "usr_1", displayName: "Ramon", avatarUrl: null },
+          }
+        : null) as never,
+  };
+});
+
+vi.mock(import("~/components/cloud/multiplayer/multiplayerLiveStore"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useActiveClaimedTasksForThread: (() => state.claimedTasks) as never,
+  };
+});
+
+vi.mock(import("@tanstack/react-router"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    Link: (({
+      to,
+      params,
+      search,
+      children,
+      ...rest
+    }: {
+      to?: string;
+      params?: Record<string, string>;
+      search?: Record<string, string>;
+      children?: unknown;
+      [key: string]: unknown;
+    }) => {
+      let href = typeof to === "string" ? to : "#";
+      if (params) {
+        for (const [key, value] of Object.entries(params)) {
+          href = href.replace(`$${key}`, encodeURIComponent(value));
+        }
+      }
+      if (search && Object.keys(search).length > 0) {
+        href += `?${new URLSearchParams(search).toString()}`;
+      }
+      return (
+        <a href={href} {...rest}>
+          {children as never}
+        </a>
+      );
+    }) as never,
+  };
+});
+
 import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -254,7 +316,10 @@ function setup(input: {
     state.configLoaded
       ? {
           scratchWorkspaceRoot: SCRATCH_ROOT,
-          environment: { capabilities: { pullRequests: true } },
+          environment: {
+            capabilities: { pullRequests: true },
+            platform: { os: "darwin" },
+          },
           settings: {},
         }
       : undefined,
@@ -264,6 +329,8 @@ function setup(input: {
   state.pullRequests = input.pullRequests ?? [];
   state.issues = input.issues ?? [];
   state.hasServerThread = input.hasServerThread ?? true;
+  state.dockyardSignedIn = false;
+  state.claimedTasks = [];
   state.statusAtom = input.repo
     ? Atom.make(
         AsyncResult.success({
@@ -578,4 +645,93 @@ it("gives screen readers the context row's details in its name, on an element wi
   // NVDA browse mode ignores the name of an element without a role.
   await expect.element(row).toHaveAttribute("role");
   await expect.element(row).toHaveAccessibleName(/cached.*output.*compact/i);
+});
+
+it("lists workstream tasks claimed by the thread as read-only links without manual action controls", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/plain",
+    folder: "/work/plain",
+  });
+  state.dockyardSignedIn = true;
+  state.claimedTasks = [
+    {
+      workstreamId: "ws_hotbed",
+      workstreamTitle: "Hotbed Fixer",
+      workstreamTeamSlug: null,
+      failingCheckCount: 0,
+      totalCheckCount: 0,
+      passingCheckCount: 0,
+      item: {
+        id: "task_1",
+        workstreamId: "ws_hotbed",
+        kind: "task",
+        title: "Deprecate builtin hotbed-reviews skill in favor of D7 reviews",
+        body: "",
+        status: "in_progress",
+        author: { userId: "usr_1", displayName: "Ramon", avatarUrl: null },
+        claim: {
+          userId: "usr_1",
+          displayName: "Ramon",
+          avatarUrl: null,
+          claimedAt: 1_700_000_000_000,
+          expiresAt: null,
+          linkedThreadId: "thread",
+          linkedEnvironmentId: "environment",
+        },
+      },
+    },
+    {
+      workstreamId: "ws_hotbed",
+      workstreamTitle: "Hotbed Fixer",
+      workstreamTeamSlug: null,
+      failingCheckCount: 0,
+      totalCheckCount: 0,
+      passingCheckCount: 0,
+      item: {
+        id: "task_2",
+        workstreamId: "ws_hotbed",
+        kind: "task",
+        title: "Fix retry loop in workspace setup",
+        body: "",
+        status: "review",
+        author: { userId: "usr_1", displayName: "Ramon", avatarUrl: null },
+        claim: {
+          userId: "usr_1",
+          displayName: "Ramon",
+          avatarUrl: null,
+          claimedAt: 1_700_000_001_000,
+          expiresAt: null,
+          linkedThreadId: "thread",
+          linkedEnvironmentId: "environment",
+        },
+      },
+    },
+  ];
+
+  document.documentElement.classList.add("dark");
+  try {
+    await using _screen = await render(<Panel fixture={fixture} />);
+
+    await expect.element(page.getByText("Workstream tasks", { exact: true })).toBeVisible();
+
+    const firstLink = page.getByRole("link", {
+      name: /Deprecate builtin hotbed-reviews skill/,
+    });
+    await expect.element(firstLink).toHaveAttribute("href", "/workstreams/ws_hotbed?item=task_1");
+    expect(firstLink.element().textContent).toContain("Hotbed Fixer");
+    expect(firstLink.element().textContent).toContain("In progress");
+
+    const secondLink = page.getByRole("link", {
+      name: /Fix retry loop in workspace setup/,
+    });
+    await expect.element(secondLink).toHaveAttribute("href", "/workstreams/ws_hotbed?item=task_2");
+    expect(secondLink.element().textContent).toContain("In review");
+
+    // No manual Mark done / Release / Outcome note actions exist in the panel.
+    await expect.element(page.getByRole("button", { name: /Mark done/i })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /Release/i })).not.toBeInTheDocument();
+    await expect.element(page.getByPlaceholder(/outcome note/i)).not.toBeInTheDocument();
+  } finally {
+    document.documentElement.classList.remove("dark");
+  }
 });

@@ -2077,7 +2077,7 @@ function PromptIdleAgentsForGuidanceRow() {
       serverScoped
       {...setting("prompt-idle-agents-for-guidance")}
       settingKeys={["promptIdleAgentsForGuidance"]}
-      description={gt`When a thread stops with no open pull request, active work, or open question, prompt the agent once with an optional reminder to continue or ask a question.`}
+      description={gt`When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.`}
       resetAction={
         mixed ||
         settings.promptIdleAgentsForGuidance !==

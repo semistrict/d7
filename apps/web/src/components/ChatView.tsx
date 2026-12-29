@@ -156,7 +156,6 @@ import { ThreadTypingIndicator } from "./cloud/multiplayer/ThreadMultiplayerBar"
 import { ComposerDraftMultiplayerControls } from "./cloud/multiplayer/ComposerDraftMultiplayerControls";
 import { ThreadPromptSuggestionsTray } from "./cloud/multiplayer/ThreadPromptSuggestionsTray";
 import { SuggestedTaskBanner } from "./cloud/multiplayer/SuggestedTaskBanner";
-import { ActiveClaimedTaskBanner } from "./cloud/multiplayer/ActiveClaimedTaskBanner";
 import { UninvitedMentionsBanner } from "./cloud/multiplayer/UninvitedMentionsBanner";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -4863,9 +4862,6 @@ export default function ChatView(props: ChatViewProps) {
                       />
                     </div>
                     <div className="mx-auto mb-2 flex w-full min-w-0 max-w-(--chat-content-max-width) flex-col gap-2 empty:hidden">
-                      <ActiveClaimedTaskBanner
-                        threadId={routeKind === "server" ? activeThreadId : null}
-                      />
                       <SuggestedTaskBanner
                         threadId={routeKind === "server" ? activeThreadId : null}
                       />

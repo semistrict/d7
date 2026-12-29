@@ -234,6 +234,7 @@ export interface WorkstreamContextTask {
   readonly tags?: ReadonlyArray<string>;
   readonly projectRepos?: ReadonlyArray<string>;
   readonly claimedBy: string | null;
+  readonly claimedByThreadId?: string | null;
 }
 
 export interface ThreadWorkstreamContextEntry {

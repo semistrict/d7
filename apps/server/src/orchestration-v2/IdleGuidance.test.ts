@@ -36,11 +36,14 @@ import * as ClientActivity from "../environment/ClientActivity.ts";
 import * as UserQuestions from "../questions/UserQuestions.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  buildIdleGuidancePrompt,
+  IDLE_GUIDANCE_CLAIMED_TASKS_SUMMARY,
   IDLE_GUIDANCE_PROMPT,
   IDLE_GUIDANCE_SUMMARY,
   idleGuidanceCandidate,
   idleGuidanceCommandId,
   idleGuidanceMessageId,
+  type IdleGuidanceClaimedTask,
   type IdleGuidanceQuestion,
   type IdleGuidanceRecords,
   type IdleGuidanceShell,
@@ -173,7 +176,12 @@ describe("idleGuidanceCandidate", () => {
       questions: [],
       nowMs: NOW_MS,
     });
-    expect(result).toEqual({ runId, providerThreadId });
+    expect(result).toEqual({
+      runId,
+      providerThreadId,
+      includeGeneralGuidance: true,
+      claimedTasks: [],
+    });
   });
 
   it("allows threads whose only linked pull requests are merged or closed", () => {
@@ -205,7 +213,12 @@ describe("idleGuidanceCandidate", () => {
     };
     expect(
       idleGuidanceCandidate({ records: data, shell: baseShell(), questions: [], nowMs: NOW_MS }),
-    ).toEqual({ runId, providerThreadId });
+    ).toEqual({
+      runId,
+      providerThreadId,
+      includeGeneralGuidance: true,
+      claimedTasks: [],
+    });
   });
 
   it("skips when the thread has an open or unsynced pull request", () => {
@@ -372,7 +385,12 @@ describe("idleGuidanceCandidate", () => {
     ];
     expect(
       idleGuidanceCandidate({ records: data, shell: baseShell(), questions: [], nowMs: NOW_MS }),
-    ).toEqual({ runId: nextRunId, providerThreadId });
+    ).toEqual({
+      runId: nextRunId,
+      providerThreadId,
+      includeGeneralGuidance: true,
+      claimedTasks: [],
+    });
   });
 
   it("skips when an open question exists or the user dismissed a question in the latest run", () => {
@@ -407,7 +425,172 @@ describe("idleGuidanceCandidate", () => {
         ],
         nowMs: NOW_MS,
       }),
-    ).toEqual({ runId, providerThreadId });
+    ).toEqual({
+      runId,
+      providerThreadId,
+      includeGeneralGuidance: true,
+      claimedTasks: [],
+    });
+  });
+
+  it("includes claimed in-progress workstream tasks and prompts coordinator or PR threads once per task claim", () => {
+    const claimedTask: IdleGuidanceClaimedTask = {
+      workstreamId: "ws_hotbed",
+      workstreamTitle: "Hotbed Fixer",
+      itemId: "task_1",
+      title: "Deprecate builtin hotbed-reviews skill",
+      status: "in_progress",
+      claimedAt: NOW_MS - 3 * MINUTE_MS,
+    };
+
+    const combined = idleGuidanceCandidate({
+      records: baseRecords(),
+      shell: baseShell(),
+      questions: [],
+      claimedTasks: [claimedTask],
+      nowMs: NOW_MS,
+    });
+    expect(combined).toEqual({
+      runId,
+      providerThreadId,
+      includeGeneralGuidance: true,
+      claimedTasks: [claimedTask],
+    });
+    const combinedPrompt = buildIdleGuidancePrompt(combined!);
+    expect(combinedPrompt).toContain("Deprecate builtin hotbed-reviews skill");
+    expect(combinedPrompt).toContain("d7_task_action");
+    expect(combinedPrompt).toContain("ask_user_question");
+
+    // A coordinator thread with an in-progress claimed task gets a focused task reminder once.
+    const coordinatorRecords = baseRecords();
+    const coordThreadId = ThreadId.make("d7:coordinator:ws_hotbed:abc12345");
+    coordinatorRecords.thread = {
+      ...coordinatorRecords.thread,
+      id: coordThreadId,
+      persistentIdentity: {
+        name: "Hotbed Fixer",
+        description: "Fixes Hotbed issues",
+        avatarSeed: "hotbed",
+      },
+    };
+    coordinatorRecords.messages = [
+      {
+        ...coordinatorRecords.messages[0]!,
+        threadId: coordThreadId,
+        createdBy: "agent",
+        creationSource: "server",
+      },
+    ];
+    const coordResult = idleGuidanceCandidate({
+      records: coordinatorRecords,
+      shell: baseShell(),
+      questions: [],
+      claimedTasks: [
+        claimedTask,
+        { ...claimedTask, itemId: "task_review", status: "review" },
+        { ...claimedTask, itemId: "task_done", status: "done" },
+      ],
+      nowMs: NOW_MS,
+    });
+    expect(coordResult).toEqual({
+      runId,
+      providerThreadId,
+      includeGeneralGuidance: false,
+      claimedTasks: [claimedTask],
+    });
+    const focusedPrompt = buildIdleGuidancePrompt(coordResult!);
+    expect(focusedPrompt).toContain("Deprecate builtin hotbed-reviews skill");
+    expect(focusedPrompt).toContain('action: "complete"');
+    expect(focusedPrompt).toContain('action: "release"');
+    expect(focusedPrompt).not.toContain("ask_user_question");
+
+    // Once prompted after claimedAt, a later background wake does not prompt again for that task.
+    const nudgeMessageId = idleGuidanceMessageId(coordThreadId, runId);
+    const wakeMessageId = MessageId.make("msg-wake-2");
+    const wakeRunId = RunId.make("run-wake-2");
+    coordinatorRecords.runs = [
+      ...coordinatorRecords.runs,
+      {
+        ...coordinatorRecords.runs[0]!,
+        id: wakeRunId,
+        ordinal: 2,
+        userMessageId: wakeMessageId,
+        completedAt: at(-500),
+      },
+    ];
+    coordinatorRecords.messages = [
+      ...coordinatorRecords.messages,
+      {
+        id: nudgeMessageId,
+        threadId: coordThreadId,
+        runId,
+        nodeId: NodeId.make("root-node-2"),
+        role: "user",
+        text: focusedPrompt,
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "server",
+        createdAt: at(-2_000),
+        updatedAt: at(-2_000),
+      },
+      {
+        id: wakeMessageId,
+        threadId: coordThreadId,
+        runId: wakeRunId,
+        nodeId: NodeId.make("root-node-3"),
+        role: "user",
+        text: "Workstream update",
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "server",
+        createdAt: at(-1_000),
+        updatedAt: at(-1_000),
+      },
+    ];
+    expect(
+      idleGuidanceCandidate({
+        records: coordinatorRecords,
+        shell: baseShell(),
+        questions: [],
+        claimedTasks: [claimedTask],
+        nowMs: NOW_MS,
+      }),
+    ).toBeNull();
+
+    // Even if cloud claimedAt is 5 minutes ahead of the local clock, mentioning itemId suppresses repeats.
+    expect(
+      idleGuidanceCandidate({
+        records: coordinatorRecords,
+        shell: baseShell(),
+        questions: [],
+        claimedTasks: [{ ...claimedTask, claimedAt: NOW_MS + 5 * MINUTE_MS }],
+        nowMs: NOW_MS,
+      }),
+    ).toBeNull();
+
+    // Claiming a newer task after the prior guidance message is eligible once for the new task.
+    const newerTask: IdleGuidanceClaimedTask = {
+      ...claimedTask,
+      itemId: "task_2",
+      title: "Fix retry loop",
+      claimedAt: NOW_MS - 1_500,
+    };
+    expect(
+      idleGuidanceCandidate({
+        records: coordinatorRecords,
+        shell: baseShell(),
+        questions: [],
+        claimedTasks: [claimedTask, newerTask],
+        nowMs: NOW_MS,
+      }),
+    ).toEqual({
+      runId: wakeRunId,
+      providerThreadId,
+      includeGeneralGuidance: false,
+      claimedTasks: [newerTask],
+    });
   });
 
   it("skips special thread types, plan mode, background work, user-stopped, scheduled, compaction, and replay runs", () => {
@@ -509,6 +692,7 @@ describe("IdleGuidanceReactor", () => {
     readonly owesBackgroundWake?: boolean;
     readonly unsettledCheckpoint?: boolean;
     readonly delayMs?: number;
+    readonly claimedTasks?: ReadonlyArray<IdleGuidanceClaimedTask>;
     readonly dispatched: Array<OrchestrationV2Command>;
     readonly eventsPubSub: PubSub.PubSub<OrchestrationV2DomainEvent>;
   }) {
@@ -597,6 +781,13 @@ describe("IdleGuidanceReactor", () => {
       ...(options.delayMs === undefined
         ? []
         : [Layer.succeed(IdleGuidanceReactor.IdleGuidanceDelayMs, options.delayMs)]),
+      ...(options.claimedTasks === undefined
+        ? []
+        : [
+            Layer.succeed(IdleGuidanceReactor.IdleGuidanceClaimedTasksLoader, () =>
+              Effect.succeed(options.claimedTasks ?? []),
+            ),
+          ]),
     );
 
     return IdleGuidanceReactor.layer.pipe(
@@ -885,6 +1076,56 @@ describe("IdleGuidanceReactor", () => {
             Effect.provide(makeTestLayer({ ...scenario, delayMs: 0, dispatched, eventsPubSub })),
           );
         }
+      }),
+  );
+
+  it.effect(
+    "prompts a coordinator thread once with claimed task guidance when it stops with an in-progress task",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const eventsPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const data = baseRecords();
+        data.thread = {
+          ...data.thread,
+          persistentIdentity: {
+            name: "Hotbed Fixer",
+            description: "Fixes Hotbed issues",
+            avatarSeed: "hotbed",
+          },
+        };
+        const claimedTask: IdleGuidanceClaimedTask = {
+          workstreamId: "ws_hotbed",
+          workstreamTitle: "Hotbed Fixer",
+          itemId: "task_1",
+          title: "Deprecate builtin hotbed-reviews skill",
+          status: "in_progress",
+          claimedAt: NOW_MS - 3 * MINUTE_MS,
+        };
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* IdleGuidanceReactor.IdleGuidanceReactor;
+          yield* reactor.evaluateCompletedRun(threadId, runId);
+          expect(dispatched).toHaveLength(1);
+          const cmd = dispatched[0]!;
+          expect(cmd.type).toBe("message.dispatch");
+          if (cmd.type === "message.dispatch") {
+            expect(cmd.text).toContain("Deprecate builtin hotbed-reviews skill");
+            expect(cmd.text).toContain("d7_task_action");
+            expect(cmd.notification?.summary).toBe(IDLE_GUIDANCE_CLAIMED_TASKS_SUMMARY);
+          }
+        }).pipe(
+          Effect.provide(
+            makeTestLayer({
+              records: data,
+              claimedTasks: [claimedTask],
+              delayMs: 0,
+              dispatched,
+              eventsPubSub,
+            }),
+          ),
+        );
       }),
   );
 });

@@ -21,6 +21,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadCloudReviewsPanel } from "./ThreadCloudReviewsPanel";
+import { ThreadWorkstreamTasksPanel } from "./ThreadWorkstreamTasksPanel";
 import { ThreadHotbedCommandsPanel } from "./ThreadHotbedCommandsPanel";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 import {
@@ -338,6 +339,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 environmentId={props.environmentId}
                 threadId={props.threadId}
               />
+            ) : null,
+          workstreamTasks:
+            density === "full" && !props.draftId && visible.workstreamTasks ? (
+              <ThreadWorkstreamTasksPanel threadId={props.threadId} />
             ) : null,
           automations:
             density === "full" && !props.draftId && visible.automations ? (

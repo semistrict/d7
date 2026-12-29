@@ -6845,6 +6845,32 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
         linkedEnvironmentId: "env_bob",
       });
 
+      const matchingLinkedRes = await handleDockyardRoutes(
+        new Request(
+          "https://acme.d7.example/api/dockyard/tasks?status=claimed&linkedThreadId=thr_bob_work",
+        ),
+        env,
+        bob,
+      );
+      expect(matchingLinkedRes?.status).toBe(200);
+      const matchingLinked = (await matchingLinkedRes!.json()) as {
+        tasks: Array<{ item: WorkstreamItemRecord }>;
+      };
+      expect(matchingLinked.tasks.map((entry) => entry.item.id)).toEqual([task.id]);
+
+      const otherLinkedRes = await handleDockyardRoutes(
+        new Request(
+          "https://acme.d7.example/api/dockyard/tasks?status=claimed&linkedThreadId=thr_other",
+        ),
+        env,
+        bob,
+      );
+      expect(otherLinkedRes?.status).toBe(200);
+      const otherLinked = (await otherLinkedRes!.json()) as {
+        tasks: Array<{ item: WorkstreamItemRecord }>;
+      };
+      expect(otherLinked.tasks).toEqual([]);
+
       // Admin (Alice) CAN release Bob's claim
       const adminRelease = await handleDockyardRoutes(
         new Request(
