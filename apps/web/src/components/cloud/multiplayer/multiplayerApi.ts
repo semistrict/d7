@@ -18,6 +18,7 @@ import type {
   WorkstreamTemplate,
   WorkstreamItemKind,
   WorkstreamItemStatus,
+  WorkstreamTaskPriority,
   ThreadAccessMode,
   ThreadAccessRole,
   WorkstreamTaskProvenance,
@@ -56,6 +57,8 @@ export {
   type WorkstreamTemplate,
   type WorkstreamItemKind,
   type WorkstreamTaskStatus,
+  type WorkstreamTaskPriority,
+  type WorkstreamTaskPriorityFilter,
   type WorkstreamCheckStatus,
   type WorkstreamItemStatus,
   type ThreadAccessMode,
@@ -484,6 +487,7 @@ export function createWorkstreamItem(
     readonly title: string;
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
+    readonly priority?: WorkstreamTaskPriority | null | undefined;
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
     readonly autoFileAfterMs?: number | null | undefined;
@@ -516,6 +520,7 @@ export function updateWorkstreamItem(
     readonly title?: string | undefined;
     readonly body?: string | undefined;
     readonly status?: WorkstreamItemStatus | undefined;
+    readonly priority?: WorkstreamTaskPriority | null | undefined;
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
   },

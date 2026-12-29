@@ -1,5 +1,6 @@
 import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
@@ -17,7 +18,18 @@ const dependencies = [
 
 const TaskGateMode = Schema.Literals(["none", "warn_on_failing_checks"]);
 const TaskTriggerKind = Schema.Literals(["immediate", "at_time", "after_task"]);
-const TaskListStatus = Schema.Literals(["ready", "scheduled", "claimed", "todo", "done", "all"]);
+const TaskPrioritySchema = Schema.Literals([...WORKSTREAM_TASK_PRIORITIES]);
+const TaskListPriority = Schema.Literals([...WORKSTREAM_TASK_PRIORITIES, "none"]);
+const TaskListStatus = Schema.Literals([
+  "ready",
+  "scheduled",
+  "claimed",
+  "todo",
+  "in_progress",
+  "review",
+  "done",
+  "all",
+]);
 const WorkstreamTemplateSchema = Schema.Literals([
   "feature",
   "migration",
@@ -65,6 +77,7 @@ const RolloutStageInput = Schema.Struct({
   title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
   prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(50_000)),
   summary: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+  priority: Schema.optional(TaskPrioritySchema),
   scheduledAtIso: Schema.optional(
     TrimmedNonEmptyString.annotate({
       description: "Due time (ISO-8601).",
@@ -95,6 +108,7 @@ const SuggestTaskTool = Tool.make("d7_suggest_task", {
     prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(50_000)).annotate({
       description: "Self-contained instructions.",
     }),
+    priority: Schema.optional(TaskPrioritySchema),
     workstreamId: Schema.optional(
       TrimmedNonEmptyString.annotate({
         description: "Defaults to linked workstream or backlog.",
@@ -168,6 +182,8 @@ const ListTasksTool = Tool.make("d7_list_tasks", {
   parameters: Schema.Struct({
     workstreamId: Schema.optional(TrimmedNonEmptyString),
     status: Schema.optional(TaskListStatus),
+    priority: Schema.optional(TaskListPriority),
+    search: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   }),
   success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,
@@ -312,6 +328,7 @@ const AddWorkstreamItemTool = Tool.make("d7_add_workstream_item", {
         description: "Task: todo, in_progress, review, done. Check: pending, passing, failing.",
       }),
     ),
+    priority: Schema.optional(TaskPrioritySchema),
     prompt: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(50_000))),
     schedule: Schema.optional(SuggestTaskScheduleInput),
     relevantPaths: Schema.optional(
@@ -343,6 +360,7 @@ const UpdateWorkstreamItemTool = Tool.make("d7_update_workstream_item", {
         description: "Task: todo, in_progress, review, done. Check: pending, passing, failing.",
       }),
     ),
+    priority: Schema.optional(TaskListPriority),
     prompt: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(50_000))),
     schedule: Schema.optional(SuggestTaskScheduleInput),
   }),

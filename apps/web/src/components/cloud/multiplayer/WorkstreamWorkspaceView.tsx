@@ -1,7 +1,11 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  WORKSTREAM_TASK_PRIORITIES,
+  filterWorkstreamTasks,
   isOptimisticWorkstreamItemId,
+  isWorkstreamTaskPriority,
   newOptimisticWorkstreamItemId,
+  normalizeWorkstreamTaskStatus,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
 } from "@t3tools/client-runtime/workstreams";
@@ -34,6 +38,7 @@ import {
   PencilIcon,
   PlayIcon,
   PlusIcon,
+  SearchIcon,
   SlidersHorizontalIcon,
   StarIcon,
   StickyNoteIcon,
@@ -62,9 +67,12 @@ import { Button } from "../../ui/button";
 import { CheckboxMark } from "../../ui/checkbox";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../../ui/empty";
 import { Input } from "../../ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../../ui/input-group";
 import {
   Menu,
+  MenuCheckboxItem,
   MenuItem,
+  MenuItemDetail,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -106,6 +114,8 @@ import {
   type WorkstreamItemRecord,
   type WorkstreamStatus,
   type WorkstreamSummary,
+  type WorkstreamTaskPriority,
+  type WorkstreamTaskPriorityFilter,
   type WorkstreamTaskScheduleInput,
   type WorkstreamTaskStatus,
   type WorkstreamTaskTriggerKind,
@@ -135,6 +145,7 @@ import {
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskPriorityBadge, TaskPriorityIcon, TaskPriorityLabel } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
 import {
@@ -157,12 +168,41 @@ import {
 type WorkstreamTab = "tasks" | "checks" | "notes";
 type DelayUnit = "hours" | "days";
 
+const WORKSTREAM_TASK_STATUS_OPTIONS: ReadonlyArray<WorkstreamTaskStatus> = [
+  "todo",
+  "in_progress",
+  "review",
+  "done",
+];
+
+const WORKSTREAM_TASK_PRIORITY_FILTER_OPTIONS: ReadonlyArray<WorkstreamTaskPriorityFilter> = [
+  ...WORKSTREAM_TASK_PRIORITIES,
+  "none",
+];
+
+interface TaskFilterState {
+  readonly workstreamId: string;
+  readonly searchQuery: string;
+  readonly statuses: ReadonlyArray<WorkstreamTaskStatus>;
+  readonly priorities: ReadonlyArray<WorkstreamTaskPriorityFilter>;
+}
+
+function createEmptyTaskFilters(workstreamId: string): TaskFilterState {
+  return {
+    workstreamId,
+    searchQuery: "",
+    statuses: [],
+    priorities: [],
+  };
+}
+
 interface ItemFormDraft {
   readonly workstreamId: string;
   readonly tab: WorkstreamTab;
   readonly title: string;
   readonly body: string;
   readonly prompt: string;
+  readonly priority: WorkstreamTaskPriority | null;
   readonly showScheduleOptions: boolean;
   readonly triggerKind: WorkstreamTaskTriggerKind;
   readonly scheduledAtInput: string;
@@ -185,6 +225,7 @@ function createEmptyItemDraft(
     title: "",
     body: "",
     prompt: "",
+    priority: null,
     showScheduleOptions,
     triggerKind: "immediate",
     scheduledAtInput: "",
@@ -202,6 +243,7 @@ function isItemDraftEmpty(draft: ItemFormDraft): boolean {
     draft.title.length === 0 &&
     draft.body.length === 0 &&
     draft.prompt.length === 0 &&
+    draft.priority === null &&
     draft.triggerKind === "immediate" &&
     draft.scheduledAtInput.length === 0 &&
     draft.dependsOnTaskId.length === 0 &&
@@ -333,6 +375,19 @@ function taskStatusBadgeVariant(status: WorkstreamTaskStatus) {
       return "warning" as const;
     case "todo":
       return "secondary" as const;
+  }
+}
+
+function TaskStatusLabel({ status }: { readonly status: WorkstreamTaskStatus }) {
+  switch (status) {
+    case "todo":
+      return <T>To do</T>;
+    case "in_progress":
+      return <T>In progress</T>;
+    case "review":
+      return <T>In review</T>;
+    case "done":
+      return <T>Done</T>;
   }
 }
 
@@ -695,6 +750,9 @@ function WorkstreamTaskRow({
     item.status === "in_progress" || item.status === "review" || item.status === "done"
       ? item.status
       : "todo";
+  const priority: WorkstreamTaskPriority | null = isWorkstreamTaskPriority(item.priority)
+    ? item.priority
+    : null;
   const isDone = status === "done";
   const schedule = item.schedule ?? null;
   const claim = item.claim ?? null;
@@ -820,6 +878,42 @@ function WorkstreamTaskRow({
       if (result.data.mentions && result.data.mentions.uninvited.length > 0) {
         onUninvitedMentions(result.data.mentions.uninvited);
       }
+    });
+  };
+
+  const handlePriorityChange = async (nextPriority: WorkstreamTaskPriority | null) => {
+    if (isMutating || isOptimistic || nextPriority === priority) return;
+    await runItemMutation(item.id, async () => {
+      const updatedAt = Date.now();
+      const optimistic = beginOptimisticWorkstreamUpdate(workstreamId, (detail) => {
+        const existing = detail.items.find((entry) => entry.id === item.id);
+        if (!existing || (existing.priority ?? null) === nextPriority) return detail;
+        return {
+          ...detail,
+          items: detail.items.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  priority: nextPriority,
+                  updatedAt,
+                }
+              : entry,
+          ),
+        };
+      });
+      const result = await updateWorkstreamItem(workstreamId, item.id, { priority: nextPriority });
+      if (!result.ok) {
+        optimistic.rollback();
+        toastManager.add({
+          type: "error",
+          title: gt`Could not update priority`,
+          description: result.error,
+        });
+        return;
+      }
+      optimistic.commit(() =>
+        applyWorkstreamItemUpserted(workstreamId, result.data.item, result.data.workstream),
+      );
     });
   };
 
@@ -1056,6 +1150,68 @@ function WorkstreamTaskRow({
               }
             />
           ) : null}
+          <span
+            className={cn(
+              priority === null &&
+                "opacity-45 transition-opacity group-hover/task-row:opacity-100 group-focus-within/task-row:opacity-100",
+            )}
+          >
+            <Menu>
+              <MenuTrigger
+                render={
+                  priority !== null ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={rowDisabled}
+                      data-task-priority-trigger={item.id}
+                      aria-label={gt`Change task priority`}
+                    >
+                      <TaskPriorityBadge priority={priority} />
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost-muted"
+                      disabled={rowDisabled}
+                      data-task-priority-trigger={item.id}
+                      aria-label={gt`Set task priority`}
+                    >
+                      <CircleDashedIcon />
+                      <T>Priority</T>
+                    </Button>
+                  )
+                }
+              />
+              <MenuPopup align="end">
+                <MenuRadioGroup
+                  value={priority ?? "none"}
+                  onValueChange={(value) => {
+                    const next = isWorkstreamTaskPriority(value) ? value : null;
+                    void handlePriorityChange(next);
+                  }}
+                >
+                  {WORKSTREAM_TASK_PRIORITIES.map((option) => (
+                    <MenuRadioItem key={option} value={option} closeOnClick>
+                      <span className="flex items-center gap-2">
+                        <TaskPriorityIcon priority={option} />
+                        <TaskPriorityLabel priority={option} />
+                      </span>
+                    </MenuRadioItem>
+                  ))}
+                  <MenuSeparator />
+                  <MenuRadioItem value="none" closeOnClick>
+                    <span className="flex items-center gap-2">
+                      <TaskPriorityIcon priority="none" />
+                      <TaskPriorityLabel priority="none" />
+                    </span>
+                  </MenuRadioItem>
+                </MenuRadioGroup>
+              </MenuPopup>
+            </Menu>
+          </span>
           <Menu>
             <MenuTrigger
               render={
@@ -1451,6 +1607,42 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
   const [openComposerKey, setOpenComposerKey] = useState<string | null>(null);
   const [expandedDoneWorkstreamId, setExpandedDoneWorkstreamId] = useState<string | null>(null);
   const showDoneTasks = expandedDoneWorkstreamId === workstreamId;
+  const [taskFiltersState, setTaskFiltersState] = useState<TaskFilterState>(() =>
+    createEmptyTaskFilters(workstreamId),
+  );
+  const currentTaskFilters =
+    taskFiltersState.workstreamId === workstreamId
+      ? taskFiltersState
+      : createEmptyTaskFilters(workstreamId);
+  const {
+    searchQuery: taskSearchQuery,
+    statuses: selectedTaskStatusList,
+    priorities: selectedTaskPriorityList,
+  } = currentTaskFilters;
+  const selectedTaskStatuses = new Set<WorkstreamTaskStatus>(selectedTaskStatusList);
+  const selectedTaskPriorities = new Set<WorkstreamTaskPriorityFilter>(selectedTaskPriorityList);
+  const updateTaskFilters = (patch: Partial<Omit<TaskFilterState, "workstreamId">>) => {
+    setTaskFiltersState((current) => {
+      const base =
+        current.workstreamId === workstreamId ? current : createEmptyTaskFilters(workstreamId);
+      return { ...base, ...patch, workstreamId };
+    });
+  };
+  const toggleTaskStatusFilter = (target: WorkstreamTaskStatus) => {
+    const next = selectedTaskStatuses.has(target)
+      ? selectedTaskStatusList.filter((entry) => entry !== target)
+      : [...selectedTaskStatusList, target];
+    updateTaskFilters({ statuses: next });
+  };
+  const toggleTaskPriorityFilter = (target: WorkstreamTaskPriorityFilter) => {
+    const next = selectedTaskPriorities.has(target)
+      ? selectedTaskPriorityList.filter((entry) => entry !== target)
+      : [...selectedTaskPriorityList, target];
+    updateTaskFilters({ priorities: next });
+  };
+  const clearTaskFilters = () => {
+    setTaskFiltersState(createEmptyTaskFilters(workstreamId));
+  };
   const [draft, setDraft] = useState<ItemFormDraft>(() =>
     createEmptyItemDraft(workstreamId, "tasks"),
   );
@@ -1462,6 +1654,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
     title: newTitle,
     body: newBody,
     prompt: newPrompt,
+    priority: newPriority,
     showScheduleOptions,
     triggerKind,
     scheduledAtInput,
@@ -1598,8 +1791,40 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
 
   const tasks = items.filter((item) => item.kind === "task" && item.filingState !== "pending");
   const selectableUpstreamTasks = tasks.filter((item) => !isOptimisticWorkstreamItemId(item.id));
-  const { active: activeTasks, done: doneTasks } = partitionWorkstreamTasks(tasks);
-  const readyTasks = activeTasks.filter((item) => item.schedule?.state === "ready");
+  const { active: allActiveTasks } = partitionWorkstreamTasks(tasks);
+  const readyTasks = allActiveTasks.filter((item) => item.schedule?.state === "ready");
+  const hasActiveTaskFilters =
+    taskSearchQuery.trim().length > 0 ||
+    selectedTaskStatuses.size > 0 ||
+    selectedTaskPriorities.size > 0;
+  const filteredTasks = filterWorkstreamTasks(tasks, {
+    searchQuery: taskSearchQuery,
+    statuses: selectedTaskStatuses,
+    priorities: selectedTaskPriorities,
+  });
+  const { active: activeTasks, done: doneTasks } = partitionWorkstreamTasks(filteredTasks);
+  const isFilteringDoneOnly = selectedTaskStatuses.size === 1 && selectedTaskStatuses.has("done");
+  const doneTasksExpanded = showDoneTasks || hasActiveTaskFilters;
+  const taskStatusCounts: Record<WorkstreamTaskStatus, number> = {
+    todo: 0,
+    in_progress: 0,
+    review: 0,
+    done: 0,
+  };
+  const taskPriorityCounts: Record<WorkstreamTaskPriorityFilter, number> = {
+    urgent: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+    none: 0,
+  };
+  for (const task of tasks) {
+    taskStatusCounts[normalizeWorkstreamTaskStatus(task.status)] += 1;
+    const taskPriority: WorkstreamTaskPriorityFilter = isWorkstreamTaskPriority(task.priority)
+      ? task.priority
+      : "none";
+    taskPriorityCounts[taskPriority] += 1;
+  }
   const checks = items.filter((item) => item.kind === "check");
   const notes = items.filter((item) => item.kind === "note");
   const passingChecks = checks.filter((item) => item.status === "passing").length;
@@ -1687,6 +1912,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       tab: activeTab,
     };
     const submittedCheckStatus = newCheckStatus;
+    const submittedPriority = kind === "task" ? newPriority : null;
     const now = Date.now();
     const expectedAuthorId = context?.user.userId ?? "";
     const existingAuthoritativeIds = new Set(
@@ -1706,6 +1932,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
       title: trimmedTitle,
       body: trimmedBody,
       status: kind === "task" ? "todo" : kind === "check" ? submittedCheckStatus : null,
+      ...(kind === "task" ? { priority: submittedPriority } : {}),
       author: context
         ? {
             userId: context.user.userId,
@@ -1762,6 +1989,7 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
         kind,
         title: trimmedTitle,
         body: trimmedBody || undefined,
+        ...(kind === "task" && submittedPriority !== null ? { priority: submittedPriority } : {}),
         ...(kind === "task" && trimmedPrompt ? { prompt: trimmedPrompt } : {}),
         ...(kind === "task" && schedule ? { schedule } : {}),
         ...(kind === "check" ? { status: submittedCheckStatus } : {}),
@@ -2864,6 +3092,47 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                           onValueChange={(value) => updateDraft({ title: value })}
                         />
                       </div>
+                      {activeTab === "tasks" ? (
+                        <div className="w-36">
+                          <Select
+                            value={newPriority ?? "none"}
+                            onValueChange={(value) => {
+                              updateDraft({
+                                priority: isWorkstreamTaskPriority(value) ? value : null,
+                              });
+                            }}
+                          >
+                            <SelectTrigger
+                              size="sm"
+                              data-workstream-new-task-priority="true"
+                              aria-label={gt`Task priority`}
+                            >
+                              <SelectValue>
+                                <span className="flex items-center gap-1.5">
+                                  <TaskPriorityIcon priority={newPriority ?? "none"} />
+                                  <TaskPriorityLabel priority={newPriority ?? "none"} />
+                                </span>
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              <SelectItem value="none">
+                                <span className="flex items-center gap-1.5">
+                                  <TaskPriorityIcon priority="none" />
+                                  <TaskPriorityLabel priority="none" />
+                                </span>
+                              </SelectItem>
+                              {WORKSTREAM_TASK_PRIORITIES.map((option) => (
+                                <SelectItem key={option} value={option}>
+                                  <span className="flex items-center gap-1.5">
+                                    <TaskPriorityIcon priority={option} />
+                                    <TaskPriorityLabel priority={option} />
+                                  </span>
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                      ) : null}
                       {activeTab === "checks" ? (
                         <div className="w-36">
                           <Select
@@ -3126,9 +3395,187 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                     </p>
                   ) : (
                     <div className="flex flex-col gap-3">
-                      {activeTasks.length > 0 ? (
-                        <div className="flex flex-col gap-2" data-workstream-active-tasks="true">
-                          {activeTasks.map((item) => (
+                      <div
+                        data-workstream-task-filters="true"
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <div className="min-w-48 flex-1">
+                          <InputGroup>
+                            <InputGroupAddon align="inline-start">
+                              <SearchIcon aria-hidden="true" />
+                            </InputGroupAddon>
+                            <InputGroupInput
+                              size="compact"
+                              type="search"
+                              data-workstream-task-search="true"
+                              aria-label={gt`Search tasks`}
+                              placeholder={gt`Search tasks…`}
+                              value={taskSearchQuery}
+                              onChange={(event) =>
+                                updateTaskFilters({ searchQuery: event.target.value })
+                              }
+                            />
+                            {taskSearchQuery.length > 0 ? (
+                              <InputGroupAddon align="inline-end">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost-muted"
+                                  aria-label={gt`Clear task search`}
+                                  onClick={() => updateTaskFilters({ searchQuery: "" })}
+                                >
+                                  <XIcon />
+                                </Button>
+                              </InputGroupAddon>
+                            ) : null}
+                          </InputGroup>
+                        </div>
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                type="button"
+                                size="compact"
+                                variant={selectedTaskPriorities.size > 0 ? "secondary" : "outline"}
+                                data-workstream-task-priority-filter="true"
+                                aria-label={gt`Filter tasks by priority`}
+                              >
+                                {selectedTaskPriorityList.length === 0 ? (
+                                  <T>Priority</T>
+                                ) : selectedTaskPriorityList.length === 1 ? (
+                                  <>
+                                    <TaskPriorityIcon priority={selectedTaskPriorityList[0]!} />
+                                    <TaskPriorityLabel priority={selectedTaskPriorityList[0]!} />
+                                  </>
+                                ) : (
+                                  <T>
+                                    Priority (<Var>{selectedTaskPriorityList.length}</Var>)
+                                  </T>
+                                )}
+                                <ChevronDownIcon />
+                              </Button>
+                            }
+                          />
+                          <MenuPopup align="end">
+                            {WORKSTREAM_TASK_PRIORITY_FILTER_OPTIONS.map((option) => (
+                              <MenuCheckboxItem
+                                key={option}
+                                checked={selectedTaskPriorities.has(option)}
+                                onCheckedChange={() => toggleTaskPriorityFilter(option)}
+                              >
+                                <span className="flex items-center gap-2">
+                                  <TaskPriorityIcon priority={option} />
+                                  <span className="flex-1">
+                                    <TaskPriorityLabel priority={option} />
+                                  </span>
+                                  <MenuItemDetail>{taskPriorityCounts[option]}</MenuItemDetail>
+                                </span>
+                              </MenuCheckboxItem>
+                            ))}
+                            {selectedTaskPriorities.size > 0 ? (
+                              <>
+                                <MenuSeparator />
+                                <MenuItem onClick={() => updateTaskFilters({ priorities: [] })}>
+                                  <XIcon />
+                                  <T>Clear priority filter</T>
+                                </MenuItem>
+                              </>
+                            ) : null}
+                          </MenuPopup>
+                        </Menu>
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                type="button"
+                                size="compact"
+                                variant={selectedTaskStatuses.size > 0 ? "secondary" : "outline"}
+                                data-workstream-task-status-filter="true"
+                                aria-label={gt`Filter tasks by status`}
+                              >
+                                {selectedTaskStatusList.length === 0 ? (
+                                  <T>Status</T>
+                                ) : selectedTaskStatusList.length === 1 ? (
+                                  <TaskStatusLabel status={selectedTaskStatusList[0]!} />
+                                ) : (
+                                  <T>
+                                    Status (<Var>{selectedTaskStatusList.length}</Var>)
+                                  </T>
+                                )}
+                                <ChevronDownIcon />
+                              </Button>
+                            }
+                          />
+                          <MenuPopup align="end">
+                            {WORKSTREAM_TASK_STATUS_OPTIONS.map((option) => (
+                              <MenuCheckboxItem
+                                key={option}
+                                checked={selectedTaskStatuses.has(option)}
+                                onCheckedChange={() => toggleTaskStatusFilter(option)}
+                              >
+                                <span className="flex items-center gap-2">
+                                  <span className="flex-1">
+                                    <TaskStatusLabel status={option} />
+                                  </span>
+                                  <MenuItemDetail>{taskStatusCounts[option]}</MenuItemDetail>
+                                </span>
+                              </MenuCheckboxItem>
+                            ))}
+                            {selectedTaskStatuses.size > 0 ? (
+                              <>
+                                <MenuSeparator />
+                                <MenuItem onClick={() => updateTaskFilters({ statuses: [] })}>
+                                  <XIcon />
+                                  <T>Clear status filter</T>
+                                </MenuItem>
+                              </>
+                            ) : null}
+                          </MenuPopup>
+                        </Menu>
+                        {hasActiveTaskFilters ? (
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              data-workstream-task-filter-count="true"
+                              className="text-2xs text-muted-foreground tabular-nums"
+                            >
+                              <T>
+                                <Var>{filteredTasks.length}</Var> of <Var>{tasks.length}</Var>
+                              </T>
+                            </span>
+                            <Button
+                              type="button"
+                              size="compact"
+                              variant="ghost-muted"
+                              data-workstream-task-clear-filters="true"
+                              onClick={clearTaskFilters}
+                            >
+                              <XIcon />
+                              <T>Clear</T>
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {filteredTasks.length === 0 ? (
+                        <div
+                          data-workstream-task-empty-filter="true"
+                          className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-6 text-center"
+                        >
+                          <p className="text-xs text-muted-foreground">
+                            <T>No tasks match the current filters.</T>
+                          </p>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={clearTaskFilters}
+                          >
+                            <T>Clear filters</T>
+                          </Button>
+                        </div>
+                      ) : isFilteringDoneOnly ? (
+                        <div className="flex flex-col gap-2" data-workstream-done-tasks="true">
+                          {doneTasks.map((item) => (
                             <WorkstreamTaskRow
                               key={item.id}
                               workstream={workstream}
@@ -3154,36 +3601,14 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                             />
                           ))}
                         </div>
-                      ) : null}
-
-                      {doneTasks.length > 0 ? (
-                        <div className="flex flex-col gap-2 pt-1" data-workstream-done-tasks="true">
-                          <button
-                            type="button"
-                            aria-expanded={showDoneTasks}
-                            data-workstream-done-tasks-toggle="true"
-                            onClick={() =>
-                              setExpandedDoneWorkstreamId((current) =>
-                                current === workstreamId ? null : workstreamId,
-                              )
-                            }
-                            className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                          >
-                            <CircleCheckIcon
-                              aria-hidden="true"
-                              className="size-3.5 text-success-foreground"
-                            />
-                            <T>Done</T>
-                            <span className="text-2xs tabular-nums">{doneTasks.length}</span>
-                            {showDoneTasks ? (
-                              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-                            ) : (
-                              <ChevronRightIcon aria-hidden="true" className="size-3.5" />
-                            )}
-                          </button>
-                          {showDoneTasks ? (
-                            <div className="flex flex-col gap-2">
-                              {doneTasks.map((item) => (
+                      ) : (
+                        <>
+                          {activeTasks.length > 0 ? (
+                            <div
+                              className="flex flex-col gap-2"
+                              data-workstream-active-tasks="true"
+                            >
+                              {activeTasks.map((item) => (
                                 <WorkstreamTaskRow
                                   key={item.id}
                                   workstream={workstream}
@@ -3210,8 +3635,79 @@ export function WorkstreamWorkspaceView({ workstreamId }: { readonly workstreamI
                               ))}
                             </div>
                           ) : null}
-                        </div>
-                      ) : null}
+
+                          {doneTasks.length > 0 ? (
+                            <div
+                              className="flex flex-col gap-2 pt-1"
+                              data-workstream-done-tasks="true"
+                            >
+                              {hasActiveTaskFilters ? (
+                                <div className="flex w-fit items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                                  <CircleCheckIcon
+                                    aria-hidden="true"
+                                    className="size-3.5 text-success-foreground"
+                                  />
+                                  <T>Done</T>
+                                  <span className="text-2xs tabular-nums">{doneTasks.length}</span>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-expanded={doneTasksExpanded}
+                                  data-workstream-done-tasks-toggle="true"
+                                  onClick={() =>
+                                    setExpandedDoneWorkstreamId((current) =>
+                                      current === workstreamId ? null : workstreamId,
+                                    )
+                                  }
+                                  className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                >
+                                  <CircleCheckIcon
+                                    aria-hidden="true"
+                                    className="size-3.5 text-success-foreground"
+                                  />
+                                  <T>Done</T>
+                                  <span className="text-2xs tabular-nums">{doneTasks.length}</span>
+                                  {doneTasksExpanded ? (
+                                    <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                                  ) : (
+                                    <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+                                  )}
+                                </button>
+                              )}
+                              {doneTasksExpanded ? (
+                                <div className="flex flex-col gap-2">
+                                  {doneTasks.map((item) => (
+                                    <WorkstreamTaskRow
+                                      key={item.id}
+                                      workstream={workstream}
+                                      item={item}
+                                      allTasks={tasks}
+                                      currentUserId={context?.user.userId ?? null}
+                                      isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                                      isMutating={inFlightItemIds.has(item.id)}
+                                      runItemMutation={runItemMutation}
+                                      beginningTaskKey={beginningTaskKey}
+                                      isBeginningAny={isBeginningAny}
+                                      onBeginTask={(task) =>
+                                        beginTask(task, {
+                                          workstreamGoal: workstream.goal,
+                                          workstreamProjectRepos: workstream.projectRepos,
+                                          workstreamThreadDefaults: workstream.threadDefaults,
+                                          stayInWorkstream: true,
+                                        })
+                                      }
+                                      onUninvitedMentions={(candidates) =>
+                                        setUninvitedState({ workstreamId, candidates })
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </>
+                      )}
                     </div>
                   )
                 ) : activeTab === "checks" ? (

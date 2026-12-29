@@ -35,6 +35,7 @@ const schema = defineSchema({
     title: v.string(),
     body: v.string(),
     status: nullableText,
+    priority: v.optional(nullableText),
     author_user_id: v.string(),
     author_display_name: v.string(),
     author_avatar_url: nullableText,
@@ -288,7 +289,13 @@ const cutover = {
       "created_at",
       new Set(["coordinator_json", "thread_defaults_json"]),
     ),
-    ...importTable("workstreamItems", "org_workstream_items", "id", "created_at"),
+    ...importTable(
+      "workstreamItems",
+      "org_workstream_items",
+      "id",
+      "created_at",
+      new Set(["priority"]),
+    ),
     ...importTable(
       "workstreamThreads",
       "org_workstream_threads",
@@ -355,6 +362,14 @@ const watchHoldsView = {
   ],
 };
 
+const taskPriorityView = {
+  id: "026_workstream_task_priority",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstream_items",
+    `CREATE VIEW org_workstream_items AS SELECT ${viewColumns("workstreamItems").join(", ")} FROM workstreamItems`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -376,6 +391,7 @@ export class WorkstreamShard {
         watchFiltersView,
         threadRoleView,
         watchHoldsView,
+        taskPriorityView,
       ]);
     });
   }

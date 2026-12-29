@@ -23,6 +23,7 @@ import {
   usePendingTaskSuggestions,
 } from "./multiplayerLiveStore";
 import { useBeginWorkstreamTask } from "./taskExecution";
+import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
@@ -303,6 +304,7 @@ function SuggestedTaskCard({
                 <BotIcon />
                 <T>Suggested task</T>
               </Badge>
+              {task.item.priority ? <TaskPriorityBadge priority={task.item.priority} /> : null}
               <Link
                 to="/workstreams/$workstreamId"
                 params={{ workstreamId: task.workstreamId }}

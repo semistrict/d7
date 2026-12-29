@@ -959,10 +959,16 @@ effectIt.effect(
 effectIt.effect("reads a voice model's blank arguments as unset and refuses unknown ones", () =>
   Effect.gen(function* () {
     const updates: Array<unknown> = [];
+    const itemUpdates: Array<unknown> = [];
     const client = {
       updateWorkstream: (workstreamId: string, patch: unknown) =>
         Effect.sync(() => {
           updates.push({ workstreamId, patch });
+          return {};
+        }),
+      updateWorkstreamItem: (workstreamId: string, itemId: string, patch: unknown) =>
+        Effect.sync(() => {
+          itemUpdates.push({ workstreamId, itemId, patch });
           return {};
         }),
     } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
@@ -975,5 +981,23 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
     const refused = yield* Effect.flip(update({ workstreamId: "ws_1", threadId: "thread-1" }));
     expect(refused.code).toBe("invalid_request");
     expect(updates).toHaveLength(1);
+
+    // Blank priority on d7_update_workstream_item must stay unset; explicit "none" clears it.
+    yield* runWorkstreamTool(
+      client,
+      "d7_update_workstream_item",
+      { workstreamId: "ws_1", itemId: "wsi_1", status: "done", priority: "" },
+      {},
+    );
+    yield* runWorkstreamTool(
+      client,
+      "d7_update_workstream_item",
+      { workstreamId: "ws_1", itemId: "wsi_1", priority: "none" },
+      {},
+    );
+    expect(itemUpdates).toEqual([
+      { workstreamId: "ws_1", itemId: "wsi_1", patch: { status: "done" } },
+      { workstreamId: "ws_1", itemId: "wsi_1", patch: { priority: null } },
+    ]);
   }),
 );

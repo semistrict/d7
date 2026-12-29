@@ -1,3 +1,5 @@
+import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
+
 export interface RealtimeFunctionToolDefinition {
   readonly type: "function";
   readonly name: string;
@@ -20,6 +22,11 @@ const ITEM_ID = text("Id of the task, check, or note.");
 const THREAD_IDS = list("Thread ids. Defaults to the active thread.");
 const PROJECT_REPOS = list("Repo slugs (e.g. 'owner/repo'); first is primary.");
 const RELEVANT_PATHS = list("Relevant file paths or path:line refs.");
+const PRIORITY = choice(WORKSTREAM_TASK_PRIORITIES, "Task priority: urgent, high, medium, or low.");
+const PRIORITY_OR_CLEAR = choice(
+  [...WORKSTREAM_TASK_PRIORITIES, "none"],
+  "Task priority: urgent, high, medium, low, or 'none' to clear.",
+);
 const TEMPLATE = choice(
   ["feature", "migration", "bug_sweep", "research", "custom"],
   "Workstream template.",
@@ -178,6 +185,7 @@ const TOOLS = {
       status: text(
         "Initial status. Task: todo, in_progress, review, done. Check: pending, passing, failing.",
       ),
+      priority: PRIORITY,
       prompt: text("Self-contained executable prompt for a task."),
       schedule: SCHEDULE,
       relevantPaths: RELEVANT_PATHS,
@@ -194,6 +202,7 @@ const TOOLS = {
       title: text("New title."),
       body: text("New details or note body."),
       status: text("Task: todo, in_progress, review, done. Check: pending, passing, failing."),
+      priority: PRIORITY_OR_CLEAR,
       prompt: text("New executable prompt for a task."),
       schedule: SCHEDULE,
     },
@@ -231,6 +240,7 @@ const TOOLS = {
       title: text("Concise task title."),
       summary: text("Context and why this matters."),
       prompt: text("Self-contained instructions for whoever begins this task."),
+      priority: PRIORITY,
       workstreamId: text(
         "Target workstream id. Omit for the active thread's linked workstream or team backlog.",
       ),
@@ -257,6 +267,7 @@ const TOOLS = {
             title: text("Stage title (e.g. 'Roll out to 10%')."),
             prompt: text("Self-contained instructions for executing this stage."),
             summary: text("Short summary."),
+            priority: PRIORITY,
             scheduledAtIso: text("ISO-8601 timestamp when this stage becomes due."),
             delayHoursAfterPrevious: count(
               "Hours after the previous stage completes before this stage becomes due (stage 2+).",
@@ -277,9 +288,14 @@ const TOOLS = {
     properties: {
       workstreamId: text("Workstream id filter."),
       status: choice(
-        ["ready", "scheduled", "claimed", "todo", "done", "all"],
+        ["ready", "scheduled", "claimed", "todo", "in_progress", "review", "done", "all"],
         "Task status filter.",
       ),
+      priority: choice(
+        [...WORKSTREAM_TASK_PRIORITIES, "none"],
+        "Task priority filter ('none' for unprioritized tasks).",
+      ),
+      search: text("Search text matching task title, body, prompt, or assignee."),
     },
   },
   d7_task_action: {

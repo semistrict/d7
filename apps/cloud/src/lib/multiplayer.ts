@@ -1,3 +1,7 @@
+import {
+  WORKSTREAM_TASK_PRIORITIES,
+  isWorkstreamTaskPriority,
+} from "@t3tools/contracts/workstreams";
 import type {
   OrgPresencePeer,
   ThreadAccessMode,
@@ -12,6 +16,7 @@ import type {
   WorkstreamTaskCheckoutSnapshot,
   WorkstreamTaskFilingState,
   WorkstreamTaskGateMode,
+  WorkstreamTaskPriority,
   WorkstreamTaskProvenance,
   WorkstreamTaskScheduleState,
   WorkstreamTaskSourceProvenance,
@@ -19,6 +24,8 @@ import type {
   WorkstreamTaskTriggerKind,
   WorkstreamTemplate,
 } from "./multiplayer-types.ts";
+
+export { WORKSTREAM_TASK_PRIORITIES, isWorkstreamTaskPriority };
 
 export const WORKSTREAM_STATUSES = [
   "active",
@@ -171,6 +178,27 @@ export function validateWorkstreamItemStatus(
     return { ok: true, status: null };
   }
   return { ok: false, error: "Note items must have a null status." };
+}
+
+export function validateWorkstreamItemPriority(
+  kind: WorkstreamItemKind,
+  priority: unknown,
+):
+  | { readonly ok: true; readonly priority: WorkstreamTaskPriority | null }
+  | { readonly ok: false; readonly error: string } {
+  if (priority === undefined || priority === null) {
+    return { ok: true, priority: null };
+  }
+  if (kind !== "task") {
+    return { ok: false, error: "Only task items can have a priority." };
+  }
+  if (isWorkstreamTaskPriority(priority)) {
+    return { ok: true, priority };
+  }
+  return {
+    ok: false,
+    error: `Invalid task priority. Expected one of: ${WORKSTREAM_TASK_PRIORITIES.join(", ")}, or null.`,
+  };
 }
 
 export function createMultiplayerForbiddenError(
