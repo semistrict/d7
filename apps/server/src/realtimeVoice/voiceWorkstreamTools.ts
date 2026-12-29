@@ -54,7 +54,11 @@ function withoutBlanks(value: unknown, name: WorkstreamToolName): unknown {
     const entry = withoutBlanks(raw, name);
     if (entry !== null && entry !== "") kept[key] = entry;
     else if (entry === "" && CLEARABLE_TEXT.has(key)) kept[key] = entry;
-    else if (name === "d7_update_workstream" && CLEARABLE_TEAM.has(key)) kept[key] = null;
+    else if (
+      name === "d7_update_workstream" &&
+      (CLEARABLE_TEAM.has(key) || (key === "coordinatorModelSelection" && raw === null))
+    )
+      kept[key] = null;
   }
   return kept;
 }
