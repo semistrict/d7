@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
+  isPendingUserInputQuestionAnswered,
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
@@ -192,10 +193,34 @@ describe("buildPendingUserInputAnswers", () => {
 
     const minRequired = { ...extrasQuestion, required: true, minSelections: 2 };
     expect(resolvePendingUserInputAnswer(minRequired, withCustom)).toBeNull();
+    expect(isPendingUserInputQuestionAnswered(minRequired, withCustom)).toBe(false);
     expect(resolvePendingUserInputAnswer(minRequired, toggledSecond)).toEqual([
       "Lint",
       "CI",
       "Also typecheck",
     ]);
+    expect(isPendingUserInputQuestionAnswered(minRequired, toggledSecond)).toBe(true);
+
+    // Optional minSelections validates checked options (never counts custom text toward it),
+    // while still permitting Other alone when zero options are checked.
+    const optionalMin = { ...extrasQuestion, minSelections: 2 };
+    expect(resolvePendingUserInputAnswer(optionalMin, withCustom)).toBeNull();
+    expect(resolvePendingUserInputAnswer(optionalMin, customOnly)).toEqual(["Just docs"]);
+    expect(resolvePendingUserInputAnswer(optionalMin, toggledSecond)).toEqual([
+      "Lint",
+      "CI",
+      "Also typecheck",
+    ]);
+
+    // A provider option whose exact value is "" counts as answered when selected.
+    const emptyValueQuestion = {
+      id: "mode",
+      options: [{ label: "Default", value: "" }],
+      multiSelect: false,
+    } as const;
+    expect(
+      isPendingUserInputQuestionAnswered(emptyValueQuestion, { selectedOptionValues: [""] }),
+    ).toBe(true);
+    expect(isPendingUserInputQuestionAnswered(extrasQuestion, {})).toBe(false);
   });
 });

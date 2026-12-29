@@ -10,6 +10,7 @@ import {
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
+  isQuestionSelectionComplete,
   questionSelectionIncludes,
   type AnsweredQuestionEntry,
   type AnsweredQuestionPresentation,
@@ -51,6 +52,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
+import { MessageMarkdown } from "./MessageMarkdown.tsx";
 
 export type NitroQuestionSheetTarget =
   | {
@@ -446,6 +448,8 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
       : NO_QUESTION_ATOM,
   );
   const record = target.kind === "record" ? (liveRecord ?? target.question) : null;
+  const threadId = record ? record.threadId : target.kind === "native" ? target.threadId : null;
+  const threadRef = threadId ? { environmentId, threadId } : null;
   const questions = record ? record.questions : target.kind === "native" ? target.questions : [];
   const baselineAnswers = record
     ? (record.answer?.answers ?? record.assumption?.selections)
@@ -476,16 +480,17 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
 
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
   const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
-  const submissionAnswers = buildQuestionSubmissionAnswers(
-    questions,
-    selectedByQuestionId,
-    customTextByQuestionId,
-  );
   const previousAnswersSource = record
     ? record.answer?.answers
     : target.kind === "native"
       ? target.currentAnswers
       : undefined;
+  const submissionAnswers = buildQuestionSubmissionAnswers(
+    questions,
+    selectedByQuestionId,
+    customTextByQuestionId,
+    previousAnswersSource,
+  );
   const answersChanged = haveQuestionAnswersChanged(
     questions,
     previousAnswersSource,
@@ -663,10 +668,12 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
           <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {questions.map((question, index) => {
               const isActive = index === boundedIndex;
-              const hasSelection =
-                (selectedByQuestionId[question.id]?.length ?? 0) > 0 ||
-                (question.allowCustomAnswer !== false &&
-                  (customTextByQuestionId[question.id]?.trim().length ?? 0) > 0);
+              const hasSelection = isQuestionSelectionComplete(
+                question,
+                selectedByQuestionId[question.id],
+                customTextByQuestionId[question.id],
+                previousAnswersSource?.[question.id],
+              );
               return (
                 <Pressable
                   key={question.id}
@@ -756,9 +763,13 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
               {activeQuestion.question}
             </Text>
             {activeQuestion.body ? (
-              <Text fontSize={14} lineHeight={20} color={theme.muted}>
-                {activeQuestion.body}
-              </Text>
+              threadRef ? (
+                <MessageMarkdown threadRef={threadRef} text={activeQuestion.body} />
+              ) : (
+                <Text fontSize={14} lineHeight={20} color={theme.muted}>
+                  {activeQuestion.body}
+                </Text>
+              )
             ) : null}
 
             <View layout={{ gap: 8 }}>
@@ -896,9 +907,13 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                             cornerRadius: 10,
                           }}
                         >
-                          <Text fontSize={12} lineHeight={17} color={theme.muted}>
-                            {option.preview}
-                          </Text>
+                          {threadRef ? (
+                            <MessageMarkdown threadRef={threadRef} text={option.preview} />
+                          ) : (
+                            <Text fontSize={12} lineHeight={17} color={theme.muted}>
+                              {option.preview}
+                            </Text>
+                          )}
                         </View>
                       ) : null}
                     </View>

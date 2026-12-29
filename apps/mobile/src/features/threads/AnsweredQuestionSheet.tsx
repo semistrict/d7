@@ -9,6 +9,7 @@ import {
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
+  isQuestionSelectionComplete,
   questionSelectionIncludes,
   type AnsweredQuestionEntry,
   type AnsweredQuestionPresentation,
@@ -49,7 +50,9 @@ import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useAssetUrl } from "../../state/assets";
+import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { orchestrationDispatchCommand } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -359,6 +362,7 @@ export function AnsweredQuestionSheet(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const markdownStyles = useMarkdownPreviewStyles();
   const { target } = props;
   const environmentId = target.environmentId;
   const liveRecord = useAtomValue(
@@ -402,16 +406,17 @@ export function AnsweredQuestionSheet(props: {
 
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
   const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
-  const submissionAnswers = buildQuestionSubmissionAnswers(
-    questions,
-    selectedByQuestionId,
-    customTextByQuestionId,
-  );
   const previousAnswersSource = record
     ? record.answer?.answers
     : target.kind === "native"
       ? target.currentAnswers
       : undefined;
+  const submissionAnswers = buildQuestionSubmissionAnswers(
+    questions,
+    selectedByQuestionId,
+    customTextByQuestionId,
+    previousAnswersSource,
+  );
   const answersChanged = haveQuestionAnswersChanged(
     questions,
     previousAnswersSource,
@@ -581,10 +586,12 @@ export function AnsweredQuestionSheet(props: {
           <View className="flex-row flex-wrap gap-1.5">
             {questions.map((question, index) => {
               const isActive = index === boundedIndex;
-              const hasSelection =
-                (selectedByQuestionId[question.id]?.length ?? 0) > 0 ||
-                (question.allowCustomAnswer !== false &&
-                  (customTextByQuestionId[question.id]?.trim().length ?? 0) > 0);
+              const hasSelection = isQuestionSelectionComplete(
+                question,
+                selectedByQuestionId[question.id],
+                customTextByQuestionId[question.id],
+                previousAnswersSource?.[question.id],
+              );
               return (
                 <Pressable
                   key={question.id}
@@ -646,7 +653,11 @@ export function AnsweredQuestionSheet(props: {
               {activeQuestion.question}
             </Text>
             {activeQuestion.body ? (
-              <Text className="text-sm leading-5 text-foreground-muted">{activeQuestion.body}</Text>
+              <SelectableMarkdownText
+                markdown={activeQuestion.body}
+                textStyle={markdownStyles.nativeTextStyle}
+                preserveSoftBreaks
+              />
             ) : null}
 
             <View className="gap-2">
@@ -740,9 +751,11 @@ export function AnsweredQuestionSheet(props: {
                       ) : null}
                       {option.preview ? (
                         <View className="mt-1.5 rounded-lg border border-border-subtle bg-subtle px-2.5 py-2">
-                          <Text className="text-xs leading-4 text-foreground-muted">
-                            {option.preview}
-                          </Text>
+                          <SelectableMarkdownText
+                            markdown={option.preview}
+                            textStyle={markdownStyles.nativeTextStyle}
+                            preserveSoftBreaks
+                          />
                         </View>
                       ) : null}
                     </View>

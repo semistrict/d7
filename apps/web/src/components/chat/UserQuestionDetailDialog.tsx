@@ -9,6 +9,7 @@ import {
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
+  isQuestionSelectionComplete,
   questionSelectionIncludes,
 } from "@t3tools/client-runtime/user-question";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -246,14 +247,20 @@ export function UserQuestionDetailDialog({
       ? activeQuestion?.options[resolvedPreviewIndex]
       : undefined;
 
+  const previousAnswersSource = record
+    ? record.answer?.answers
+    : target.kind === "native"
+      ? target.currentAnswers
+      : undefined;
   const submissionAnswers = buildQuestionSubmissionAnswers(
     questions,
     selectedByQuestionId,
     customTextByQuestionId,
+    previousAnswersSource,
   );
   const answersChanged = haveQuestionAnswersChanged(
     questions,
-    record ? record.answer?.answers : target.kind === "native" ? target.currentAnswers : undefined,
+    previousAnswersSource,
     submissionAnswers,
   );
 
@@ -429,11 +436,6 @@ export function UserQuestionDetailDialog({
 
   const showThreadLink =
     target.kind === "record" && target.showThreadLink !== false && record !== null;
-  const previousAnswersSource = record
-    ? record.answer?.answers
-    : target.kind === "native"
-      ? target.currentAnswers
-      : undefined;
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -474,10 +476,12 @@ export function UserQuestionDetailDialog({
             <div role="tablist" aria-label={gt`Questions`} className="mt-2 flex flex-wrap gap-1">
               {questions.map((question, index) => {
                 const isActive = index === boundedIndex;
-                const hasSelection =
-                  (selectedByQuestionId[question.id]?.length ?? 0) > 0 ||
-                  (question.allowCustomAnswer !== false &&
-                    (customTextByQuestionId[question.id]?.trim().length ?? 0) > 0);
+                const hasSelection = isQuestionSelectionComplete(
+                  question,
+                  selectedByQuestionId[question.id],
+                  customTextByQuestionId[question.id],
+                  previousAnswersSource?.[question.id],
+                );
                 return (
                   <button
                     key={question.id}

@@ -1016,20 +1016,43 @@ const make = Effect.gen(function* () {
         return yield* new UserQuestionError({ reason: "not_found" });
       }
       const normalizedAnswers = normalizeAnswerRecord(record.questions, input.answers);
+      const previousAnswers = record.answer?.answers ?? null;
+      const allQuestionsValid = record.questions.every((question) => {
+        const value = normalizedAnswers[question.id];
+        if (typeof value === "string") {
+          return (
+            value.trim().length > 0 ||
+            question.options.some((option) => option.value === value) ||
+            question.required === false ||
+            (value === "" && previousAnswers?.[question.id] === "")
+          );
+        }
+        if (Array.isArray(value)) {
+          const nonEmptyCount = value.filter((item) => item.trim().length > 0).length;
+          if (nonEmptyCount > 0) return true;
+          return question.multiSelect === true && question.required !== true;
+        }
+        return question.required === false;
+      });
       const hasAnyAnswer = record.questions.some((question) => {
         const value = normalizedAnswers[question.id];
-        if (typeof value === "string") return value.trim().length > 0;
+        if (typeof value === "string") {
+          return (
+            value.trim().length > 0 ||
+            question.options.some((option) => option.value === value) ||
+            (value === "" && previousAnswers?.[question.id] === "")
+          );
+        }
         if (Array.isArray(value)) {
           return value.length > 0 || (question.multiSelect === true && question.required !== true);
         }
         return false;
       });
-      if (!hasAnyAnswer) {
+      if (!allQuestionsValid || !hasAnyAnswer) {
         return yield* new UserQuestionError({ reason: "invalid_answers" });
       }
 
       const nowIso = DateTime.formatIso(yield* DateTime.now);
-      const previousAnswers = record.answer?.answers ?? null;
       const overturnedAssumption = record.status === "assumed" || record.assumption !== null;
       const threadRecords = yield* threadManagement
         .getThreadRecords(record.threadId, ["runs", "runtimeRequests"], {

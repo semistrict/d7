@@ -94,11 +94,12 @@ export function resolvePendingUserInputAnswer(
         : selectedOptionValues;
     }
     if (selectedOptionValues.length > 0) {
-      const combined =
-        hasCustomText && !selectedOptionValues.includes(customAnswer)
-          ? [...selectedOptionValues, customAnswer]
-          : selectedOptionValues;
-      return combined.length >= (question.minSelections ?? 1) ? combined : null;
+      if (selectedOptionValues.length < (question.minSelections ?? 1)) {
+        return null;
+      }
+      return hasCustomText && !selectedOptionValues.includes(customAnswer)
+        ? [...selectedOptionValues, customAnswer]
+        : selectedOptionValues;
     }
     if (hasCustomText) {
       return [customAnswer];
@@ -110,6 +111,23 @@ export function resolvePendingUserInputAnswer(
     return customAnswer;
   }
   return selectedOptionValues[0] ?? fallback;
+}
+
+/** Whether a question tab has a valid explicit answer (excluding untouched optional defaults). */
+export function isPendingUserInputQuestionAnswered(
+  question: PendingUserInputQuestion,
+  draft: PendingUserInputDraftAnswer | undefined,
+): boolean {
+  if (resolvePendingUserInputAnswer(question, draft) === null) return false;
+  if (normalizeSelectedOptionValues(question, draft?.selectedOptionValues).length > 0) {
+    return true;
+  }
+  if (question.allowCustomAnswer === false) return false;
+  const hasCustomText =
+    question.initialAnswer !== undefined
+      ? (draft?.customAnswer?.length ?? 0) > 0
+      : normalizeDraftAnswer(draft?.customAnswer) !== null;
+  return hasCustomText || (draft?.attachmentCount ?? 0) > 0;
 }
 
 export function setPendingUserInputCustomAnswer(

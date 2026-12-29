@@ -19,7 +19,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { type PendingUserInput } from "../../session-logic";
 import {
   isPendingUserInputOptionSelected,
-  resolvePendingUserInputAnswer,
+  isPendingUserInputQuestionAnswered,
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import { derivePendingUserInputProgress } from "../../pendingUserInput";
@@ -337,16 +337,10 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             >
               {prompt.questions.map((question, index) => {
                 const isActiveTab = index === progress.questionIndex;
-                const resolvedTabAnswer = resolvePendingUserInputAnswer(
+                const isAnsweredTab = isPendingUserInputQuestionAnswered(
                   question,
                   answers[question.id],
                 );
-                const isAnsweredTab =
-                  resolvedTabAnswer !== null &&
-                  (Array.isArray(resolvedTabAnswer)
-                    ? resolvedTabAnswer.length > 0
-                    : resolvedTabAnswer.length > 0 ||
-                      (answers[question.id]?.attachmentCount ?? 0) > 0);
                 return (
                   <span
                     key={question.id}

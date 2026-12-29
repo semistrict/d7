@@ -508,3 +508,75 @@ it.effect(
       }).pipe(Effect.provide(envLayer));
     }),
 );
+
+it.effect(
+  "rejects an empty optional multi-select list when a required sibling question is unanswered",
+  () =>
+    Effect.gen(function* () {
+      const stateRef = yield* Ref.make<FakeThreadState>({
+        dispatched: [],
+        runtimeRequests: [],
+        turnItems: [],
+      });
+      const envLayer = UserQuestions.layer.pipe(
+        Layer.provideMerge(ClientActivity.layer),
+        Layer.provide(makeFakeThreadManagement(stateRef)),
+        Layer.provide(Layer.merge(Sqlite.layerMemory, NodeCrypto.layerSecureRandom)),
+      );
+
+      yield* Effect.gen(function* () {
+        const questions = yield* UserQuestions.UserQuestions;
+        const fiber = yield* Effect.forkChild(
+          questions.askAndWait({
+            threadId: ThreadId.make("thread-6"),
+            projectId: ProjectId.make("project-1"),
+            runId: RunId.make("run-1"),
+            nodeId: NodeId.make("node-1"),
+            requestKey: "req-6",
+            questions: [
+              ...sampleQuestions,
+              {
+                header: "Extras",
+                question: "Which extras?",
+                options: [
+                  { label: "Lint", description: "Run linter" },
+                  { label: "Docs", description: "Update docs" },
+                ],
+                multiSelect: true,
+              },
+            ],
+          }),
+        );
+
+        yield* TestClock.adjust("1 second");
+        const listed = yield* questions.list({ threadId: ThreadId.make("thread-6") });
+        const questionId = listed.questions[0]!.id;
+
+        const invalidResult = yield* Effect.result(
+          questions.answer({
+            questionId,
+            answers: { Extras: [] },
+          }),
+        );
+        assert.strictEqual(invalidResult._tag, "Failure");
+        if (invalidResult._tag === "Failure") {
+          assert.strictEqual(invalidResult.failure.reason, "invalid_answers");
+        }
+
+        const stillPending = yield* questions.list({ threadId: ThreadId.make("thread-6") });
+        assert.strictEqual(stillPending.questions[0]?.status, "pending");
+
+        // Providing both the required single-choice and optional empty multi-select succeeds.
+        yield* questions.answer({
+          questionId,
+          answers: { Store: "SQLite", Extras: [] },
+        });
+        yield* TestClock.adjust("1 second");
+        const result = yield* Fiber.join(fiber);
+        assert.strictEqual(result.status, "answered");
+        if (result.status === "answered") {
+          assert.deepStrictEqual(result.answers, { Store: "SQLite", Extras: [] });
+        }
+      }).pipe(Effect.provide(envLayer));
+    }),
+);
