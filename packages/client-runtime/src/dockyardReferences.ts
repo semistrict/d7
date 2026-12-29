@@ -1,3 +1,5 @@
+import { composerCodeBlockRanges } from "@t3tools/shared/composerCodeFence";
+import { excludeOverlappingRanges } from "@t3tools/shared/composerInlineTokens";
 import { UNFINISHED_DRIVE_PATH } from "@t3tools/shared/markdownLinks";
 import { parseUrl } from "@t3tools/shared/url";
 
@@ -80,6 +82,33 @@ export function collectInlineDockyardReferences(
     });
   }
   return matches;
+}
+
+/** Leaves out bare entity ids inside fenced code blocks, matching sent messages and the web composer. */
+export function collectInlineDockyardReferencesOutsideCodeBlocks(
+  text: string,
+): ReadonlyArray<InlineDockyardReferenceMatch> {
+  const matches = collectInlineDockyardReferences(text);
+  if (matches.length === 0) return matches;
+  return excludeOverlappingRanges(matches, composerCodeBlockRanges(text));
+}
+
+/** Replaces known bare entity ids with their titles for one-line previews; unknown ids stay raw. */
+export function dockyardReferencesToPlainText(
+  text: string,
+  labelFor: (reference: InlineDockyardReferenceMatch) => string | undefined,
+): string {
+  const matches = collectInlineDockyardReferencesOutsideCodeBlocks(text);
+  if (matches.length === 0) return text;
+  let result = "";
+  let cursor = 0;
+  for (const match of matches) {
+    const label = labelFor(match);
+    if (label === undefined) continue;
+    result += text.slice(cursor, match.start) + label;
+    cursor = match.end;
+  }
+  return result + text.slice(cursor);
 }
 
 function isDockyardAppOrigin(url: URL, appOrigins: ReadonlyArray<string>): boolean {

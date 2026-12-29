@@ -4853,6 +4853,8 @@
   "9211ab7bfcd695a8": "Deine Anmeldung und der Thread-Verlauf bleiben erhalten.",
   "92163b55f329fb76": "checkouts",
   "921d084f1108785b": "Rechner",
+  "41e6a7dc7615e251": "Workstream",
+  "bf0029ffc1338029": "Workstream · Pausiert",
   "9228f689f40eab4f": [["term", "select", { "cr": "Verwende eine Änderungsanfrage-URL, 123 oder #123.", "mr": "Verwende eine Merge-Request-URL, 123 oder #123.", "other": "Verwende eine Pull-Request-URL, 123 oder #123." }]],
   "9230d94c079eb365": ["Genehmigung von ", { "i": 1, "v": "v" }],
   "9240bd2df689ab30": "Projekte und Threads lesen. Kann nichts starten, keine Nachrichten senden und nichts ändern.",

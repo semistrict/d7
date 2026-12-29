@@ -37,8 +37,10 @@ import { useEnvironmentLabel, useEnvironmentMachine } from "../../state/environm
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { dockyardReferencesToPlainText } from "@t3tools/client-runtime/dockyard-references";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
 import { memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
@@ -1067,12 +1069,17 @@ function UserTimelineRow({
     (reference) => reference.label,
   );
   const promptLink = promptLinkFor(plainText);
+  const workstreamTitles = useWorkstreamTitles();
   const foldSummary = folded
-    ? composerFileLinksToPlainText(
-        plainText
-          .split(/\r?\n/)
-          .find((line) => line.trim().length > 0)
-          ?.trim() ?? "",
+    ? dockyardReferencesToPlainText(
+        composerFileLinksToPlainText(
+          plainText
+            .split(/\r?\n/)
+            .find((line) => line.trim().length > 0)
+            ?.trim() ?? "",
+        ),
+        (reference) =>
+          reference.kind === "workstream" ? workstreamTitles.get(reference.id) : undefined,
       ).trim()
     : "";
   const mediaCopyRecords = mediaOnly

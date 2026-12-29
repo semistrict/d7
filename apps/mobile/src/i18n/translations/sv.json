@@ -4658,6 +4658,8 @@
   "9211ab7bfcd695a8": "Din inloggning och trådhistoriken behålls.",
   "92163b55f329fb76": "utcheckningar",
   "921d084f1108785b": "Dator",
+  "41e6a7dc7615e251": "Arbetsflöde",
+  "bf0029ffc1338029": "Arbetsflöde · Pausat",
   "9228f689f40eab4f": [["term", "select", { "cr": "Använd en URL till en ändringsbegäran, 123 eller #123.", "mr": "Använd en URL till en merge request, 123 eller #123.", "other": "Använd en URL till en pull request, 123 eller #123." }]],
   "9230d94c079eb365": ["Godkännande från ", { "i": 1, "v": "v" }],
   "9240bd2df689ab30": "Läs projekt och trådar. Kan inte starta, skicka meddelanden eller ändra något.",

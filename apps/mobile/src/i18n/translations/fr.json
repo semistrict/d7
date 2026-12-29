@@ -4784,6 +4784,8 @@
   "9211ab7bfcd695a8": "Votre connexion et l’historique des fils sont conservés.",
   "92163b55f329fb76": "checkouts",
   "921d084f1108785b": "Machine",
+  "41e6a7dc7615e251": "Flux de travail",
+  "bf0029ffc1338029": "Flux de travail · En pause",
   "9228f689f40eab4f": [["term", "select", { "cr": "Utilisez l’URL d’une demande de modification, 123 ou #123.", "mr": "Utilisez l’URL d’une merge request, 123 ou #123.", "other": "Utilisez l’URL d’une pull request, 123 ou #123." }]],
   "9230d94c079eb365": ["Approbation de ", { "i": 1, "v": "v" }],
   "9240bd2df689ab30": "Lire les projets et les fils. Ne peut rien démarrer, envoyer ni modifier.",
