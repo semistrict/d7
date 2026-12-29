@@ -6,7 +6,11 @@ import {
   ThreadRecap,
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
-import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
+import { ThreadHold } from "@t3tools/contracts/threadHold";
+import {
+  workstreamIdFromWatchHoldId,
+  type WorkstreamThreadStatus,
+} from "@t3tools/contracts/workstreams";
 import * as Schema from "effect/Schema";
 
 import type { SqlMigration } from "../db/migrate.ts";
@@ -17,6 +21,9 @@ const RETRY_MS = 60_000;
 const RecapJson = Schema.fromJsonString(ThreadRecap);
 const encodeRecap = Schema.encodeSync(RecapJson);
 const decodeRecap = Schema.decodeUnknownSync(RecapJson);
+const HoldJson = Schema.fromJsonString(ThreadHold);
+const encodeHold = Schema.encodeSync(HoldJson);
+const decodeHold = Schema.decodeUnknownSync(HoldJson);
 
 export const workstreamThreadsMigration: SqlMigration = {
   id: "007_workstream_threads",
@@ -31,6 +38,29 @@ export const workstreamThreadsMigration: SqlMigration = {
       PRIMARY KEY (org_id, thread_id)
     )`,
     `CREATE TABLE IF NOT EXISTS workstream_retries (kind TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+  ],
+};
+
+export const workstreamWatchHoldsMigration: SqlMigration = {
+  id: "008_workstream_watch_holds",
+  statements: [
+    `CREATE TABLE IF NOT EXISTS workstream_watch_holds (
+      org_id TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      hold_id TEXT NOT NULL,
+      hold_json TEXT NOT NULL,
+      PRIMARY KEY (org_id, thread_id, hold_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS workstream_watch_releases (
+      org_id TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      workstream_id TEXT NOT NULL,
+      PRIMARY KEY (org_id, thread_id, workstream_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS machine_identity (
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      machine_id TEXT NOT NULL
+    )`,
   ],
 };
 
@@ -62,6 +92,16 @@ export interface WorkstreamThreadsOrg {
     news: WorkstreamThreadNews,
     machineId?: string,
   ): Promise<void>;
+  workstreamWatchHoldsOf?(
+    owner: string,
+    machineId: string,
+  ): Promise<ReadonlyArray<{ readonly threadId: string; readonly hold: ThreadHold }>>;
+  releaseWorkstreamWatchHold?(
+    workstreamId: string,
+    owner: string,
+    machineId: string,
+    threadId: string,
+  ): Promise<void>;
 }
 
 export interface WorkstreamThreadsHost {
@@ -73,6 +113,7 @@ export interface WorkstreamThreadsHost {
   readonly org: (orgId: string) => WorkstreamThreadsOrg;
   /** Call after anything changed when to look again. */
   readonly wakeChanged: () => void;
+  readonly recallWorkstreamNotice?: (threadId: string, workstreamId: string) => void;
 }
 
 const statusOf = (state: ThreadState): WorkstreamThreadStatus => {
@@ -140,6 +181,85 @@ export class WorkstreamThreads {
     return [...recaps].map(([id, recap]) => ({ threadId: ThreadId.make(id), recap }));
   }
 
+  private holdRows(): ReadonlyArray<{
+    readonly org_id: string;
+    readonly thread_id: string;
+    readonly hold_id: string;
+    readonly hold_json: string;
+  }> {
+    return this.sql
+      .exec<{
+        org_id: string;
+        thread_id: string;
+        hold_id: string;
+        hold_json: string;
+      }>(
+        "SELECT org_id, thread_id, hold_id, hold_json FROM workstream_watch_holds ORDER BY thread_id, hold_id",
+      )
+      .toArray();
+  }
+
+  syncHolds(): ReadonlyArray<{
+    readonly threadId: string;
+    readonly holds: ReadonlyArray<ThreadHold>;
+  }> {
+    const byThread = new Map<string, Map<string, ThreadHold>>();
+    for (const row of this.holdRows()) {
+      let threadMap = byThread.get(row.thread_id);
+      if (threadMap === undefined) {
+        threadMap = new Map();
+        byThread.set(row.thread_id, threadMap);
+      }
+      threadMap.set(row.hold_id, decodeHold(row.hold_json));
+    }
+    return [...byThread].map(([threadId, holds]) => ({ threadId, holds: [...holds.values()] }));
+  }
+
+  released(threadId: string, holdIds: ReadonlyArray<string>): void {
+    const workstreamIds = holdIds
+      .map((holdId) => ({ holdId, workstreamId: workstreamIdFromWatchHoldId(holdId) }))
+      .filter(
+        (entry): entry is { readonly holdId: string; readonly workstreamId: string } =>
+          entry.workstreamId !== null,
+      );
+    if (workstreamIds.length === 0) return;
+    let changed = false;
+    this.transaction(() => {
+      for (const { holdId, workstreamId } of workstreamIds) {
+        const orgIds = this.sql
+          .exec<{ org_id: string }>(
+            "SELECT DISTINCT org_id FROM workstream_watch_holds WHERE thread_id = ? AND hold_id = ?",
+            threadId,
+            holdId,
+          )
+          .toArray()
+          .map(({ org_id }) => org_id);
+        const deleted = this.sql
+          .exec(
+            "DELETE FROM workstream_watch_holds WHERE thread_id = ? AND hold_id = ? RETURNING hold_id",
+            threadId,
+            holdId,
+          )
+          .toArray();
+        if (deleted.length > 0) changed = true;
+        const targets = orgIds.length > 0 ? orgIds : [""];
+        for (const orgId of targets) {
+          this.sql.exec(
+            "INSERT OR IGNORE INTO workstream_watch_releases VALUES (?, ?, ?)",
+            orgId,
+            threadId,
+            workstreamId,
+          );
+        }
+      }
+    });
+    for (const { workstreamId } of workstreamIds) {
+      this.host.recallWorkstreamNotice?.(threadId, workstreamId);
+    }
+    if (changed) this.link.holdsChanged();
+    this.releaseSoon();
+  }
+
   private refreshes: Promise<void> = Promise.resolve();
   /**
    * Reads anew which threads are in workstreams. Tried again later if an organization fails. One
@@ -154,19 +274,33 @@ export class WorkstreamThreads {
     const owner = this.host.owner();
     const environmentId = this.host.environmentId();
     if (owner === null || environmentId === null) return;
+    const machineId = this.host.machineId?.() ?? null;
     // Set first, so a refresh this object does not live to finish is made up for.
     this.retry("refresh", Date.now() + RETRY_MS);
     const before = this.followedThreads();
+    const beforeHoldsKey = JSON.stringify(
+      this.holdRows().map(({ thread_id, hold_id, hold_json }) => [thread_id, hold_id, hold_json]),
+    );
     const orgIds = await this.host.orgIds(owner);
     const linked = await Promise.all(
-      orgIds.map(async (orgId) => ({
-        orgId,
-        threads: (await this.host.org(orgId).workstreamThreadsOf(owner)).filter((thread) =>
-          thread.environmentId === null
-            ? this.host.hasThread(thread.threadId)
-            : thread.environmentId === environmentId,
-        ),
-      })),
+      orgIds.map(async (orgId) => {
+        const org = this.host.org(orgId);
+        const [threads, holds] = await Promise.all([
+          org.workstreamThreadsOf(owner),
+          machineId !== null && org.workstreamWatchHoldsOf
+            ? org.workstreamWatchHoldsOf(owner, machineId)
+            : Promise.resolve([]),
+        ]);
+        return {
+          orgId,
+          threads: threads.filter((thread) =>
+            thread.environmentId === null
+              ? this.host.hasThread(thread.threadId)
+              : thread.environmentId === environmentId,
+          ),
+          holds,
+        };
+      }),
     );
     this.transaction(() => {
       const rows = this.rows();
@@ -176,8 +310,20 @@ export class WorkstreamThreads {
           .filter(({ sent }) => sent === 0)
           .map(({ org_id, thread_id }) => `${org_id} ${thread_id}`),
       );
+      const pendingReleases = new Set(
+        this.sql
+          .exec<{ org_id: string; thread_id: string; workstream_id: string }>(
+            "SELECT org_id, thread_id, workstream_id FROM workstream_watch_releases",
+          )
+          .toArray()
+          .map(
+            ({ org_id, thread_id, workstream_id }) =>
+              `${org_id}:${thread_id}:${WORKSTREAM_WATCH_PREFIX}${workstream_id}`,
+          ),
+      );
       this.sql.exec("DELETE FROM workstream_threads");
-      for (const { orgId, threads } of linked) {
+      this.sql.exec("DELETE FROM workstream_watch_holds");
+      for (const { orgId, threads, holds } of linked) {
         for (const { threadId, recap, reported } of threads) {
           this.sql.exec(
             "INSERT OR REPLACE INTO workstream_threads VALUES (?, ?, ?, ?, ?)",
@@ -188,6 +334,21 @@ export class WorkstreamThreads {
             reported && !unsent.has(`${orgId} ${threadId}`) ? 1 : 0,
           );
         }
+        for (const { threadId, hold } of holds) {
+          if (
+            pendingReleases.has(`${orgId}:${threadId}:${hold.id}`) ||
+            pendingReleases.has(`:${threadId}:${hold.id}`)
+          ) {
+            continue;
+          }
+          this.sql.exec(
+            "INSERT OR REPLACE INTO workstream_watch_holds VALUES (?, ?, ?, ?)",
+            orgId,
+            threadId,
+            hold.id,
+            encodeHold(hold),
+          );
+        }
       }
     });
     this.retry("refresh", null);
@@ -196,7 +357,14 @@ export class WorkstreamThreads {
     if (after.length !== known.size || after.some((id) => !known.has(id))) {
       this.link.followedChanged();
     }
+    const afterHoldsKey = JSON.stringify(
+      this.holdRows().map(({ thread_id, hold_id, hold_json }) => [thread_id, hold_id, hold_json]),
+    );
+    if (afterHoldsKey !== beforeHoldsKey) {
+      this.link.holdsChanged();
+    }
     this.sendSoon();
+    this.releaseSoon();
   }
 
   reported(report: ThreadReport): void {
@@ -258,7 +426,50 @@ export class WorkstreamThreads {
     }
   }
 
-  private retry(kind: "refresh" | "send", at: number | null): void {
+  private releasing: Promise<void> | null = null;
+  private releaseSoon(): void {
+    this.releasing ??= this.flushReleases().finally(() => {
+      this.releasing = null;
+    });
+  }
+
+  private async flushReleases(): Promise<void> {
+    const owner = this.host.owner();
+    const machineId = this.host.machineId?.() ?? null;
+    if (owner === null || machineId === null) return;
+    for (;;) {
+      const [row] = this.sql
+        .exec<{ org_id: string; thread_id: string; workstream_id: string }>(
+          "SELECT org_id, thread_id, workstream_id FROM workstream_watch_releases LIMIT 1",
+        )
+        .toArray();
+      if (row === undefined) {
+        this.retry("release", null);
+        return;
+      }
+      this.retry("release", Date.now() + RETRY_MS);
+      try {
+        const targetOrgs = row.org_id.length > 0 ? [row.org_id] : await this.host.orgIds(owner);
+        await Promise.all(
+          targetOrgs.map((orgId) =>
+            this.host
+              .org(orgId)
+              .releaseWorkstreamWatchHold?.(row.workstream_id, owner, machineId, row.thread_id),
+          ),
+        );
+      } catch {
+        return;
+      }
+      this.sql.exec(
+        "DELETE FROM workstream_watch_releases WHERE org_id = ? AND thread_id = ? AND workstream_id = ?",
+        row.org_id,
+        row.thread_id,
+        row.workstream_id,
+      );
+    }
+  }
+
+  private retry(kind: "refresh" | "send" | "release", at: number | null): void {
     if (at === null) this.sql.exec("DELETE FROM workstream_retries WHERE kind = ?", kind);
     else this.sql.exec("INSERT OR REPLACE INTO workstream_retries VALUES (?, ?)", kind, at);
     this.host.wakeChanged();
@@ -276,6 +487,10 @@ export class WorkstreamThreads {
       this.sendSoon();
       await this.sending;
     }
+    if (due.has("release")) {
+      this.releaseSoon();
+      await this.releasing;
+    }
   }
 
   nextWake(): number | null {
@@ -288,6 +503,8 @@ export class WorkstreamThreads {
 
   forget(): void {
     this.sql.exec("DELETE FROM workstream_threads");
+    this.sql.exec("DELETE FROM workstream_watch_holds");
+    this.sql.exec("DELETE FROM workstream_watch_releases");
     this.sql.exec("DELETE FROM workstream_retries");
   }
 }

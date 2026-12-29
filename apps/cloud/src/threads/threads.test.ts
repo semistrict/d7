@@ -11,6 +11,8 @@ import {
   type ThreadState,
 } from "@t3tools/contracts/dockyardProtocol";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import { buildWorkstreamWatchHold } from "@t3tools/contracts/workstreams";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -63,6 +65,13 @@ function createCloud() {
   function createOrg(id: string) {
     const org = {
       linked: [] as Array<string>,
+      watchHolds: [] as Array<{ readonly threadId: string; readonly hold: ThreadHold }>,
+      releasedWatchHolds: [] as Array<{
+        readonly workstreamId: string;
+        readonly owner: string;
+        readonly machineId: string;
+        readonly threadId: string;
+      }>,
       reachable: true,
       news: new Map<string, WorkstreamThreadNews>(),
       async workstreamThreadsOf() {
@@ -72,6 +81,21 @@ function createCloud() {
           recap: org.news.get(threadId)?.about?.recap ?? null,
           reported: org.news.has(threadId),
         }));
+      },
+      async workstreamWatchHoldsOf() {
+        return org.watchHolds;
+      },
+      async releaseWorkstreamWatchHold(
+        workstreamId: string,
+        owner: string,
+        machineId: string,
+        threadId: string,
+      ) {
+        org.releasedWatchHolds.push({ workstreamId, owner, machineId, threadId });
+        org.watchHolds = org.watchHolds.filter(
+          (entry) =>
+            !(entry.threadId === threadId && entry.hold.id === `workstream-watch:${workstreamId}`),
+        );
       },
       async recordWorkstreamThread(_owner: string, threadId: string, news: WorkstreamThreadNews) {
         if (!org.reachable) throw new Error("Unreachable");
@@ -146,7 +170,11 @@ function createCloud() {
       offers: () => frames().filter((f) => f.type === "offer"),
       async connect(protocol = 1) {
         socket = await upgradeSocket(() =>
-          record.fetch(new Request(`https://threads.internal/?id=env-${id}`)),
+          record.fetch(
+            new Request(`https://threads.internal/?id=env-${id}`, {
+              headers: { "X-D7-Machine-Id": id },
+            }),
+          ),
         );
         say({ type: "hello", protocol });
         await state.background();
@@ -1060,5 +1088,56 @@ describe("Hotbed deliveries", () => {
     expect(other.take("reviewed")).toEqual([original]);
     await other.state.background();
     expect(link.delivery(id, false)).toEqual({ id, status: "accepted" });
+  });
+
+  it("syncs workstream watch holds to protocol v4 machines, hides them from older machines, and forwards local Stop releases", async () => {
+    const cloud = createCloud();
+    const org = cloud.org("org");
+    const hold = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      title: "Falsim coverage",
+      ongoing: true,
+      filterThreadIds: ["t1", "t2"],
+      openedAt: "2026-01-01T00:00:00.000Z",
+    });
+    org.watchHolds.push({ threadId: "watcher", hold });
+
+    const machine = await cloud.link("a");
+    // Older protocol v3 machines never see workstream holds in welcome or sync-holds.
+    await machine.connect(3);
+    expect(machine.welcome().syncHolds).toBeUndefined();
+    expect(machine.welcome().holds).toEqual([]);
+    expect(machine.frames().some((frame) => frame.type === "sync-holds")).toBe(false);
+
+    // Protocol v4 machines receive cached syncHolds on welcome and live sync-holds updates.
+    await machine.connect(4);
+    expect(machine.welcome().syncHolds).toEqual([
+      { threadId: ThreadId.make("watcher"), holds: [hold] },
+    ]);
+    expect(machine.welcome().holds).toEqual([
+      { threadId: ThreadId.make("watcher"), holdIds: [hold.id] },
+    ]);
+
+    const updatedHold = buildWorkstreamWatchHold({
+      workstreamId: "ws_sync",
+      title: "Falsim coverage",
+      ongoing: true,
+      openedAt: "2026-01-01T00:00:00.000Z",
+    });
+    org.watchHolds = [{ threadId: "watcher", hold: updatedHold }];
+    await machine.record.workstreamWatchesChanged(OWNER, "a");
+    const syncFrame = machine.frames().findLast((frame) => frame.type === "sync-holds");
+    expect(syncFrame).toMatchObject({
+      type: "sync-holds",
+      holds: [{ threadId: ThreadId.make("watcher"), holds: [updatedHold] }],
+    });
+
+    // Stopping the thread locally sends released -> MachineDO forwards releaseWorkstreamWatchHold to OrgDO.
+    machine.release("watcher", hold.id);
+    await machine.state.background();
+    expect(org.releasedWatchHolds).toEqual([
+      { workstreamId: "ws_sync", owner: OWNER, machineId: "a", threadId: "watcher" },
+    ]);
+    expect(org.watchHolds).toEqual([]);
   });
 });

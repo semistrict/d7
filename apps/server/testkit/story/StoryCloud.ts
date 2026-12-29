@@ -22,7 +22,7 @@ export interface StoryCloud {
   readonly say: (frame: CloudFrame) => Effect.Effect<void>;
   /** Drops the connection and takes the next one, which starts with a welcome. */
   readonly reconnect: (
-    welcome: Pick<Extract<CloudFrame, { type: "welcome" }>, "follow" | "holds">,
+    welcome: Pick<Extract<CloudFrame, { type: "welcome" }>, "follow" | "holds" | "syncHolds">,
   ) => Effect.Effect<void>;
   /** What the machine said since the last look. */
   readonly takeHeard: () => ReadonlyArray<MachineFrame>;

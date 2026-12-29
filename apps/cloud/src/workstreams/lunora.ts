@@ -94,6 +94,8 @@ const schema = defineSchema({
     kind: v.optional(nullableText),
     filter_threads_json: v.optional(nullableText),
     filter_events_json: v.optional(nullableText),
+    explicit_watch: v.optional(nullableNumber),
+    opened_at: v.optional(nullableNumber),
   })
     .index("byWatcher", ["workstream", "machine", "watcher"])
     .index("byDue", ["due"])
@@ -268,7 +270,14 @@ const cutover = {
       "org_workstream_watches",
       "json_array(workstream,machine,watcher)",
       "COALESCE(due,0)",
-      new Set(["first_change_at", "kind", "filter_threads_json", "filter_events_json"]),
+      new Set([
+        "first_change_at",
+        "kind",
+        "filter_threads_json",
+        "filter_events_json",
+        "explicit_watch",
+        "opened_at",
+      ]),
     ),
     ...importTable(
       "workstreams",
@@ -336,6 +345,14 @@ const threadRoleView = {
   ],
 };
 
+const watchHoldsView = {
+  id: "025_workstream_watch_holds",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstream_watches",
+    `CREATE VIEW org_workstream_watches AS SELECT ${viewColumns("workstreamWatches").join(", ")} FROM workstreamWatches`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -356,6 +373,7 @@ export class WorkstreamShard {
         threadDefaultsView,
         watchFiltersView,
         threadRoleView,
+        watchHoldsView,
       ]);
     });
   }

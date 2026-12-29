@@ -16,13 +16,17 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
+  buildWorkstreamWatchHold,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
   workstreamCoordinatorAvatarSeed,
+  workstreamWatchHoldFromToolResult,
+  workstreamWatchHoldId,
 } from "@t3tools/contracts/workstreams";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -44,6 +48,7 @@ import {
   makeDockyardApi,
   parseReply,
 } from "./dockyardApi.ts";
+import * as DockyardThreads from "./DockyardThreads.ts";
 
 const decodeThreadTools = Schema.decodeUnknownEffect(
   Schema.Struct({ tools: Schema.Array(DockyardThreadTool).check(Schema.isMaxLength(64)) }),
@@ -537,6 +542,7 @@ export class DockyardTaskClient extends Context.Service<
 
 const make = Effect.gen(function* () {
   const { credentials, request, requestJson } = yield* makeDockyardApi;
+  const dockyardThreads = yield* Effect.serviceOption(DockyardThreads.DockyardThreads);
   // A new thread gets a fresh list. Repeated deferred searches share its lookup.
   const catalogs = yield* Cache.makeWith(
     (threadId: ThreadId) =>
@@ -951,6 +957,27 @@ const make = Effect.gen(function* () {
       if (name === "d7_set_workstream_coordinator" && args.active === true) {
         yield* ensureCoordinatorPersistentIdentity(args, result).pipe(Effect.ignore);
       }
+      const callerThreadId = yield* CallingThread;
+      if (Option.isSome(dockyardThreads) && callerThreadId !== undefined) {
+        const callerId = ThreadId.make(callerThreadId);
+        if (name === "d7_watch_workstream") {
+          const openedAt = DateTime.formatIso(yield* DateTime.now);
+          const hold = workstreamWatchHoldFromToolResult(result, openedAt);
+          if (hold !== null) {
+            yield* dockyardThreads.value.openHold(callerId, hold);
+          }
+        } else if (name === "d7_unwatch_workstream") {
+          const wsId =
+            typeof result.workstreamId === "string"
+              ? result.workstreamId.trim()
+              : typeof args.workstreamId === "string"
+                ? args.workstreamId.trim()
+                : "";
+          if (wsId.length > 0) {
+            yield* dockyardThreads.value.releaseHold(callerId, workstreamWatchHoldId(wsId));
+          }
+        }
+      }
       return result;
     }),
     getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
@@ -1009,7 +1036,33 @@ const make = Effect.gen(function* () {
     ),
     linkWorkstreamThread: Effect.fn("DockyardTaskClient.linkWorkstreamThread")(
       function* (workstreamId, payload) {
-        return yield* requestJson("POST", workstreamPath(workstreamId, "threads"), payload);
+        const result = yield* requestJson("POST", workstreamPath(workstreamId, "threads"), payload);
+        const callerThreadId = yield* CallingThread;
+        if (
+          payload.followLaunch === true &&
+          Option.isSome(dockyardThreads) &&
+          callerThreadId !== undefined &&
+          callerThreadId !== payload.threadId
+        ) {
+          const workstreamObj =
+            typeof result.workstream === "object" && result.workstream !== null
+              ? (result.workstream as Record<string, unknown>)
+              : null;
+          const title = typeof workstreamObj?.title === "string" ? workstreamObj.title : null;
+          const openedAt = DateTime.formatIso(yield* DateTime.now);
+          yield* dockyardThreads.value.openHold(
+            ThreadId.make(callerThreadId),
+            buildWorkstreamWatchHold({
+              workstreamId,
+              title,
+              ongoing: false,
+              launchCount: 1,
+              openedAt,
+            }),
+            { onlyIfAbsent: true },
+          );
+        }
+        return result;
       },
     ),
     unlinkWorkstreamThread: Effect.fn("DockyardTaskClient.unlinkWorkstreamThread")(

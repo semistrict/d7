@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { buildWorkstreamWatchHold } from "@t3tools/contracts/workstreams";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Dockyard 7 And Threads", () => {
@@ -374,5 +375,73 @@ describe("Spec: Dockyard 7 And Threads", () => {
       Story.emit(Provider.turnCompleted(asker)),
       holds(0),
     ),
+  );
+
+  it.effect(
+    "syncs workstream watch holds without expiring them, updates in place, and reports Stop to the cloud",
+    () => {
+      const watchHold = buildWorkstreamWatchHold({
+        workstreamId: "ws_falsim",
+        title: "Falsim coverage & exploration improvements",
+        ongoing: true,
+        filterThreadIds: ["t1", "t2", "t3", "t4"],
+        openedAt: "1970-01-01T00:00:00.000Z",
+      });
+      const updatedHold = buildWorkstreamWatchHold({
+        workstreamId: "ws_falsim",
+        title: "Falsim coverage & exploration improvements",
+        ongoing: true,
+        openedAt: "1970-01-01T00:00:00.000Z",
+      });
+      return story(
+        Story.runningTurn(asker, "Watch the Falsim workstream"),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.cloudHears({ type: "hello", protocol: 4 }),
+        Story.cloudSyncsHolds({ [asker]: [watchHold] }),
+        holds(1),
+        Story.shell(asker, (shell) => {
+          assert.deepEqual(
+            shell.pendingBackgroundTasks?.map(({ description, awaited }) => ({
+              description,
+              awaited,
+            })),
+            [
+              {
+                description: "Watching 4 threads in Falsim coverage & exploration improvements",
+                awaited: true,
+              },
+            ],
+          );
+        }),
+        // Workstream watch holds have no fixed deadline and must not expire with a failure turn.
+        Story.advance("3 days"),
+        holds(1),
+        Story.runs(asker, ["completed"]),
+        // Updating the watch summary replaces the hold in place without duplicating it.
+        Story.cloudSyncsHolds({ [asker]: [updatedHold] }),
+        holds(1),
+        Story.projection(asker, (p) =>
+          assert.equal(
+            p.thread.holds?.[0]?.summary,
+            "Watching workstream Falsim coverage & exploration improvements",
+          ),
+        ),
+        // Cloud-driven removal releases the hold silently without waking the thread or echoing released.
+        Story.cloudSyncsHolds({}),
+        holds(0),
+        Story.runs(asker, ["completed"]),
+        Story.cloudHears(null),
+        // Re-opening the same deterministic hold id works cleanly and Stop reports released to the cloud.
+        Story.cloudSyncsHolds({ [asker]: [watchHold] }),
+        holds(1),
+        Story.when(Thread.stop(asker)),
+        holds(0),
+        Story.cloudHears({
+          type: "released",
+          threadId: asker,
+          holdIds: ["workstream-watch:ws_falsim"],
+        }),
+      );
+    },
   );
 });

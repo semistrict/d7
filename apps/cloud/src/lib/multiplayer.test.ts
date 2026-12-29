@@ -8892,3 +8892,102 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   bobSocket.close();
   carolSocket.close();
 });
+
+it("computes workstream watch holds for explicit watches and launches while excluding passive coordinator watches", async () => {
+  const { orgDo, orgEnv, env, alice } = await createTestOrgHarness();
+  const machineId = "machine-holds";
+  const machineState = createDurableObjectState();
+  const machine = new MachineDO(machineState, env);
+  machine.enroll(alice.userId);
+  Object.assign(orgEnv, { MACHINE_DO: { getByName: () => machine } });
+
+  const ws = await orgDo.createWorkstream({
+    title: "Falsim coverage & exploration improvements",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+  });
+
+  // Assigning a coordinator does not create a blocking watch hold on its own.
+  await orgDo.setWorkstreamCoordinator(
+    ws.id,
+    {
+      threadId: "coord-thread",
+      environmentId: "env_alice",
+      title: "Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId,
+    },
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+  );
+  expect(await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).toEqual([]);
+
+  // Calling d7_watch_workstream with threadIds creates an active hold with the filtered summary.
+  await orgDo.setWorkstreamWatch(
+    ws.id,
+    {
+      machine: machineId,
+      watcher: "watcher-thread",
+      owner: alice.userId,
+      login: alice.githubLogin,
+    },
+    true,
+    { threadIds: ["t1", "t2", "t3", "t4"] },
+  );
+  expect(await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).toEqual([
+    expect.objectContaining({
+      threadId: "watcher-thread",
+      hold: expect.objectContaining({
+        id: `workstream-watch:${ws.id}`,
+        summary: "Watching 4 threads in Falsim coverage & exploration improvements",
+      }),
+    }),
+  ]);
+
+  // Linking a launched thread with followLaunch creates a launch watch hold for the launcher.
+  await orgDo.linkWorkstreamThread(
+    ws.id,
+    {
+      threadId: "launched-child",
+      environmentId: "env_alice",
+      title: "Child task",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      followLaunch: true,
+    },
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    {
+      machine: machineId,
+      watcher: "launcher-thread",
+      owner: alice.userId,
+      login: alice.githubLogin,
+    },
+  );
+  expect(await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        threadId: "watcher-thread",
+        hold: expect.objectContaining({
+          summary: "Watching 4 threads in Falsim coverage & exploration improvements",
+        }),
+      }),
+      expect.objectContaining({
+        threadId: "launcher-thread",
+        hold: expect.objectContaining({
+          summary: "Watching 1 launched thread in Falsim coverage & exploration improvements",
+        }),
+      }),
+    ]),
+  );
+
+  // Releasing a watch hold stops the watch on the cloud.
+  await orgDo.releaseWorkstreamWatchHold(ws.id, alice.userId, machineId, "watcher-thread");
+  const afterRelease = await orgDo.workstreamWatchHoldsOf(alice.userId, machineId);
+  expect(afterRelease.map((entry) => entry.threadId)).toEqual(["launcher-thread"]);
+
+  // Archiving the workstream clears all remaining watch holds.
+  await orgDo.updateWorkstream(ws.id, { status: "archived" });
+  expect(await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).toEqual([]);
+});

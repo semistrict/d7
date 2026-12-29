@@ -29,7 +29,7 @@ export const DOCKYARD_CALL_PATH = "/_d7/call";
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
-export const DOCKYARD_PROTOCOL_VERSION = 3;
+export const DOCKYARD_PROTOCOL_VERSION = 4;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
 export const DockyardThreadTool = Schema.Struct({
@@ -273,7 +273,17 @@ export const CloudFrame = Schema.Union([
     describe: Schema.optional(Schema.Array(DescribedThread)),
     /** Every hold the cloud still means to end. The machine ends its others itself. */
     holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holdIds: Schema.Array(ThreadHoldId) })),
+    /** Cloud-synced holds (such as active workstream watches) that the machine should keep open. */
+    syncHolds: Schema.optional(
+      Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
+    ),
     /** The cloud's clock, for a hold opened while this was on its way. */
+    now: IsoDateTime,
+  }),
+  /** Replaces the set of cloud-synced holds (such as workstream watches) on this machine. */
+  Schema.Struct({
+    type: Schema.Literal("sync-holds"),
+    holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
     now: IsoDateTime,
   }),
   /** The threads to report on, replacing the list before. */

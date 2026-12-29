@@ -1060,6 +1060,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       deliver: ({ machine, owner, workstream }, delivery) =>
         this.env.MACHINE_DO.getByName(machine).queueWorkstreamNotice(owner, workstream, delivery),
       wakeChanged: () => this.recomputeNextAlarmSync(),
+      watchesChanged: (targets) => this.tellMachinesOfWatches(targets),
     });
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, orgMigrations);
@@ -2728,11 +2729,73 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const tell = async (owner: string) => {
       const machines = await userProfileStub(this.env, owner).machineList();
       await Promise.all(
-        machines.map(({ id }) => this.env.MACHINE_DO.getByName(id).workstreamsChanged(owner)),
+        machines.map(({ id }) => this.env.MACHINE_DO.getByName(id).workstreamsChanged(owner, id)),
       );
     };
     // A machine that misses this asks again when it next connects.
     this.ctx.waitUntil(Promise.allSettled([...ownerIds].map(tell)));
+  }
+
+  private tellMachinesOfWatches(
+    targets: ReadonlyArray<{ readonly owner: string; readonly machine: string }>,
+  ): void {
+    if (!this.env.MACHINE_DO || targets.length === 0) return;
+    const unique = new Map<string, { readonly owner: string; readonly machine: string }>();
+    for (const target of targets) {
+      if (!target.owner || !target.machine) continue;
+      unique.set(`${target.owner}:${target.machine}`, target);
+    }
+    if (unique.size === 0) return;
+    this.ctx.waitUntil(
+      Promise.allSettled(
+        [...unique.values()].map(({ owner, machine }) =>
+          Promise.resolve().then(() =>
+            this.env.MACHINE_DO.getByName(machine).workstreamWatchesChanged(owner, machine),
+          ),
+        ),
+      ),
+    );
+  }
+
+  async workstreamWatchHoldsOf(owner: string, machineId: string) {
+    if (this.readActiveMemberAccessSync(owner) === null) return [];
+    return this.watches.watchHoldsForMachine(owner, machineId, (workstreamId) => {
+      const row = this.getWorkstreamRowSync(workstreamId);
+      if (!row) return null;
+      const coordinator = parseStoredCoordinator(row.coordinator_json);
+      return {
+        title: row.title,
+        archived: row.status === "archived",
+        coordinatorThreadId:
+          coordinator && coordinator.leaseState !== "released" ? coordinator.threadId : null,
+      };
+    });
+  }
+
+  async releaseWorkstreamWatchHold(
+    workstreamId: string,
+    owner: string,
+    machineId: string,
+    threadId: string,
+  ): Promise<void> {
+    if (this.readActiveMemberAccessSync(owner) === null) return;
+    await this.watches.stop(workstreamId, {
+      machine: machineId,
+      watcher: threadId,
+      owner,
+      login: "",
+    });
+    if (this.env.MACHINE_DO) {
+      await Promise.resolve()
+        .then(() =>
+          this.env.MACHINE_DO.getByName(machineId).recallWorkstreamNotice(
+            owner,
+            threadId,
+            workstreamId,
+          ),
+        )
+        .catch(() => undefined);
+    }
   }
 
   /** Every link of a thread, with the owner its access record names if it has one. */
@@ -4450,7 +4513,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const current = this.getWorkstreamRowSync(workstream);
     if (!current || current.status === "archived") return null;
     const sanitizedFilter = sanitizeWorkstreamWatchFilter(filter);
-    await this.watches.watch(workstream, who, undefined, sanitizedFilter);
+    await this.watches.watch(workstream, who, undefined, sanitizedFilter, { explicit: true });
     // The snapshot and subscription overlap so results that beat registration are visible now.
     const detail = await this.getWorkstream(
       workstream,
