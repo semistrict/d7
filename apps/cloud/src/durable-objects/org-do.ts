@@ -4792,32 +4792,60 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const updated = this.getWorkstreamRowSync(workstreamId);
     if (!updated) return null;
-    // Recall queued offline notices for watchers who lost participant access (direct user OR team removal).
+    // Recall queued offline notices across this workstream and any workstream sharing a linked
+    // thread, strictly for watchers who belonged to a removed user/team and now lack access to
+    // at least one of those shared threads.
     const nextUserSet = new Set(nextUserIds);
     const nextTeamSet = new Set(nextTeamIds);
-    const removedAny =
-      current.participantUserIds.some((uid) => !nextUserSet.has(uid)) ||
-      current.participantTeamIds.some((tid) => !nextTeamSet.has(tid));
-    if (removedAny && this.env.MACHINE_DO) {
-      const revokedWatchers = this.watches.watchersForWorkstream(workstreamId).filter((w) => {
-        if (updated.created_by_user_id === w.owner || nextUserSet.has(w.owner)) return false;
-        const teamIds = this.getUserTeamIds(w.owner, w.login);
-        for (const tid of nextTeamSet) {
-          if (teamIds.has(tid)) return false;
+    const removedUserSet = new Set(
+      current.participantUserIds.filter((uid) => !nextUserSet.has(uid)),
+    );
+    const removedTeamSet = new Set(
+      current.participantTeamIds.filter((tid) => !nextTeamSet.has(tid)),
+    );
+    if ((removedUserSet.size > 0 || removedTeamSet.size > 0) && this.env.MACHINE_DO) {
+      const linkedThreadIds = this.linkedThreadIdsSync(workstreamId);
+      const linksByAffectedWorkstream = new Map<string, Array<WorkstreamThreadRow>>();
+      for (const tid of linkedThreadIds) {
+        for (const link of this.threadLinksSync(tid)) {
+          const list = linksByAffectedWorkstream.get(link.workstream_id) ?? [];
+          list.push(link);
+          linksByAffectedWorkstream.set(link.workstream_id, list);
         }
-        return true;
-      });
-      await Promise.all(
-        revokedWatchers.map((w) =>
-          Promise.resolve(
-            this.env.MACHINE_DO.getByName(w.machine).recallWorkstreamNotice(
-              w.owner,
-              w.watcher,
-              workstreamId,
-            ),
-          ).catch(() => undefined),
-        ),
-      );
+      }
+      const recalls: Array<Promise<unknown>> = [];
+      for (const [affectedWsId, sharedLinks] of linksByAffectedWorkstream) {
+        for (const w of this.watches.watchersForWorkstream(affectedWsId)) {
+          const teamIds = this.getUserTeamIds(w.owner, w.login);
+          const wasRemovedFromThisWs =
+            removedUserSet.has(w.owner) || [...teamIds].some((tid) => removedTeamSet.has(tid));
+          if (!wasRemovedFromThisWs) continue;
+          const stillParticipantHere =
+            updated.created_by_user_id === w.owner ||
+            nextUserSet.has(w.owner) ||
+            [...teamIds].some((tid) => nextTeamSet.has(tid));
+          if (stillParticipantHere) continue;
+          const lostAccessToSharedThread = sharedLinks.some(
+            (link) =>
+              this.linkedThreadSync(
+                link,
+                { userId: w.owner, userLogin: w.login, canWrite: true },
+                teamIds,
+              ).myRole === "none",
+          );
+          if (!lostAccessToSharedThread) continue;
+          recalls.push(
+            Promise.resolve(
+              this.env.MACHINE_DO.getByName(w.machine).recallWorkstreamNotice(
+                w.owner,
+                w.watcher,
+                affectedWsId,
+              ),
+            ).catch(() => undefined),
+          );
+        }
+      }
+      if (recalls.length > 0) await Promise.all(recalls);
     }
     const summary = this.buildWorkstreamSummarySync(updated);
     await this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source, {

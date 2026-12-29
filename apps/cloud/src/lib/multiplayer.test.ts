@@ -7388,6 +7388,103 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
     "thread.unlinked",
   );
 
+  // 9. Cross-workstream team removal recalls affected offline notice on B without dropping unaffected owner wakes on B.
+  const wsShareA = await orgDo.createWorkstream({
+    title: "Shared A",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+    participantTeamIds: ["gt_team_core_eng"], // includes alice & bob
+  });
+  const wsShareB = await orgDo.createWorkstream({
+    title: "Shared B",
+    createdByUserId: carol.userId,
+    participantUserIds: [carol.userId],
+  });
+  await orgDo.linkWorkstreamThread(wsShareA.id, {
+    threadId: "shared-ab-thread",
+    environmentId: "env_alice",
+    title: "Shared AB",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.linkWorkstreamThread(wsShareB.id, {
+    threadId: "shared-ab-thread",
+    environmentId: "env_alice",
+    title: "Shared AB",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  // Bob watches B (access to shared-ab-thread comes ONLY from gt_team_core_eng on A).
+  // Alice (thread owner, not a participant of B) also watches B.
+  await orgDo.setWorkstreamWatch(
+    wsShareB.id,
+    { machine: bobMachineId, watcher: "bob-b-watch", owner: bob.userId, login: bob.githubLogin },
+    true,
+    { events: ["pr"] },
+  );
+  await orgDo.setWorkstreamWatch(
+    wsShareB.id,
+    {
+      machine: aliceMachineId,
+      watcher: "alice-b-watch",
+      owner: alice.userId,
+      login: alice.githubLogin,
+    },
+    true,
+    { events: ["pr"] },
+  );
+  // Disconnect Bob's and Alice's sockets so flushed notices queue offline in MachineDO.
+  bobSocket.close();
+  aliceSocket.close();
+  const sharedAbPr = {
+    url: "https://github.com/semistrict/d7/pull/1001",
+    repository: "semistrict/d7",
+    number: 1001,
+    title: "Shared AB PR",
+    state: "open" as const,
+    isDraft: false,
+    checks: "pending" as const,
+    review: null,
+  };
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "shared-ab-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: { title: "Shared AB", branch: "feat/ab", pullRequests: [sharedAbPr] },
+    },
+    aliceMachineId,
+  );
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "shared-ab-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: {
+        title: "Shared AB",
+        branch: "feat/ab",
+        pullRequests: [{ ...sharedAbPr, checks: "failing" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const queuedNoticeIds = (st: ReturnType<typeof createDurableObjectState>, threadId: string) =>
+    st.storage.sql
+      .exec<{ id: string }>("SELECT id FROM deliveries WHERE thread_id = ?", threadId)
+      .toArray();
+  expect(queuedNoticeIds(bobState, "bob-b-watch")).toHaveLength(1);
+  expect(queuedNoticeIds(aliceState, "alice-b-watch")).toHaveLength(1);
+
+  // Removing gt_team_core_eng from A must recall Bob's queued notice on B, while preserving Alice's!
+  await orgDo.updateWorkstreamParticipants(wsShareA.id, { removeTeamIds: ["gt_team_core_eng"] });
+  expect(queuedNoticeIds(bobState, "bob-b-watch")).toHaveLength(0);
+  expect(queuedNoticeIds(aliceState, "alice-b-watch")).toHaveLength(1);
+
   aliceHost.close();
   bobHost.close();
   carolHost.close();
