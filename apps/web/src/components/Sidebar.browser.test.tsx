@@ -1950,6 +1950,124 @@ describe("sidebar thread hover card", () => {
       );
     await expect.poll(() => cardLine()?.getAttribute("dir")).toBe("rtl");
   });
+
+  it("shows a workstream summary hover card when hovering a sidebar workstream row", async () => {
+    using stack = new DisposableStack();
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    stack.defer(() => resetMultiplayerLiveStoreForTests());
+    resetMultiplayerLiveStoreForTests();
+
+    applyWorkstreamUpserted({
+      id: "ws_security_minder",
+      title: "Security Minder",
+      goal: "Track and drive resolution of open High security findings across all repos.",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      projectRepos: [
+        "semistrict/hotbed",
+        "semistrict/d7",
+        "semistrict/cladefs",
+        "semistrict/falsim",
+      ],
+      taskCount: 19,
+      doneTaskCount: 0,
+      readyTaskCount: 19,
+      checkCount: 2,
+      passingCheckCount: 2,
+      failingCheckCount: 0,
+      threadCount: 4,
+      coordinator: {
+        avatarSeed: "workstream-coordinator:ws_security_minder",
+        threadId: "coord_sec",
+        environmentId: null,
+        ownerUserId: "u1",
+        ownerDisplayName: "Ramon",
+        ownerAvatarUrl: null,
+        assignedAt: 1000,
+        leaseState: "active",
+        checkpoint: {
+          summary: "19 findings filed.",
+          currentFocus: "Watching for task claims and fix evidence across all 19 findings.",
+          nextSteps: [],
+          openQuestions: [],
+          updatedAt: 1000,
+          updatedByThreadId: "coord_sec",
+        },
+      },
+    });
+
+    vi.mocked(useDockyardContext).mockReturnValue({
+      forge: {
+        kind: "github",
+        displayName: "GitHub",
+        host: "github.com",
+        orgUrl: "https://github.com/semistrict",
+        membersUrl: "https://github.com/orgs/semistrict/people",
+        teamsUrl: "https://github.com/orgs/semistrict/teams",
+      },
+      user: {
+        userId: "u1",
+        login: "ramon",
+        username: "ramon",
+        githubLogin: "ramon",
+        displayName: "Ramon",
+        avatarUrl: null,
+        profileUrl: "https://github.com/ramon",
+        githubConnected: true,
+        myTeamIds: [],
+        myTeamSlugs: [],
+      },
+      activeOrg: {
+        orgId: "org1",
+        slug: "semistrict",
+        login: "semistrict",
+        name: "semistrict",
+        avatarUrl: null,
+        htmlUrl: "https://github.com/semistrict",
+        isPersonal: false,
+        role: "owner",
+        roles: ["owner"],
+        permissions: [],
+        isAdmin: true,
+      },
+      orgs: [],
+      members: [],
+      teams: [],
+    });
+    stack.defer(() => vi.mocked(useDockyardContext).mockRestore());
+
+    await using screen = await render(
+      <SharedTooltipProvider>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </SharedTooltipProvider>,
+    );
+
+    const row = screen.getByRole("link", { name: /Security Minder/ });
+    await userEvent.hover(row);
+
+    await expect
+      .element(
+        page.getByText(
+          "Track and drive resolution of open High security findings across all repos.",
+        ),
+      )
+      .toBeVisible();
+    const popup = document.querySelector('[data-slot="tooltip-popup"]');
+    expect(popup).not.toBeNull();
+    expect(popup?.textContent).toContain("Active");
+    expect(popup?.textContent).toContain("hotbed · d7 · cladefs +1");
+    expect(popup?.textContent).toContain("0/19 tasks · 19 ready");
+    expect(popup?.textContent).toContain("2/2 checks passing");
+    expect(popup?.textContent).toContain("4 threads");
+    expect(popup?.textContent).toContain("Coordinator watching · Ramon");
+    expect(popup?.textContent).toContain(
+      "Watching for task claims and fix evidence across all 19 findings.",
+    );
+  });
 });
 
 describe("sidebar thread project name", () => {

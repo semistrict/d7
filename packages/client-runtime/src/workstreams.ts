@@ -14,6 +14,7 @@ import {
   WORKSTREAM_TASK_PRIORITIES,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
+  isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
@@ -38,6 +39,13 @@ import {
 import { createModelSelection } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { foldSearchText } from "@t3tools/shared/path";
+import {
+  buildWorkstreamBrief,
+  workstreamPullRequests,
+  type BriefItem,
+  type BriefLine,
+  type BriefReason,
+} from "@t3tools/shared/workstreamBrief";
 
 import type { LocalProjectLike } from "./cloudProjects.ts";
 import { createSharedThreadProjectLookup, type SharedThreadLike } from "./sharedThreads.ts";
@@ -1168,4 +1176,404 @@ export function filterWorkstreams<
     const haystack = foldSearchText(parts.join("\n"));
     return tokens.every((token) => haystack.includes(token));
   });
+}
+
+export type WorkstreamHoverCoordinatorState =
+  | "working"
+  | "needs-user"
+  | "failed"
+  | "watching"
+  | "stopped"
+  | "offline"
+  | "available";
+
+export interface WorkstreamHoverCoordinatorSummary {
+  readonly state: WorkstreamHoverCoordinatorState;
+  readonly ownerDisplayName: string | null;
+  readonly queuedEvents: number;
+  readonly currentFocus: string | null;
+}
+
+export type WorkstreamHoverHighlightKind = "needs-you" | "blocked" | "in-progress";
+
+export interface WorkstreamHoverHighlight {
+  readonly key: string;
+  readonly kind: WorkstreamHoverHighlightKind;
+  readonly title: string;
+  readonly reason: BriefReason;
+  readonly detail: string | null;
+}
+
+export interface WorkstreamHoverSummary {
+  readonly status: WorkstreamStatus;
+  readonly teamSlug: string | null;
+  readonly description: string | null;
+  readonly repos: {
+    readonly names: ReadonlyArray<string>;
+    readonly overflowCount: number;
+  };
+  readonly tasks: {
+    readonly total: number;
+    readonly done: number;
+    readonly inProgress: number;
+    readonly inReview: number;
+    readonly ready: number;
+  };
+  readonly checks: {
+    readonly total: number;
+    readonly passing: number;
+    readonly failing: number;
+    readonly pending: number;
+  };
+  readonly threads: {
+    readonly total: number;
+    readonly working: number;
+    readonly needsUser: number;
+    readonly failed: number;
+    readonly settled: number;
+    readonly allSettled: boolean;
+  };
+  readonly pullRequests: {
+    readonly open: number;
+    readonly merged: number;
+    readonly closed: number;
+    readonly unknown: number;
+    readonly openChecksFailing: number;
+  };
+  readonly coordinator: WorkstreamHoverCoordinatorSummary | null;
+  readonly highlights: ReadonlyArray<WorkstreamHoverHighlight>;
+  readonly highlightsOverflowCount: number;
+  readonly focusNote: string | null;
+  readonly isEmpty: boolean;
+}
+
+const EMPTY_ENVIRONMENT_IDS: ReadonlySet<string> = new Set();
+const MAX_SAME_OWNER_REPOS = 3;
+const MAX_MIXED_OWNER_REPOS = 2;
+const MAX_HOVER_HIGHLIGHTS = 3;
+
+function summarizeWorkstreamRepos(projectRepos: ReadonlyArray<string> | undefined): {
+  readonly names: ReadonlyArray<string>;
+  readonly overflowCount: number;
+} {
+  if (!projectRepos || projectRepos.length === 0) {
+    return { names: [], overflowCount: 0 };
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of projectRepos) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+  }
+  if (cleaned.length <= 1) {
+    return { names: cleaned, overflowCount: 0 };
+  }
+
+  const split = cleaned.map((entry) => {
+    const slash = entry.lastIndexOf("/");
+    return slash > 0 && slash < entry.length - 1
+      ? { owner: entry.slice(0, slash), name: entry.slice(slash + 1) }
+      : null;
+  });
+  const firstOwner = split[0]?.owner.toLowerCase() ?? null;
+  const allShareOwner =
+    firstOwner !== null &&
+    split.every((part) => part !== null && part.owner.toLowerCase() === firstOwner);
+
+  if (allShareOwner) {
+    const shortNames = split.map((part) => part!.name);
+    return {
+      names: shortNames.slice(0, MAX_SAME_OWNER_REPOS),
+      overflowCount: Math.max(0, shortNames.length - MAX_SAME_OWNER_REPOS),
+    };
+  }
+  return {
+    names: cleaned.slice(0, MAX_MIXED_OWNER_REPOS),
+    overflowCount: Math.max(0, cleaned.length - MAX_MIXED_OWNER_REPOS),
+  };
+}
+
+function isSettledThreadStatus(status: WorkstreamThreadStatus | undefined): boolean {
+  return (
+    status === "settled" || status === "archived" || status === "moved" || status === "deleted"
+  );
+}
+
+function resolveCoordinatorState(
+  leaseState: WorkstreamCoordinatorLeaseState | null,
+  status: WorkstreamThreadStatus | null,
+): WorkstreamHoverCoordinatorState {
+  if (leaseState === "offline_grace") return "offline";
+  if (leaseState === "released") return "available";
+  switch (status) {
+    case "working":
+      return "working";
+    case "needs-user":
+      return "needs-user";
+    case "failed":
+      return "failed";
+    case "settled":
+    case "archived":
+    case "deleted":
+      return "stopped";
+    default:
+      return "watching";
+  }
+}
+
+function toBriefTimestampMs(value: string | number | undefined): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  return 0;
+}
+
+/**
+ * Derives a compact, real-time hover summary for a workstream from its summary,
+ * optional cached detail, and connected local thread shells.
+ */
+export function deriveWorkstreamHoverSummary(input: {
+  readonly workstream: WorkstreamSummary;
+  readonly detail?: WorkstreamDetail | null | undefined;
+  readonly localShells?: ReadonlyArray<LocalWorkstreamThreadShell> | undefined;
+  readonly connectedEnvironmentIds?: ReadonlySet<string> | undefined;
+}): WorkstreamHoverSummary {
+  const { workstream, detail } = input;
+  const shells = input.localShells ?? [];
+  const connectedIds = input.connectedEnvironmentIds ?? EMPTY_ENVIRONMENT_IDS;
+
+  const repos = summarizeWorkstreamRepos(workstream.projectRepos);
+  const currentFocus = workstream.coordinator?.checkpoint?.currentFocus?.trim() || null;
+  const checkpointSummary = workstream.coordinator?.checkpoint?.summary?.trim() || null;
+  const goal = workstream.goal.trim();
+  const description = goal || currentFocus || checkpointSummary || null;
+
+  const filedItems = detail ? detail.items.filter((item) => item.filingState !== "pending") : [];
+  const filedTasks = filedItems.filter((item) => item.kind === "task");
+  const filedChecks = filedItems.filter((item) => item.kind === "check");
+
+  let inProgressTasks = 0;
+  let inReviewTasks = 0;
+  let doneTasksFromItems = 0;
+  for (const task of filedTasks) {
+    const normalized = normalizeWorkstreamTaskStatus(task.status);
+    if (normalized === "done") {
+      doneTasksFromItems += 1;
+    } else if (normalized === "review") {
+      inReviewTasks += 1;
+    } else if (normalized === "in_progress" || task.claim != null) {
+      inProgressTasks += 1;
+    }
+  }
+  const tasksTotal = workstream.taskCount ?? filedTasks.length;
+  const tasksDone = workstream.doneTaskCount ?? doneTasksFromItems;
+  const tasksReady = workstream.readyTaskCount ?? 0;
+
+  const checksTotal = workstream.checkCount ?? filedChecks.length;
+  const checksPassing =
+    workstream.passingCheckCount ??
+    filedChecks.filter((check) => check.status === "passing").length;
+  const checksFailing =
+    workstream.failingCheckCount ??
+    filedChecks.filter((check) => check.status === "failing").length;
+  const checksPending = Math.max(0, checksTotal - checksPassing - checksFailing);
+
+  const overlaidThreads = detail
+    ? overlayLocalWorkstreamThreads(detail.threads, shells, connectedIds)
+    : [];
+  const activeCoordinatorThreadId =
+    workstream.coordinator && workstream.coordinator.leaseState !== "released"
+      ? workstream.coordinator.threadId
+      : null;
+  const memberThreads = overlaidThreads.filter(
+    (thread) =>
+      thread.threadId !== activeCoordinatorThreadId &&
+      !isWorkstreamCoordinatorThreadId(thread.threadId),
+  );
+  const visibleThreads = memberThreads
+    .filter((thread) => thread.myRole !== "none")
+    .map((thread) => ({ ...thread, title: thread.title?.trim() || thread.threadId }));
+
+  let workingThreads = 0;
+  let needsUserThreads = 0;
+  let failedThreads = 0;
+  let settledThreads = 0;
+  for (const thread of visibleThreads) {
+    const status = thread.report?.status;
+    const isOwn =
+      thread.myRole === undefined || thread.myRole === null || thread.myRole === "owner";
+    if (status === "working") workingThreads += 1;
+    else if (status === "needs-user" && isOwn) needsUserThreads += 1;
+    else if (status === "failed") failedThreads += 1;
+    else if (isSettledThreadStatus(status)) settledThreads += 1;
+  }
+  const threadsTotal = Math.max(workstream.threadCount ?? 0, memberThreads.length);
+  const allThreadsSettled =
+    threadsTotal > 0 &&
+    memberThreads.length === threadsTotal &&
+    visibleThreads.length === memberThreads.length &&
+    workingThreads === 0 &&
+    needsUserThreads === 0 &&
+    failedThreads === 0 &&
+    settledThreads === threadsTotal;
+
+  const prs = detail ? workstreamPullRequests(visibleThreads) : [];
+  let openPrs = 0;
+  let mergedPrs = 0;
+  let closedPrs = 0;
+  let unknownPrs = 0;
+  let openChecksFailing = 0;
+  for (const pr of prs) {
+    if (pr.state === "open") {
+      openPrs += 1;
+      if (pr.checks === "failing") openChecksFailing += 1;
+    } else if (pr.state === "merged") {
+      mergedPrs += 1;
+    } else if (pr.state === "closed") {
+      closedPrs += 1;
+    } else {
+      unknownPrs += 1;
+    }
+  }
+
+  let coordinator: WorkstreamHoverCoordinatorSummary | null = null;
+  if (workstream.coordinator) {
+    const coord = workstream.coordinator;
+    const leaseState = coord.leaseState ?? null;
+    let coordinatorStatus: WorkstreamThreadStatus | null = null;
+    if (leaseState !== "offline_grace" && leaseState !== "released" && coord.threadId) {
+      const overlaidCoordinator = detail?.coordinatorThread
+        ? (overlayLocalWorkstreamThreads([detail.coordinatorThread], shells, connectedIds)[0] ??
+          null)
+        : null;
+      const matched =
+        (overlaidCoordinator?.threadId === coord.threadId ? overlaidCoordinator : null) ??
+        overlaidThreads.find((thread) => thread.threadId === coord.threadId) ??
+        null;
+      if (matched?.myRole === "none") {
+        coordinatorStatus = null;
+      } else if (matched?.report) {
+        coordinatorStatus = matched.report.status;
+      } else if (matched === null) {
+        const localShell = shells.find(
+          (shell) =>
+            connectedIds.has(shell.environmentId) &&
+            shell.id === coord.threadId &&
+            (coord.environmentId == null || shell.environmentId === coord.environmentId),
+        );
+        if (localShell) {
+          coordinatorStatus = workstreamThreadStatusFromShell(localShell);
+        }
+      }
+    }
+    coordinator = {
+      state: resolveCoordinatorState(leaseState, coordinatorStatus),
+      ownerDisplayName:
+        leaseState === "released"
+          ? (coord.previousOwnerDisplayName ?? null)
+          : (coord.ownerDisplayName ?? null),
+      queuedEvents:
+        leaseState === "offline_grace" || leaseState === "released"
+          ? (coord.unreadEventCount ?? 0)
+          : 0,
+      currentFocus,
+    };
+  }
+
+  const allHighlights: WorkstreamHoverHighlight[] = [];
+  if (detail) {
+    const briefItems: BriefItem[] = filedItems.map((item) => ({
+      ...item,
+      updatedAt: toBriefTimestampMs(item.updatedAt),
+    }));
+    const brief = buildWorkstreamBrief(visibleThreads, briefItems);
+    const seenSources = new Set<string>();
+    const pushBucket = (kind: WorkstreamHoverHighlightKind, lines: ReadonlyArray<BriefLine>) => {
+      for (const line of lines) {
+        const sourceKey =
+          line.source.type === "thread"
+            ? `thread:${line.source.threadId}`
+            : `item:${line.source.itemId}`;
+        if (seenSources.has(sourceKey)) continue;
+        seenSources.add(sourceKey);
+        allHighlights.push({
+          key: `${sourceKey}:${line.reason}`,
+          kind,
+          title: line.title,
+          reason: line.reason,
+          detail: line.detail,
+        });
+      }
+    };
+    pushBucket("needs-you", brief.needsYou);
+    pushBucket("blocked", brief.blocked);
+    pushBucket("in-progress", brief.inProgress);
+  }
+
+  const highlights = allHighlights.slice(0, MAX_HOVER_HIGHLIGHTS);
+  const highlightsOverflowCount = Math.max(0, allHighlights.length - highlights.length);
+  const focusNote =
+    highlights.length === 0 &&
+    workstream.status === "active" &&
+    currentFocus !== null &&
+    currentFocus !== description
+      ? currentFocus
+      : null;
+
+  const isEmpty =
+    description === null &&
+    repos.names.length === 0 &&
+    tasksTotal === 0 &&
+    checksTotal === 0 &&
+    threadsTotal === 0 &&
+    prs.length === 0 &&
+    coordinator === null &&
+    highlights.length === 0 &&
+    focusNote === null;
+
+  return {
+    status: workstream.status,
+    teamSlug: workstream.teamSlug,
+    description,
+    repos,
+    tasks: {
+      total: tasksTotal,
+      done: tasksDone,
+      inProgress: inProgressTasks,
+      inReview: inReviewTasks,
+      ready: tasksReady,
+    },
+    checks: {
+      total: checksTotal,
+      passing: checksPassing,
+      failing: checksFailing,
+      pending: checksPending,
+    },
+    threads: {
+      total: threadsTotal,
+      working: workingThreads,
+      needsUser: needsUserThreads,
+      failed: failedThreads,
+      settled: settledThreads,
+      allSettled: allThreadsSettled,
+    },
+    pullRequests: {
+      open: openPrs,
+      merged: mergedPrs,
+      closed: closedPrs,
+      unknown: unknownPrs,
+      openChecksFailing,
+    },
+    coordinator,
+    highlights,
+    highlightsOverflowCount,
+    focusNote,
+    isEmpty,
+  };
 }
