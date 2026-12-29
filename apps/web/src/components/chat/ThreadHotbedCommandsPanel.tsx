@@ -4,8 +4,10 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   hotbedCommandElapsedMs,
   hotbedCommandExternalUrl,
+  hotbedCommandProgressBar,
   hotbedCommandProgressSummary,
   hotbedCommandStateLabel,
+  hotbedCommandStaticSubtitle,
   hotbedCommandTitle,
   hotbedSessionExternalUrl,
   sortHotbedThreadCommands,
@@ -218,18 +220,15 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
         ) : null
       }
     >
-      <ul className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
+      <ul className="m-0 max-h-[15.5rem] list-none overflow-y-auto p-0">
         {commands.slice(0, visibleCount).map((command, index) => {
           const title = hotbedCommandTitle(command);
           const url = hotbedCommandExternalUrl(command);
+          const progressBar = hotbedCommandProgressBar(command.progress);
           const progress = hotbedCommandProgressSummary(command.progress);
-          const staticSubtitle = [
-            command.state === "running" ? null : hotbedCommandStateLabel(command.state, m),
-            progress,
-            command.node,
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          const staticSubtitle = hotbedCommandStaticSubtitle(command, m, {
+            includeProgressValue: false,
+          });
           const hasTimestamp =
             (command.state === "running" || command.state === "queued") &&
             (command.state === "queued"
@@ -295,6 +294,30 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
                             />
                           </span>
                         ) : null}
+                      </span>
+                    ) : null}
+                    {progressBar ? (
+                      <span
+                        data-hotbed-progress-bar
+                        className="mt-0.5 flex min-w-0 items-center gap-2"
+                      >
+                        <span
+                          aria-hidden
+                          className="relative h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted-foreground/25 dark:bg-muted-foreground/20 forced-colors:outline"
+                        >
+                          {progressBar.percent > 0 ? (
+                            <span
+                              className={cn(
+                                "absolute inset-y-0 start-0 rounded-full transition-[width] duration-200 motion-reduce:transition-none forced-colors:bg-[Highlight]",
+                                STATE_DOT_CLASS[command.state],
+                              )}
+                              style={{ width: `max(${progressBar.percent}%, 4px)` }}
+                            />
+                          ) : null}
+                        </span>
+                        <span className="shrink-0 text-2xs font-normal leading-3 text-muted-foreground tabular-nums">
+                          {progressBar.label}
+                        </span>
                       </span>
                     ) : null}
                   </span>

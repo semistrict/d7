@@ -3,6 +3,7 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   hotbedCommandExternalUrl,
+  hotbedCommandProgressBar,
   hotbedCommandSubtitle,
   hotbedCommandTitle,
   hotbedSessionExternalUrl,
@@ -111,7 +112,7 @@ function HotbedCommandSubtitle(props: {
   const live = props.command.state === "running" || props.command.state === "queued";
   const tickMs = useSecondClock(live);
   const nowMs = live ? toServerClock(props.environmentId, tickMs) : null;
-  const subtitle = hotbedCommandSubtitle(props.command, nowMs, m);
+  const subtitle = hotbedCommandSubtitle(props.command, nowMs, m, { includeProgressValue: false });
   if (!subtitle) return null;
   return (
     <Text fontSize={12} color={theme.muted} numberOfLines={1}>
@@ -940,6 +941,7 @@ export function ThreadBackgroundWorkScreen() {
             {hotbedCommands.map((command) => {
               const title = hotbedCommandTitle(command);
               const url = hotbedCommandExternalUrl(command);
+              const progressBar = hotbedCommandProgressBar(command.progress);
               return (
                 <View
                   key={command.id}
@@ -979,6 +981,47 @@ export function ThreadBackgroundWorkScreen() {
                         {title}
                       </Text>
                       <HotbedCommandSubtitle environmentId={environmentId} command={command} />
+                      {progressBar ? (
+                        <View
+                          layout={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 8,
+                            marginTop: 2,
+                          }}
+                        >
+                          <View
+                            layout={{
+                              flex: 1,
+                              height: 4,
+                              overflow: "hidden",
+                              flexDirection: "row",
+                            }}
+                            style={{ background: theme.subtle, cornerRadius: 2 }}
+                          >
+                            {progressBar.percent > 0 ? (
+                              <View
+                                layout={{ flex: progressBar.percent }}
+                                style={{
+                                  background:
+                                    command.state === "running"
+                                      ? theme.done
+                                      : command.state === "queued"
+                                        ? theme.warning
+                                        : theme.muted,
+                                  cornerRadius: 2,
+                                }}
+                              />
+                            ) : null}
+                            {progressBar.percent < 100 ? (
+                              <View layout={{ flex: 100 - progressBar.percent }} />
+                            ) : null}
+                          </View>
+                          <Text fontSize={11} color={theme.muted}>
+                            {progressBar.label}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
                   </Pressable>
                   {canStopHotbed ? (

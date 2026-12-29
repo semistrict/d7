@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   hotbedCommandExternalUrl,
+  hotbedCommandProgressBar,
   hotbedCommandProgressSummary,
+  hotbedCommandStaticSubtitle,
   hotbedCommandSubtitle,
   hotbedCommandTitle,
   sortHotbedThreadCommands,
@@ -33,6 +35,60 @@ describe("hotbedCommands", () => {
       "Linking chrome · 92%",
     );
     expect(hotbedCommandProgressSummary({ done: 3, total: 8 })).toBe("3/8");
+    expect(hotbedCommandProgressBar(undefined)).toBeNull();
+    expect(hotbedCommandProgressBar({ status: "Warming cache" })).toBeNull();
+    expect(hotbedCommandProgressBar({ status: "Linking chrome", percent: 92.4 })).toEqual({
+      percent: 92.4,
+      roundedPercent: 92,
+      label: "92%",
+    });
+    expect(hotbedCommandProgressBar({ percent: 0 })).toEqual({
+      percent: 0,
+      roundedPercent: 0,
+      label: "0%",
+    });
+    expect(hotbedCommandProgressBar({ percent: 150 })).toEqual({
+      percent: 100,
+      roundedPercent: 100,
+      label: "100%",
+    });
+    expect(hotbedCommandProgressBar({ done: 3, total: 8 })).toEqual({
+      percent: 37.5,
+      roundedPercent: 38,
+      label: "3/8",
+    });
+    expect(hotbedCommandProgressBar({ done: 10, total: 8 })).toEqual({
+      percent: 100,
+      roundedPercent: 100,
+      label: "10/8",
+    });
+    expect(hotbedCommandProgressBar({ done: 3, total: 0 })).toBeNull();
+    expect(
+      hotbedCommandStaticSubtitle(
+        {
+          id: "cmd-1",
+          state: "running",
+          node: "ubu1",
+          progress: { status: "falsim online_sweep: 9 branches", percent: 98 },
+        },
+        undefined,
+        { includeProgressValue: false },
+      ),
+    ).toBe("falsim online_sweep: 9 branches · ubu1");
+    expect(
+      hotbedCommandSubtitle(
+        {
+          id: "cmd-1",
+          state: "queued",
+          node: "vultr-ord-b92f",
+          progress: { status: "Waiting", percent: 10 },
+          queuedAt: 1_000,
+        },
+        66_000,
+        undefined,
+        { includeProgressValue: false },
+      ),
+    ).toBe("Queued · Waiting · vultr-ord-b92f · 1m 5s");
     expect(
       hotbedCommandSubtitle(
         {

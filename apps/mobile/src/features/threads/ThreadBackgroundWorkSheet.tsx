@@ -5,6 +5,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   hotbedCommandExternalUrl,
+  hotbedCommandProgressBar,
   hotbedCommandSubtitle,
   hotbedCommandTitle,
   hotbedSessionExternalUrl,
@@ -102,7 +103,7 @@ function HotbedCommandSubtitle({
   const live = command.state === "running" || command.state === "queued";
   const tickMs = useVisibleSecondClock(live);
   const nowMs = live ? toServerClock(environmentId, tickMs) : null;
-  const subtitle = hotbedCommandSubtitle(command, nowMs, m);
+  const subtitle = hotbedCommandSubtitle(command, nowMs, m, { includeProgressValue: false });
   if (!subtitle) return null;
   return (
     <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
@@ -488,6 +489,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               {hotbedCommands.map((command) => {
                 const title = hotbedCommandTitle(command);
                 const url = hotbedCommandExternalUrl(command);
+                const progressBar = hotbedCommandProgressBar(command.progress);
                 return (
                   <View key={command.id} className="min-h-14 flex-row items-center gap-2 py-1.5">
                     <Pressable
@@ -517,6 +519,35 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                           environmentId={target.environmentId}
                           command={command}
                         />
+                        {progressBar ? (
+                          <View className="mt-1 flex-row items-center gap-2">
+                            <View
+                              importantForAccessibility="no-hide-descendants"
+                              accessibilityElementsHidden
+                              className="h-1 min-w-0 flex-1 flex-row overflow-hidden rounded-full bg-subtle"
+                            >
+                              {progressBar.percent > 0 ? (
+                                <View
+                                  className={cn(
+                                    "h-full rounded-full",
+                                    command.state === "running"
+                                      ? "bg-adaptive-emerald-600-400"
+                                      : command.state === "queued"
+                                        ? "bg-amber-500"
+                                        : "bg-foreground-muted",
+                                  )}
+                                  style={{ flex: progressBar.percent }}
+                                />
+                              ) : null}
+                              {progressBar.percent < 100 ? (
+                                <View style={{ flex: 100 - progressBar.percent }} />
+                              ) : null}
+                            </View>
+                            <Text className="shrink-0 text-3xs tabular-nums text-foreground-muted">
+                              {progressBar.label}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                     </Pressable>
                     {canStopHotbed ? (

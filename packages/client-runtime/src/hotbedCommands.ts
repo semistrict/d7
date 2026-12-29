@@ -48,24 +48,49 @@ export function hotbedCommandStateLabel(state: HotbedCommandState, resolve: M = 
   }
 }
 
-export function hotbedCommandProgressSummary(
+export interface HotbedCommandProgressBar {
+  readonly percent: number;
+  readonly roundedPercent: number;
+  readonly label: string;
+}
+
+export function hotbedCommandProgressBar(
   progress: HotbedCommandProgress | undefined,
-): string | null {
+): HotbedCommandProgressBar | null {
   if (!progress) return null;
-  const status = progress.status?.trim();
-  const percent =
-    progress.percent !== undefined && Number.isFinite(progress.percent)
-      ? `${Math.max(0, Math.min(100, Math.round(progress.percent)))}%`
-      : null;
-  const ratio =
+  if (progress.percent !== undefined && Number.isFinite(progress.percent)) {
+    const percent = Math.max(0, Math.min(100, progress.percent));
+    const roundedPercent = Math.round(percent);
+    return { percent, roundedPercent, label: `${roundedPercent}%` };
+  }
+  if (
     progress.done !== undefined &&
     progress.total !== undefined &&
     Number.isFinite(progress.done) &&
     Number.isFinite(progress.total) &&
     progress.total > 0
-      ? `${Math.max(0, Math.round(progress.done))}/${Math.round(progress.total)}`
-      : null;
-  const parts = [status || null, percent ?? ratio].filter((part): part is string => part !== null);
+  ) {
+    const done = Math.max(0, progress.done);
+    const percent = Math.max(0, Math.min(100, (done / progress.total) * 100));
+    const roundedPercent = Math.round(percent);
+    return {
+      percent,
+      roundedPercent,
+      label: `${Math.round(done)}/${Math.round(progress.total)}`,
+    };
+  }
+  return null;
+}
+
+export function hotbedCommandProgressSummary(
+  progress: HotbedCommandProgress | undefined,
+): string | null {
+  if (!progress) return null;
+  const status = progress.status?.trim();
+  const bar = hotbedCommandProgressBar(progress);
+  const parts = [status || null, bar?.label ?? null].filter(
+    (part): part is string => part !== null,
+  );
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -82,21 +107,34 @@ export function hotbedCommandElapsedMs(
   return Math.max(0, nowMs - since);
 }
 
+export function hotbedCommandStaticSubtitle(
+  command: HotbedThreadCommand,
+  resolve: M = mSource,
+  options?: { readonly includeProgressValue?: boolean },
+): string {
+  const includeProgressValue = options?.includeProgressValue ?? true;
+  const progressText = includeProgressValue
+    ? hotbedCommandProgressSummary(command.progress)
+    : command.progress?.status?.trim() || null;
+  return [
+    command.state === "running" ? null : hotbedCommandStateLabel(command.state, resolve),
+    progressText,
+    command.node?.trim() || null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+}
+
 export function hotbedCommandSubtitle(
   command: HotbedThreadCommand,
   nowMs: number | null,
   resolve: M = mSource,
+  options?: { readonly includeProgressValue?: boolean },
 ): string {
   const parts: string[] = [];
-  if (command.state !== "running") {
-    parts.push(hotbedCommandStateLabel(command.state, resolve));
-  }
-  const progress = hotbedCommandProgressSummary(command.progress);
-  if (progress) {
-    parts.push(progress);
-  }
-  if (command.node) {
-    parts.push(command.node);
+  const staticPart = hotbedCommandStaticSubtitle(command, resolve, options);
+  if (staticPart) {
+    parts.push(staticPart);
   }
   const elapsedMs = hotbedCommandElapsedMs(command, nowMs);
   if (elapsedMs !== null) {
