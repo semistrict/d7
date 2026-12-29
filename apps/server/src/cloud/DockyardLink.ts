@@ -3,12 +3,13 @@ import {
   type DockyardLinkAction,
   type DockyardLinkState,
 } from "@t3tools/contracts/environmentHttp";
-import * as Schema from "effect/Schema";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Clock from "effect/Clock";
-import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
@@ -38,6 +39,38 @@ function resolveDockyardOrigin(raw = process.env.T3_DOCKYARD_ORIGIN): string {
 export const origin = resolveDockyardOrigin();
 const secretName = "d7-machine";
 const decodeAccount = Schema.decodeUnknownOption(DockyardLinkAccount);
+
+export function hotbedControllerForDockyardOrigin(dockyardOrigin: string): string | undefined {
+  try {
+    const parsed = new URL(dockyardOrigin);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+    const match = /^(?:[^.]+\.)?d7\.([^.].*)$/i.exec(parsed.hostname);
+    const suffix = match?.[1];
+    if (!suffix || suffix.endsWith(".")) return undefined;
+    const hotbed = new URL(parsed.origin);
+    hotbed.hostname = `hotbed.${suffix}`;
+    return hotbed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+export const makeLinkedHotbedControllerResolver = Effect.gen(function* () {
+  const link = yield* Effect.serviceOption(DockyardLink);
+  const secrets = yield* Effect.serviceOption(ServerSecretStore);
+  return Effect.fn("DockyardLink.resolveLinkedHotbedController")(function* () {
+    if (Option.isSome(link)) {
+      const creds = yield* link.value.credentials;
+      return creds ? hotbedControllerForDockyardOrigin(creds.origin) : undefined;
+    }
+    if (Option.isNone(secrets)) return undefined;
+    const saved = yield* secrets.value
+      .get(secretName)
+      .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
+    if (Option.isNone(saved) || saved.value.byteLength !== 32) return undefined;
+    return hotbedControllerForDockyardOrigin(origin);
+  });
+});
 
 function parseAccount(value: unknown): DockyardLinkAccount | undefined {
   const decoded = decodeAccount(value);

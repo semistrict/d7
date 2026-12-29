@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as DockyardLink from "../cloud/DockyardLink.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
 const EMPTY_RESULT: HotbedThreadCommandsResult = {
@@ -218,6 +219,7 @@ export class HotbedCommands extends Context.Service<
 
 const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
+  const resolveController = yield* DockyardLink.makeLinkedHotbedControllerResolver;
   const command = yield* resolveHotbedCommand;
   const scope = yield* Effect.scope;
   const inFlight = new Map<
@@ -225,15 +227,25 @@ const make = Effect.gen(function* () {
     Deferred.Deferred<HotbedThreadCommandsResult, HotbedCommandError>
   >();
 
+  const commandEnv = Effect.gen(function* () {
+    const controller = yield* resolveController();
+    const env: NodeJS.ProcessEnv = {
+      HOTBED_SESSION: "",
+      ...(controller ? { HOTBED_CONTROLLER: controller } : {}),
+    };
+    return env;
+  });
+
   const readThreadCommands = Effect.fn("HotbedCommands.readThreadCommands")(function* (
     threadId: ThreadId,
   ): Effect.fn.Return<HotbedThreadCommandsResult, HotbedCommandError> {
     if (!command) return EMPTY_RESULT;
+    const env = yield* commandEnv;
     const result = yield* runner
       .run({
         command,
         args: ["session", "status", "--t3code-thread-id", threadId, "--jq", SESSION_STATUS_JQ],
-        env: { HOTBED_SESSION: "" },
+        env,
         timeout: "6 seconds",
         maxOutputBytes: 64 * 1024,
       })
@@ -294,6 +306,7 @@ const make = Effect.gen(function* () {
       commandId: input.commandId,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     });
+    const env = yield* commandEnv;
     const result = yield* runner
       .run({
         command,
@@ -306,7 +319,7 @@ const make = Effect.gen(function* () {
           "--jq",
           ".id",
         ],
-        env: { HOTBED_SESSION: "" },
+        env,
         timeout: "10 seconds",
         maxOutputBytes: 16 * 1024,
         outputMode: "truncate",

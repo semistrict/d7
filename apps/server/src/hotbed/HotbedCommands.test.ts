@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { describe, expect } from "vite-plus/test";
 
+import * as DockyardLink from "../cloud/DockyardLink.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as HotbedCommands from "./HotbedCommands.ts";
 
@@ -34,6 +35,7 @@ function makeRunOutput(
 function withHotbedCommands<A, E, R>(
   run: ProcessRunner.ProcessRunner["Service"]["run"],
   effect: Effect.Effect<A, E, HotbedCommands.HotbedCommands | R>,
+  options?: { readonly dockyardOrigin?: string | null },
 ) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -42,12 +44,36 @@ function withHotbedCommands<A, E, R>(
     const binPath = path.join(binDir, "hotbed");
     yield* fs.writeFileString(binPath, "#!/bin/sh\nexit 0\n");
     yield* fs.chmod(binPath, 0o755);
+    const dockyardState = options?.dockyardOrigin
+      ? ({ status: "linked", origin: options.dockyardOrigin } as const)
+      : ({ status: "idle" } as const);
+    const dockyardLayer =
+      options && "dockyardOrigin" in options
+        ? Layer.succeed(
+            DockyardLink.DockyardLink,
+            DockyardLink.DockyardLink.of({
+              command: () => Effect.succeed(dockyardState),
+              credentials: Effect.succeed(
+                options.dockyardOrigin
+                  ? {
+                      origin: options.dockyardOrigin,
+                      key: "secret",
+                      environmentId: "env-1",
+                    }
+                  : null,
+              ),
+              prepareBrowserLogin: Effect.succeed(null),
+              completeBrowserLogin: () => Effect.succeed(dockyardState),
+            }),
+          )
+        : Layer.empty;
     const layer = HotbedCommands.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(ProcessRunner.ProcessRunner, ProcessRunner.ProcessRunner.of({ run })),
           Layer.succeed(HostProcess.Environment, { PATH: binDir }),
           Layer.succeed(HostProcess.Platform, "darwin"),
+          dockyardLayer,
           NodeServices.layer,
         ),
       ),
@@ -306,6 +332,71 @@ describe("HotbedCommands", () => {
           ]);
         }),
       );
+    },
+  );
+
+  it.effect(
+    "derives HOTBED_CONTROLLER as hotbed.<name> from the logged-in d7.<name> Dockyard origin",
+    () => {
+      expect(DockyardLink.hotbedControllerForDockyardOrigin("https://d7.semistrict.com")).toBe(
+        "https://hotbed.semistrict.com",
+      );
+      expect(
+        DockyardLink.hotbedControllerForDockyardOrigin("https://acme.d7.example.org:8443"),
+      ).toBe("https://hotbed.example.org:8443");
+      expect(
+        DockyardLink.hotbedControllerForDockyardOrigin("http://localhost:8787"),
+      ).toBeUndefined();
+      expect(
+        DockyardLink.hotbedControllerForDockyardOrigin("https://notd7.example.org"),
+      ).toBeUndefined();
+
+      const seenEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+      return Effect.gen(function* () {
+        yield* withHotbedCommands(
+          (input) => {
+            seenEnvs.push(input.env);
+            return Effect.succeed(
+              makeRunOutput({
+                code: 0,
+                stdout:
+                  input.args[0] === "stop"
+                    ? '"cmd-1"\n'
+                    : JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
+              }),
+            );
+          },
+          Effect.gen(function* () {
+            const service = yield* HotbedCommands.HotbedCommands;
+            yield* service.getThreadCommands({ threadId: ThreadId.make("thread-d7") });
+            yield* service.stopCommand({ commandId: "cmd-1", sessionId: "calm-owl" });
+          }),
+          { dockyardOrigin: "https://d7.example.org" },
+        );
+
+        yield* withHotbedCommands(
+          (input) => {
+            seenEnvs.push(input.env);
+            return Effect.succeed(
+              makeRunOutput({
+                code: 0,
+                stdout: JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
+              }),
+            );
+          },
+          Effect.gen(function* () {
+            const service = yield* HotbedCommands.HotbedCommands;
+            yield* service.getThreadCommands({ threadId: ThreadId.make("thread-signed-out") });
+          }),
+          { dockyardOrigin: null },
+        );
+
+        expect(seenEnvs).toEqual([
+          { HOTBED_SESSION: "", HOTBED_CONTROLLER: "https://hotbed.example.org" },
+          { HOTBED_SESSION: "", HOTBED_CONTROLLER: "https://hotbed.example.org" },
+          { HOTBED_SESSION: "" },
+        ]);
+      });
     },
   );
 });

@@ -9,6 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as DockyardLink from "../cloud/DockyardLink.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
@@ -31,15 +32,20 @@ export const make = Effect.fn("HotbedSessions.make")(function* (command: string)
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runner = yield* ProcessRunner.ProcessRunner;
+  const resolveController = yield* DockyardLink.makeLinkedHotbedControllerResolver;
   const session = Effect.fn("HotbedSessions.session")(function* (
     threadId: string,
     args: string[],
     cwd?: string,
   ) {
+    const controller = yield* resolveController();
     const result = yield* runner.run({
       command,
       cwd,
-      env: { T3CODE_THREAD_ID: threadId },
+      env: {
+        T3CODE_THREAD_ID: threadId,
+        ...(controller ? { HOTBED_CONTROLLER: controller } : {}),
+      },
       args: ["session", ...args],
       timeout: "6 seconds",
       // Shared and private memory summaries alone can fill 48 KiB, before skills and reminders.
