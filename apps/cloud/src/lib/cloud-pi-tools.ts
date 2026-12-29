@@ -29,7 +29,7 @@ function resolvePath(root: string, inputPath: string): string {
 
 export interface CloudPiLinuxHost {
   readonly getVm: () => Promise<DoAgentToolExec>;
-  readonly getWorkspaceRoot?: () => string;
+  readonly getWorkspaceRoot?: (conversationId?: string) => string;
   readonly getExtraEnv?: () => Record<string, string>;
   readonly canMutate?: (conversationId?: string) => boolean;
   readonly onToolStart?: (call: {
@@ -52,13 +52,20 @@ export interface CloudPiLinuxHost {
  * backed directly by the in-DO `--mode separate` Linux 7.4 + CladeFS guest VM.
  */
 export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
-  const root = () => host.getWorkspaceRoot?.() || DEFAULT_WORKSPACE_ROOT;
+  const root = (conversationId?: string) =>
+    host.getWorkspaceRoot?.(conversationId) || DEFAULT_WORKSPACE_ROOT;
 
-  const execBash = async (command: string, cwd?: string, timeoutMs?: number) => {
+  const execBash = async (
+    command: string,
+    cwd?: string,
+    timeoutMs?: number,
+    conversationId?: string,
+  ) => {
     const vm = await host.getVm();
     const extraEnv = host.getExtraEnv?.() ?? {};
+    const baseRoot = root(conversationId);
     return vm.exec("/bin/bash", ["-c", command], {
-      cwd: cwd ? resolvePath(root(), cwd) : root(),
+      cwd: cwd ? resolvePath(baseRoot, cwd) : baseRoot,
       ...(Object.keys(extraEnv).length > 0 ? { env: extraEnv } : {}),
       timeout: Math.min(Math.max(timeoutMs ?? 60_000, 1_000), 180_000),
     });
@@ -95,7 +102,7 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
         name: "bash",
         input: args.command,
       });
-      const res = await execBash(args.command, args.cwd, args.timeoutMs);
+      const res = await execBash(args.command, args.cwd, args.timeoutMs, conversationId);
       const chunks: Array<string> = [];
       if (res.stdout) chunks.push(res.stdout.trimEnd());
       if (res.stderr) chunks.push(`[stderr]\n${res.stderr.trimEnd()}`);
@@ -112,7 +119,7 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       });
       return {
         output: [{ type: "text", text: `exit ${exitCode}\n${output}` }],
-        details: { exitCode, cwd: args.cwd ?? root() },
+        details: { exitCode, cwd: args.cwd ?? root(conversationId) },
         ...(exitCode !== 0 ? { isError: true } : {}),
       };
     },
@@ -127,13 +134,18 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       offset: opt(int({ description: "1-based starting line (default 1).", minimum: 1 })),
       limit: opt(int({ description: "Max lines to read (default 200).", minimum: 1 })),
     }),
-    async execute(args) {
-      const absPath = resolvePath(root(), args.path);
+    async execute(args, api) {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      const absPath = resolvePath(root(conversationId), args.path);
       const start = Math.max(1, args.offset ?? 1);
       const limit = Math.min(args.limit ?? 200, 1000);
       const end = start + limit - 1;
       const res = await execBash(
         `if [ ! -f ${shellQuote(absPath)} ]; then echo "File not found: ${absPath}" >&2; exit 1; fi; nl -ba ${shellQuote(absPath)} | sed -n '${start},${end}p'`,
+        undefined,
+        undefined,
+        conversationId,
       );
       if ((res.exitCode ?? 0) !== 0) {
         return {
@@ -169,11 +181,14 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
           isError: true,
         };
       }
-      const absPath = resolvePath(root(), args.path);
+      const absPath = resolvePath(root(conversationId), args.path);
       const b64 = btoa(unescape(encodeURIComponent(args.content)));
       const parent = absPath.slice(0, absPath.lastIndexOf("/")) || "/";
       const res = await execBash(
         `mkdir -p ${shellQuote(parent)} && printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
+        undefined,
+        undefined,
+        conversationId,
       );
       if ((res.exitCode ?? 0) !== 0) {
         return {
@@ -222,8 +237,13 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
           isError: true,
         };
       }
-      const absPath = resolvePath(root(), args.path);
-      const readRes = await execBash(`base64 ${shellQuote(absPath)}`);
+      const absPath = resolvePath(root(conversationId), args.path);
+      const readRes = await execBash(
+        `base64 ${shellQuote(absPath)}`,
+        undefined,
+        undefined,
+        conversationId,
+      );
       if ((readRes.exitCode ?? 0) !== 0) {
         return {
           output: [{ type: "text", text: `File not found: ${absPath}` }],
@@ -255,6 +275,9 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       const b64 = btoa(unescape(encodeURIComponent(next)));
       const writeRes = await execBash(
         `printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
+        undefined,
+        undefined,
+        conversationId,
       );
       if ((writeRes.exitCode ?? 0) !== 0) {
         return {
@@ -281,9 +304,16 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
     parameters: obj({
       path: opt(str({ description: "Directory path (defaults to workspace root)." })),
     }),
-    async execute(args) {
-      const absPath = resolvePath(root(), args.path ?? ".");
-      const res = await execBash(`ls -la ${shellQuote(absPath)}`);
+    async execute(args, api) {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      const absPath = resolvePath(root(conversationId), args.path ?? ".");
+      const res = await execBash(
+        `ls -la ${shellQuote(absPath)}`,
+        undefined,
+        undefined,
+        conversationId,
+      );
       if ((res.exitCode ?? 0) !== 0) {
         return {
           output: [{ type: "text", text: res.stderr.trim() || `Failed to list ${absPath}` }],
@@ -306,12 +336,17 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       pattern: opt(str({ description: "Filename glob pattern such as '*.ts'." })),
       limit: opt(int({ description: "Max results (default 100).", minimum: 1 })),
     }),
-    async execute(args) {
-      const absPath = resolvePath(root(), args.path ?? ".");
+    async execute(args, api) {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      const absPath = resolvePath(root(conversationId), args.path ?? ".");
       const nameArg = args.pattern ? `-name ${shellQuote(args.pattern)}` : "";
       const limit = Math.min(args.limit ?? 100, 500);
       const res = await execBash(
         `find ${shellQuote(absPath)} -maxdepth 8 -not -path '*/.git/*' -not -path '*/node_modules/*' ${nameArg} | head -n ${limit}`,
+        undefined,
+        undefined,
+        conversationId,
       );
       return {
         output: [{ type: "text", text: truncateOutput(res.stdout.trim() || "(no matches)") }],
@@ -330,12 +365,17 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       ignoreCase: opt(union([lit(true), lit(false)], { description: "Case-insensitive search." })),
       limit: opt(int({ description: "Max matches (default 80).", minimum: 1 })),
     }),
-    async execute(args) {
-      const absPath = resolvePath(root(), args.path ?? ".");
+    async execute(args, api) {
+      const conversationId =
+        api?.conversationId !== undefined ? String(api.conversationId) : undefined;
+      const absPath = resolvePath(root(conversationId), args.path ?? ".");
       const flags = args.ignoreCase ? "-rnIi" : "-rnI";
       const limit = Math.min(args.limit ?? 80, 300);
       const res = await execBash(
         `grep ${flags} --exclude-dir=.git --exclude-dir=node_modules -- ${shellQuote(args.pattern)} ${shellQuote(absPath)} | head -n ${limit}`,
+        undefined,
+        undefined,
+        conversationId,
       );
       return {
         output: [{ type: "text", text: truncateOutput(res.stdout.trim() || "(no matches)") }],

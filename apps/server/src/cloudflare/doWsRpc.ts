@@ -254,6 +254,35 @@ export interface DoWsRpcContext {
     readonly contents: string;
     readonly encoding?: "utf8" | "base64";
   }) => Promise<{ readonly relativePath: string }>;
+  readonly listProjectEntries?: (input: {
+    readonly cwd: string;
+    readonly directoryPath?: string;
+  }) => Promise<{
+    readonly entries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory" }>;
+    readonly truncated: boolean;
+  }>;
+  readonly searchProjectEntries?: (input: {
+    readonly cwd: string;
+    readonly query: string;
+    readonly limit: number;
+    readonly kind?: "file" | "directory";
+  }) => Promise<{
+    readonly entries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory" }>;
+    readonly truncated: boolean;
+  }>;
+  readonly readProjectFile?: (input: {
+    readonly cwd: string;
+    readonly relativePath: string;
+    readonly allowMissing?: boolean;
+    readonly encoding?: "utf8" | "base64";
+  }) => Promise<{
+    readonly relativePath: string;
+    readonly contents: string;
+    readonly byteLength: number;
+    readonly truncated: boolean;
+    readonly exists?: boolean;
+    readonly readOnly?: boolean;
+  }>;
   readonly runTurn?: (input: DoWsRpcTurnInput) => Promise<DoWsRpcTurnResult>;
   readonly abortRun?: (threadId: ThreadId, runId?: RunId) => Promise<boolean>;
   readonly canExecuteTurn?: (runId: RunId) => boolean;
@@ -3025,8 +3054,55 @@ export async function handleDoWsRpcMessage(
         continue;
       }
 
-      if (frame.tag === WS_METHODS.projectsListEntries || frame.tag === "projects.searchEntries") {
+      if (frame.tag === WS_METHODS.projectsListEntries) {
+        if (ctx.listProjectEntries) {
+          const payload = (frame.payload ?? {}) as Record<string, unknown>;
+          const res = await ctx.listProjectEntries({
+            cwd: typeof payload.cwd === "string" ? payload.cwd : "",
+            ...(typeof payload.directoryPath === "string"
+              ? { directoryPath: payload.directoryPath }
+              : {}),
+          });
+          sendExitSuccess(ws, requestId, res);
+          continue;
+        }
         sendExitSuccess(ws, requestId, { entries: [], truncated: false });
+        continue;
+      }
+
+      if (
+        frame.tag === WS_METHODS.projectsSearchEntries ||
+        frame.tag === "projects.searchEntries"
+      ) {
+        if (ctx.searchProjectEntries) {
+          const payload = (frame.payload ?? {}) as Record<string, unknown>;
+          const rawLimit = typeof payload.limit === "number" ? payload.limit : 100;
+          const res = await ctx.searchProjectEntries({
+            cwd: typeof payload.cwd === "string" ? payload.cwd : "",
+            query: typeof payload.query === "string" ? payload.query : "",
+            limit: Math.max(1, Math.min(Math.floor(rawLimit), 500)),
+            ...(payload.kind === "file" || payload.kind === "directory"
+              ? { kind: payload.kind }
+              : {}),
+          });
+          sendExitSuccess(ws, requestId, res);
+          continue;
+        }
+        sendExitSuccess(ws, requestId, { entries: [], truncated: false });
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.projectsReadFile && ctx.readProjectFile) {
+        const payload = (frame.payload ?? {}) as Record<string, unknown>;
+        const res = await ctx.readProjectFile({
+          cwd: typeof payload.cwd === "string" ? payload.cwd : "",
+          relativePath: typeof payload.relativePath === "string" ? payload.relativePath : "",
+          ...(payload.allowMissing === true ? { allowMissing: true } : {}),
+          ...(payload.encoding === "utf8" || payload.encoding === "base64"
+            ? { encoding: payload.encoding }
+            : {}),
+        });
+        sendExitSuccess(ws, requestId, res);
         continue;
       }
 
