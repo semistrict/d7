@@ -129,7 +129,15 @@ function createMachineAuthEnv(options: {
     >
   >;
   readonly rejectMachineBindingRpc?: boolean;
+  readonly rejectMachineHistoryRpc?: boolean;
+  readonly rejectMachineListBindingsRpc?: boolean;
   readonly machineShell?: ArrayBuffer | null;
+  readonly machineListBindings?: ReadonlyArray<{
+    readonly threadId: string;
+    readonly localProjectId: string | null;
+    readonly repoCanonicalKey: string | null;
+    readonly repoFullName: string | null;
+  }>;
   readonly routingByOrg?: Readonly<
     Record<
       string,
@@ -142,8 +150,11 @@ function createMachineAuthEnv(options: {
         readonly projectRepoKeys?: ReadonlyArray<string>;
         readonly manualLocalProjectIds?: ReadonlyArray<string>;
         readonly rejectRoutingRpc?: boolean;
+        readonly legacyV1RoutingRpc?: boolean;
         readonly rejectAccessRpc?: boolean;
         readonly rejectScopeRpc?: boolean;
+        readonly rejectWorkstreamRpc?: boolean;
+        readonly rejectThreadContextRpc?: boolean;
       }
     >
   >;
@@ -177,8 +188,25 @@ function createMachineAuthEnv(options: {
           }
           return null;
         },
-        ...(options.machineShell !== undefined
-          ? { history: async () => options.machineShell ?? null }
+        ...(options.machineShell !== undefined || options.rejectMachineHistoryRpc
+          ? {
+              history: async () => {
+                if (options.rejectMachineHistoryRpc) {
+                  throw new Error("MachineDO history unavailable");
+                }
+                return options.machineShell ?? null;
+              },
+            }
+          : {}),
+        ...(options.machineListBindings !== undefined || options.rejectMachineListBindingsRpc
+          ? {
+              listThreadProjectBindings: async () => {
+                if (options.rejectMachineListBindingsRpc) {
+                  throw new Error("MachineDO listThreadProjectBindings unavailable");
+                }
+                return { bindings: options.machineListBindings ?? [] };
+              },
+            }
           : {}),
       }),
     },
@@ -198,6 +226,28 @@ function createMachineAuthEnv(options: {
         },
         ...(options.routingByOrg
           ? {
+              getWorkstream: async (workstreamId: string) => {
+                const routing = options.routingByOrg?.[orgId];
+                if (routing?.rejectWorkstreamRpc) {
+                  throw new Error("getWorkstream failed");
+                }
+                return routing?.workstreamIds?.includes(workstreamId)
+                  ? { workstream: { id: workstreamId } }
+                  : null;
+              },
+              getThreadWorkstreamContext: async (threadId: string) => {
+                const routing = options.routingByOrg?.[orgId];
+                if (routing?.rejectThreadContextRpc) {
+                  throw new Error("getThreadWorkstreamContext failed");
+                }
+                const entries: Array<{ workstreamId: string; status: string }> = [];
+                if (routing?.activeThreadIds?.includes(threadId)) {
+                  entries.push({ workstreamId: `ws_active_${orgId}`, status: "active" });
+                } else if (routing?.nonArchivedThreadIds?.includes(threadId)) {
+                  entries.push({ workstreamId: `ws_completed_${orgId}`, status: "completed" });
+                }
+                return entries;
+              },
               getMachineProjectScope: async () => {
                 const routing = options.routingByOrg?.[orgId];
                 if (routing?.rejectScopeRpc) {
@@ -236,8 +286,14 @@ function createMachineAuthEnv(options: {
                   hasWorkstream: Boolean(
                     input.workstreamId && routing?.workstreamIds?.includes(input.workstreamId),
                   ),
-                  hasActiveThreadWorkstream: hasActive,
-                  hasNonArchivedThreadWorkstream: hasNonArchived,
+                  // Legacy v1 OrgDO reported every non-archived link in hasActiveThreadWorkstream
+                  // and omitted hasNonArchivedThreadWorkstream.
+                  hasActiveThreadWorkstream: routing?.legacyV1RoutingRpc
+                    ? hasNonArchived
+                    : hasActive,
+                  ...(routing?.legacyV1RoutingRpc
+                    ? {}
+                    : { hasNonArchivedThreadWorkstream: hasNonArchived }),
                   isPersonal: routing?.isPersonal ?? null,
                   forgeLogin: routing?.forgeLogin ?? null,
                   projectRepoKeys: routing?.projectRepoKeys ?? [],
@@ -769,9 +825,8 @@ describe("authenticateMachineSession", () => {
     );
     expect(ambiguousCreate).toBeNull();
 
-    // 11. Mixed rolling deployment: when the personal OrgDO rejects getMachineRoutingContext,
-    // older RPCs (getActiveMemberAccess + getMachineProjectScope) recover it instead of dropping it
-    // and leaking writes to the shared org.
+    // 11. Mixed rolling deployment: legacy OrgDOs resolve explicit workstreams and thread links
+    // via legacy RPCs, and fail closed on implicit writes when any probe fails.
     const mixedRolloutEnv = createMachineAuthEnv({
       linkedOwner: "gh:349160",
       profile: {
@@ -783,11 +838,8 @@ describe("authenticateMachineSession", () => {
         verifiedEmails: [],
         updatedAt: 100,
       },
-      cachedOrgs: baseOrgs.slice(0, 2),
-      activeAccessByOrg: {
-        gh_user_349160: baseAccess.gh_user_349160,
-        gh_org_langchain: baseAccess.gh_org_langchain,
-      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
       rejectMachineBindingRpc: true,
       machineShell: new TextEncoder().encode(
         JSON.stringify({
@@ -800,8 +852,21 @@ describe("authenticateMachineSession", () => {
                 canonicalKey: "github.com/semistrict/falsim",
               },
             },
+            {
+              id: "proj_openswe",
+              title: "open-swe",
+              workspaceRoot: "/work/open-swe",
+              repositoryIdentity: {
+                canonicalKey: "github.com/langchain-ai/open-swe",
+              },
+            },
           ],
-          threads: [{ id: "thr_personal_falsim", projectId: "proj_falsim" }],
+          threads: [
+            { id: "thr_personal_falsim", projectId: "proj_falsim" },
+            { id: "thr_langchain_repo", projectId: "proj_openswe" },
+            { id: "thr_v1_completed", projectId: "proj_falsim" },
+            { id: "thr_legacy_active_in_beta", projectId: "proj_falsim" },
+          ],
         }),
       ).buffer,
       routingByOrg: {
@@ -812,9 +877,19 @@ describe("authenticateMachineSession", () => {
           projectRepoKeys: ["github.com/semistrict/falsim"],
         },
         gh_org_langchain: {
+          legacyV1RoutingRpc: true,
+          nonArchivedThreadIds: ["thr_v1_completed"],
           isPersonal: false,
           forgeLogin: "langchain-ai",
           projectRepoKeys: ["github.com/langchain-ai/open-swe"],
+        },
+        gh_org_beta: {
+          rejectRoutingRpc: true,
+          workstreamIds: ["ws_on_old_beta"],
+          activeThreadIds: ["thr_legacy_active_in_beta"],
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          projectRepoKeys: [],
         },
       },
     });
@@ -832,17 +907,365 @@ describe("authenticateMachineSession", () => {
     );
     expect(mixedCreate?.orgId).toBe("gh_user_349160");
 
-    // Explicit workstream lookup during rollout still reaches the un-upgraded OrgDO when upgraded
-    // orgs confirm they do not own the workstream.
+    // Explicit workstream owned by legacy org Beta beats caller project (LangChain) and activeOrgId.
     const mixedExplicitWs = await authenticateMachineSession(
-      new Request("https://d7.example/api/dockyard/workstreams/ws_on_old_do", {
-        headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_personal_falsim" },
+      new Request("https://d7.example/api/dockyard/workstreams/ws_on_old_beta", {
+        headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_langchain_repo" },
       }),
       mixedRolloutEnv,
     );
-    expect(mixedExplicitWs?.orgId).toBe("gh_user_349160");
+    expect(mixedExplicitWs?.orgId).toBe("gh_org_beta");
 
-    // 12. Desktop/local UI proxy requests without X-D7-Thread-Id stay strictly scoped to activeOrgId.
+    // Legacy v1 OrgDO with a completed link does not redirect suggestTask into LangChain's backlog.
+    const v1CompletedSuggest = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/tasks/suggest", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_v1_completed",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: "Personal task" }),
+      }),
+      mixedRolloutEnv,
+    );
+    expect(v1CompletedSuggest?.orgId).toBe("gh_user_349160");
+
+    // Legacy OrgDO rejecting getMachineRoutingContext still recovers an active link for suggestTask.
+    const legacyActiveSuggest = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/tasks/suggest", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_legacy_active_in_beta",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: "Beta task" }),
+      }),
+      mixedRolloutEnv,
+    );
+    expect(legacyActiveSuggest?.orgId).toBe("gh_org_beta");
+
+    // When a legacy OrgDO fails getThreadWorkstreamContext, getMachineProjectScope, or
+    // getActiveMemberAccess, implicit writes fail closed instead of leaking to another org.
+    for (const failureFlag of [
+      { rejectThreadContextRpc: true },
+      { rejectScopeRpc: true },
+      { rejectAccessRpc: true },
+    ] as const) {
+      const brokenOrgEnv = createMachineAuthEnv({
+        linkedOwner: "gh:349160",
+        profile: {
+          displayName: "Ramon",
+          avatarUrl: null,
+          login: "semistrict",
+          profileUrl: null,
+          activeOrgId: "gh_org_langchain",
+          verifiedEmails: [],
+          updatedAt: 100,
+        },
+        cachedOrgs: baseOrgs.slice(0, 2),
+        activeAccessByOrg: {
+          gh_user_349160: baseAccess.gh_user_349160,
+          gh_org_langchain: baseAccess.gh_org_langchain,
+        },
+        threadBindings: {
+          thr_personal_falsim: {
+            localProjectId: "proj_falsim",
+            repoCanonicalKey: "github.com/semistrict/falsim",
+            repoFullName: "semistrict/falsim",
+            projectKnown: true,
+          },
+        },
+        routingByOrg: {
+          gh_user_349160: {
+            isPersonal: true,
+            forgeLogin: "semistrict",
+            projectRepoKeys: ["github.com/semistrict/falsim"],
+          },
+          gh_org_langchain: {
+            rejectRoutingRpc: true,
+            ...failureFlag,
+            isPersonal: false,
+            forgeLogin: "langchain-ai",
+          },
+        },
+      });
+      const failedSuggest = await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_personal_falsim",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Should fail closed" }),
+        }),
+        brokenOrgEnv,
+      );
+      expect(failedSuggest).toBeNull();
+    }
+
+    // 12. Ambiguous active thread links without a unique project winner fail closed on implicit
+    // writes (task suggest and memory writes) regardless of browser activeOrgId.
+    const ambiguousLinksEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      threadBindings: {
+        thr_dual_active: {
+          localProjectId: "proj_shared_both",
+          repoCanonicalKey: null,
+          repoFullName: null,
+          projectKnown: true,
+        },
+      },
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: {
+          activeThreadIds: ["thr_dual_active"],
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+        gh_org_beta: {
+          activeThreadIds: ["thr_dual_active"],
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          manualLocalProjectIds: ["proj_shared_both"],
+        },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_dual_active",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Ambiguous link suggest" }),
+        }),
+        ambiguousLinksEnv,
+      ),
+    ).toBeNull();
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/memories", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_dual_active",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Ambiguous memory write" }),
+        }),
+        ambiguousLinksEnv,
+      ),
+    ).toBeNull();
+
+    // 13. All MachineDO binding RPCs failing fails closed on implicit writes instead of falling
+    // back to the browser activeOrgId.
+    const failedBindingEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs.slice(0, 2),
+      activeAccessByOrg: {
+        gh_user_349160: baseAccess.gh_user_349160,
+        gh_org_langchain: baseAccess.gh_org_langchain,
+      },
+      rejectMachineBindingRpc: true,
+      rejectMachineHistoryRpc: true,
+      rejectMachineListBindingsRpc: true,
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: { isPersonal: false, forgeLogin: "langchain-ai" },
+      },
+    });
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/workstreams", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_personal_unlinked",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Must fail closed when binding lookup fails" }),
+        }),
+        failedBindingEnv,
+      ),
+    ).toBeNull();
+
+    // 14. Legacy listThreadProjectBindings returning a bare localProjectId without repo info
+    // does not claim personal ownership (stays unmatched for shared activeOrgId reads) while still
+    // honoring manual local project bindings.
+    const legacyListBareEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_org_langchain",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      rejectMachineBindingRpc: true,
+      rejectMachineHistoryRpc: true,
+      machineListBindings: [
+        {
+          threadId: "thr_bare_unsynced",
+          localProjectId: "proj_unsynced_bare",
+          repoCanonicalKey: null,
+          repoFullName: null,
+        },
+        {
+          threadId: "thr_bare_manual_beta",
+          localProjectId: "proj_manual_beta",
+          repoCanonicalKey: null,
+          repoFullName: null,
+        },
+      ],
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: { isPersonal: false, forgeLogin: "langchain-ai" },
+        gh_org_beta: {
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          manualLocalProjectIds: ["proj_manual_beta"],
+        },
+      },
+    });
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request(
+            "https://d7.example/api/dockyard/threads/thr_bare_unsynced/workstream-context",
+            {
+              headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_bare_unsynced" },
+            },
+          ),
+          legacyListBareEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_langchain");
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request(
+            "https://d7.example/api/dockyard/threads/thr_bare_manual_beta/workstream-context",
+            {
+              headers: { ...baseHeaders, "X-D7-Thread-Id": "thr_bare_manual_beta" },
+            },
+          ),
+          legacyListBareEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_beta");
+
+    // 15. Short 2-segment repo hints match canonical shared projectRepoKeys (and stay ambiguous
+    // when multiple orgs track the slug), while canonical 3-segment hints enforce exact host match.
+    const shortRepoHintEnv = createMachineAuthEnv({
+      linkedOwner: "gh:349160",
+      profile: {
+        displayName: "Ramon",
+        avatarUrl: null,
+        login: "semistrict",
+        profileUrl: null,
+        activeOrgId: "gh_user_349160",
+        verifiedEmails: [],
+        updatedAt: 100,
+      },
+      cachedOrgs: baseOrgs,
+      activeAccessByOrg: baseAccess,
+      routingByOrg: {
+        gh_user_349160: { isPersonal: true, forgeLogin: "semistrict" },
+        gh_org_langchain: {
+          isPersonal: false,
+          forgeLogin: "langchain-ai",
+          projectRepoKeys: ["github.com/upstream/widgets", "github.com/shared/dual"],
+        },
+        gh_org_beta: {
+          isPersonal: false,
+          forgeLogin: "beta-corp",
+          projectRepoKeys: ["gitlab.com/shared/dual"],
+        },
+      },
+    });
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request("https://d7.example/api/dockyard/workstreams", {
+            method: "POST",
+            headers: {
+              ...baseHeaders,
+              "X-D7-Thread-Id": "thr_unsynced_short_hint",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ title: "Widgets", projectRepos: ["upstream/widgets"] }),
+          }),
+          shortRepoHintEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_langchain");
+    // Short slug tracked by two orgs on different hosts is ambiguous on write (fails closed).
+    expect(
+      await authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/workstreams", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_unsynced_ambiguous_slug",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title: "Dual", projectRepos: ["shared/dual"] }),
+        }),
+        shortRepoHintEnv,
+      ),
+    ).toBeNull();
+    // Canonical hint with explicit host matches only the org tracking that host (Beta).
+    expect(
+      (
+        await authenticateMachineSession(
+          new Request("https://d7.example/api/dockyard/workstreams", {
+            method: "POST",
+            headers: {
+              ...baseHeaders,
+              "X-D7-Thread-Id": "thr_unsynced_canonical_host",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              title: "GitLab Dual",
+              projectRepos: ["https://gitlab.com/shared/dual.git"],
+            }),
+          }),
+          shortRepoHintEnv,
+        )
+      )?.orgId,
+    ).toBe("gh_org_beta");
+
+    // 16. Desktop/local UI proxy requests without X-D7-Thread-Id stay strictly scoped to activeOrgId.
     const uiProxy = await authenticateMachineSession(
       new Request("https://d7.example/api/dockyard/workstreams/ws_personal_l1", {
         headers: baseHeaders,

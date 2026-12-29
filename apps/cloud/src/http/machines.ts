@@ -496,13 +496,24 @@ export async function authenticateMachineSession(
   let chosenAccess: ActiveMemberAccess | null = null;
 
   if (threadScope) {
+    type MachineBindingLookupResult =
+      | { readonly status: "ok"; readonly binding: ThreadProjectRepoBinding | null }
+      | { readonly status: "failed" };
+
     const resolveBindingFromMachine = async (
       threadId: string | null,
       localProjectId: string | null,
-    ): Promise<ThreadProjectRepoBinding | null> => {
+    ): Promise<MachineBindingLookupResult> => {
+      if (!threadId && !localProjectId) {
+        return { status: "ok", binding: null };
+      }
       if (typeof machineStub.resolveThreadProjectBinding === "function") {
         try {
-          return await machineStub.resolveThreadProjectBinding(owner, { threadId, localProjectId });
+          const binding = await machineStub.resolveThreadProjectBinding(owner, {
+            threadId,
+            localProjectId,
+          });
+          return { status: "ok", binding };
         } catch {
           // Fall back to older MachineDO RPCs during rolling deploys.
         }
@@ -510,9 +521,12 @@ export async function authenticateMachineSession(
       if (typeof machineStub.history === "function") {
         try {
           const shell = await machineStub.history(owner, "shell");
-          if (shell) {
-            return syncedShellThreadOrProjectBinding(shell, { threadId, localProjectId });
-          }
+          return {
+            status: "ok",
+            binding: shell
+              ? syncedShellThreadOrProjectBinding(shell, { threadId, localProjectId })
+              : null,
+          };
         } catch {
           // Fall through to listThreadProjectBindings.
         }
@@ -521,37 +535,50 @@ export async function authenticateMachineSession(
         try {
           const listed = await machineStub.listThreadProjectBindings(owner);
           const match = listed?.bindings.find((entry) => entry.threadId === threadId);
-          if (match) {
-            return {
-              localProjectId: match.localProjectId,
-              repoCanonicalKey: match.repoCanonicalKey,
-              repoFullName: match.repoFullName,
-              projectKnown:
-                match.localProjectId !== null ||
-                Boolean(match.repoCanonicalKey || match.repoFullName),
-            };
-          }
+          return {
+            status: "ok",
+            binding: match
+              ? {
+                  localProjectId: match.localProjectId,
+                  repoCanonicalKey: match.repoCanonicalKey,
+                  repoFullName: match.repoFullName,
+                  // listThreadProjectBindings copies thread.projectId even when the project
+                  // is missing from the shell, so require repo evidence for projectKnown.
+                  projectKnown: Boolean(match.repoCanonicalKey || match.repoFullName),
+                }
+              : null,
+          };
         } catch {
-          // Ignore version-skew fallback errors.
+          // All MachineDO binding RPCs failed.
         }
       }
-      return null;
+      return { status: "failed" };
     };
 
-    const resolveBinding = async (): Promise<ThreadProjectRepoBinding | null> => {
-      let binding = await resolveBindingFromMachine(
+    const resolveBinding = async (): Promise<{
+      readonly binding: ThreadProjectRepoBinding | null;
+      readonly lookupFailed: boolean;
+    }> => {
+      const primary = await resolveBindingFromMachine(
         threadScope.targetThreadId,
         threadScope.localProjectId,
       );
+      let binding = primary.status === "ok" ? primary.binding : null;
+      let lookupFailed = primary.status === "failed";
       if (
         !binding &&
         threadScope.headerThreadId &&
         threadScope.headerThreadId !== threadScope.targetThreadId
       ) {
-        binding = await resolveBindingFromMachine(
+        const secondary = await resolveBindingFromMachine(
           threadScope.headerThreadId,
           threadScope.localProjectId,
         );
+        if (secondary.status === "ok") {
+          binding = secondary.binding;
+        } else {
+          lookupFailed = true;
+        }
       }
       const fallbackRepoCanonicalKey = threadScope.fallbackRepoHint
         ? normalizeCloudProjectRepoKey(threadScope.fallbackRepoHint)
@@ -565,14 +592,17 @@ export async function authenticateMachineSession(
         !fallbackRepoFullName &&
         !threadScope.localProjectId
       ) {
-        return null;
+        return { binding: null, lookupFailed };
       }
       return {
-        localProjectId: binding?.localProjectId ?? threadScope.localProjectId,
-        repoCanonicalKey: binding?.repoCanonicalKey ?? fallbackRepoCanonicalKey,
-        repoFullName: binding?.repoFullName ?? fallbackRepoFullName,
-        projectKnown:
-          binding?.projectKnown ?? Boolean(fallbackRepoCanonicalKey || fallbackRepoFullName),
+        binding: {
+          localProjectId: binding?.localProjectId ?? threadScope.localProjectId,
+          repoCanonicalKey: binding?.repoCanonicalKey ?? fallbackRepoCanonicalKey,
+          repoFullName: binding?.repoFullName ?? fallbackRepoFullName,
+          projectKnown:
+            binding?.projectKnown ?? Boolean(fallbackRepoCanonicalKey || fallbackRepoFullName),
+        },
+        lookupFailed,
       };
     };
 
@@ -586,7 +616,8 @@ export async function authenticateMachineSession(
       readonly forgeLogin: string | null;
       readonly projectRepoKeys: ReadonlyArray<string>;
       readonly manualLocalProjectIds: ReadonlyArray<string>;
-      readonly partial: boolean;
+      readonly workstreamProbeUnavailable: boolean;
+      readonly threadLinkProbeUnavailable: boolean;
       readonly scopeUnavailable: boolean;
     };
 
@@ -595,7 +626,48 @@ export async function authenticateMachineSession(
       | { readonly status: "inactive" }
       | { readonly status: "failed" };
 
-    const [effectiveBinding, probeResults] = await Promise.all([
+    const probeThreadLinksLegacy = async (
+      stub: ReturnType<typeof orgStub>,
+      threadId: string | null,
+    ): Promise<{
+      readonly hasActiveThreadWorkstream: boolean;
+      readonly hasNonArchivedThreadWorkstream: boolean;
+      readonly unavailable: boolean;
+    }> => {
+      if (!threadId) {
+        return {
+          hasActiveThreadWorkstream: false,
+          hasNonArchivedThreadWorkstream: false,
+          unavailable: false,
+        };
+      }
+      if (typeof stub.getThreadWorkstreamContext !== "function") {
+        return {
+          hasActiveThreadWorkstream: false,
+          hasNonArchivedThreadWorkstream: false,
+          unavailable: true,
+        };
+      }
+      try {
+        const contexts = await stub.getThreadWorkstreamContext(threadId, {
+          userId: owner,
+          canWrite: true,
+        });
+        return {
+          hasActiveThreadWorkstream: contexts.some((entry) => entry.status === "active"),
+          hasNonArchivedThreadWorkstream: contexts.length > 0,
+          unavailable: false,
+        };
+      } catch {
+        return {
+          hasActiveThreadWorkstream: false,
+          hasNonArchivedThreadWorkstream: false,
+          unavailable: true,
+        };
+      }
+    };
+
+    const [bindingResult, probeResults] = await Promise.all([
       resolveBinding(),
       Promise.all(
         orderedCandidates.map(async (candidate): Promise<OrgProbeResult> => {
@@ -609,20 +681,37 @@ export async function authenticateMachineSession(
                 workstreamId: threadScope.requestedWorkstreamId,
               });
               if (!routing) return { status: "inactive" };
+              let hasActiveThreadWorkstream = routing.hasActiveThreadWorkstream;
+              let hasNonArchivedThreadWorkstream: boolean;
+              let threadLinkProbeUnavailable = false;
+              if (typeof routing.hasNonArchivedThreadWorkstream === "boolean") {
+                hasNonArchivedThreadWorkstream = routing.hasNonArchivedThreadWorkstream;
+              } else if (!routing.hasActiveThreadWorkstream) {
+                hasNonArchivedThreadWorkstream = false;
+              } else {
+                // Previous OrgDO reported every non-archived link in hasActiveThreadWorkstream;
+                // recover exact active status via getThreadWorkstreamContext during rollout.
+                const legacyLinks = await probeThreadLinksLegacy(stub, threadScope.targetThreadId);
+                hasActiveThreadWorkstream = legacyLinks.hasActiveThreadWorkstream;
+                hasNonArchivedThreadWorkstream = legacyLinks.unavailable
+                  ? true
+                  : legacyLinks.hasNonArchivedThreadWorkstream;
+                threadLinkProbeUnavailable = legacyLinks.unavailable;
+              }
               return {
                 status: "active",
                 entry: {
                   org: candidate,
                   access: routing.access,
                   hasWorkstream: routing.hasWorkstream,
-                  hasActiveThreadWorkstream: routing.hasActiveThreadWorkstream,
-                  hasNonArchivedThreadWorkstream:
-                    routing.hasNonArchivedThreadWorkstream ?? routing.hasActiveThreadWorkstream,
+                  hasActiveThreadWorkstream,
+                  hasNonArchivedThreadWorkstream,
                   isPersonal: routing.isPersonal ?? candidate.isPersonal,
                   forgeLogin: (routing.forgeLogin ?? candidate.login)?.trim().toLowerCase() || null,
                   projectRepoKeys: routing.projectRepoKeys,
                   manualLocalProjectIds: routing.manualLocalProjectIds,
-                  partial: false,
+                  workstreamProbeUnavailable: false,
+                  threadLinkProbeUnavailable,
                   scopeUnavailable: false,
                 },
               };
@@ -639,51 +728,73 @@ export async function authenticateMachineSession(
           }
           if (!access) return { status: "inactive" };
 
-          let scope: {
-            readonly isPersonal: boolean;
-            readonly forgeLogin: string | null;
-            readonly projectRepoKeys: ReadonlyArray<string>;
-            readonly manualLocalProjectIds: ReadonlyArray<string>;
-          } | null = null;
-          let scopeUnavailable = false;
-          if (typeof stub.getMachineProjectScope === "function") {
-            try {
-              scope = await stub.getMachineProjectScope(environmentId, owner);
-            } catch {
-              scope = null;
-              scopeUnavailable = true;
-            }
-          }
+          const [scopeResult, workstreamResult, threadLinksResult] = await Promise.all([
+            (async () => {
+              if (typeof stub.getMachineProjectScope !== "function") {
+                return { scope: null, unavailable: true };
+              }
+              try {
+                const scope = await stub.getMachineProjectScope(environmentId, owner);
+                return { scope, unavailable: false };
+              } catch {
+                return { scope: null, unavailable: true };
+              }
+            })(),
+            (async () => {
+              if (!threadScope.requestedWorkstreamId) {
+                return { hasWorkstream: false, unavailable: false };
+              }
+              if (typeof stub.getWorkstream !== "function") {
+                return { hasWorkstream: false, unavailable: true };
+              }
+              try {
+                const ws = await stub.getWorkstream(threadScope.requestedWorkstreamId);
+                return { hasWorkstream: ws !== null, unavailable: false };
+              } catch {
+                return { hasWorkstream: false, unavailable: true };
+              }
+            })(),
+            probeThreadLinksLegacy(stub, threadScope.targetThreadId),
+          ]);
           return {
             status: "active",
             entry: {
               org: candidate,
               access,
-              hasWorkstream: false,
-              hasActiveThreadWorkstream: false,
-              hasNonArchivedThreadWorkstream: false,
-              isPersonal: scope?.isPersonal ?? candidate.isPersonal,
-              forgeLogin: (scope?.forgeLogin ?? candidate.login)?.trim().toLowerCase() || null,
-              projectRepoKeys: scope?.projectRepoKeys ?? [],
-              manualLocalProjectIds: scope?.manualLocalProjectIds ?? [],
-              partial: true,
-              scopeUnavailable,
+              hasWorkstream: workstreamResult.hasWorkstream,
+              hasActiveThreadWorkstream: threadLinksResult.hasActiveThreadWorkstream,
+              hasNonArchivedThreadWorkstream: threadLinksResult.hasNonArchivedThreadWorkstream,
+              isPersonal: scopeResult.scope?.isPersonal ?? candidate.isPersonal,
+              forgeLogin:
+                (scopeResult.scope?.forgeLogin ?? candidate.login)?.trim().toLowerCase() || null,
+              projectRepoKeys: scopeResult.scope?.projectRepoKeys ?? [],
+              manualLocalProjectIds: scopeResult.scope?.manualLocalProjectIds ?? [],
+              workstreamProbeUnavailable: workstreamResult.unavailable,
+              threadLinkProbeUnavailable: threadLinksResult.unavailable,
+              scopeUnavailable: scopeResult.unavailable,
             },
           };
         }),
       ),
     ]);
 
+    const effectiveBinding = bindingResult.binding;
+    const bindingLookupFailed = bindingResult.lookupFailed;
     const activeEntries = probeResults
       .filter(
         (result): result is { readonly status: "active"; readonly entry: ActiveRoutingEntry } =>
           result.status === "active",
       )
       .map((result) => result.entry);
-    const hadFailedOrgProbe =
+    const hadFailedScopeProbe =
       probeResults.some((result) => result.status === "failed") ||
       activeEntries.some((entry) => entry.scopeUnavailable);
-    const partialEntries = activeEntries.filter((entry) => entry.partial);
+    const hadFailedThreadLinkProbe =
+      probeResults.some((result) => result.status === "failed") ||
+      activeEntries.some((entry) => entry.threadLinkProbeUnavailable);
+    const unknownWorkstreamEntries = activeEntries.filter(
+      (entry) => entry.workstreamProbeUnavailable,
+    );
     const activeScopes: OrgThreadProjectScope[] = activeEntries.map((entry) => ({
       orgId: entry.org.orgId,
       isPersonal: entry.isPersonal,
@@ -695,6 +806,8 @@ export async function authenticateMachineSession(
       ? resolveThreadTargetOrgDecision(effectiveBinding, activeScopes)
       : { kind: "unmatched" as const };
     const projectRoutedOrgId = projectDecision.kind === "matched" ? projectDecision.orgId : null;
+    const trustedProjectRoutedOrgId =
+      !bindingLookupFailed && !hadFailedScopeProbe ? projectRoutedOrgId : null;
     const ambiguousOrgIds =
       projectDecision.kind === "ambiguous" ? new Set(projectDecision.orgIds) : null;
 
@@ -707,6 +820,21 @@ export async function authenticateMachineSession(
         if (byProject) return byProject;
       }
       return entries[0] ?? null;
+    };
+
+    type UniqueMatch =
+      | { readonly kind: "matched"; readonly entry: ActiveRoutingEntry }
+      | { readonly kind: "ambiguous" }
+      | { readonly kind: "empty" };
+
+    const pickUniquePreferred = (entries: ReadonlyArray<ActiveRoutingEntry>): UniqueMatch => {
+      if (entries.length === 0) return { kind: "empty" };
+      if (entries.length === 1) return { kind: "matched", entry: entries[0]! };
+      if (trustedProjectRoutedOrgId) {
+        const byProject = entries.find((entry) => entry.org.orgId === trustedProjectRoutedOrgId);
+        if (byProject) return { kind: "matched", entry: byProject };
+      }
+      return { kind: "ambiguous" };
     };
 
     const workstreamMatches = threadScope.requestedWorkstreamId
@@ -725,23 +853,52 @@ export async function authenticateMachineSession(
       ? (activeEntries.find((entry) => ambiguousOrgIds.has(entry.org.orgId)) ?? null)
       : null;
 
+    const resolveUniqueThreadWriteMatch = (
+      entries: ReadonlyArray<ActiveRoutingEntry>,
+    ): UniqueMatch => {
+      const match = pickUniquePreferred(entries);
+      if (match.kind !== "matched") return match;
+      if (hadFailedThreadLinkProbe && trustedProjectRoutedOrgId !== match.entry.org.orgId) {
+        return { kind: "ambiguous" };
+      }
+      return match;
+    };
+
     let chosenEntry: ActiveRoutingEntry | null = null;
     if (threadScope.isCreateWorkstream) {
-      if (hadFailedOrgProbe || projectDecision.kind === "ambiguous") {
+      if (hadFailedScopeProbe || bindingLookupFailed || projectDecision.kind === "ambiguous") {
+        chosenEntry = null;
+      } else if (projectMatch) {
+        chosenEntry = projectMatch;
+      } else if (hadFailedThreadLinkProbe) {
         chosenEntry = null;
       } else {
-        chosenEntry =
-          projectMatch ??
-          pickPreferred(activeThreadWorkstreamMatches) ??
-          pickPreferred(nonArchivedThreadWorkstreamMatches) ??
-          activeEntries[0] ??
-          null;
+        const activeMatch = pickUniquePreferred(activeThreadWorkstreamMatches);
+        if (activeMatch.kind === "matched") {
+          chosenEntry = activeMatch.entry;
+        } else if (activeMatch.kind === "ambiguous") {
+          chosenEntry = null;
+        } else {
+          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
+          chosenEntry =
+            nonArchivedMatch.kind === "matched"
+              ? nonArchivedMatch.entry
+              : nonArchivedMatch.kind === "ambiguous"
+                ? null
+                : (activeEntries[0] ?? null);
+        }
       }
     } else if (threadScope.isImplicitTaskSuggest) {
-      const explicitThreadMatch = pickPreferred(activeThreadWorkstreamMatches);
-      if (explicitThreadMatch) {
-        chosenEntry = explicitThreadMatch;
-      } else if (hadFailedOrgProbe || projectDecision.kind === "ambiguous") {
+      const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
+      if (activeMatch.kind === "matched") {
+        chosenEntry = activeMatch.entry;
+      } else if (
+        activeMatch.kind === "ambiguous" ||
+        hadFailedScopeProbe ||
+        hadFailedThreadLinkProbe ||
+        bindingLookupFailed ||
+        projectDecision.kind === "ambiguous"
+      ) {
         chosenEntry = null;
       } else {
         chosenEntry = projectMatch ?? activeEntries[0] ?? null;
@@ -749,23 +906,41 @@ export async function authenticateMachineSession(
     } else {
       const explicitWorkstreamMatch =
         pickPreferred(workstreamMatches) ??
-        (threadScope.requestedWorkstreamId && partialEntries.length > 0
-          ? (pickPreferred(partialEntries) ?? null)
+        (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
+          ? (pickPreferred(unknownWorkstreamEntries) ?? null)
           : null);
-      const threadWorkstreamMatch =
-        pickPreferred(activeThreadWorkstreamMatches) ??
-        pickPreferred(nonArchivedThreadWorkstreamMatches);
       if (explicitWorkstreamMatch) {
         chosenEntry = explicitWorkstreamMatch;
-      } else if (threadWorkstreamMatch) {
-        chosenEntry = threadWorkstreamMatch;
-      } else if (
-        threadScope.isImplicitWrite &&
-        (hadFailedOrgProbe || projectDecision.kind === "ambiguous")
-      ) {
-        chosenEntry = null;
+      } else if (threadScope.isImplicitWrite) {
+        const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
+        if (activeMatch.kind === "matched") {
+          chosenEntry = activeMatch.entry;
+        } else if (activeMatch.kind === "ambiguous") {
+          chosenEntry = null;
+        } else {
+          const nonArchivedMatch = resolveUniqueThreadWriteMatch(
+            nonArchivedThreadWorkstreamMatches,
+          );
+          if (nonArchivedMatch.kind === "matched") {
+            chosenEntry = nonArchivedMatch.entry;
+          } else if (
+            nonArchivedMatch.kind === "ambiguous" ||
+            hadFailedScopeProbe ||
+            hadFailedThreadLinkProbe ||
+            bindingLookupFailed ||
+            projectDecision.kind === "ambiguous"
+          ) {
+            chosenEntry = null;
+          } else {
+            chosenEntry = projectMatch ?? activeEntries[0] ?? null;
+          }
+        }
       } else {
+        const threadWorkstreamMatch =
+          pickPreferred(activeThreadWorkstreamMatches) ??
+          pickPreferred(nonArchivedThreadWorkstreamMatches);
         chosenEntry =
+          threadWorkstreamMatch ??
           projectMatch ??
           (projectDecision.kind === "ambiguous" ? ambiguousFallback : (activeEntries[0] ?? null));
       }

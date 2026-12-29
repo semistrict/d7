@@ -1,5 +1,7 @@
 import {
   cloudProjectRepoInfoFromIdentity,
+  normalizeCloudProjectRepoKey,
+  normalizeCloudProjectRepoSlug,
   type CloudProjectMachineCheckoutInput,
 } from "@t3tools/contracts/cloudProjects";
 import type { RepositoryIdentity, ThreadEnvMode } from "@t3tools/contracts/environment";
@@ -198,6 +200,39 @@ export type ThreadTargetOrgDecision =
   | { readonly kind: "ambiguous"; readonly orgIds: ReadonlyArray<string> }
   | { readonly kind: "unmatched" };
 
+function repoKeySegments(raw: string): ReadonlyArray<string> {
+  return raw
+    .trim()
+    .toLowerCase()
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function scopeMatchesRepoBinding(
+  scope: OrgThreadProjectScope,
+  binding: ThreadProjectRepoBinding,
+): boolean {
+  const normalizedKey = binding.repoCanonicalKey
+    ? normalizeCloudProjectRepoKey(binding.repoCanonicalKey)
+    : null;
+  // Canonical keys include a host (`host/owner/repo`); match those strictly so different hosts
+  // with the same `owner/repo` slug never collide.
+  if (normalizedKey !== null && repoKeySegments(normalizedKey).length >= 3) {
+    return scope.projectRepoKeys.has(normalizedKey);
+  }
+  const normalizedSlug =
+    normalizeCloudProjectRepoSlug(binding.repoFullName ?? normalizedKey)?.toLowerCase() ?? null;
+  if (!normalizedSlug) return false;
+  if (scope.projectRepoKeys.has(normalizedSlug)) return true;
+  for (const key of scope.projectRepoKeys) {
+    if (normalizeCloudProjectRepoSlug(key)?.toLowerCase() === normalizedSlug) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Resolves the organization that owns a thread based on its local project and git repository
  * binding, preserving ambiguity explicitly and refusing to treat an unknown bare `localProjectId`
@@ -231,10 +266,12 @@ export function resolveThreadTargetOrgDecision(
   if (matchedShared.length === 0 && repoOwner && sharedForgeLogins.has(repoOwner)) {
     matchedShared = sharedScopes.filter((scope) => scope.forgeLogin === repoOwner);
   }
-  if (matchedShared.length === 0 && !ownedByPersonalLogin && binding.repoCanonicalKey) {
-    matchedShared = sharedScopes.filter((scope) =>
-      scope.projectRepoKeys.has(binding.repoCanonicalKey!),
-    );
+  if (
+    matchedShared.length === 0 &&
+    !ownedByPersonalLogin &&
+    (binding.repoCanonicalKey || binding.repoFullName)
+  ) {
+    matchedShared = sharedScopes.filter((scope) => scopeMatchesRepoBinding(scope, binding));
   }
 
   if (matchedShared.length === 1) {
