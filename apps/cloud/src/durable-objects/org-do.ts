@@ -1138,8 +1138,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       runSqlMigrations(this.ctx.storage.sql, orgMigrations);
       this.workstreams.migrate();
       await this.backfillCoordinatorThreadRoles();
-      if (this.hasClosedWorkstreamsNeedingCleanupSync()) {
-        this.recomputeNextAlarmSync();
+      if (
+        this.hasClosedWorkstreamsNeedingCleanupSync() &&
+        typeof this.ctx.storage.setAlarm === "function"
+      ) {
+        // Cloudflare Workers freeze Date.now() to 0 during isolate startup; clamp >= 1 so an immediate alarm schedules.
+        await this.ctx.storage.setAlarm(Math.max(Date.now(), 1));
       }
     });
   }
@@ -6448,7 +6452,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       scheduledRow?.next_at,
       claimRow?.next_at,
       nextLeaseExpiry,
-      this.hasClosedWorkstreamsNeedingCleanupSync() ? Date.now() : null,
+      this.hasClosedWorkstreamsNeedingCleanupSync() ? Math.max(Date.now(), 1) : null,
     ].filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts > 0);
 
     if (candidates.length === 0) {

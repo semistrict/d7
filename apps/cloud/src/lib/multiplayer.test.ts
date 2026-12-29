@@ -3764,6 +3764,19 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       await db.patch("workstreams", wsLegacy.id, { status: "completed" });
       await db.patch("workstreams", wsLegacyWatchOnly.id, { status: "completed" });
     });
+    const scheduledAlarms: number[] = [];
+    const origSetAlarm = orgDo["ctx"].storage.setAlarm;
+    orgDo["ctx"].storage.setAlarm = async (at: number | Date) => {
+      scheduledAlarms.push(typeof at === "number" ? at : at.getTime());
+    };
+    const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(0);
+    try {
+      orgDo["recomputeNextAlarmSync"]();
+    } finally {
+      dateNowSpy.mockRestore();
+      orgDo["ctx"].storage.setAlarm = origSetAlarm;
+    }
+    expect(scheduledAlarms).toEqual([1]);
     await orgDo.alarm();
     const afterAlarm = await orgDo.getWorkstream(wsLegacy.id, {
       userId: alice.userId,
