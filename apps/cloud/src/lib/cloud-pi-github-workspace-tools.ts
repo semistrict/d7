@@ -86,15 +86,48 @@ function resolveGitHubApiBase(env: AppEnv): string {
   return `${normalized}/api/v3`;
 }
 
-function normalizeRelativeRepoPath(rawPath: string | null | undefined, subdirectory = ""): string {
+function normalizeRelativeRepoPath(
+  rawPath: string | null | undefined,
+  options?: {
+    readonly subdirectory?: string;
+    readonly workspaceRoot?: string;
+    readonly repoRoot?: string;
+  },
+): string {
   const trimmed = (rawPath ?? "").trim().replaceAll("\\", "/");
-  const subSegments = subdirectory.trim().replaceAll("\\", "/").split("/").filter(Boolean);
-  if (!trimmed || trimmed === "." || trimmed === "./" || trimmed === "/") {
+  const subSegments = (options?.subdirectory ?? "")
+    .trim()
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter(Boolean);
+  const workspaceRoot = options?.workspaceRoot?.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  const repoRoot = options?.repoRoot?.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+
+  if (!trimmed || trimmed === "." || trimmed === "./") {
     return subSegments.join("/");
   }
-  const stripped = trimmed.replace(/^\/+/, "");
-  const segments: Array<string> = [...subSegments];
-  for (const segment of stripped.split("/")) {
+
+  let relative = trimmed;
+  let baseSegments = subSegments;
+  if (trimmed.startsWith("/")) {
+    const cleanAbs = trimmed.replace(/\/+$/, "") || "/";
+    if (workspaceRoot && (cleanAbs === workspaceRoot || cleanAbs.startsWith(`${workspaceRoot}/`))) {
+      relative = cleanAbs.slice(workspaceRoot.length).replace(/^\/+/, "");
+      baseSegments = subSegments;
+    } else if (repoRoot && (cleanAbs === repoRoot || cleanAbs.startsWith(`${repoRoot}/`))) {
+      relative = cleanAbs.slice(repoRoot.length).replace(/^\/+/, "");
+      baseSegments = [];
+    } else if (workspaceRoot || repoRoot) {
+      throw new Error(
+        `Absolute path "${trimmed}" must be inside ${workspaceRoot || repoRoot}. Pass a path relative to the repository root.`,
+      );
+    } else {
+      relative = trimmed.replace(/^\/+/, "");
+    }
+  }
+
+  const segments: Array<string> = [...baseSegments];
+  for (const segment of relative.split("/")) {
     if (!segment || segment === ".") continue;
     if (segment === "..") {
       throw new Error("Path cannot contain parent directory traversal ('..').");
@@ -102,6 +135,89 @@ function normalizeRelativeRepoPath(rawPath: string | null | undefined, subdirect
     segments.push(segment);
   }
   return segments.join("/");
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function readBoundedResponseBytes(
+  res: Response,
+  maxBytes: number,
+): Promise<{
+  readonly bytes: Uint8Array;
+  readonly byteLength: number;
+  readonly truncated: boolean;
+}> {
+  const headerLen = Number.parseInt(res.headers.get("content-length") ?? "", 10);
+  if (!res.body) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const truncated = buf.byteLength > maxBytes;
+    return {
+      bytes: truncated ? buf.subarray(0, maxBytes) : buf,
+      byteLength:
+        Number.isFinite(headerLen) && headerLen > buf.byteLength ? headerLen : buf.byteLength,
+      truncated,
+    };
+  }
+  const reader = res.body.getReader();
+  const chunks: Array<Uint8Array> = [];
+  let totalRead = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (totalRead + value.byteLength > maxBytes) {
+        const remaining = maxBytes - totalRead;
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          totalRead += remaining;
+        }
+        truncated = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      totalRead += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(totalRead);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const byteLength = Number.isFinite(headerLen) && headerLen > totalRead ? headerLen : totalRead;
+  return { bytes: combined, byteLength, truncated };
+}
+
+function decodeStrictUtf8OrThrowBinary(bytes: Uint8Array, truncated: boolean): string {
+  if (bytes.includes(0)) {
+    throw new Error("Cannot read binary file as UTF-8 (binary_file).");
+  }
+  let view = bytes;
+  if (truncated && view.length > 0) {
+    let trim = 0;
+    while (trim < 3 && trim < view.length && (view[view.length - 1 - trim]! & 0xc0) === 0x80) {
+      trim += 1;
+    }
+    if (trim < view.length && (view[view.length - 1 - trim]! & 0xc0) === 0xc0) {
+      view = view.subarray(0, view.length - 1 - trim);
+    }
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(view);
+  } catch {
+    throw new Error("Cannot read binary file as UTF-8 (binary_file).");
+  }
 }
 
 function encodeGitHubPath(repoPath: string): string {
@@ -202,13 +318,19 @@ export async function listGitHubDirectoryEntries(input: {
   readonly ref: string;
   readonly directoryPath?: string;
   readonly subdirectory?: string;
+  readonly workspaceRoot?: string;
+  readonly repoRoot?: string;
   readonly fetchFn?: typeof globalThis.fetch;
 }): Promise<{
   readonly entries: ReadonlyArray<GitHubProjectEntry & { readonly size?: number }>;
   readonly truncated: boolean;
 }> {
   const fetchFn = input.fetchFn ?? globalThis.fetch.bind(globalThis);
-  const repoPath = normalizeRelativeRepoPath(input.directoryPath, input.subdirectory);
+  const repoPath = normalizeRelativeRepoPath(input.directoryPath, {
+    ...(input.subdirectory !== undefined ? { subdirectory: input.subdirectory } : {}),
+    ...(input.workspaceRoot !== undefined ? { workspaceRoot: input.workspaceRoot } : {}),
+    ...(input.repoRoot !== undefined ? { repoRoot: input.repoRoot } : {}),
+  });
   const encodedPath = encodeGitHubPath(repoPath);
   const apiPath = encodedPath
     ? `/repos/${input.owner}/${input.repo}/contents/${encodedPath}?ref=${encodeURIComponent(input.ref)}`
@@ -374,6 +496,10 @@ export async function readGitHubFileContents(input: {
   readonly ref: string;
   readonly relativePath: string;
   readonly subdirectory?: string;
+  readonly workspaceRoot?: string;
+  readonly repoRoot?: string;
+  readonly allowMissing?: boolean;
+  readonly encoding?: "utf8" | "base64";
   readonly maxBytes?: number;
   readonly fetchFn?: typeof globalThis.fetch;
 }): Promise<{
@@ -384,9 +510,13 @@ export async function readGitHubFileContents(input: {
   readonly exists: boolean;
 }> {
   const fetchFn = input.fetchFn ?? globalThis.fetch.bind(globalThis);
-  const repoPath = normalizeRelativeRepoPath(input.relativePath, input.subdirectory);
+  const repoPath = normalizeRelativeRepoPath(input.relativePath, {
+    ...(input.subdirectory !== undefined ? { subdirectory: input.subdirectory } : {}),
+    ...(input.workspaceRoot !== undefined ? { workspaceRoot: input.workspaceRoot } : {}),
+    ...(input.repoRoot !== undefined ? { repoRoot: input.repoRoot } : {}),
+  });
   if (!repoPath) {
-    throw new Error("A file path is required.");
+    throw new Error("Path is a directory (path_not_file). Use ls to list directory contents.");
   }
   const res = await githubFetch({
     env: input.env,
@@ -396,28 +526,58 @@ export async function readGitHubFileContents(input: {
     fetchFn,
   });
   if (res.status === 404) {
-    return {
-      relativePath: input.relativePath,
-      contents: "",
-      byteLength: 0,
-      truncated: false,
-      exists: false,
-    };
+    if (input.allowMissing) {
+      return {
+        relativePath: input.relativePath,
+        contents: "",
+        byteLength: 0,
+        truncated: false,
+        exists: false,
+      };
+    }
+    throw new Error(
+      `File not found: ${input.relativePath} in ${input.owner}/${input.repo}@${input.ref}`,
+    );
   }
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(`GitHub API ${res.status}: ${errText.slice(0, 300)}`);
   }
 
-  const bytes = new Uint8Array(await res.arrayBuffer());
   const cap = input.maxBytes ?? MAX_READ_BYTES;
-  const truncated = bytes.byteLength > cap;
-  const slice = truncated ? bytes.subarray(0, cap) : bytes;
-  const contents = new TextDecoder("utf-8", { fatal: false }).decode(slice);
+  const { bytes, byteLength, truncated } = await readBoundedResponseBytes(res, cap);
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json") && bytes[0] === 0x5b) {
+    try {
+      const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (
+        Array.isArray(parsed) &&
+        parsed.every(
+          (item) =>
+            item !== null &&
+            typeof item === "object" &&
+            typeof (item as { type?: unknown }).type === "string" &&
+            typeof (item as { path?: unknown }).path === "string",
+        )
+      ) {
+        throw new Error(
+          `Path "${input.relativePath}" is a directory (path_not_file). Use ls to list directory contents.`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("path_not_file")) throw err;
+    }
+  }
+
+  const contents =
+    input.encoding === "base64"
+      ? bytesToBase64(bytes)
+      : decodeStrictUtf8OrThrowBinary(bytes, truncated);
   return {
     relativePath: input.relativePath,
     contents,
-    byteLength: bytes.byteLength,
+    byteLength,
     truncated,
     exists: true,
   };
@@ -440,6 +600,8 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
     readonly fullName: string;
     readonly ref: string;
     readonly subdirectory: string;
+    readonly workspaceRoot?: string;
+    readonly repoRoot?: string;
   } => {
     const active = host.getWorkspaceContext(conversationId);
     if (rawRepository?.trim()) {
@@ -457,6 +619,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
         fullName: parsed.nameWithOwner,
         ref: rawRef?.trim() || (sameAsActive ? active.ref : "HEAD"),
         subdirectory: sameAsActive ? active.subdirectory : "",
+        ...(sameAsActive ? { workspaceRoot: active.workspaceRoot, repoRoot: active.repoRoot } : {}),
       };
     }
     if (!active) {
@@ -470,6 +633,8 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
       fullName: active.repoFullName,
       ref: rawRef?.trim() || active.ref,
       subdirectory: active.subdirectory,
+      workspaceRoot: active.workspaceRoot,
+      repoRoot: active.repoRoot,
     };
   };
 
@@ -536,6 +701,8 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
             ref: target.ref,
             ...(args.path !== undefined ? { directoryPath: args.path } : {}),
             subdirectory: target.subdirectory,
+            ...(target.workspaceRoot ? { workspaceRoot: target.workspaceRoot } : {}),
+            ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}),
             fetchFn,
           });
           if (entries.length === 0) {
@@ -580,11 +747,10 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
             ref: target.ref,
             relativePath: args.path,
             subdirectory: target.subdirectory,
+            ...(target.workspaceRoot ? { workspaceRoot: target.workspaceRoot } : {}),
+            ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}),
             fetchFn,
           });
-          if (!result.exists) {
-            throw new Error(`File not found: ${args.path} in ${target.fullName}@${target.ref}`);
-          }
           const allLines = result.contents.split("\n");
           const start = Math.max(1, args.offset ?? 1);
           const limit = Math.min(args.limit ?? 200, 1000);
@@ -626,7 +792,12 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
             subdirectory: target.subdirectory,
             fetchFn,
           });
-          const prefix = args.path ? normalizeRelativeRepoPath(args.path).replace(/\/+$/, "") : "";
+          const prefix = args.path
+            ? normalizeRelativeRepoPath(args.path, {
+                ...(target.workspaceRoot ? { workspaceRoot: target.workspaceRoot } : {}),
+                ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}),
+              }).replace(/\/+$/, "")
+            : "";
           const maxResults = Math.min(args.limit ?? 100, 500);
           const matches: Array<string> = [];
           for (const entry of tree.entries) {
@@ -646,7 +817,8 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
 
   const grepTool = defineTool({
     name: "grep",
-    description: "Search code across the active cloned GitHub repository using GitHub Code Search.",
+    description:
+      "Search code on the default branch of the active cloned GitHub repository using GitHub Code Search (requires GitHub authentication).",
     replay: "safe",
     parameters: obj({
       pattern: str({ description: "Text or symbol to search for." }),
@@ -661,7 +833,11 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
         async (conversationId) => {
           const target = resolveRepoTarget(conversationId, args.repository);
           const perPage = Math.min(args.limit ?? 30, 100);
-          const pathFilter = normalizeRelativeRepoPath(args.path, target.subdirectory);
+          const pathFilter = normalizeRelativeRepoPath(args.path, {
+            subdirectory: target.subdirectory,
+            ...(target.workspaceRoot ? { workspaceRoot: target.workspaceRoot } : {}),
+            ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}),
+          });
           const queryParts = [`repo:${target.fullName}`];
           if (pathFilter) queryParts.push(`path:${pathFilter}`);
           queryParts.push(args.pattern.trim());
@@ -672,6 +848,11 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
             accept: "application/vnd.github.text-match+json",
             fetchFn,
           });
+          if (res.status === 401) {
+            throw new Error(
+              "GitHub Code Search requires a connected GitHub account. Sign in with GitHub in Dockyard 7 first.",
+            );
+          }
           if (!res.ok) {
             const errText = await res.text().catch(() => res.statusText);
             throw new Error(`GitHub Code Search ${res.status}: ${errText.slice(0, 300)}`);
@@ -685,14 +866,20 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
           };
           const items = payload.items ?? [];
           if (items.length === 0) return "(no matches)";
+          const subPrefix = target.subdirectory
+            ? `${target.subdirectory.replace(/\/+$/, "")}/`
+            : "";
+          const stripSub = (p: string) =>
+            subPrefix && p.startsWith(subPrefix) ? p.slice(subPrefix.length) : p;
           const blocks = items.map((item) => {
+            const displayPath = stripSub(item.path ?? "");
             const fragments = (item.text_matches ?? [])
               .map((m) => m.fragment?.trim())
               .filter(Boolean)
               .join("\n---\n");
-            return fragments ? `${item.path}\n${fragments}` : (item.path ?? "");
+            return fragments ? `${displayPath}\n${fragments}` : displayPath;
           });
-          return `Matches in ${target.fullName} (${payload.total_count ?? items.length} total):\n\n${blocks.join("\n\n")}`;
+          return `Matches in ${target.fullName} (default branch; ${payload.total_count ?? items.length} total):\n\n${blocks.join("\n\n")}`;
         },
         api?.conversationId,
       ),

@@ -273,6 +273,8 @@ export interface DoWsRpcContext {
   readonly readProjectFile?: (input: {
     readonly cwd: string;
     readonly relativePath: string;
+    readonly allowMissing?: boolean;
+    readonly encoding?: "utf8" | "base64";
   }) => Promise<{
     readonly relativePath: string;
     readonly contents: string;
@@ -3095,6 +3097,10 @@ export async function handleDoWsRpcMessage(
         const res = await ctx.readProjectFile({
           cwd: typeof payload.cwd === "string" ? payload.cwd : "",
           relativePath: typeof payload.relativePath === "string" ? payload.relativePath : "",
+          ...(payload.allowMissing === true ? { allowMissing: true } : {}),
+          ...(payload.encoding === "utf8" || payload.encoding === "base64"
+            ? { encoding: payload.encoding }
+            : {}),
         });
         sendExitSuccess(ws, requestId, res);
         continue;

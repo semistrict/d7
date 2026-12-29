@@ -3374,6 +3374,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           return { entries: [], truncated: false };
         }
         const ctx = buildGithubWorkspaceContext(repo);
+        const normalizedCwd = input.cwd.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+        const effectiveSub = normalizedCwd.startsWith(`${ctx.repoRoot}/`)
+          ? normalizedCwd.slice(ctx.repoRoot.length + 1)
+          : ctx.subdirectory;
         const result = await listGitHubDirectoryEntries({
           env: this.env,
           ownerUserId: machine.owner,
@@ -3381,7 +3385,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           repo: ctx.name,
           ref: ctx.ref,
           ...(input.directoryPath !== undefined ? { directoryPath: input.directoryPath } : {}),
-          subdirectory: ctx.subdirectory,
+          subdirectory: effectiveSub,
+          workspaceRoot: normalizedCwd || ctx.workspaceRoot,
+          repoRoot: ctx.repoRoot,
         });
         return {
           entries: result.entries.map(({ path, kind }) => ({ path, kind })),
@@ -3394,6 +3400,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           return { entries: [], truncated: false };
         }
         const ctx = buildGithubWorkspaceContext(repo);
+        const normalizedCwd = input.cwd.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+        const effectiveSub = normalizedCwd.startsWith(`${ctx.repoRoot}/`)
+          ? normalizedCwd.slice(ctx.repoRoot.length + 1)
+          : ctx.subdirectory;
         return searchGitHubProjectEntries({
           env: this.env,
           ownerUserId: machine.owner,
@@ -3403,7 +3413,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           query: input.query,
           limit: input.limit,
           ...(input.kind ? { kind: input.kind } : {}),
-          subdirectory: ctx.subdirectory,
+          subdirectory: effectiveSub,
         });
       },
       readProjectFile: async (input) => {
@@ -3412,6 +3422,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           throw new Error(`No repository found for workspace ${input.cwd}.`);
         }
         const ctx = buildGithubWorkspaceContext(repo);
+        const normalizedCwd = input.cwd.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+        const effectiveSub = normalizedCwd.startsWith(`${ctx.repoRoot}/`)
+          ? normalizedCwd.slice(ctx.repoRoot.length + 1)
+          : ctx.subdirectory;
         const res = await readGitHubFileContents({
           env: this.env,
           ownerUserId: machine.owner,
@@ -3419,11 +3433,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           repo: ctx.name,
           ref: ctx.ref,
           relativePath: input.relativePath,
-          subdirectory: ctx.subdirectory,
+          subdirectory: effectiveSub,
+          workspaceRoot: normalizedCwd || ctx.workspaceRoot,
+          repoRoot: ctx.repoRoot,
+          ...(input.allowMissing ? { allowMissing: true } : {}),
+          ...(input.encoding ? { encoding: input.encoding } : {}),
         });
+        // GitHub-fetched file reads are always read-only so saving never overwrites a VM working copy.
         return {
           ...res,
-          readOnly: !registeredVmFactory,
+          readOnly: true,
         };
       },
       writeProjectFile: async (input) => {

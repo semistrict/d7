@@ -2285,10 +2285,35 @@ describe("CloudMachineDO", () => {
 
       expect(await runExtTool("ls", {})).toContain("apps/\nREADME.md (42 bytes)");
       expect(await runExtTool("read", { path: "README.md" })).toContain("1\t# Dockyard 7");
+      expect(await runExtTool("read", { path: "/home/agent/workspace/d7/README.md" })).toContain(
+        "1\t# Dockyard 7",
+      );
       expect(await runExtTool("find", { pattern: "*.ts" })).toBe("apps/cloud/src/server.ts");
       expect(await runExtTool("grep", { pattern: "CloudMachineDO" })).toContain(
         "apps/cloud/src/server.ts",
       );
+
+      // Missing files fail unless allowMissing: true, and encoding: "base64" returns exact base64.
+      const missingErr = await rpcCall("read-missing", WS_METHODS.projectsReadFile, {
+        cwd: "/home/agent/workspace/d7",
+        relativePath: "does-not-exist.txt",
+      });
+      expect(missingErr?._tag).toBe("Failure");
+      const missingOk = await rpcCall("read-missing-ok", WS_METHODS.projectsReadFile, {
+        cwd: "/home/agent/workspace/d7",
+        relativePath: "does-not-exist.txt",
+        allowMissing: true,
+      });
+      expect(missingOk?.value).toMatchObject({ exists: false, readOnly: true });
+      const b64Read = await rpcCall("read-b64", WS_METHODS.projectsReadFile, {
+        cwd: "/home/agent/workspace/d7",
+        relativePath: "README.md",
+        encoding: "base64",
+      });
+      expect(b64Read?.value).toMatchObject({
+        contents: btoa("# Dockyard 7\nCloud workspace\n"),
+        readOnly: true,
+      });
     } finally {
       fetchMock.mockRestore();
     }
