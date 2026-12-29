@@ -143,6 +143,8 @@ export interface DockyardSuggestTaskPayload {
   readonly summary?: string | undefined;
   readonly prompt: string;
   readonly priority?: WorkstreamTaskPriority | null | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly workstreamId?: string | undefined;
   readonly autoFileAfterMs: number;
   readonly schedule?: WorkstreamTaskScheduleInput | undefined;
@@ -153,7 +155,16 @@ export interface DockyardListTasksQuery {
   readonly workstreamId?: string | undefined;
   readonly status?: WorkstreamTaskListStatus | undefined;
   readonly priority?: WorkstreamTaskListPriority | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly projectRepo?: string | undefined;
   readonly search?: string | undefined;
+}
+
+export interface DockyardReorderWorkstreamTasksPayload {
+  readonly taskIds: ReadonlyArray<string>;
+  readonly beforeTaskId?: string | undefined;
+  readonly afterTaskId?: string | undefined;
+  readonly position?: "top" | "bottom" | undefined;
 }
 
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -190,6 +201,8 @@ export interface DockyardAddWorkstreamItemPayload {
   readonly summary?: string | undefined;
   readonly status?: string | null | undefined;
   readonly priority?: WorkstreamTaskPriority | null | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly prompt?: string | undefined;
   readonly schedule?: WorkstreamTaskScheduleInput | undefined;
   readonly provenance?: WorkstreamTaskProvenance | undefined;
@@ -212,6 +225,8 @@ export interface DockyardUpdateWorkstreamItemPayload {
   readonly prompt?: string | undefined;
   readonly status?: string | null | undefined;
   readonly priority?: WorkstreamTaskPriority | null | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
 }
 
@@ -545,6 +560,10 @@ export class DockyardTaskClient extends Context.Service<
       payload: DockyardUpdateWorkstreamItemPayload,
     ) => DockyardReply;
     readonly deleteWorkstreamItem: (workstreamId: string, itemId: string) => DockyardReply;
+    readonly reorderWorkstreamTasks: (
+      workstreamId: string,
+      payload: DockyardReorderWorkstreamTasksPayload,
+    ) => DockyardReply;
     readonly runTaskAction: (
       workstreamId: string,
       itemId: string,
@@ -1001,6 +1020,14 @@ const make = Effect.gen(function* () {
       if (query?.priority !== undefined) {
         params.set("priority", query.priority);
       }
+      if (query?.tags !== undefined) {
+        for (const tag of query.tags) {
+          params.append("tag", tag);
+        }
+      }
+      if (query?.projectRepo !== undefined) {
+        params.set("projectRepo", query.projectRepo);
+      }
       if (query?.search !== undefined) {
         params.set("search", query.search);
       }
@@ -1173,6 +1200,15 @@ const make = Effect.gen(function* () {
     deleteWorkstreamItem: Effect.fn("DockyardTaskClient.deleteWorkstreamItem")(
       function* (workstreamId, itemId) {
         return yield* requestJson("DELETE", workstreamPath(workstreamId, "items", itemId));
+      },
+    ),
+    reorderWorkstreamTasks: Effect.fn("DockyardTaskClient.reorderWorkstreamTasks")(
+      function* (workstreamId, payload) {
+        return yield* requestJson(
+          "POST",
+          workstreamPath(workstreamId, "tasks", "reorder"),
+          payload,
+        );
       },
     ),
     runTaskAction: Effect.fn("DockyardTaskClient.runTaskAction")(

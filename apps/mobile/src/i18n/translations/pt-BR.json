@@ -3361,6 +3361,7 @@
   "691d33ebe4725a4e": "organização",
   "692428608f5bf02f": [["count", "plural", { "=1": "Tentou buscar pull requests", "other": ["Tentou buscar pull requests ", ["count"], " vezes"] }]],
   "6938318ac59ec943": "Atualizar um item de um Workstream",
+  "6bbad3f27be04a38": "Reordenar tarefas do fluxo de trabalho",
   "693b52d94887fcc3": "É necessário acesso ao microfone para a entrada de voz. Permita o acesso nas configurações do navegador ou do sistema e tente novamente.",
   "693ea2b78c273b2a": "Instalado",
   "694791dcf5061fb0": ["Recuperar espaço em ", ["environment"]],
@@ -6798,7 +6799,7 @@
   "cf0eef1386be7820": [
     ["status", "select", { "completed": "Listou as tarefas agendadas", "declined": "Recusou-se a listar as tarefas agendadas", "failed": "Falha ao listar as tarefas agendadas", "inProgress": "Listando as tarefas agendadas", "other": "Listando as tarefas agendadas", "stopped": "Parou de listar as tarefas agendadas" }]
   ],
-  "cf13d3cec58613fb": "Nenhum projeto",
+  "cf13d3cec58613fb": "Sem projeto",
   "cf20397fb465d00d": "Escolha um branch de feature",
   "cf2d0f7908e7e145": "O relay rejeitou a prova DPoP.",
   "cf2eb95127c7b368": ["Fixar (", ["count"], ")"],

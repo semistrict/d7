@@ -709,6 +709,48 @@ export class WorkstreamCache {
     else this.update(id, change);
   }
 
+  reorderItems(
+    id: string,
+    itemOrders: ReadonlyArray<{ readonly id: string; readonly sortOrder: number }>,
+    summary?: WorkstreamSummary,
+    updatedAt?: number,
+  ): boolean {
+    const existingSummary =
+      this.rawDetails.get(id)?.detail?.workstream ?? this.rawList.find((entry) => entry.id === id);
+    if (summary !== undefined && isStaleSummary(existingSummary, summary)) {
+      return false;
+    }
+    const orderById = new Map(itemOrders.map((entry) => [entry.id, entry.sortOrder]));
+    const reorderTimestamp =
+      typeof updatedAt === "number" && Number.isFinite(updatedAt)
+        ? updatedAt
+        : parseTimestampMs(summary?.updatedAt);
+    const change = (detail: WorkstreamDetail) => {
+      if (summary !== undefined && isStaleSummary(detail.workstream, summary)) return detail;
+      let changed = false;
+      const items = detail.items.map((entry) => {
+        const nextOrder = orderById.get(entry.id);
+        if (nextOrder === undefined) return entry;
+        const existingMs = parseTimestampMs(entry.updatedAt);
+        const nextUpdatedAt =
+          reorderTimestamp !== null && (existingMs === null || reorderTimestamp > existingMs)
+            ? reorderTimestamp
+            : entry.updatedAt;
+        if (entry.sortOrder === nextOrder && nextUpdatedAt === entry.updatedAt) return entry;
+        changed = true;
+        return {
+          ...entry,
+          sortOrder: nextOrder,
+          ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
+        };
+      });
+      return changed ? { ...detail, items } : detail;
+    };
+    if (summary) this.upsert(summary, change);
+    else this.update(id, change);
+    return true;
+  }
+
   thread(id: string, thread: WorkstreamLinkedThread) {
     this.update(id, (detail) => {
       const isCoordinator =

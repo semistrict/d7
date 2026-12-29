@@ -3395,6 +3395,7 @@
   "691d33ebe4725a4e": "organisation",
   "692428608f5bf02f": [["count", "plural", { "=1": "Tentative de recherche de pull requests", "other": [["count"], " tentatives de recherche de pull requests"] }]],
   "6938318ac59ec943": "Mettre à jour un élément d’un Workstream",
+  "6bbad3f27be04a38": "Réorganiser les tâches du flux de travail",
   "693b52d94887fcc3": "L’accès au micro est nécessaire pour la saisie vocale. Autorisez-le dans les paramètres de votre navigateur ou de votre système, puis réessayez.",
   "693ea2b78c273b2a": "Installé",
   "694791dcf5061fb0": ["Récupérer de l’espace sur ", ["environment"]],

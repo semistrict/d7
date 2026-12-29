@@ -11,13 +11,21 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  MAX_WORKSTREAM_TASK_PROJECT_REPOS,
+  MAX_WORKSTREAM_TASK_TAGS,
   WORKSTREAM_TASK_PRIORITIES,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
   isClosedWorkstreamStatus,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
+  matchesWorkstreamTaskProjectFilter,
+  matchesWorkstreamTaskTagFilters,
+  normalizeWorkstreamTaskProjectRepo,
+  normalizeWorkstreamTaskTag,
+  parseWorkstreamTaskTag,
   sanitizeWorkstreamCoordinatorModelSelection,
+  sanitizeWorkstreamTaskProjectRepos,
   sanitizeWorkstreamThreadDefaults,
   slugifyWorkstreamTitle,
   workstreamCoordinatorAvatarSeed,
@@ -57,9 +65,14 @@ import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export {
   DEFAULT_THREAD_ACCESS_MODE,
+  MAX_WORKSTREAM_TASK_PROJECT_REPOS,
+  MAX_WORKSTREAM_TASK_TAGS,
   WORKSTREAM_TASK_PRIORITIES,
   isClosedWorkstreamStatus,
   isWorkstreamTaskPriority,
+  normalizeWorkstreamTaskProjectRepo,
+  normalizeWorkstreamTaskTag,
+  parseWorkstreamTaskTag,
   sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
   slugifyWorkstreamTitle,
@@ -211,6 +224,9 @@ export interface WorkstreamItemRecord {
   readonly body: string;
   readonly status: WorkstreamItemStatus;
   readonly priority?: WorkstreamTaskPriority | null;
+  readonly sortOrder?: number | null;
+  readonly tags?: ReadonlyArray<string>;
+  readonly projectRepos?: ReadonlyArray<string>;
   readonly author: MultiplayerAuthor;
   readonly prompt?: string | null;
   readonly filingState?: WorkstreamTaskFilingState;
@@ -704,6 +720,15 @@ export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemReco
     else active.push(task);
   }
   active.sort((a, b) => {
+    const aOrder =
+      typeof a.sortOrder === "number" && Number.isFinite(a.sortOrder) ? a.sortOrder : null;
+    const bOrder =
+      typeof b.sortOrder === "number" && Number.isFinite(b.sortOrder) ? b.sortOrder : null;
+    if (aOrder !== null || bOrder !== null) {
+      if (aOrder === null) return 1;
+      if (bOrder === null) return -1;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+    }
     const rankDiff = activeTaskStatusRank(a.status) - activeTaskStatusRank(b.status);
     if (rankDiff !== 0) return rankDiff;
     const priorityDiff =
@@ -724,10 +749,252 @@ export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemReco
   return { active, done };
 }
 
+export interface WorkstreamTaskRelativeReorder {
+  readonly taskIds: ReadonlyArray<string>;
+  readonly beforeTaskId?: string | undefined;
+  readonly afterTaskId?: string | undefined;
+  readonly position?: "top" | "bottom" | undefined;
+}
+
+/**
+ * Computes a single-task relative reorder request for dragging `activeId` onto `overId`
+ * within `visibleIds`. Uses `beforeTaskId`/`afterTaskId` so concurrent edits to other tasks
+ * are preserved and backlogs larger than the bulk cap remain reorderable.
+ */
+export function planRelativeTaskDragReorder(
+  visibleIds: ReadonlyArray<string>,
+  activeId: string,
+  overId: string,
+): WorkstreamTaskRelativeReorder | null {
+  if (activeId === overId) return null;
+  const fromVisible = visibleIds.indexOf(activeId);
+  const toVisible = visibleIds.indexOf(overId);
+  if (fromVisible === -1 || toVisible === -1 || fromVisible === toVisible) return null;
+  return fromVisible < toVisible
+    ? { taskIds: [activeId], afterTaskId: overId }
+    : { taskIds: [activeId], beforeTaskId: overId };
+}
+
+/**
+ * Computes a single-task relative reorder request for menu moves within `visibleIds`.
+ * When `isFiltered` is false, top/bottom use `position`; otherwise they anchor to the
+ * visible list bounds so hidden tasks are not unexpectedly jumped.
+ */
+export function planRelativeTaskMenuMove(
+  visibleIds: ReadonlyArray<string>,
+  taskId: string,
+  target: "top" | "up" | "down" | "bottom",
+  isFiltered: boolean,
+): WorkstreamTaskRelativeReorder | null {
+  const index = visibleIds.indexOf(taskId);
+  if (index === -1 || visibleIds.length <= 1) return null;
+  if (target === "top") {
+    if (index === 0) return null;
+    return isFiltered
+      ? { taskIds: [taskId], beforeTaskId: visibleIds[0]! }
+      : { taskIds: [taskId], position: "top" };
+  }
+  if (target === "bottom") {
+    if (index === visibleIds.length - 1) return null;
+    return isFiltered
+      ? { taskIds: [taskId], afterTaskId: visibleIds[visibleIds.length - 1]! }
+      : { taskIds: [taskId], position: "bottom" };
+  }
+  if (target === "up") {
+    if (index === 0) return null;
+    return { taskIds: [taskId], beforeTaskId: visibleIds[index - 1]! };
+  }
+  if (index === visibleIds.length - 1) return null;
+  return { taskIds: [taskId], afterTaskId: visibleIds[index + 1]! };
+}
+
+/** Applies a relative reorder payload locally to `allActiveIds` for optimistic UI projection. */
+export function applyRelativeTaskReorder(
+  allActiveIds: ReadonlyArray<string>,
+  payload: WorkstreamTaskRelativeReorder,
+): ReadonlyArray<string> | null {
+  const movedSet = new Set(payload.taskIds);
+  const remaining = allActiveIds.filter((id) => !movedSet.has(id));
+  if (payload.beforeTaskId !== undefined) {
+    const idx = remaining.indexOf(payload.beforeTaskId);
+    if (idx === -1) return null;
+    return [...remaining.slice(0, idx), ...payload.taskIds, ...remaining.slice(idx)];
+  }
+  if (payload.afterTaskId !== undefined) {
+    const idx = remaining.indexOf(payload.afterTaskId);
+    if (idx === -1) return null;
+    return [...remaining.slice(0, idx + 1), ...payload.taskIds, ...remaining.slice(idx + 1)];
+  }
+  if (payload.position === "bottom") {
+    return [...remaining, ...payload.taskIds];
+  }
+  return [...payload.taskIds, ...remaining];
+}
+
 export interface FilterWorkstreamTasksOptions {
   readonly searchQuery?: string | undefined;
   readonly statuses?: ReadonlySet<WorkstreamTaskStatus> | undefined;
   readonly priorities?: ReadonlySet<WorkstreamTaskPriorityFilter> | undefined;
+  readonly tags?: ReadonlySet<string> | undefined;
+  readonly projectRepos?: ReadonlySet<string> | undefined;
+}
+
+export interface WorkstreamTaskTagFacet {
+  readonly tag: string;
+  readonly count: number;
+}
+
+export interface WorkstreamTaskKeyTagFacetGroup {
+  readonly key: string;
+  readonly count: number;
+  readonly values: ReadonlyArray<{
+    readonly tag: string;
+    readonly value: string;
+    readonly count: number;
+  }>;
+}
+
+export interface WorkstreamTaskTagFacets {
+  readonly freeform: ReadonlyArray<WorkstreamTaskTagFacet>;
+  readonly keyGroups: ReadonlyArray<WorkstreamTaskKeyTagFacetGroup>;
+  readonly allTags: ReadonlyArray<WorkstreamTaskTagFacet>;
+}
+
+export function collectWorkstreamTaskTagFacets(
+  tasks: ReadonlyArray<Pick<WorkstreamItemRecord, "tags">>,
+): WorkstreamTaskTagFacets {
+  const canonicalByLower = new Map<string, string>();
+  const countByLower = new Map<string, number>();
+  const keyCanonicalByLower = new Map<string, string>();
+  const keyTaskCounts = new Map<string, number>();
+
+  for (const task of tasks) {
+    const tags = task.tags ?? [];
+    if (tags.length === 0) continue;
+    const seenTaskTags = new Set<string>();
+    const seenTaskKeys = new Set<string>();
+    for (const rawTag of tags) {
+      const tag = normalizeWorkstreamTaskTag(rawTag);
+      if (!tag) continue;
+      const lower = tag.toLowerCase();
+      if (!canonicalByLower.has(lower)) canonicalByLower.set(lower, tag);
+      if (!seenTaskTags.has(lower)) {
+        seenTaskTags.add(lower);
+        countByLower.set(lower, (countByLower.get(lower) ?? 0) + 1);
+      }
+      const parsed = parseWorkstreamTaskTag(tag);
+      if (parsed.key !== null) {
+        const keyLower = parsed.key.toLowerCase();
+        if (!keyCanonicalByLower.has(keyLower)) keyCanonicalByLower.set(keyLower, parsed.key);
+        if (!seenTaskKeys.has(keyLower)) {
+          seenTaskKeys.add(keyLower);
+          keyTaskCounts.set(keyLower, (keyTaskCounts.get(keyLower) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  const freeform: Array<WorkstreamTaskTagFacet> = [];
+  const groupedValues = new Map<
+    string,
+    Array<{ readonly tag: string; readonly value: string; readonly count: number }>
+  >();
+  const allTags: Array<WorkstreamTaskTagFacet> = [];
+
+  for (const [lower, count] of countByLower) {
+    const tag = canonicalByLower.get(lower)!;
+    allTags.push({ tag, count });
+    const parsed = parseWorkstreamTaskTag(tag);
+    if (parsed.key === null) {
+      freeform.push({ tag, count });
+    } else {
+      const keyLower = parsed.key.toLowerCase();
+      const bucket = groupedValues.get(keyLower);
+      const entry = { tag, value: parsed.value, count };
+      if (bucket) bucket.push(entry);
+      else groupedValues.set(keyLower, [entry]);
+    }
+  }
+
+  const byCountDescAlpha = (
+    a: { readonly count: number },
+    b: { readonly count: number },
+    aStr: string,
+    bStr: string,
+  ) => b.count - a.count || aStr.localeCompare(bStr);
+
+  freeform.sort((a, b) => byCountDescAlpha(a, b, a.tag, b.tag));
+  allTags.sort((a, b) => byCountDescAlpha(a, b, a.tag, b.tag));
+
+  const keyGroups: Array<WorkstreamTaskKeyTagFacetGroup> = [];
+  for (const [keyLower, values] of groupedValues) {
+    values.sort((a, b) => byCountDescAlpha(a, b, a.value, b.value));
+    keyGroups.push({
+      key: keyCanonicalByLower.get(keyLower) ?? keyLower,
+      count: keyTaskCounts.get(keyLower) ?? values.length,
+      values,
+    });
+  }
+  keyGroups.sort((a, b) => a.key.localeCompare(b.key));
+
+  return { freeform, keyGroups, allTags };
+}
+
+export interface WorkstreamTaskProjectFacet {
+  readonly repo: string;
+  readonly count: number;
+  readonly inWorkstream: boolean;
+}
+
+export function collectWorkstreamTaskProjectFacets(
+  tasks: ReadonlyArray<Pick<WorkstreamItemRecord, "projectRepos">>,
+  workstreamProjectRepos?: ReadonlyArray<string> | null | undefined,
+): {
+  readonly projects: ReadonlyArray<WorkstreamTaskProjectFacet>;
+  readonly unassignedCount: number;
+} {
+  const orderedWorkstreamRepos = sanitizeWorkstreamTaskProjectRepos(workstreamProjectRepos);
+  const workstreamLower = new Map<string, string>();
+  for (const repo of orderedWorkstreamRepos) {
+    workstreamLower.set(repo.toLowerCase(), repo);
+  }
+
+  const counts = new Map<string, number>();
+  const extraCanonical = new Map<string, string>();
+  let unassignedCount = 0;
+
+  for (const task of tasks) {
+    const repos = sanitizeWorkstreamTaskProjectRepos(task.projectRepos);
+    if (repos.length === 0) {
+      unassignedCount += 1;
+      continue;
+    }
+    const seen = new Set<string>();
+    for (const repo of repos) {
+      const lower = repo.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      counts.set(lower, (counts.get(lower) ?? 0) + 1);
+      if (!workstreamLower.has(lower) && !extraCanonical.has(lower)) {
+        extraCanonical.set(lower, repo);
+      }
+    }
+  }
+
+  const projects: Array<WorkstreamTaskProjectFacet> = orderedWorkstreamRepos.map((repo) => ({
+    repo,
+    count: counts.get(repo.toLowerCase()) ?? 0,
+    inWorkstream: true,
+  }));
+  const extras = [...extraCanonical.entries()]
+    .map(([lower, repo]) => ({
+      repo,
+      count: counts.get(lower) ?? 0,
+      inWorkstream: false,
+    }))
+    .sort((a, b) => b.count - a.count || a.repo.localeCompare(b.repo));
+
+  return { projects: [...projects, ...extras], unassignedCount };
 }
 
 export function normalizeWorkstreamTaskStatus(
@@ -742,14 +1009,24 @@ export function filterWorkstreamTasks<TTask extends WorkstreamItemRecord>(
 ): ReadonlyArray<TTask> {
   const statuses = options.statuses;
   const priorities = options.priorities;
+  const tags = options.tags;
+  const projectRepos = options.projectRepos;
   const hasStatusFilter = statuses !== undefined && statuses.size > 0;
   const hasPriorityFilter = priorities !== undefined && priorities.size > 0;
+  const hasTagFilter = tags !== undefined && tags.size > 0;
+  const hasProjectFilter = projectRepos !== undefined && projectRepos.size > 0;
   const tokens = foldSearchText(options.searchQuery ?? "")
     .trim()
     .split(/\s+/)
     .filter((token) => token.length > 0);
 
-  if (!hasStatusFilter && !hasPriorityFilter && tokens.length === 0) {
+  if (
+    !hasStatusFilter &&
+    !hasPriorityFilter &&
+    !hasTagFilter &&
+    !hasProjectFilter &&
+    tokens.length === 0
+  ) {
     return tasks;
   }
 
@@ -765,6 +1042,21 @@ export function filterWorkstreamTasks<TTask extends WorkstreamItemRecord>(
         return false;
       }
     }
+    if (hasTagFilter && !matchesWorkstreamTaskTagFilters(task.tags, tags)) {
+      return false;
+    }
+    if (hasProjectFilter) {
+      let matchedProject = false;
+      for (const selectedRepo of projectRepos) {
+        if (matchesWorkstreamTaskProjectFilter(task.projectRepos, selectedRepo)) {
+          matchedProject = true;
+          break;
+        }
+      }
+      if (!matchedProject) {
+        return false;
+      }
+    }
     if (tokens.length === 0) {
       return true;
     }
@@ -773,6 +1065,16 @@ export function filterWorkstreamTasks<TTask extends WorkstreamItemRecord>(
     if (task.prompt) parts.push(task.prompt);
     if (task.outcomeSummary) parts.push(task.outcomeSummary);
     if (task.priority) parts.push(task.priority);
+    if (task.tags) {
+      for (const tag of task.tags) {
+        parts.push(tag);
+      }
+    }
+    if (task.projectRepos) {
+      for (const repo of task.projectRepos) {
+        parts.push(repo);
+      }
+    }
     if (task.author.displayName) parts.push(task.author.displayName);
     if (task.claim?.displayName) parts.push(task.claim.displayName);
     if (task.provenance) {
