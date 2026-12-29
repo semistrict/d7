@@ -12,16 +12,21 @@ import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { loadThreadClaimedTasks } from "../cloud/workstreamContext.ts";
 import * as ClientActivity from "../environment/ClientActivity.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as UserQuestions from "../questions/UserQuestions.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
-  IDLE_GUIDANCE_PROMPT,
-  IDLE_GUIDANCE_SUMMARY,
+  buildIdleGuidancePrompt,
+  idleGuidanceBaseEligible,
   idleGuidanceCandidate,
   idleGuidanceCommandId,
   idleGuidanceMessageId,
+  idleGuidanceSummary,
+  type IdleGuidanceClaimedTask,
 } from "./IdleGuidance.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -35,6 +40,12 @@ export class IdleGuidanceDelayMs extends Context.Reference<number>(
   "t3/orchestration-v2/IdleGuidanceReactor/DelayMs",
   { defaultValue: () => DEFAULT_IDLE_GUIDANCE_DELAY_MS },
 ) {}
+
+export class IdleGuidanceClaimedTasksLoader extends Context.Reference<
+  ((threadId: ThreadId) => Effect.Effect<ReadonlyArray<IdleGuidanceClaimedTask>>) | undefined
+>("t3/orchestration-v2/IdleGuidanceReactor/ClaimedTasksLoader", {
+  defaultValue: () => undefined,
+}) {}
 
 export class IdleGuidanceReactor extends Context.Service<
   IdleGuidanceReactor,
@@ -52,7 +63,21 @@ const make = Effect.gen(function* () {
   const mcpSessionsOption = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   const userQuestionsOption = yield* Effect.serviceOption(UserQuestions.UserQuestions);
   const clientActivityOption = yield* Effect.serviceOption(ClientActivity.ClientActivity);
+  const serverSecretsOption = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+  const serverEnvironmentOption = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const delayMs = yield* IdleGuidanceDelayMs;
+  const customClaimedTasksLoader = yield* IdleGuidanceClaimedTasksLoader;
+
+  const loadClaimedTasks = (
+    threadId: ThreadId,
+  ): Effect.Effect<ReadonlyArray<IdleGuidanceClaimedTask>> =>
+    customClaimedTasksLoader !== undefined
+      ? customClaimedTasksLoader(threadId)
+      : loadThreadClaimedTasks({
+          secrets: serverSecretsOption,
+          environment: serverEnvironmentOption,
+          threadId,
+        });
 
   const evaluateCompletedRun: IdleGuidanceReactor["Service"]["evaluateCompletedRun"] = Effect.fn(
     "IdleGuidanceReactor.evaluateCompletedRun",
@@ -137,10 +162,20 @@ const make = Effect.gen(function* () {
         ]);
 
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const baseCandidate = idleGuidanceBaseEligible({
+          records,
+          shell,
+          questions: questionsResult,
+          nowMs,
+        });
+        if (baseCandidate === null || baseCandidate.runId !== completedRunId) return;
+
+        const claimedTasks = yield* loadClaimedTasks(threadId).pipe(Effect.orElseSucceed(() => []));
         const candidate = idleGuidanceCandidate({
           records,
           shell,
           questions: questionsResult,
+          claimedTasks,
           nowMs,
         });
         if (candidate === null || candidate.runId !== completedRunId) return;
@@ -185,17 +220,19 @@ const make = Effect.gen(function* () {
           }
         }
 
+        const promptText = buildIdleGuidancePrompt(candidate);
+        const summary = idleGuidanceSummary(candidate);
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: idleGuidanceCommandId(threadId, candidate.runId),
           messageId: idleGuidanceMessageId(threadId, candidate.runId),
           threadId,
-          text: IDLE_GUIDANCE_PROMPT,
+          text: promptText,
           notification: {
             source: { kind: "system" },
             outcome: "updated",
-            summary: IDLE_GUIDANCE_SUMMARY,
-            detail: IDLE_GUIDANCE_PROMPT,
+            summary,
+            detail: promptText,
           },
           attachments: [],
           dispatchMode: { type: "start_immediately" },

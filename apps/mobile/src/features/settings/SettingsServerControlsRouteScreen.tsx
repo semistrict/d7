@@ -432,7 +432,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       label={gt`Prompt idle agents for guidance`}
                       subtitle={managedSubtitle(
                         "promptIdleAgentsForGuidance",
-                        gt`When a thread stops with no open pull request, active work, or open question, prompt the agent once with an optional reminder to continue or ask a question.`,
+                        gt`When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.`,
                       )}
                       value={uniform("promptIdleAgentsForGuidance")}
                       disabled={disabledFor("promptIdleAgentsForGuidance")}

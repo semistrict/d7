@@ -188,7 +188,7 @@ const threadPromptSuggestionsInFlight = new Set<string>();
 let pickupTasks: ReadonlyArray<OrgPickupableTask> = EMPTY_ORG_TASKS;
 let pendingTaskSuggestions: ReadonlyArray<OrgPickupableTask> = EMPTY_ORG_TASKS;
 let pendingSuggestionsBySourceThreadId = new Map<string, ReadonlyArray<OrgPickupableTask>>();
-let activeClaimedTaskByThreadId = new Map<string, OrgPickupableTask>();
+let activeClaimedTasksByThreadId = new Map<string, ReadonlyArray<OrgPickupableTask>>();
 let orgTasksHydrated = false;
 let orgTasksFetchInFlight = false;
 let machineStatusesByKey: ReadonlyMap<string, OrgMachineStatus> = EMPTY_MACHINE_STATUSES;
@@ -493,13 +493,22 @@ function rebuildTaskIndexes(): void {
   }
   pendingSuggestionsBySourceThreadId = nextBySourceThread;
 
-  const claimedByThread = new Map<string, OrgPickupableTask>();
+  const claimedByThread = new Map<string, OrgPickupableTask[]>();
   for (const task of pickupTasks) {
     const linkedThreadId = task.item.claim?.linkedThreadId;
     if (!linkedThreadId || task.item.status === "done") continue;
-    claimedByThread.set(linkedThreadId, task);
+    let bucket = claimedByThread.get(linkedThreadId);
+    if (!bucket) {
+      bucket = [];
+      claimedByThread.set(linkedThreadId, bucket);
+    }
+    bucket.push(task);
   }
-  activeClaimedTaskByThreadId = claimedByThread;
+  const nextClaimedByThread = new Map<string, ReadonlyArray<OrgPickupableTask>>();
+  for (const [threadId, list] of claimedByThread) {
+    nextClaimedByThread.set(threadId, list);
+  }
+  activeClaimedTasksByThreadId = nextClaimedByThread;
 }
 
 function upsertOrgTaskInList(
@@ -1609,11 +1618,11 @@ export function getPendingTaskSuggestionsSnapshot(
   return pendingTaskSuggestions;
 }
 
-export function getActiveClaimedTaskForThreadSnapshot(
+export function getActiveClaimedTasksForThreadSnapshot(
   threadId: string | null | undefined,
-): OrgPickupableTask | null {
-  if (!threadId) return null;
-  return activeClaimedTaskByThreadId.get(threadId) ?? null;
+): ReadonlyArray<OrgPickupableTask> {
+  if (!threadId) return EMPTY_ORG_TASKS;
+  return activeClaimedTasksByThreadId.get(threadId) ?? EMPTY_ORG_TASKS;
 }
 
 export function getActivePresenceSnapshot(): {
@@ -2743,13 +2752,13 @@ export function usePendingTaskSuggestions(
   );
 }
 
-export function useActiveClaimedTaskForThread(
+export function useActiveClaimedTasksForThread(
   threadId: string | null | undefined,
-): OrgPickupableTask | null {
+): ReadonlyArray<OrgPickupableTask> {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
-    () => getActiveClaimedTaskForThreadSnapshot(threadId),
-    () => null,
+    () => getActiveClaimedTasksForThreadSnapshot(threadId),
+    () => EMPTY_ORG_TASKS,
   );
 }
 

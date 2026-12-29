@@ -74,6 +74,7 @@ describe("thread details items", () => {
       "servers",
       "hotbed",
       "reviews",
+      "workstreamTasks",
       "automations",
     ]);
   });

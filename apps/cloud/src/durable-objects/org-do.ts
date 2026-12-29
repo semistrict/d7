@@ -6996,6 +6996,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly tags?: ReadonlyArray<string> | null;
       readonly projectRepo?: string | null;
       readonly search?: string | null;
+      readonly linkedThreadId?: string | null;
     },
   ): {
     readonly tasks: Array<OrgPickupableTask>;
@@ -7006,6 +7007,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const filterPriority = filters?.priority ?? null;
     const filterTags = (filters?.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
     const filterProjectRepo = filters?.projectRepo?.trim() || null;
+    const filterLinkedThreadId = cleanOptionalId(filters?.linkedThreadId);
     const searchTokens = foldSearchText(filters?.search ?? "")
       .trim()
       .split(/\s+/)
@@ -7070,6 +7072,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     } else if (isWorkstreamTaskPriority(filterPriority)) {
       whereClauses.push("i.priority = ?");
       queryParams.push(filterPriority);
+    }
+    if (filterLinkedThreadId) {
+      whereClauses.push("i.linked_thread_id = ?");
+      queryParams.push(filterLinkedThreadId);
     }
     if (!hasPostSqlFilters) {
       queryParams.push(MAX_ORG_PICKUP_TASKS);
@@ -7247,6 +7253,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly tags?: ReadonlyArray<string> | null;
       readonly projectRepo?: string | null;
       readonly search?: string | null;
+      readonly linkedThreadId?: string | null;
     },
   ): Promise<{
     readonly tasks: ReadonlyArray<OrgPickupableTask>;
@@ -9395,8 +9402,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             tags_json: string | null;
             project_repos_json: string | null;
             claimed_by_display_name: string | null;
+            linked_thread_id: string | null;
           }>(
-            `SELECT id, title, status, priority, sort_order, tags_json, project_repos_json, claimed_by_display_name
+            `SELECT id, title, status, priority, sort_order, tags_json, project_repos_json, claimed_by_display_name, linked_thread_id
              FROM org_workstream_items
              WHERE workstream_id = ? AND kind = 'task' AND filing_state = 'filed'
                AND COALESCE(status, 'todo') != 'done'
@@ -9420,6 +9428,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             tags: this.parseWorkstreamItemTagsSync(task),
             projectRepos: this.parseWorkstreamItemProjectReposSync(task),
             claimedBy: task.claimed_by_display_name,
+            claimedByThreadId: task.linked_thread_id ?? null,
           })),
       };
     });

@@ -36,6 +36,20 @@ describe("buildWorkstreamContext", () => {
     const claimed = build({ openTasks: [{ ...task, claimedBy: "Bob" }] });
     expect(claimed.roster.fingerprint).not.toBe(before.roster.fingerprint);
     expect(claimed.guidance.fingerprint).toBe(before.guidance.fingerprint);
+    const claimedBySelf = buildWorkstreamContext(
+      {
+        workstreams: [
+          {
+            ...workstream,
+            openTasks: [
+              { ...task, status: "in_progress", claimedBy: "Bob", claimedByThreadId: "thr_self" },
+            ],
+          },
+        ],
+      },
+      { withRoster: true, threadId: "thr_self" },
+    );
+    expect(claimedBySelf.roster.text).toContain("claimed by this thread");
   });
 
   it("stays within its size and keeps other people's words inside their block", () => {

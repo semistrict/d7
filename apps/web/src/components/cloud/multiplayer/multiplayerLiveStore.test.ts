@@ -28,7 +28,7 @@ import {
   applyThreadAccessUpdated,
   clearComposerTyping,
   clearPendingDraftAccessMode,
-  getActiveClaimedTaskForThreadSnapshot,
+  getActiveClaimedTasksForThreadSnapshot,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
   getIncomingAccessRequestsSnapshot,
@@ -1229,7 +1229,38 @@ describe("multiplayerLiveStore", () => {
       ws1.emitEvent({ type: "task.updated", task: filedSuggestion });
       expect(getPendingTaskSuggestionsSnapshot()).toHaveLength(0);
       expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).toEqual(["task_1", "task_sug_1"]);
-      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")?.item.id).toBe("task_sug_1");
+      expect(getActiveClaimedTasksForThreadSnapshot("thr_exec_1").map((t) => t.item.id)).toEqual([
+        "task_sug_1",
+      ]);
+      // A second task claimed by the same thread is also tracked.
+      const secondClaimedTask = makeOrgTask("task_exec_2", {
+        item: {
+          title: "Second task on same thread",
+          status: "in_progress",
+          claim: {
+            userId: "usr_alice",
+            displayName: "Alice Chen",
+            avatarUrl: null,
+            claimedAt: 1_700_000_001_500,
+            expiresAt: null,
+            linkedThreadId: "thr_exec_1",
+            linkedEnvironmentId: "env_1",
+          },
+        },
+      });
+      ws1.emitEvent({ type: "task.updated", task: secondClaimedTask });
+      expect(getActiveClaimedTasksForThreadSnapshot("thr_exec_1").map((t) => t.item.id)).toEqual([
+        "task_exec_2",
+        "task_sug_1",
+      ]);
+      ws1.emitEvent({
+        type: "task.deleted",
+        workstreamId: "ws_rollout",
+        itemId: "task_exec_2",
+      });
+      expect(getActiveClaimedTasksForThreadSnapshot("thr_exec_1").map((t) => t.item.id)).toEqual([
+        "task_sug_1",
+      ]);
       expect(
         getWorkstreamDetailSnapshot("ws_rollout").detail?.items.map((item) => item.id),
       ).toEqual(["task_1", "task_sug_1"]);
@@ -1265,7 +1296,7 @@ describe("multiplayerLiveStore", () => {
         workstreamId: "ws_rollout",
         itemId: "task_sug_1",
       });
-      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")).toBeNull();
+      expect(getActiveClaimedTasksForThreadSnapshot("thr_exec_1")).toEqual([]);
       expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).not.toContain("task_sug_1");
 
       // Imperative helpers + force REST reload work cleanly
@@ -1274,9 +1305,11 @@ describe("multiplayerLiveStore", () => {
       applyTaskSuggestionRemoved("ws_rollout", "task_sug_2");
       expect(getPendingTaskSuggestionsSnapshot()).toHaveLength(0);
       applyTaskUpdated(filedSuggestion);
-      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")?.item.id).toBe("task_sug_1");
+      expect(getActiveClaimedTasksForThreadSnapshot("thr_exec_1").map((t) => t.item.id)).toEqual([
+        "task_sug_1",
+      ]);
       applyTaskDeleted("ws_rollout", "task_sug_1");
-      expect(getActiveClaimedTaskForThreadSnapshot("thr_exec_1")).toBeNull();
+      expect(getActiveClaimedTasksForThreadSnapshot("thr_exec_1")).toEqual([]);
 
       await loadOrgTasks({ force: true });
       expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).toEqual(["task_1"]);

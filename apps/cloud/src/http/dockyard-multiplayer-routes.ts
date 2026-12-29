@@ -455,6 +455,7 @@ export async function handleDockyardMultiplayerRoutes(
     const rawSearchParam =
       (url.searchParams.get("search") ?? url.searchParams.get("q"))?.trim() || null;
     const searchParam = rawSearchParam ? rawSearchParam.slice(0, 200) : null;
+    const linkedThreadIdParam = url.searchParams.get("linkedThreadId")?.trim() || null;
     const VALID_TASK_FILTERS = new Set([
       "ready",
       "scheduled",
@@ -492,7 +493,8 @@ export async function handleDockyardMultiplayerRoutes(
       priorityParam !== null ||
       tagParams.length > 0 ||
       projectRepoParam !== null ||
-      searchParam !== null
+      searchParam !== null ||
+      linkedThreadIdParam !== null
         ? {
             ...(workstreamIdParam !== null ? { workstreamId: workstreamIdParam } : {}),
             ...(statusParam !== null
@@ -514,6 +516,7 @@ export async function handleDockyardMultiplayerRoutes(
             ...(tagParams.length > 0 ? { tags: tagParams } : {}),
             ...(projectRepoParam !== null ? { projectRepo: projectRepoParam } : {}),
             ...(searchParam !== null ? { search: searchParam } : {}),
+            ...(linkedThreadIdParam !== null ? { linkedThreadId: linkedThreadIdParam } : {}),
           }
         : undefined;
     const result = await orgDo.listOrgTasks(session.userId, filters);

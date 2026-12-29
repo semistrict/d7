@@ -731,7 +731,7 @@ export function ServerSettingsScreen() {
                   m(msg("Prompt idle agents for guidance")),
                   m(
                     msg(
-                      "When a thread stops with no open pull request, active work, or open question, prompt the agent once with an optional reminder to continue or ask a question.",
+                      "When a thread stops with no open pull request, active work, or open question, or while holding a claimed in-progress workstream task, prompt the agent once with an optional reminder to continue, ask a question, or complete or release the task.",
                     ),
                   ),
                 )}
