@@ -42,6 +42,7 @@ const fakeDockyard = (options?: {
   const workstreams = new Map((options?.workstreams ?? []).map((entry) => [entry.id, entry]));
   const follows: Array<[string | undefined, string]> = [];
   const linkedCalls: Array<string> = [];
+  const createPayloads: Array<DockyardTaskClient.DockyardCreateWorkstreamPayload> = [];
   const client = {
     isLinked: Effect.succeed(true),
     collectProvenance: () => Effect.succeed({ checkouts: [{ repoFullName: "acme/app" }] }),
@@ -53,15 +54,19 @@ const fakeDockyard = (options?: {
           .map(({ id, title, status }) => ({ workstreamId: id, title, status })),
       ),
     getWorkstream: (id: string) => Effect.sync(() => ({ workstream: workstreams.get(id) })),
-    createWorkstream: ({ title }: { readonly title: string }) =>
+    createWorkstream: (payload: DockyardTaskClient.DockyardCreateWorkstreamPayload) =>
       (options?.createGate ?? Effect.void).pipe(
         Effect.andThen(
           Effect.gen(function* () {
+            createPayloads.push(payload);
             const caller = yield* CallingThread;
-            const autoAssigned = options?.autoAssignCoordinator === true && caller !== undefined;
+            const autoAssigned =
+              options?.autoAssignCoordinator === true &&
+              payload.assignCoordinator !== false &&
+              caller !== undefined;
             const workstream = {
               id: `ws_new_${workstreams.size}`,
-              title,
+              title: payload.title,
               status: "active",
               threads: autoAssigned ? [caller] : [],
               ...(autoAssigned ? { coordinator: { threadId: caller } } : {}),
@@ -88,6 +93,7 @@ const fakeDockyard = (options?: {
   return {
     follows,
     linkedCalls,
+    createPayloads,
     members: () => [...workstreams.values()].map(({ title, threads }) => ({ title, threads })),
     layer: SpawnWorkstreams.layer.pipe(
       Layer.provide(Layer.succeed(DockyardTaskClient.DockyardTaskClient, client)),
@@ -209,3 +215,170 @@ it.effect("a slow Dockyard 7 does not hold the launch, and the thread still join
     }).pipe(Effect.provide(dockyard.layer));
   }),
 );
+
+it.effect(
+  "a side chat links launched threads into an explicit workstream without joining itself",
+  () => {
+    const mainThread = ThreadId.make("thread-main");
+    const sideChat = {
+      ...shell,
+      id: ThreadId.make("thread-side"),
+      lineage: {
+        parentThreadId: mainThread,
+        relationshipToParent: "fork" as const,
+        rootThreadId: mainThread,
+        sideChat: true,
+      },
+    };
+    const dockyard = fakeDockyard({
+      workstreams: [{ id: "ws_target", title: "Hotbed L1", status: "active", threads: [] }],
+    });
+    return Effect.gen(function* () {
+      const result = yield* share({
+        parent: sideChat,
+        child: child("hotbed"),
+        request: { workstreamId: "ws_target" },
+        followLaunch: true,
+      });
+      expect(result).toEqual({
+        workstream: { id: "ws_target", title: "Hotbed L1", created: false },
+      });
+      expect(dockyard.members()).toEqual([{ title: "Hotbed L1", threads: ["thread-hotbed"] }]);
+      expect(dockyard.follows).toEqual([[sideChat.id, "thread-hotbed"]]);
+    }).pipe(Effect.provide(dockyard.layer));
+  },
+);
+
+it.effect(
+  "a side chat shares one created workstream across parallel launches without joining itself",
+  () => {
+    const mainThread = ThreadId.make("thread-main");
+    const sideChat = {
+      ...shell,
+      id: ThreadId.make("thread-side"),
+      lineage: {
+        parentThreadId: mainThread,
+        relationshipToParent: "fork" as const,
+        rootThreadId: mainThread,
+        sideChat: true,
+      },
+    };
+    const dockyard = fakeDockyard({ autoAssignCoordinator: true });
+    return Effect.gen(function* () {
+      const results = yield* Effect.all(
+        [
+          share({
+            parent: sideChat,
+            child: child("hotbed"),
+            request: { title: "Hotbed L1", goal: "Run on L0" },
+            followLaunch: true,
+          }),
+          share({
+            parent: sideChat,
+            child: child("falsim"),
+            request: { title: "Hotbed L1", goal: "Run on L0" },
+            followLaunch: true,
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(results.map(({ workstream }) => workstream?.created)).toEqual([true, false]);
+      expect(dockyard.createPayloads).toEqual([
+        {
+          title: "Hotbed L1",
+          goal: "Run on L0",
+          projectRepos: ["acme/app"],
+          assignCoordinator: false,
+          autoStartCoordinator: true,
+        },
+      ]);
+      expect(dockyard.members()).toEqual([
+        { title: "Hotbed L1", threads: ["thread-hotbed", "thread-falsim"] },
+      ]);
+    }).pipe(Effect.provide(dockyard.layer));
+  },
+);
+
+it.effect(
+  "a side chat joins a workstream it previously created or its context thread's workstream",
+  () => {
+    const mainThread = ThreadId.make("thread-main");
+    const sideChat = {
+      ...shell,
+      id: ThreadId.make("thread-side"),
+      lineage: {
+        parentThreadId: mainThread,
+        relationshipToParent: "fork" as const,
+        rootThreadId: mainThread,
+        sideChat: true,
+      },
+    };
+    const dockyard = fakeDockyard({
+      workstreams: [
+        { id: "ws_context", title: "Context WS", status: "active", threads: [mainThread] },
+        { id: "ws_created", title: "Created WS", status: "active", threads: [] },
+      ],
+    });
+    return Effect.gen(function* () {
+      // Without a remembered workstream or explicit title, inherits the context thread's workstream.
+      expect(yield* share({ parent: sideChat, child: child("a") })).toEqual({
+        workstream: { id: "ws_context", title: "Context WS", created: false },
+      });
+      // After d7_create_workstream remembers a workstream for this side chat, launches join it.
+      yield* SpawnWorkstreams.rememberWorkstream(sideChat.id, "ws_created");
+      expect(yield* share({ parent: sideChat, child: child("b") })).toEqual({
+        workstream: { id: "ws_created", title: "Created WS", created: false },
+      });
+      expect(dockyard.members()).toEqual([
+        { title: "Context WS", threads: [mainThread, "thread-a"] },
+        { title: "Created WS", threads: ["thread-b"] },
+      ]);
+    }).pipe(Effect.provide(dockyard.layer));
+  },
+);
+
+it.effect("explicit workstreamId links launched threads from subagents and outside callers", () => {
+  const subagent = {
+    ...shell,
+    id: ThreadId.make("thread-sub"),
+    lineage: { ...shell.lineage, relationshipToParent: "subagent" as const },
+  };
+  const dockyard = fakeDockyard({
+    workstreams: [{ id: "ws_explicit", title: "Explicit", status: "active", threads: [] }],
+  });
+  return Effect.gen(function* () {
+    expect(
+      yield* share({
+        parent: subagent,
+        child: child("from-sub"),
+        request: { workstreamId: "ws_explicit" },
+        followLaunch: true,
+      }),
+    ).toEqual({
+      workstream: { id: "ws_explicit", title: "Explicit", created: false },
+    });
+    expect(
+      yield* share({
+        parent: undefined,
+        child: child("from-outside"),
+        request: { workstreamId: "ws_explicit" },
+        followLaunch: true,
+      }),
+    ).toEqual({
+      workstream: { id: "ws_explicit", title: "Explicit", created: false },
+    });
+    // Linked outside callers remain fenced from touching this machine's D7 workstreams.
+    expect(
+      yield* share({
+        scope: { client: { linked: true } } as McpInvocationContext.McpInvocationScope,
+        parent: undefined,
+        child: child("from-fenced"),
+        request: { workstreamId: "ws_explicit" },
+      }),
+    ).toEqual({});
+    expect(dockyard.members()).toEqual([
+      { title: "Explicit", threads: ["thread-from-sub", "thread-from-outside"] },
+    ]);
+    expect(dockyard.follows).toEqual([[subagent.id, "thread-from-sub"]]);
+  }).pipe(Effect.provide(dockyard.layer));
+});

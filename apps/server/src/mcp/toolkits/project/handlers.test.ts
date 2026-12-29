@@ -578,7 +578,7 @@ it.effect("a worker launched by a thread takes its tool overrides and shares its
         },
         shareWorkstream: ({ parent, child, request, followLaunch }) =>
           Effect.sync(() => {
-            shared.push([parent.id, child.threadId, request?.title, followLaunch]);
+            shared.push([parent?.id, child.threadId, request?.title, followLaunch]);
             return { workstream: { id: "ws_1", title: "Checkout", created: true } };
           }),
       });
@@ -605,6 +605,33 @@ it.effect("a worker launched by a thread takes its tool overrides and shares its
         ["thread:bot", launched[2]?.threadId, undefined, false],
       ]);
       expect(parts.at(-1)?.result).toMatchObject({ workstream: { id: "ws_1" } });
+    }),
+  ),
+);
+
+it.effect("an outside-thread launch links into an explicit workstreamId", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const shared: Array<ReadonlyArray<unknown>> = [];
+      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        shareWorkstream: ({ parent, child, request, followLaunch }) =>
+          Effect.sync(() => {
+            shared.push([parent?.id, child.threadId, request?.workstreamId, followLaunch]);
+            return { workstream: { id: "ws_target", title: "Target", created: false } };
+          }),
+      });
+      const parts = yield* call("t3_thread_launch", {
+        projectId,
+        title: "External worker",
+        message: "Do the work.",
+        modelSelection,
+        workstream: { workstreamId: "ws_target" },
+      });
+      expect(shared).toEqual([[undefined, launched[0]?.threadId, "ws_target", false]]);
+      expect(parts.at(-1)?.result).toMatchObject({ workstream: { id: "ws_target" } });
     }),
   ),
 );

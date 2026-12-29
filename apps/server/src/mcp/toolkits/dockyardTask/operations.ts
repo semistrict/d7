@@ -30,6 +30,7 @@ export interface WorkstreamCaller {
   readonly provenance: (
     relevantPaths?: ReadonlyArray<string>,
   ) => Effect.Effect<DockyardTaskClient.WorkstreamTaskProvenance>;
+  readonly onWorkstreamCreated?: (workstreamId: string) => Effect.Effect<void>;
 }
 
 const invalidRequest = (message: string) =>
@@ -202,9 +203,11 @@ export const makeWorkstreamOperations = (
       });
       if (caller.threadId === undefined || linkCurrentThread === false) return created;
       if (!shouldCoordinate) {
-        if (linkCurrentThread !== true) return created;
         const workstreamId = WorkstreamLinks.workstreamIn(created)?.id;
-        if (workstreamId === undefined) return created;
+        if (workstreamId !== undefined && caller.onWorkstreamCreated !== undefined) {
+          yield* caller.onWorkstreamCreated(workstreamId);
+        }
+        if (linkCurrentThread !== true || workstreamId === undefined) return created;
         return yield* WorkstreamLinks.linkThread(client, {
           workstreamId,
           threadId: caller.threadId,
