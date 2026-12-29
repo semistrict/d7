@@ -90,22 +90,27 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 ## Dockyard 7 delivery
 
-For this project (`semistrict/d7`), push completed changes to `origin/main` and deploy by default.
-Verify the production deployment of the pushed commit before handing back. Never force-push over
-someone else's work. If the user asks for discussion or a different delivery path, follow that request.
+For this project (`semistrict/d7`), ship completed changes via a pull request to `origin/main` by default rather than pushing directly to `main`:
+
+1. Get one round of review by default before merging (use additional rounds for very large or risky changes).
+2. Open a PR (`pull_request_create`) with screenshot or video evidence in the PR body whenever the change affects UI, visuals, or user interactions.
+3. Babysit the PR to green (`watch_pull_request` with `until: "merged"`), fixing check failures and real review/bot findings until checks and bots are green on the latest commit.
+4. Merge the PR yourself (`pull_request_merge`) without waiting for user intervention, then verify the production deployment of the merged commit before handing back.
+
+Never force-push over someone else's work. If the user asks for discussion, review before merging, or a different delivery path, follow that request.
 
 Hotbed workspaces pre-install the pinned `node`, `pnpm`, `vp`, `node_modules`, and test runtimes via `.hotbed/steps/`.
 Run `hotbed run -- vp test run <files>` or `hotbed run -- vp run check <paths>` directly without installing Node or dependencies ad hoc.
 
 ## Pull requests
 
-- Never make a PR unless the developer explicitly asks you to do so.
+- On `semistrict/d7`, open a PR by default for completed changes (see [Dockyard 7 delivery](#dockyard-7-delivery)).
 - `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
 - Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
-- UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
+- UI and interactive changes need screenshot or video evidence (before/after images for visual changes; a short video for motion, timing, or multi-step flows). Upload PR evidence to GitHub and embed it in the PR body—never commit PR-only screenshots or assets.
 - One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
-- When babysitting: call `watch_pull_request` and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
+- When babysitting: call `watch_pull_request` (`until: "merged"` when shipping automatically, `until: "checks"` if asked to hold) and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; merge once checks and bots are green on the latest commit unless asked to hold for review.
 
 ## Documentation
 
