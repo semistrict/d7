@@ -12,6 +12,7 @@ import type {
   CloudProjectCreateInput,
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
+import type { CloudReview, CloudReviewDefaultReviewer } from "@t3tools/contracts/cloudReviews";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
   WorkstreamStatus,
@@ -259,6 +260,10 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "memory.deleted";
       readonly memoryId: string;
+    }
+  | {
+      readonly type: "review.upserted";
+      readonly review: CloudReview;
     }
   | {
       readonly type: "workstream.upserted";
@@ -1213,5 +1218,20 @@ export function importCloudMemories(entries: ReadonlyArray<CloudMemoryImportEntr
   return fetchMultiplayerJson("/api/dockyard/memories/import", {
     method: "POST",
     body: JSON.stringify({ memories: entries }),
+  });
+}
+
+export function getCloudReviewSettings(): Promise<
+  DockyardApiResult<{ readonly defaultReviewer: CloudReviewDefaultReviewer }>
+> {
+  return fetchMultiplayerJson("/api/dockyard/reviews/settings");
+}
+
+export function updateCloudReviewSettings(
+  defaultReviewer: CloudReviewDefaultReviewer | null,
+): Promise<DockyardApiResult<{ readonly defaultReviewer: CloudReviewDefaultReviewer }>> {
+  return fetchMultiplayerJson("/api/dockyard/reviews/settings", {
+    method: "PUT",
+    body: JSON.stringify({ defaultReviewer }),
   });
 }

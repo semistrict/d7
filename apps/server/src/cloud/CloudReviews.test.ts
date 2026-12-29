@@ -1,0 +1,139 @@
+import { it } from "@effect/vitest";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { describe, expect } from "vite-plus/test";
+
+import * as CloudReviews from "./CloudReviews.ts";
+import * as DockyardLink from "./DockyardLink.ts";
+
+function makeTestLayer(
+  handler: (request: { readonly method: string; readonly url: string; readonly body: string }) => {
+    readonly status: number;
+    readonly body: unknown;
+  },
+  linked = true,
+) {
+  const httpLayer = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.sync(() => {
+        const rawBody =
+          request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+        const reply = handler({ method: request.method, url: request.url, body: rawBody });
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify(reply.body), {
+            status: reply.status,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }),
+    ),
+  );
+  const dockyardLayer = Layer.succeed(
+    DockyardLink.DockyardLink,
+    DockyardLink.DockyardLink.of({
+      command: () =>
+        Effect.succeed(
+          linked ? { status: "linked", origin: "https://acme.d7.example" } : { status: "idle" },
+        ),
+      credentials: Effect.succeed(
+        linked
+          ? {
+              origin: "https://acme.d7.example",
+              key: "secret-key",
+              environmentId: "env-1",
+            }
+          : null,
+      ),
+      prepareBrowserLogin: Effect.succeed(null),
+      completeBrowserLogin: () => Effect.succeed({ status: "idle" }),
+    }),
+  );
+  return CloudReviews.layer.pipe(Layer.provide(Layer.mergeAll(httpLayer, dockyardLayer)));
+}
+
+const sampleReview = {
+  id: "rev_1",
+  number: 1,
+  orgId: "org_1",
+  repo: "github.com/semistrict/d7",
+  branch: "t3/move-reviews-into-d7",
+  title: "Move reviews into D7",
+  state: "done" as const,
+  counts: { important: 1, preExisting: 0, nits: 0, open: 1, accepted: 0, responses: 0 },
+  reviewers: [{ id: 1, model: "claude-opus-5-5", state: "done" as const, findingsCount: 1 }],
+  findings: [
+    {
+      id: 1,
+      title: "Guard null input",
+      severity: "important" as const,
+      decision: "open" as const,
+      locations: [{ path: "src/index.ts", startLine: 12 }],
+    },
+  ],
+};
+
+describe("CloudReviews server service", () => {
+  it.effect("returns empty reviews gracefully when D7 is not linked", () =>
+    Effect.gen(function* () {
+      const service = yield* CloudReviews.CloudReviews;
+      const result = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-1") });
+      expect(result.reviews).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        makeTestLayer(() => ({ status: 500, body: { error: "should not be called" } }), false),
+      ),
+    ),
+  );
+
+  it.effect("fetches thread reviews, PR reviews, detail, and submits user triage", () => {
+    const calls: Array<{ method: string; url: string; body: string }> = [];
+    const layer = makeTestLayer((req) => {
+      calls.push(req);
+      if (req.method === "GET" && req.url.includes("/api/dockyard/reviews?")) {
+        return { status: 200, body: { reviews: [sampleReview] } };
+      }
+      return {
+        status: 200,
+        body: {
+          review: {
+            ...sampleReview,
+            responses: [],
+            events: [],
+            walkthrough: null,
+          },
+        },
+      };
+    });
+
+    return Effect.gen(function* () {
+      const service = yield* CloudReviews.CloudReviews;
+      const threadRes = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-1") });
+      expect(threadRes.reviews).toHaveLength(1);
+      expect(threadRes.reviews[0]?.number).toBe(1);
+
+      const prRes = yield* service.getPullRequestReviews({
+        repo: "github.com/semistrict/d7",
+        branch: "t3/move-reviews-into-d7",
+      });
+      expect(prRes.reviews).toHaveLength(1);
+
+      const detailRes = yield* service.triage({
+        reviewId: "rev_1",
+        findingIds: [1],
+        quickAction: "verify",
+      });
+      expect(detailRes.review.id).toBe("rev_1");
+      expect(calls[2]?.method).toBe("POST");
+      expect(JSON.parse(calls[2]!.body)).toMatchObject({
+        findingIds: [1],
+        quickAction: "verify",
+        actorKind: "user",
+      });
+    }).pipe(Effect.provide(layer));
+  });
+});

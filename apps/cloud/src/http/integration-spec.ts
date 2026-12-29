@@ -77,7 +77,7 @@ function noticeShape(wake: string, extra: Record<string, object> = {}) {
 }
 const notice = {
   description:
-    "Omit event for a review. Other events require notifications consent and a compatible desktop. Questions and interventions wait for idle. Agent changes require the same active run. Legacy memory notices are cancelled in favor of native Dockyard 7 Cloud memories.",
+    "Events require notifications consent and a compatible desktop. Questions and interventions wait for idle. Agent changes require the same active run. Legacy Hotbed review and memory notices are cancelled in favor of native Dockyard 7 Cloud reviews and memories.",
   oneOf: [
     noticeShape("always"),
     noticeShape("always", { event: { const: "agent_message" } }),

@@ -1,26 +1,25 @@
 import {
-  buildHotbedReviewPullRequestCandidates,
-  groupHotbedReviewsByPullRequest,
-  type HotbedReviewPullRequestCandidate,
-} from "@t3tools/client-runtime/hotbed-reviews";
+  buildCloudReviewPullRequestCandidates,
+  groupCloudReviewsByPullRequest,
+  type CloudReviewPullRequestCandidate,
+} from "@t3tools/client-runtime/cloud-reviews";
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { memo, useState } from "react";
 
-import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
-import { useThreadHotbedReviews } from "../../hooks/useThreadHotbedReviews";
+import { useThreadCloudReviews } from "../../hooks/useThreadCloudReviews";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useQuietThreadShell } from "../../state/entities";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
-import { HotbedReviewDetailsItem } from "./HotbedReviewCard";
+import { CloudReviewDetailsItem } from "./CloudReviewCard";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
 const REVIEWS_PAGE_COUNT = 4;
 
-interface ThreadHotbedReviewsPanelProps {
+interface ThreadCloudReviewsPanelProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }
@@ -28,39 +27,38 @@ interface ThreadHotbedReviewsPanelProps {
 export function useThreadPullRequestCandidates(
   environmentId: EnvironmentId,
   threadId: ThreadId,
-): ReadonlyArray<HotbedReviewPullRequestCandidate> {
+): ReadonlyArray<CloudReviewPullRequestCandidate> {
   const threadRef = { environmentId, threadId };
   const thread = useQuietThreadShell(threadRef);
-  return buildHotbedReviewPullRequestCandidates(thread?.pullRequests ?? [], threadPullRequestKeyOf);
+  return buildCloudReviewPullRequestCandidates(thread?.pullRequests ?? [], threadPullRequestKeyOf);
 }
 
 /**
- * Displays Hotbed code reviews associated with the current thread, grouped at a glance by
- * their matching pull request (or clearly separated when not tied to a pull request).
+ * Displays native Dockyard 7 cloud code reviews associated with the current thread,
+ * grouped at a glance by their matching pull request.
  */
-export const ThreadHotbedReviewsPanel = memo(function ThreadHotbedReviewsPanel(
-  props: ThreadHotbedReviewsPanelProps,
+export const ThreadCloudReviewsPanel = memo(function ThreadCloudReviewsPanel(
+  props: ThreadCloudReviewsPanelProps,
 ) {
   const gt = useGT();
   const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
-  const { reviews, failed } = useThreadHotbedReviews(props.environmentId, props.threadId);
+  const { reviews, failed, refresh } = useThreadCloudReviews(props.environmentId, props.threadId);
   const candidates = useThreadPullRequestCandidates(props.environmentId, props.threadId);
   const openPrLink = useOpenPrLink(threadRef);
-  const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(threadRef);
   const [visibleCount, setVisibleCount] = useState(REVIEWS_PAGE_COUNT);
 
   if (reviews.length === 0) return null;
 
   const visibleReviews = reviews.slice(0, visibleCount);
-  const groups = groupHotbedReviewsByPullRequest(visibleReviews, candidates);
+  const groups = groupCloudReviewsByPullRequest(visibleReviews, candidates);
   const hiddenCount = Math.max(0, reviews.length - visibleCount);
   const hasPrGroup = groups.some((group) => group.pullRequest !== null);
 
   return (
     <ThreadDetailsSection
-      headingId="thread-details-hotbed-reviews-heading"
-      title={gt`Hotbed reviews`}
-      data-thread-hotbed-reviews-panel
+      headingId="thread-details-cloud-reviews-heading"
+      title={gt`Reviews`}
+      data-thread-cloud-reviews-panel
     >
       <div className="flex flex-col gap-2">
         {groups.map((group) => {
@@ -87,12 +85,12 @@ export const ThreadHotbedReviewsPanel = memo(function ThreadHotbedReviewsPanel(
               ) : null}
               <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
                 {group.reviews.map((review) => (
-                  <HotbedReviewDetailsItem
+                  <CloudReviewDetailsItem
                     key={review.id}
+                    environmentId={props.environmentId}
                     review={review}
                     showBranchTag={pr === null}
-                    onOpenUrl={(url, event) => void openHotbedUrl(url, event)}
-                    onOpenExternal={openExternalUrl}
+                    onMutated={refresh}
                   />
                 ))}
               </ul>
@@ -129,7 +127,7 @@ export const ThreadHotbedReviewsPanel = memo(function ThreadHotbedReviewsPanel(
       ) : null}
       {failed ? (
         <p className="px-2.5 pt-1 text-2xs text-muted-foreground">
-          <T>Could not refresh Hotbed reviews.</T>
+          <T>Could not refresh reviews.</T>
         </p>
       ) : null}
     </ThreadDetailsSection>

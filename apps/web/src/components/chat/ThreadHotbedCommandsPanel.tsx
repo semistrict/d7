@@ -52,7 +52,6 @@ import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/to
 import { HiddenThreadContext } from "./backgroundThread";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
-import { ThreadHotbedReviewsPanel } from "./ThreadHotbedReviewsPanel";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
 
 const HOTBED_PAGE_COUNT = 4;
@@ -114,10 +113,6 @@ export const ThreadHotbedCommandsPanel = memo(function ThreadHotbedCommandsPanel
     <TooltipProvider>
       <ThreadHotbedCommandsList
         key={`commands:${props.environmentId}:${props.threadId}`}
-        {...props}
-      />
-      <ThreadHotbedReviewsPanel
-        key={`reviews:${props.environmentId}:${props.threadId}`}
         {...props}
       />
     </TooltipProvider>

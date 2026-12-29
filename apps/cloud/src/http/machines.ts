@@ -393,6 +393,7 @@ async function extractMachineThreadScopeHints(
     method === "POST" &&
     (isCreateWorkstream ||
       url.pathname === "/api/dockyard/tasks/suggest" ||
+      url.pathname === "/api/dockyard/reviews" ||
       url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
   ) {
     const body = (await request
@@ -411,11 +412,26 @@ async function extractMachineThreadScopeHints(
             if (typeof repo === "string" && repo.trim()) fallbackRepoHint = repo.trim();
           }
         }
+      } else if (url.pathname === "/api/dockyard/reviews") {
+        if (
+          !requestedWorkstreamId &&
+          typeof body.workstreamId === "string" &&
+          body.workstreamId.trim()
+        ) {
+          requestedWorkstreamId = body.workstreamId.trim();
+        }
+        if (!fallbackRepoHint && typeof body.repo === "string" && body.repo.trim()) {
+          fallbackRepoHint = body.repo.trim();
+        }
       } else if (!requestedWorkstreamId && url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
         const args = body.arguments;
         if (args && typeof args === "object") {
           const wsId = (args as { workstreamId?: unknown }).workstreamId;
           if (typeof wsId === "string" && wsId.trim()) requestedWorkstreamId = wsId.trim();
+          const repoArg = (args as { repo?: unknown }).repo;
+          if (!fallbackRepoHint && typeof repoArg === "string" && repoArg.trim()) {
+            fallbackRepoHint = repoArg.trim();
+          }
         }
       } else if (!fallbackRepoHint && isCreateWorkstream && Array.isArray(body.projectRepos)) {
         const firstRepo = body.projectRepos.find(
@@ -436,7 +452,8 @@ async function extractMachineThreadScopeHints(
       !requestedWorkstreamId &&
       (url.pathname === "/api/dockyard/memories" ||
         url.pathname === "/api/dockyard/memories/import" ||
-        url.pathname === "/api/dockyard/projects"));
+        url.pathname === "/api/dockyard/projects" ||
+        url.pathname === "/api/dockyard/reviews"));
 
   return {
     headerThreadId,

@@ -14,6 +14,7 @@ import type {
   CloudMemoryImportEntry,
   CloudMemoryUpdatePatch,
 } from "@t3tools/contracts/cloudMemories";
+import type { CloudReview } from "@t3tools/contracts/cloudReviews";
 import {
   cloudProjectCheckoutId,
   type CloudProject,
@@ -184,6 +185,14 @@ const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => voi
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
 const taskDueListeners = new Set<(task: OrgPickupableTask) => void>();
+const cloudReviewUpsertedListeners = new Set<(review: CloudReview) => void>();
+
+export function onCloudReviewUpserted(listener: (review: CloudReview) => void): () => void {
+  cloudReviewUpsertedListeners.add(listener);
+  return () => {
+    cloudReviewUpsertedListeners.delete(listener);
+  };
+}
 let unsubscribeContext: (() => void) | null = null;
 let unsubscribeLifecycle: (() => void) | null = null;
 let activeOrgId: string | null = null;
@@ -818,6 +827,12 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
     }
     case "memory.deleted": {
       cloudMemoriesCache.remove(event.memoryId);
+      return;
+    }
+    case "review.upserted": {
+      for (const listener of cloudReviewUpsertedListeners) {
+        listener(event.review);
+      }
       return;
     }
     case "workstream.upserted": {

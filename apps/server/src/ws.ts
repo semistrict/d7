@@ -203,6 +203,7 @@ import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as ClientActivity from "./environment/ClientActivity.ts";
 import * as UserQuestions from "./questions/UserQuestions.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
+import * as CloudReviews from "./cloud/CloudReviews.ts";
 import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
@@ -3627,6 +3628,7 @@ const layerWsRpc = (
         const previewManager = yield* PreviewManager.PreviewManager;
         const portDiscovery = yield* PortScanner.PortDiscovery;
         const hotbedCommands = yield* HotbedCommands.HotbedCommands;
+        const cloudReviews = yield* CloudReviews.CloudReviews;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
         const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
         const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
@@ -5258,9 +5260,15 @@ const layerWsRpc = (
           [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
           [WS_METHODS.hotbedGetThreadCommands]: (input) => hotbedCommands.getThreadCommands(input),
           [WS_METHODS.hotbedStopCommand]: (input) => hotbedCommands.stopCommand(input),
-          [WS_METHODS.hotbedGetThreadReviews]: (input) => hotbedCommands.getThreadReviews(input),
-          [WS_METHODS.hotbedGetPullRequestReviews]: (input) =>
-            hotbedCommands.getPullRequestReviews(input),
+          [WS_METHODS.reviewsGetThreadReviews]: (input) => cloudReviews.getThreadReviews(input),
+          [WS_METHODS.reviewsGetPullRequestReviews]: (input) =>
+            cloudReviews.getPullRequestReviews(input),
+          [WS_METHODS.reviewsList]: (input) => cloudReviews.list(input),
+          [WS_METHODS.reviewsGetDetail]: (input) => cloudReviews.getDetail(input),
+          [WS_METHODS.reviewsTriage]: (input) => cloudReviews.triage(input),
+          [WS_METHODS.reviewsRespond]: (input) => cloudReviews.respond(input),
+          [WS_METHODS.reviewsSubmit]: (input) => cloudReviews.submit(input),
+          [WS_METHODS.reviewsLifecycle]: (input) => cloudReviews.lifecycle(input),
           [WS_METHODS.subscribeDiscoveredLocalServers]: (input) =>
             Stream.callback<DiscoveredLocalServerList>((queue) =>
               Effect.gen(function* () {

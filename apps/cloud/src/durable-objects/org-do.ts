@@ -16,11 +16,30 @@ import {
   type CloudProjectMachineCheckoutInput,
   type CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
+import type {
+  CloudReview,
+  CloudReviewBatchCommentInput,
+  CloudReviewDefaultReviewer,
+  CloudReviewDetail,
+  CloudReviewFinding,
+  CloudReviewResponse,
+  CloudReviewReviewer,
+  CloudReviewState,
+  CloudReviewSubmissionVerdict,
+} from "@t3tools/contracts/cloudReviews";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type { WorkstreamWatchHoldSync } from "@t3tools/contracts/dockyardProtocol";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
+import {
+  CloudReviews,
+  type CloudReviewActor,
+  type CloudReviewFindingInput,
+  type CloudReviewRequestInput,
+  type CloudReviewTriageMutation,
+  type CloudReviewWalkthroughInput,
+} from "../reviews/cloudReviews.ts";
 import { DurableObject } from "cloudflare:workers";
 import {
   WorkstreamShard,
@@ -1005,6 +1024,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   private readonly workstreams: WorkstreamShard;
   private readonly projects: CloudProjects;
   private readonly memories: CloudMemories;
+  private readonly reviews: CloudReviews;
   private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private readonly pendingCoordinatorStarts = new Set<string>();
@@ -1017,6 +1037,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.workstreamEvents = new WorkstreamEvents(ctx.storage.sql, this.workstreams);
     this.projects = new CloudProjects(ctx.storage.sql, this.workstreams);
     this.memories = new CloudMemories(ctx.storage.sql, this.workstreams);
+    this.reviews = new CloudReviews(ctx.storage.sql, this.workstreams);
     this.threadReports = new ThreadReports(ctx.storage.sql);
     this.watches = new WorkstreamWatches(ctx.storage.sql, this.workstreams, {
       active: (owner) => {
@@ -10832,5 +10853,413 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       await this.broadcastEvent({ type: "memory.upserted", memory });
     }
     return result;
+  }
+
+  private toCloudReviewSummary(detail: CloudReviewDetail): CloudReview {
+    const { responses: _r, events: _e, walkthrough: _w, ...summary } = detail;
+    return summary;
+  }
+
+  private resolveWorkstreamForReviewSync(review: CloudReviewDetail): string | null {
+    if (review.workstreamId) {
+      const ws = this.getWorkstreamRowSync(review.workstreamId);
+      if (ws && ws.status !== "archived") return ws.id;
+    }
+    const threadId = review.requestedThreadId ?? review.implementerThreadId;
+    if (threadId) {
+      for (const link of this.threadLinksSync(threadId)) {
+        const ws = this.getWorkstreamRowSync(link.workstream_id);
+        if (ws && ws.status !== "archived") return ws.id;
+      }
+    }
+    return null;
+  }
+
+  private async fileDeferredFindingsAsWorkstreamTasks(
+    review: CloudReviewDetail,
+    deferredFindings: ReadonlyArray<CloudReviewFinding>,
+    actor: CloudReviewActor,
+  ): Promise<CloudReviewDetail> {
+    if (deferredFindings.length === 0) return review;
+    const workstreamId = this.resolveWorkstreamForReviewSync(review);
+    if (!workstreamId) return review;
+    const authorUserId = actor.userId ?? review.requestedByUserId;
+    if (!authorUserId) return review;
+    const authorDisplayName =
+      actor.displayName ??
+      review.requestedByDisplayName ??
+      this.resolveMemberDisplayNameSync(authorUserId) ??
+      authorUserId;
+    const taskIdByFindingId = new Map<number, string>();
+    for (const finding of deferredFindings) {
+      const locText = finding.locations
+        .map((loc) =>
+          loc.startLine
+            ? `${loc.path}:${loc.startLine}${loc.endLine && loc.endLine > loc.startLine ? `-${loc.endLine}` : ""}`
+            : loc.path,
+        )
+        .join(", ");
+      const bodyParts = [
+        `Deferred from D7 Review #${review.number} (${review.title}), finding #${finding.id} (${finding.severity}).`,
+        finding.summary ? `\n${finding.summary}` : "",
+        finding.failureScenario ? `\nFailure scenario: ${finding.failureScenario}` : "",
+        locText ? `\nLocations: ${locText}` : "",
+        finding.decisionReason ? `\nDeferral note: ${finding.decisionReason}` : "",
+      ].filter(Boolean);
+      try {
+        const created = await this.addWorkstreamItem(workstreamId, {
+          kind: "task",
+          title: `[Review #${review.number}] ${finding.title}`,
+          body: bodyParts.join("\n"),
+          status: "todo",
+          priority: finding.severity === "important" ? "high" : "medium",
+          author: {
+            userId: authorUserId,
+            displayName: authorDisplayName,
+            avatarUrl: actor.avatarUrl ?? review.requestedByAvatarUrl ?? null,
+          },
+          prompt: bodyParts.join("\n"),
+        });
+        if (created?.item.id) {
+          taskIdByFindingId.set(finding.id, created.item.id);
+        }
+      } catch {
+        // Best-effort filing so closing a review never fails if workstream creation fails.
+      }
+    }
+    if (taskIdByFindingId.size === 0) return review;
+    return (
+      (await this.reviews.attachWorkstreamTasks(this.getOrgId(), review.id, taskIdByFindingId)) ??
+      review
+    );
+  }
+
+  private notifyOwningThreadOfReviewFeedback(
+    review: CloudReviewDetail,
+    actor: CloudReviewActor,
+    summary: string,
+    text: string,
+    deliveryKey: string,
+  ): void {
+    if (actor.kind !== "user") return;
+    const threadId = review.requestedThreadId ?? review.implementerThreadId;
+    const ownerUserId = review.requestedByUserId ?? actor.userId;
+    if (!threadId || !ownerUserId || !this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) return;
+    const deliver = async () => {
+      const machines = await userProfileStub(this.env, ownerUserId).machineList();
+      await Promise.allSettled(
+        machines.map(({ id }) =>
+          this.env.MACHINE_DO.getByName(id).deliverCloudReviewNotice({
+            owner: ownerUserId,
+            threadId,
+            environmentId: review.environmentId ?? null,
+            deliveryKey,
+            summary,
+            text,
+          }),
+        ),
+      );
+    };
+    this.ctx.waitUntil(deliver());
+  }
+
+  async listCloudReviews(options?: {
+    readonly threadId?: string | undefined;
+    readonly repo?: string | undefined;
+    readonly branch?: string | undefined;
+    readonly projectId?: string | undefined;
+    readonly workstreamId?: string | undefined;
+    readonly state?: CloudReviewState | undefined;
+    readonly limit?: number | undefined;
+  }): Promise<ReadonlyArray<CloudReview>> {
+    return this.reviews.listSync(this.getOrgId(), options);
+  }
+
+  async getCloudReviewDetail(idOrNumber: string | number): Promise<CloudReviewDetail | null> {
+    return this.reviews.getDetailSync(this.getOrgId(), idOrNumber);
+  }
+
+  async getCloudReviewDefaultReviewer(): Promise<CloudReviewDefaultReviewer> {
+    return this.reviews.getDefaultReviewerSync();
+  }
+
+  async setCloudReviewDefaultReviewer(
+    config: CloudReviewDefaultReviewer | null,
+  ): Promise<CloudReviewDefaultReviewer> {
+    return this.reviews.setDefaultReviewer(config);
+  }
+
+  async requestCloudReview(
+    input: CloudReviewRequestInput,
+    actor: CloudReviewActor,
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+  }> {
+    const orgId = this.getOrgId();
+    let projectId = input.projectId ?? null;
+    if (!projectId && input.repo) {
+      const repoKey = normalizeCloudProjectRepoKey(input.repo);
+      const repoSlug = normalizeCloudProjectRepoSlug(input.repo)?.toLowerCase();
+      if (repoKey || repoSlug) {
+        const orgProjects = this.projects.listSync(orgId, null, { includeArchived: false });
+        const matched = orgProjects.find(
+          (p) =>
+            (repoKey && p.repoCanonicalKey === repoKey) ||
+            (repoSlug && p.repoFullName?.toLowerCase() === repoSlug),
+        );
+        if (matched) projectId = matched.id;
+      }
+    }
+    let workstreamId = input.workstreamId ?? null;
+    if (!workstreamId && (input.requestedThreadId ?? actor.threadId)) {
+      const links = this.threadLinksSync((input.requestedThreadId ?? actor.threadId)!);
+      for (const link of links) {
+        const ws = this.getWorkstreamRowSync(link.workstream_id);
+        if (ws && ws.status !== "archived") {
+          workstreamId = ws.id;
+          break;
+        }
+      }
+    }
+    const review = await this.reviews.request(orgId, { ...input, projectId, workstreamId }, actor);
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(review),
+    });
+    return {
+      review,
+      defaultReviewer: this.reviews.getDefaultReviewerSync(),
+    };
+  }
+
+  async startCloudReviewReviewer(
+    idOrNumber: string | number,
+    input: {
+      readonly model?: string | undefined;
+      readonly subagent?: string | undefined;
+      readonly t3codeThreadId?: string | undefined;
+    },
+    actor: CloudReviewActor,
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly reviewer: CloudReviewReviewer;
+  } | null> {
+    const result = await this.reviews.startReviewer(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(result.review),
+    });
+    return result;
+  }
+
+  async reportCloudReviewFindings(
+    idOrNumber: string | number,
+    input: {
+      readonly reviewerId?: number | undefined;
+      readonly model?: string | undefined;
+      readonly subagent?: string | undefined;
+      readonly findings: ReadonlyArray<CloudReviewFindingInput>;
+    },
+    actor: CloudReviewActor,
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly addedFindings: ReadonlyArray<CloudReviewFinding>;
+  } | null> {
+    const result = await this.reviews.reportFindings(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(result.review),
+    });
+    return result;
+  }
+
+  async finishCloudReviewReviewer(
+    idOrNumber: string | number,
+    input: {
+      readonly reviewerId?: number | undefined;
+      readonly model?: string | undefined;
+      readonly subagent?: string | undefined;
+      readonly status?: "done" | "failed" | undefined;
+      readonly summary?: string | undefined;
+      readonly reason?: string | undefined;
+      readonly reportMarkdown?: string | undefined;
+    },
+    actor: CloudReviewActor,
+  ): Promise<{ readonly review: CloudReviewDetail; readonly autoClosed: boolean } | null> {
+    const result = await this.reviews.finishReviewer(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    const review = await this.fileDeferredFindingsAsWorkstreamTasks(
+      result.review,
+      result.deferredToFile,
+      actor,
+    );
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(review),
+    });
+    return { review, autoClosed: result.autoClosed };
+  }
+
+  async triageCloudReviewFindings(
+    idOrNumber: string | number,
+    mutation: CloudReviewTriageMutation,
+    actor: CloudReviewActor,
+  ): Promise<{ readonly review: CloudReviewDetail; readonly autoClosed: boolean } | null> {
+    const result = await this.reviews.triageFindings(this.getOrgId(), idOrNumber, mutation, actor);
+    if (!result) return null;
+    const review = await this.fileDeferredFindingsAsWorkstreamTasks(
+      result.review,
+      result.deferredToFile,
+      actor,
+    );
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(review),
+    });
+    if (actor.kind === "user" && mutation.quickAction) {
+      const label =
+        mutation.quickAction === "verify"
+          ? "Verify"
+          : mutation.quickAction === "fix_if_verified"
+            ? "Fix if verified"
+            : "Won't fix";
+      const ids = result.updatedFindings.map((f) => `#${f.id} (${f.title})`).join(", ");
+      const who = actor.displayName ?? "User";
+      this.notifyOwningThreadOfReviewFeedback(
+        review,
+        actor,
+        `D7 review #${review.number}`,
+        `[D7 Review #${review.number}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7_review_show (reviewId: "${review.id}").`,
+        `${review.id}:triage:${Date.now()}`,
+      );
+    }
+    return { review, autoClosed: result.autoClosed };
+  }
+
+  async lifecycleCloudReview(
+    idOrNumber: string | number,
+    action: "close" | "reopen" | "cancel",
+    reason: string | undefined,
+    actor: CloudReviewActor,
+  ): Promise<CloudReviewDetail | null> {
+    const result = await this.reviews.lifecycle(this.getOrgId(), idOrNumber, action, reason, actor);
+    if (!result) return null;
+    const review = await this.fileDeferredFindingsAsWorkstreamTasks(
+      result.review,
+      result.deferredToFile,
+      actor,
+    );
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(review),
+    });
+    return review;
+  }
+
+  async respondCloudReview(
+    idOrNumber: string | number,
+    input: {
+      readonly body: string;
+      readonly findingId?: number | undefined;
+      readonly stepIndex?: number | undefined;
+      readonly hunkId?: string | undefined;
+      readonly path?: string | undefined;
+      readonly line?: number | undefined;
+    },
+    actor: CloudReviewActor,
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly response: CloudReviewResponse;
+  } | null> {
+    const result = await this.reviews.addResponse(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(result.review),
+    });
+    const who = actor.displayName ?? "User";
+    const loc = input.findingId
+      ? ` on finding #${input.findingId}`
+      : input.path
+        ? ` on ${input.path}${input.line ? `:${input.line}` : ""}`
+        : "";
+    this.notifyOwningThreadOfReviewFeedback(
+      result.review,
+      actor,
+      `D7 review #${result.review.number}`,
+      `[D7 Review #${result.review.number}] ${who} commented${loc}:\n${result.response.body}`,
+      `${result.review.id}:resp:${result.response.id}`,
+    );
+    return result;
+  }
+
+  async submitCloudReview(
+    idOrNumber: string | number,
+    input: {
+      readonly verdict: CloudReviewSubmissionVerdict;
+      readonly comment?: string | undefined;
+      readonly comments?: ReadonlyArray<CloudReviewBatchCommentInput> | undefined;
+    },
+    actor: CloudReviewActor,
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly addedResponses: ReadonlyArray<CloudReviewResponse>;
+  } | null> {
+    const result = await this.reviews.submitReview(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(result.review),
+    });
+    const who = actor.displayName ?? "User";
+    const lines = [
+      `[D7 Review #${result.review.number}] ${who} submitted review (${input.verdict}):`,
+      ...result.addedResponses.map((r) => {
+        const prefix = r.findingId
+          ? `Finding #${r.findingId}: `
+          : r.path
+            ? `${r.path}${r.line ? `:${r.line}` : ""}: `
+            : "";
+        return `- ${prefix}${r.body}`;
+      }),
+    ];
+    this.notifyOwningThreadOfReviewFeedback(
+      result.review,
+      actor,
+      `D7 review #${result.review.number}`,
+      lines.join("\n"),
+      `${result.review.id}:submit:${result.addedResponses[result.addedResponses.length - 1]?.id ?? Date.now()}`,
+    );
+    return result;
+  }
+
+  async readCloudReviewResponses(
+    idOrNumber: string | number,
+    options?: {
+      readonly unreadOnly?: boolean | undefined;
+      readonly markRead?: boolean | undefined;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly responses: ReadonlyArray<CloudReviewResponse>;
+  } | null> {
+    return this.reviews.readResponses(this.getOrgId(), idOrNumber, options);
+  }
+
+  async setCloudReviewWalkthrough(
+    idOrNumber: string | number,
+    input: CloudReviewWalkthroughInput,
+    actor: CloudReviewActor,
+  ): Promise<CloudReviewDetail | null> {
+    const review = await this.reviews.setWalkthrough(this.getOrgId(), idOrNumber, input, actor);
+    if (!review) return null;
+    await this.broadcastEvent({
+      type: "review.upserted",
+      review: this.toCloudReviewSummary(review),
+    });
+    return review;
   }
 }
