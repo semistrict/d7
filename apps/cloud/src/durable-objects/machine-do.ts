@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 
 import { randomToken } from "../lib/crypto.ts";
@@ -54,7 +55,11 @@ import {
   questionsMigration,
 } from "../threads/Questions.ts";
 import { WebPrompts, webPromptsMigration } from "../threads/WebPrompts.ts";
-import { WorkstreamThreads, workstreamThreadsMigration } from "../threads/WorkstreamThreads.ts";
+import {
+  WorkstreamThreads,
+  workstreamThreadsMigration,
+  workstreamWatchHoldsMigration,
+} from "../threads/WorkstreamThreads.ts";
 
 type Reply = {
   status: number;
@@ -167,6 +172,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       questionsMigration,
       webPromptsMigration,
       workstreamThreadsMigration,
+      workstreamWatchHoldsMigration,
     ];
     let needsMorePrune = initialPrune.moreToPrune;
     try {
@@ -206,7 +212,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.workstreams = new WorkstreamThreads(ctx, {
       owner: () => this.machine?.owner ?? null,
       environmentId: () => this.machine?.environmentId ?? null,
-      machineId: () => this.ctx.id?.name ?? null,
+      machineId: () => this.selfMachineId(),
       hasThread: (threadId) => this.hasThread(threadId),
       orgIds: async (owner) =>
         (await userProfileStub(env, owner).listCachedOrgs()).map(({ orgId }) => orgId),
@@ -274,6 +280,8 @@ export class MachineDO extends DurableObject<AppEnv> {
         this.notifyOrgsConnectivity(true, { kind: "threads" });
       },
       holds: () => this.questions.holds(),
+      syncHolds: () => this.workstreams.syncHolds(),
+      syncHoldsSeq: () => this.workstreams.holdsSeq(),
       delivered: (delivery, outcome) => {
         if (delivery.id.startsWith(WORKSTREAM_WATCH_PREFIX) && outcome.type === "accepted") {
           const parsed = parseWatchDeliverySeq(delivery.id);
@@ -347,7 +355,12 @@ export class MachineDO extends DurableObject<AppEnv> {
         this.questions.review(report.threadId);
         this.workstreams.reported(report);
       },
-      released: (threadId, holdIds) => this.questions.released(threadId, holdIds),
+      released: (threadId, holdIds) => {
+        const questionHolds = holdIds.filter((id) => !id.startsWith(WORKSTREAM_WATCH_PREFIX));
+        const workstreamHolds = holdIds.filter((id) => id.startsWith(WORKSTREAM_WATCH_PREFIX));
+        if (questionHolds.length > 0) this.questions.released(threadId, questionHolds);
+        if (workstreamHolds.length > 0) this.workstreams.released(threadId, workstreamHolds);
+      },
     });
     this.questions.link = this.link;
     this.prompts.link = this.link;
@@ -435,6 +448,22 @@ export class MachineDO extends DurableObject<AppEnv> {
         }
       : null;
   }
+  private rememberMachineId(machineId?: string | null) {
+    const clean = machineId?.trim();
+    if (!clean) return;
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO machine_identity VALUES (1, ?)", clean);
+  }
+
+  private selfMachineId(): string | null {
+    return (
+      this.ctx.id?.name ??
+      this.ctx.storage.sql
+        .exec<{ machine_id: string }>("SELECT machine_id FROM machine_identity WHERE id = 1")
+        .toArray()[0]?.machine_id ??
+      null
+    );
+  }
+
   private notifyOrgsConnectivity(
     online: boolean,
     options?: {
@@ -448,7 +477,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     const owner = machine?.owner;
     const kind = options?.kind ?? "both";
     const seq = owner && kind !== "threads" ? this.nextStatusSeqSync() : undefined;
-    const machineId = this.ctx.id?.name ?? null;
+    const machineId = this.selfMachineId();
     if (!owner || !machineId || !this.env.USER_PROFILE_DO || !this.env.ORG_DO) return;
     const environmentId =
       options?.environmentId !== undefined
@@ -638,8 +667,36 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
 
   /** Call when threads of the owner entered or left a workstream. */
-  async workstreamsChanged(owner: string) {
+  async workstreamsChanged(owner: string, machineId?: string) {
+    this.rememberMachineId(machineId);
     if (this.machine?.owner === owner) await this.workstreams.refresh();
+  }
+
+  /** Call when workstream watch holds for the owner on this machine changed. */
+  async workstreamWatchesChanged(
+    owner: string,
+    machineId?: string,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly seq: number;
+        readonly holds: ReadonlyArray<{
+          readonly threadId: string;
+          readonly holds: ReadonlyArray<ThreadHold>;
+        }>;
+      }
+    | { readonly ok: false; readonly retry: boolean }
+  > {
+    this.rememberMachineId(machineId);
+    if (this.machine?.owner !== owner) return { ok: false, retry: false };
+    const ok = await this.workstreams.refresh();
+    // refreshOnce() already scheduled MachineDO's own durable retry alarm if OrgDO was unreachable.
+    if (!ok) return { ok: false, retry: false };
+    return {
+      ok: true,
+      seq: this.workstreams.holdsSeq(),
+      holds: this.workstreams.syncHolds(),
+    };
   }
   private hasThread(threadId: string) {
     return (
@@ -709,6 +766,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     environmentId: string,
     call: CloudCall,
   ): Promise<CloudCallResult | null> {
+    this.rememberMachineId(machineId);
     if (this.machine?.environmentId !== environmentId) return null;
     return this.questions.call(machineId, call);
   }
@@ -1434,6 +1492,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     const machine = this.machine;
     if (!machine) return new Response(null, { status: 404 });
     if (url.hostname === "threads.internal") {
+      this.rememberMachineId(request.headers.get("X-D7-Machine-Id"));
       return machine.environmentId === url.searchParams.get("id")
         ? this.link.accept()
         : new Response(null, { status: 409 });

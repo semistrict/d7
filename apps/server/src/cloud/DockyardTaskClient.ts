@@ -6,7 +6,9 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   DOCKYARD_THREAD_TOOLS_PATH,
+  DOCKYARD_WATCH_HOLD_HEADER,
   DockyardThreadTool,
+  WorkstreamWatchHoldSyncJson,
 } from "@t3tools/contracts/dockyardProtocol";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -44,10 +46,22 @@ import {
   makeDockyardApi,
   parseReply,
 } from "./dockyardApi.ts";
+import * as DockyardThreads from "./DockyardThreads.ts";
 
 const decodeThreadTools = Schema.decodeUnknownEffect(
   Schema.Struct({ tools: Schema.Array(DockyardThreadTool).check(Schema.isMaxLength(64)) }),
 );
+const decodeWatchHoldSyncOption = Schema.decodeUnknownOption(WorkstreamWatchHoldSyncJson);
+const WATCH_HOLD_HEADER_LOWER = DOCKYARD_WATCH_HOLD_HEADER.toLowerCase();
+
+function parseWatchHoldHeader(raw: string | undefined) {
+  if (!raw) return Option.none();
+  try {
+    return decodeWatchHoldSyncOption(decodeURIComponent(raw));
+  } catch {
+    return Option.none();
+  }
+}
 const WORKSTREAMS_PATH = "/api/dockyard/workstreams";
 const MAX_DIRTY_FILES = 20;
 const MAX_RELEVANT_PATHS = 20;
@@ -536,7 +550,22 @@ export class DockyardTaskClient extends Context.Service<
 >()("t3/cloud/DockyardTaskClient") {}
 
 const make = Effect.gen(function* () {
-  const { credentials, request, requestJson } = yield* makeDockyardApi;
+  const { credentials, request, requestJson, requestJsonWithHeaders } = yield* makeDockyardApi;
+  const dockyardThreads = yield* Effect.serviceOption(DockyardThreads.DockyardThreads);
+
+  const applyWatchHoldHeader = Effect.fnUntraced(function* (
+    headers: Readonly<Record<string, string | undefined>>,
+  ) {
+    if (Option.isNone(dockyardThreads)) return;
+    const callerThreadId = yield* CallingThread;
+    if (callerThreadId === undefined) return;
+    const parsed = parseWatchHoldHeader(
+      headers[WATCH_HOLD_HEADER_LOWER] ?? headers[DOCKYARD_WATCH_HOLD_HEADER],
+    );
+    if (Option.isNone(parsed)) return;
+    const callerId = ThreadId.make(callerThreadId);
+    yield* dockyardThreads.value.syncThreadHolds(callerId, parsed.value.holds, parsed.value.seq);
+  });
   // A new thread gets a fresh list. Repeated deferred searches share its lookup.
   const catalogs = yield* Cache.makeWith(
     (threadId: ThreadId) =>
@@ -944,13 +973,18 @@ const make = Effect.gen(function* () {
       Cache.get(catalogs, threadId).pipe(Effect.orElseSucceed(() => [])),
     ),
     callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")(function* (name, args) {
-      const result = yield* requestJson("POST", DOCKYARD_THREAD_TOOLS_PATH, {
-        name,
-        arguments: args,
-      });
+      const { data: result, headers } = yield* requestJsonWithHeaders(
+        "POST",
+        DOCKYARD_THREAD_TOOLS_PATH,
+        {
+          name,
+          arguments: args,
+        },
+      );
       if (name === "d7_set_workstream_coordinator" && args.active === true) {
         yield* ensureCoordinatorPersistentIdentity(args, result).pipe(Effect.ignore);
       }
+      yield* applyWatchHoldHeader(headers);
       return result;
     }),
     getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId) {
@@ -1009,7 +1043,13 @@ const make = Effect.gen(function* () {
     ),
     linkWorkstreamThread: Effect.fn("DockyardTaskClient.linkWorkstreamThread")(
       function* (workstreamId, payload) {
-        return yield* requestJson("POST", workstreamPath(workstreamId, "threads"), payload);
+        const { data: result, headers } = yield* requestJsonWithHeaders(
+          "POST",
+          workstreamPath(workstreamId, "threads"),
+          payload,
+        );
+        yield* applyWatchHoldHeader(headers);
+        return result;
       },
     ),
     unlinkWorkstreamThread: Effect.fn("DockyardTaskClient.unlinkWorkstreamThread")(

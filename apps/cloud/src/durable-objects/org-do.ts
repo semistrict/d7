@@ -17,6 +17,7 @@ import {
   type CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import type { WorkstreamWatchHoldSync } from "@t3tools/contracts/dockyardProtocol";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
@@ -650,6 +651,19 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
       )`,
     ],
   },
+  {
+    id: "025_pending_watch_sync",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS org_pending_watch_sync (
+        owner_user_id TEXT NOT NULL,
+        machine_id TEXT NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 1,
+        retry_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (owner_user_id, machine_id)
+      )`,
+    ],
+  },
   threadReportsMigration,
   workstreamWatchesMigration,
 ];
@@ -1060,6 +1074,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       deliver: ({ machine, owner, workstream }, delivery) =>
         this.env.MACHINE_DO.getByName(machine).queueWorkstreamNotice(owner, workstream, delivery),
       wakeChanged: () => this.recomputeNextAlarmSync(),
+      isCoordinator: (workstream, threadId) => {
+        const row = this.getWorkstreamRowSync(workstream);
+        const coord = row ? parseStoredCoordinator(row.coordinator_json) : null;
+        return coord !== null && coord.leaseState !== "released" && coord.threadId === threadId;
+      },
+      watchesChanged: (targets) => this.tellMachinesOfWatches(targets),
     });
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, orgMigrations);
@@ -2728,11 +2748,214 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const tell = async (owner: string) => {
       const machines = await userProfileStub(this.env, owner).machineList();
       await Promise.all(
-        machines.map(({ id }) => this.env.MACHINE_DO.getByName(id).workstreamsChanged(owner)),
+        machines.map(({ id }) => this.env.MACHINE_DO.getByName(id).workstreamsChanged(owner, id)),
       );
     };
     // A machine that misses this asks again when it next connects.
     this.ctx.waitUntil(Promise.allSettled([...ownerIds].map(tell)));
+  }
+
+  private readonly watchSyncGenerations = new Map<string, number>();
+
+  private nextWatchSyncGeneration(owner: string, machine: string): number {
+    const key = `${owner}:${machine}`;
+    const next = (this.watchSyncGenerations.get(key) ?? 0) + 1;
+    this.watchSyncGenerations.set(key, next);
+    return next;
+  }
+
+  private async notifyMachineWatches(
+    owner: string,
+    machine: string,
+    generation: number,
+    attempts = 0,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly seq: number;
+        readonly holds: ReadonlyArray<{
+          readonly threadId: string;
+          readonly holds: WorkstreamWatchHoldSync["holds"];
+        }>;
+      }
+    | { readonly ok: false; readonly retry: boolean }
+  > {
+    if (!this.env.MACHINE_DO || !owner || !machine) return { ok: false, retry: false };
+    const stub = this.env.MACHINE_DO.getByName(machine);
+    if (typeof stub.workstreamWatchesChanged !== "function") return { ok: false, retry: false };
+    let result:
+      | {
+          readonly ok: true;
+          readonly seq: number;
+          readonly holds: ReadonlyArray<{
+            readonly threadId: string;
+            readonly holds: WorkstreamWatchHoldSync["holds"];
+          }>;
+        }
+      | { readonly ok: false; readonly retry: boolean };
+    try {
+      const raw = await stub.workstreamWatchesChanged(owner, machine);
+      result = raw && typeof raw === "object" && "ok" in raw ? raw : { ok: false, retry: false };
+    } catch {
+      result = { ok: false, retry: true };
+    }
+    const key = `${owner}:${machine}`;
+    const latestGen = this.watchSyncGenerations.get(key) ?? generation;
+    if (result.ok || !result.retry) {
+      if (generation >= latestGen) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_pending_watch_sync WHERE owner_user_id = ? AND machine_id = ? AND generation <= ?",
+          owner,
+          machine,
+          generation,
+        );
+        this.recomputeNextAlarmSync();
+      }
+    } else {
+      const nextAttempts = attempts + 1;
+      if (nextAttempts >= 12) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_pending_watch_sync WHERE owner_user_id = ? AND machine_id = ? AND generation <= ?",
+          owner,
+          machine,
+          generation,
+        );
+      } else {
+        const delayMs = Math.min(300_000, 15_000 * 2 ** Math.min(nextAttempts - 1, 5));
+        this.ctx.storage.sql.exec(
+          `INSERT INTO org_pending_watch_sync (owner_user_id, machine_id, generation, retry_at, attempts)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (owner_user_id, machine_id) DO UPDATE SET
+             generation = MAX(generation, excluded.generation),
+             retry_at = excluded.retry_at,
+             attempts = excluded.attempts`,
+          owner,
+          machine,
+          generation,
+          Date.now() + delayMs,
+          nextAttempts,
+        );
+      }
+      this.recomputeNextAlarmSync();
+    }
+    return result;
+  }
+
+  private tellMachinesOfWatches(
+    targets: ReadonlyArray<{ readonly owner: string; readonly machine: string }>,
+  ): void {
+    if (!this.env.MACHINE_DO || targets.length === 0) return;
+    const unique = new Map<string, { readonly owner: string; readonly machine: string }>();
+    for (const target of targets) {
+      if (!target.owner || !target.machine) continue;
+      unique.set(`${target.owner}:${target.machine}`, target);
+    }
+    if (unique.size === 0) return;
+    const queued = [...unique.values()].map(({ owner, machine }) => ({
+      owner,
+      machine,
+      generation: this.nextWatchSyncGeneration(owner, machine),
+    }));
+    this.ctx.waitUntil(
+      Promise.allSettled(
+        queued.map(({ owner, machine, generation }) =>
+          this.notifyMachineWatches(owner, machine, generation),
+        ),
+      ),
+    );
+  }
+
+  private async flushPendingWatchSyncs(now: number): Promise<void> {
+    if (!this.env.MACHINE_DO) return;
+    const due = this.ctx.storage.sql
+      .exec<{
+        owner_user_id: string;
+        machine_id: string;
+        generation: number;
+        attempts: number;
+      }>(
+        `SELECT owner_user_id, machine_id, generation, attempts
+         FROM org_pending_watch_sync
+         WHERE retry_at <= ?
+         ORDER BY retry_at ASC
+         LIMIT 25`,
+        now,
+      )
+      .toArray();
+    for (const row of due) {
+      await this.notifyMachineWatches(
+        row.owner_user_id,
+        row.machine_id,
+        row.generation,
+        row.attempts,
+      );
+    }
+  }
+
+  private workstreamWatchMetaSync(workstreamId: string) {
+    const row = this.getWorkstreamRowSync(workstreamId);
+    if (!row) return null;
+    const coordinator = parseStoredCoordinator(row.coordinator_json);
+    const activeCoordinator =
+      coordinator && coordinator.leaseState !== "released" ? coordinator : null;
+    return {
+      title: row.title,
+      archived: row.status === "archived",
+      coordinatorThreadId: activeCoordinator?.threadId ?? null,
+      coordinatorPendingStart: activeCoordinator?.pendingStartAckSeq != null,
+    };
+  }
+
+  async syncMachineWatchHolds(
+    owner: string,
+    machineId: string,
+    threadId: string,
+  ): Promise<WorkstreamWatchHoldSync | null> {
+    if (!this.env.MACHINE_DO || !owner || !machineId) return null;
+    const generation = this.nextWatchSyncGeneration(owner, machineId);
+    const result = await this.notifyMachineWatches(owner, machineId, generation);
+    if (!result.ok) return null;
+    const entry = result.holds.find((candidate) => candidate.threadId === threadId);
+    return {
+      holds: entry ? [...entry.holds] : [],
+      seq: result.seq,
+    };
+  }
+
+  async workstreamWatchHoldsOf(owner: string, machineId: string) {
+    if (this.readActiveMemberAccessSync(owner) === null) return [];
+    return this.watches.watchHoldsForMachine(owner, machineId, (workstreamId) =>
+      this.workstreamWatchMetaSync(workstreamId),
+    );
+  }
+
+  async releaseWorkstreamWatchHold(
+    workstreamId: string,
+    owner: string,
+    machineId: string,
+    threadId: string,
+    holdGen: string,
+  ): Promise<void> {
+    if (this.readActiveMemberAccessSync(owner) === null) return;
+    const meta = this.workstreamWatchMetaSync(workstreamId);
+    const isCoordinator = meta?.coordinatorThreadId === threadId;
+    const released = await this.watches.releaseHold(
+      workstreamId,
+      { machine: machineId, watcher: threadId, owner },
+      holdGen,
+      isCoordinator,
+    );
+    if (released && !isCoordinator && this.env.MACHINE_DO) {
+      await Promise.resolve()
+        .then(() =>
+          this.env.MACHINE_DO.getByName(machineId).recallWorkstreamNotice(
+            owner,
+            threadId,
+            workstreamId,
+          ),
+        )
+        .catch(() => undefined);
+    }
   }
 
   /** Every link of a thread, with the owner its access record names if it has one. */
@@ -3161,6 +3384,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
       this.tellMachinesOfLinks([], removedOwners);
     }
+    if (coord.ownerUserId && coord.machineId) {
+      this.tellMachinesOfWatches([{ owner: coord.ownerUserId, machine: coord.machineId }]);
+    }
   }
 
   async acknowledgeCoordinatorEvents(
@@ -3184,6 +3410,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         coordinator_json: JSON.stringify(next),
       }),
     );
+    if (coord.ownerUserId && coord.machineId) {
+      this.tellMachinesOfWatches([{ owner: coord.ownerUserId, machine: coord.machineId }]);
+    }
   }
 
   private readonly machineReconcileEpochByOwner = new Map<string, number>();
@@ -4392,7 +4621,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const nextWatcher = toWatcher(next);
     if (nextWatcher) {
-      await this.watches.watch(wsId, nextWatcher);
+      await this.watches.watch(wsId, nextWatcher, undefined, undefined, { coordinator: true });
       if (inheritedLaunches.length > 0) {
         await this.watches.seedLaunches(wsId, nextWatcher, inheritedLaunches);
       }
@@ -4450,7 +4679,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const current = this.getWorkstreamRowSync(workstream);
     if (!current || current.status === "archived") return null;
     const sanitizedFilter = sanitizeWorkstreamWatchFilter(filter);
-    await this.watches.watch(workstream, who, undefined, sanitizedFilter);
+    await this.watches.watch(workstream, who, undefined, sanitizedFilter, { explicit: true });
     // The snapshot and subscription overlap so results that beat registration are visible now.
     const detail = await this.getWorkstream(
       workstream,
@@ -5856,8 +6085,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
+    const pendingWatchSyncRow = this.ctx.storage.sql
+      .exec<{ next_at: number | null }>(
+        "SELECT MIN(retry_at) AS next_at FROM org_pending_watch_sync WHERE retry_at > 0",
+      )
+      .toArray()[0];
+
     const candidates = [
       this.watches.nextWake(),
+      pendingWatchSyncRow?.next_at,
       autoFileRow?.next_at,
       scheduledRow?.next_at,
       claimRow?.next_at,
@@ -6113,6 +6349,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     await this.watches.flush(now);
+    await this.flushPendingWatchSyncs(now);
     this.recomputeNextAlarmSync();
   }
 

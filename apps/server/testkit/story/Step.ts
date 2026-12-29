@@ -1,5 +1,7 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Delivery, ThreadRecap } from "@t3tools/contracts/dockyardProtocol";
+import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -239,7 +241,7 @@ export const cloudDelivers = (
   id: string,
   text: string,
   options: Partial<
-    Pick<Delivery, "mode" | "notice" | "sender" | "author" | "policy" | "dispatchUntil">
+    Pick<Delivery, "mode" | "notice" | "sender" | "author" | "policy" | "dispatchUntil" | "holdId">
   > & {
     readonly releases?: string;
   } = {},
@@ -298,6 +300,8 @@ export const cloudDescribes = (threadId: ThreadId, recap: ThreadRecap | null = n
 export const cloudReconnects = (welcome: {
   readonly follow?: ReadonlyArray<ThreadId>;
   readonly holds?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly syncHolds?: Readonly<Record<string, ReadonlyArray<ThreadHold>>>;
+  readonly syncHoldsSeq?: number;
 }): Step =>
   cloudStep("cloud reconnects", ({ cloud, ids }) =>
     cloud.reconnect({
@@ -306,6 +310,34 @@ export const cloudReconnects = (welcome: {
         threadId: ThreadId.make(threadId),
         holdIds: names.map((name) => ids.get(name) ?? name),
       })),
+      ...(welcome.syncHolds === undefined
+        ? {}
+        : {
+            syncHolds: Object.entries(welcome.syncHolds).map(([threadId, holds]) => ({
+              threadId: ThreadId.make(threadId),
+              holds: [...holds],
+            })),
+          }),
+      ...(welcome.syncHoldsSeq === undefined ? {} : { syncHoldsSeq: welcome.syncHoldsSeq }),
+    }),
+  );
+
+export const cloudSyncsHolds = (
+  holdsByThread: Readonly<Record<string, ReadonlyArray<ThreadHold>>>,
+  seq?: number,
+): Step =>
+  cloudStep("cloud syncs workstream holds", ({ cloud }) =>
+    Effect.gen(function* () {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* cloud.say({
+        type: "sync-holds",
+        holds: Object.entries(holdsByThread).map(([threadId, holds]) => ({
+          threadId: ThreadId.make(threadId),
+          holds: [...holds],
+        })),
+        ...(seq === undefined ? {} : { seq }),
+        now,
+      });
     }),
   );
 

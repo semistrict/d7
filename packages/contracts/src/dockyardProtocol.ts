@@ -29,9 +29,16 @@ export const DOCKYARD_CALL_PATH = "/_d7/call";
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
-export const DOCKYARD_PROTOCOL_VERSION = 3;
+export const DOCKYARD_PROTOCOL_VERSION = 4;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
+export const DOCKYARD_WATCH_HOLD_HEADER = "X-D7-Watch-Hold";
+export const WorkstreamWatchHoldSync = Schema.Struct({
+  holds: Schema.Array(ThreadHold),
+  seq: NonNegativeInt,
+});
+export type WorkstreamWatchHoldSync = typeof WorkstreamWatchHoldSync.Type;
+export const WorkstreamWatchHoldSyncJson = Schema.fromJsonString(WorkstreamWatchHoldSync);
 export const DockyardThreadTool = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^d7_[a-z][a-z0-9_]{0,60}$/)),
   description: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
@@ -117,6 +124,8 @@ export const Delivery = Schema.Struct({
   ),
   /** The hold this message ends, in the same step. Without that hold nobody waits for it. */
   releases: Schema.optional(ThreadHoldId),
+  /** Workstream watch hold generation that produced this wake, if any. */
+  holdId: Schema.optional(ThreadHoldId),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -273,7 +282,20 @@ export const CloudFrame = Schema.Union([
     describe: Schema.optional(Schema.Array(DescribedThread)),
     /** Every hold the cloud still means to end. The machine ends its others itself. */
     holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holdIds: Schema.Array(ThreadHoldId) })),
+    /** Cloud-synced holds (such as active workstream watches) that the machine should keep open. */
+    syncHolds: Schema.optional(
+      Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
+    ),
+    /** Monotonic sequence for cloud-synced holds, used to ignore stale out-of-order snapshots. */
+    syncHoldsSeq: Schema.optional(NonNegativeInt),
     /** The cloud's clock, for a hold opened while this was on its way. */
+    now: IsoDateTime,
+  }),
+  /** Replaces the set of cloud-synced holds (such as workstream watches) on this machine. */
+  Schema.Struct({
+    type: Schema.Literal("sync-holds"),
+    holds: Schema.Array(Schema.Struct({ threadId: ThreadId, holds: Schema.Array(ThreadHold) })),
+    seq: Schema.optional(NonNegativeInt),
     now: IsoDateTime,
   }),
   /** The threads to report on, replacing the list before. */

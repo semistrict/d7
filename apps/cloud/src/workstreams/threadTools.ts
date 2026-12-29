@@ -1,4 +1,8 @@
-import type { DockyardThreadTool } from "@t3tools/contracts/dockyardProtocol";
+import {
+  DOCKYARD_WATCH_HOLD_HEADER,
+  type DockyardThreadTool,
+  type WorkstreamWatchHoldSync,
+} from "@t3tools/contracts/dockyardProtocol";
 import {
   WORKSTREAM_WATCH_EVENT_CATEGORIES,
   WORKSTREAM_WATCH_MAX_FILTER_THREADS,
@@ -27,6 +31,14 @@ interface ThreadTool extends DockyardThreadTool {
 }
 
 const WATCH_ALLOWED_KEYS = new Set(["workstreamId", "threadIds", "events"]);
+
+function jsonWithWatchHold(body: unknown, watchHoldSync: WorkstreamWatchHoldSync | null): Response {
+  const headers: Record<string, string> = {};
+  if (watchHoldSync !== null) {
+    headers[DOCKYARD_WATCH_HOLD_HEADER] = encodeURIComponent(JSON.stringify(watchHoldSync));
+  }
+  return Response.json(body, { headers });
+}
 
 const watch = (watching: boolean): ThreadTool => ({
   name: watching ? "d7_watch_workstream" : "d7_unwatch_workstream",
@@ -71,16 +83,16 @@ const watch = (watching: boolean): ThreadTool => ({
       if (Object.keys(args).length !== 1)
         return Response.json({ error: "Pass only workstreamId." }, { status: 400 });
       const result = await org.setWorkstreamWatch(id, caller, false);
-      return result
-        ? Response.json(result)
-        : Response.json({ error: "Active workstream not found." }, { status: 404 });
+      if (!result) return Response.json({ error: "Active workstream not found." }, { status: 404 });
+      const sync = await org.syncMachineWatchHolds(caller.owner, caller.machine, caller.watcher);
+      return jsonWithWatchHold(result, sync);
     }
     const parsed = parseWorkstreamWatchFilter(args, WATCH_ALLOWED_KEYS);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
     const result = await org.setWorkstreamWatch(id, caller, true, parsed.filter);
-    return result
-      ? Response.json(result)
-      : Response.json({ error: "Active workstream not found." }, { status: 404 });
+    if (!result) return Response.json({ error: "Active workstream not found." }, { status: 404 });
+    const sync = await org.syncMachineWatchHolds(caller.owner, caller.machine, caller.watcher);
+    return jsonWithWatchHold(result, sync);
   },
 });
 
