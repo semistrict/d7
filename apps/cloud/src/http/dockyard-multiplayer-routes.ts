@@ -1,9 +1,10 @@
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  parseWorkstreamWatchFilter,
   sanitizeWorkstreamThreadDefaults,
-  sanitizeWorkstreamWatchFilter,
   WORKSTREAM_SYNC_BATCH,
   type WorkstreamThreadDefaults,
+  type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
 import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
@@ -187,12 +188,21 @@ export async function handleDockyardMultiplayerRoutes(
     if (method !== "PUT" && method !== "DELETE") return json({ error: "Method not allowed." }, 405);
     if (!canWrite || !source)
       return json({ error: "A thread on a linked machine with write access is required." }, 403);
-    const body = method === "PUT" ? await readOptionalJsonObject(request) : null;
+    let filter: WorkstreamWatchFilter | undefined;
+    if (method === "PUT") {
+      const body = await readOptionalJsonObject(request);
+      if (body === null) {
+        return json({ error: "Expected a JSON object body." }, 400);
+      }
+      const parsed = parseWorkstreamWatchFilter(body);
+      if (!parsed.ok) return json({ error: parsed.error }, 400);
+      filter = parsed.filter;
+    }
     const result = await orgDo.setWorkstreamWatch(
       decodeURIComponent(watchMatch[1]),
       source,
       method === "PUT",
-      sanitizeWorkstreamWatchFilter(body),
+      filter,
     );
     return result ? json(result) : json({ error: "Active workstream not found." }, 404);
   }

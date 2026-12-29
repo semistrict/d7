@@ -53,6 +53,7 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -148,6 +149,7 @@ export interface CoordinatorLaunchEnv {
   readonly serverSettings?: ServerSettings.ServerSettingsService["Service"] | undefined;
   readonly providerRegistry?: ProviderRegistry.ProviderRegistry["Service"] | undefined;
   readonly managedFolders?: ManagedProjectFolders.ManagedProjectFolders["Service"] | undefined;
+  readonly pullRequestSync?: PullRequestSyncReactor.PullRequestSyncReactor["Service"] | undefined;
 }
 
 const COORDINATOR_NAME_MAX_CHARS = 80;
@@ -879,6 +881,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       describe: ReadonlyArray<DescribedThread> = [],
     ) {
       followed = new Set(threadIds);
+      if (coordinatorEnv?.pullRequestSync?.setExternalWatchedThreads !== undefined) {
+        yield* coordinatorEnv.pullRequestSync.setExternalWatchedThreads(followed);
+      }
       for (const threadId of lastReports.keys()) {
         if (!followed.has(threadId)) lastReports.delete(threadId);
       }
@@ -1111,11 +1116,15 @@ export const layer = Layer.effect(
     const managedFolders = Option.getOrUndefined(
       yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders),
     );
+    const pullRequestSync = Option.getOrUndefined(
+      yield* Effect.serviceOption(PullRequestSyncReactor.PullRequestSyncReactor),
+    );
     return yield* make(launches, {
       projectStore,
       serverSettings,
       providerRegistry,
       managedFolders,
+      pullRequestSync,
     });
   }),
 );

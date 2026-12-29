@@ -896,6 +896,42 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         wakes = yield* monitorWakesFor(watcher);
         assert.equal(wakes.length, 6);
         assert.include(wakes[5]!.text, "Thread was unsettled");
+
+        // 7. Initial watch snapshot surfaces already-settled targets and merged PRs (with isDraft).
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("settle-worker-again")),
+          threadId: worker,
+        });
+        const watcher2 = yield* createThread(projectId, "tw-watcher-snapshot", "Late Watcher");
+        const initial = yield* watches.watch(scopeFor(watcher2), { threadId: worker });
+        assert.equal(initial.targets[0]!.settled, true);
+        assert.equal(initial.targets[0]!.pullRequests?.[0]?.state, "merged");
+        assert.equal(initial.targets[0]!.pullRequests?.[0]?.isDraft, false);
+        assert.include(initial.next ?? "", "Check the finished or blocked targets now");
+
+        // 8. Group watch wakes when a newly added idle member settles before first evaluation.
+        const group = { id: "group-fast-settle", name: "Fast Settle Group" };
+        const groupWatcher = yield* createThread(projectId, "tw-group-watcher", "Group Coord");
+        yield* watches.watch(scopeFor(groupWatcher), { groupId: group.id });
+        const fastMember = yield* createThread(projectId, "tw-group-fast-member", "Fast Member");
+        yield* engine.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make(nextId("set-fast-member-group")),
+          threadId: fastMember,
+          group,
+        });
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("settle-fast-member")),
+          threadId: fastMember,
+        });
+        yield* reactor.evaluateWatcher(groupWatcher);
+        const groupWakes = yield* monitorWakesFor(groupWatcher);
+        assert.equal(groupWakes.length, 1);
+        assert.include(groupWakes[0]!.text, "Thread was settled.");
       }),
   );
 

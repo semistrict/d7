@@ -45,6 +45,8 @@ export interface WatchChange {
   readonly prChecks?: string | null | undefined;
   readonly prReview?: string | null | undefined;
   readonly failed?: boolean | undefined;
+  /** True when queued specifically for an outstanding launch (bypasses ongoing filter narrowing). */
+  readonly forLaunch?: boolean | undefined;
 }
 
 interface WatchHost {
@@ -143,6 +145,10 @@ function threadStatusTransition(
   const isClosed = CLOSED_STATUSES.has(report.status);
   const wasClosed = prevStatus === "settled" || prevStatus === "archived";
 
+  // Restoring an archived thread that was settled reports archived -> settled; classify as unarchived.
+  if (prevStatus === "archived" && report.status === "settled") {
+    return { topic: "unarchived" };
+  }
   // Reopening a settled or archived thread is a lifecycle transition, never suppressed by fromWatch.
   if (wasClosed && !isClosed) {
     return {
@@ -214,52 +220,88 @@ export class WorkstreamWatches {
     };
   }
 
+  watchersForOwner(workstream: string, owner: string): ReadonlyArray<Watcher> {
+    return this.watchRows(workstream)
+      .filter((row) => row.owner === owner)
+      .map(({ machine, watcher, owner: rowOwner, login }) => ({
+        machine,
+        watcher,
+        owner: rowOwner,
+        login,
+      }));
+  }
+
   async watch(workstream: string, who: Watcher, launch?: string, filter?: WorkstreamWatchFilter) {
     if (launch === who.watcher) return;
     const sanitizedFilter =
       launch === undefined ? sanitizeWorkstreamWatchFilter(filter) : undefined;
+    let clearedDue = false;
     await this.shard.write(async (db) => {
       const row = this.lookup(workstream, who, "watch");
       const launches = new Set(row ? launchesOf(row) : []);
       if (launch !== undefined) launches.add(launch);
+      const nextFilterThreadsJson = sanitizedFilter?.threadIds
+        ? JSON.stringify(sanitizedFilter.threadIds)
+        : null;
+      const nextFilterEventsJson = sanitizedFilter?.events
+        ? JSON.stringify(sanitizedFilter.events)
+        : null;
       const filterFields =
         launch === undefined
           ? {
-              filter_threads_json: sanitizedFilter?.threadIds
-                ? JSON.stringify(sanitizedFilter.threadIds)
-                : null,
-              filter_events_json: sanitizedFilter?.events
-                ? JSON.stringify(sanitizedFilter.events)
-                : null,
+              filter_threads_json: nextFilterThreadsJson,
+              filter_events_json: nextFilterEventsJson,
             }
           : {};
-      const fields = {
-        login: who.login,
-        ongoing: launch === undefined ? 1 : (row?.ongoing ?? 0),
-        launches: JSON.stringify([...launches]),
-        ...filterFields,
-      };
-      if (row) await db.patch("workstreamWatches", row.id, fields);
-      else
+      if (row) {
+        const updatedRow: Row = { ...row, ...filterFields };
+        let pendingFields: Record<string, unknown> = {};
+        if (launch === undefined) {
+          const existingChanges = changesOf(row);
+          if (existingChanges.length > 0) {
+            const reconciled = existingChanges.filter(
+              (change) => change.forLaunch === true || matchesFilter(updatedRow, change),
+            );
+            if (reconciled.length === 0) {
+              pendingFields = {
+                changes: "[]",
+                delivery: null,
+                due: null,
+                first_change_at: null,
+              };
+              clearedDue = row.due !== null;
+            } else if (reconciled.length !== existingChanges.length) {
+              pendingFields = { changes: JSON.stringify(reconciled) };
+            }
+          }
+        }
+        await db.patch("workstreamWatches", row.id, {
+          login: who.login,
+          ongoing: launch === undefined ? 1 : (row.ongoing ?? 0),
+          launches: JSON.stringify([...launches]),
+          ...filterFields,
+          ...pendingFields,
+        });
+      } else {
         await db.insert("workstreamWatches", {
           workstream,
           machine: who.machine,
           watcher: who.watcher,
           owner: who.owner,
-          ...fields,
+          login: who.login,
+          ongoing: launch === undefined ? 1 : 0,
+          launches: JSON.stringify([...launches]),
           changes: "[]",
           delivery: null,
           due: null,
           first_change_at: null,
           kind: "watch",
-          filter_threads_json: sanitizedFilter?.threadIds
-            ? JSON.stringify(sanitizedFilter.threadIds)
-            : null,
-          filter_events_json: sanitizedFilter?.events
-            ? JSON.stringify(sanitizedFilter.events)
-            : null,
+          filter_threads_json: nextFilterThreadsJson,
+          filter_events_json: nextFilterEventsJson,
         });
+      }
     });
+    if (clearedDue) this.host.wakeChanged();
   }
 
   async stop(workstream: string, who?: Watcher) {
@@ -289,6 +331,7 @@ export class WorkstreamWatches {
         const unlinkChange: WatchChange = {
           topic: launched ? "Launched thread left the workstream" : "thread unlinked",
           eventType: "thread.unlinked",
+          ...(launched ? { forLaunch: true } : {}),
         };
         const ongoingMatches =
           row.ongoing === 1 && matchesFilter(row, { ...unlinkChange, threadId });
@@ -410,6 +453,7 @@ export class WorkstreamWatches {
           ...(options?.statusEventSeq !== undefined ? { seq: options.statusEventSeq } : {}),
           threadId,
           ...(transition.failed ? { failed: true } : {}),
+          ...(launched ? { forLaunch: true } : {}),
         };
         const finished =
           transition.topic !== "needs-user" &&
@@ -561,9 +605,15 @@ export class WorkstreamWatches {
         ? this.host.filterLivePrChanges
           ? this.host.filterLivePrChanges(row.workstream, row.watcher, rawChanges)
           : rawChanges
-        : rawChanges.filter(
-            ({ threadId }) => !threadId || this.host.visible(row, row.workstream, threadId),
-          );
+        : rawChanges.filter((change) => {
+            if (change.threadId && !this.host.visible(row, row.workstream, change.threadId)) {
+              return false;
+            }
+            if (change.forLaunch === true) return true;
+            // thread.unlinked intentionally omits threadId so visibility checks pass; its filter was checked on enqueue.
+            if (change.eventType === "thread.unlinked" && !change.threadId) return true;
+            return matchesFilter(row, change);
+          });
 
       // If an owning thread settled during the PR debounce window, re-route its live PR events
       // to workstream watchers (and coordinator auto-start on failures) instead of waking a settled thread.
@@ -639,7 +689,7 @@ export class WorkstreamWatches {
 function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delivery {
   const waiting = launchesOf(row).length;
   const failed = changes.some(({ topic, failed: isFailed }) => topic === "failed" || isFailed);
-  // Keep thread-scoped changes free of titles/PR URLs so revoked thread metadata never leaks offline.
+  // Keep thread-scoped changes opaque in queued wakes so revoked thread metadata or PR details never leak offline.
   const safeChanges = changes.map((change) =>
     change.threadId
       ? {
@@ -647,10 +697,6 @@ function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delive
           ...(change.eventType ? { eventType: change.eventType } : {}),
           ...(change.seq !== undefined ? { seq: change.seq } : {}),
           threadId: change.threadId,
-          ...(change.prState !== undefined ? { prState: change.prState } : {}),
-          ...(change.prIsDraft !== undefined ? { prIsDraft: change.prIsDraft } : {}),
-          ...(change.prChecks !== undefined ? { prChecks: change.prChecks } : {}),
-          ...(change.prReview !== undefined ? { prReview: change.prReview } : {}),
           ...(change.failed ? { failed: true } : {}),
         }
       : {

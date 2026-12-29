@@ -46,17 +46,20 @@ function mcpThreadStatus(shell: OrchestrationV2ThreadShell): OrchestratorMcpThre
 function targetPullRequests(
   links: OrchestrationV2ThreadShell["pullRequests"],
 ): ReadonlyArray<OrchestratorMcpThreadPullRequest> | undefined {
-  const open = visibleThreadPullRequests(links ?? []).filter(
-    (link) => link.snapshot === null || link.snapshot.state === "open",
-  );
-  if (open.length === 0) return undefined;
-  return open.slice(0, MAX_LISTED_PRS).map((link) => ({
+  const visible = visibleThreadPullRequests(links ?? []);
+  if (visible.length === 0) return undefined;
+  const ordered = [
+    ...visible.filter((link) => link.snapshot === null || link.snapshot.state === "open"),
+    ...visible.filter((link) => link.snapshot !== null && link.snapshot.state !== "open"),
+  ];
+  return ordered.slice(0, MAX_LISTED_PRS).map((link) => ({
     host: link.host,
     repository: link.repository,
     number: link.number,
     url: link.url,
     source: link.source,
     state: link.snapshot?.state ?? null,
+    ...(link.snapshot !== null ? { isDraft: link.snapshot.isDraft } : {}),
     watching: link.watch !== undefined,
     watchStartedAt: link.watch?.startedAt ?? null,
   }));
@@ -85,6 +88,7 @@ function targetStatusFromShell(
     title: shell.title,
     link: formatThreadLink({ environmentId: scope.environmentId, threadId: shell.id }, shell.title),
     status: mcpThreadStatus(shell),
+    settled: shell.settledOverride === "settled" || shell.settledAt !== null,
     latestRunId: shell.latestRunId,
     waitingForInput: shell.pendingRuntimeRequest !== null,
     ...(shell.pendingRuntimeRequest === null
@@ -435,7 +439,10 @@ const make = Effect.gen(function* () {
           target.status === "failed" ||
           target.status === "interrupted" ||
           target.status === "cancelled" ||
-          target.waitingForInput,
+          target.waitingForInput ||
+          target.settled === true ||
+          target.pullRequests?.some((pr) => pr.state === "merged" || pr.state === "closed") ===
+            true,
       );
       const next = needsImmediateAttention
         ? "Check the finished or blocked targets now. Watches wake you only on later changes. Unwatch when done."

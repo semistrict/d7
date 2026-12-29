@@ -629,17 +629,21 @@ export function evaluateThreadWatch(input: {
       const activityMs = Date.parse(member.lastActivityAt);
       const recentEvent =
         !Number.isNaN(watchStartedMs) && !Number.isNaN(activityMs) && activityMs > watchStartedMs;
+      const hasTerminalRun =
+        member.status === "failed" ||
+        member.status === "interrupted" ||
+        member.status === "cancelled" ||
+        member.status === "completed";
       if (
         recentEvent &&
-        (member.status === "failed" ||
-          member.status === "interrupted" ||
-          member.status === "cancelled" ||
-          member.status === "completed" ||
-          member.pendingRequestCount > 0)
+        (hasTerminalRun ||
+          member.pendingRequestCount > 0 ||
+          member.settled ||
+          member.pullRequests.length > 0)
       ) {
         const freshBaseline: ThreadWatchObservedThread = {
           threadId: member.threadId,
-          status: "running",
+          status: hasTerminalRun ? "running" : member.status,
           latestRunId: null,
           reportedRunId: null,
           hadPendingBackgroundWork: false,

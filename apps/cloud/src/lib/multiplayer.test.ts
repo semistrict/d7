@@ -6927,7 +6927,7 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
       { ...viewer, sessionMethod: "machine-proxy" },
     );
 
-  // Invalid filter values are rejected with 400.
+  // Invalid filter values are rejected with 400 on BOTH MCP thread tools and HTTP PUT /watch.
   const badEventsRes = await callTool(
     {
       name: "d7_watch_workstream",
@@ -6939,7 +6939,35 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   );
   expect(badEventsRes?.status).toBe(400);
 
-  // Valid filtered watch for Bob (cross-user, cross-machine).
+  const putWatch = (body: string, viewer = bob, threadId = "bob-coord", machineKey = bobKey) =>
+    handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/watch`, {
+        method: "PUT",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": threadId,
+          "Content-Type": "application/json",
+        },
+        body,
+      }),
+      sharedEnv,
+      { ...viewer, sessionMethod: "machine-proxy" },
+    );
+  expect((await putWatch("{invalid json"))?.status).toBe(400);
+  expect((await putWatch(JSON.stringify({ events: ["bogus"] })))?.status).toBe(400);
+  expect((await putWatch(JSON.stringify({ extra: true })))?.status).toBe(400);
+  // Empty body preserves backwards-compatible watch-all.
+  expect((await putWatch(""))?.status).toBe(200);
+
+  // Queue a note on Bob's unfiltered watch, then narrow the watch before flush:
+  // the pending note must be reconciled away and NOT delivered!
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Queued before narrowing",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  });
+
+  // Narrow Bob's watch to alice-pr-thread and PR/lifecycle events (cross-user, cross-machine).
   const bobWatchRes = await callTool(
     {
       name: "d7_watch_workstream",
@@ -6972,7 +7000,7 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
     true,
   );
 
-  // 1. Workstream item note & unrelated thread completion must NOT wake Bob (filtered out).
+  // 1. Workstream item note (both queued-before-narrowing & new) & unrelated thread completion must NOT wake Bob.
   await orgDo.addWorkstreamItem(ws.id, {
     kind: "note",
     title: "Routine note",
@@ -7064,15 +7092,43 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   expect(bobPrWakes).toHaveLength(1);
   expect(bobPrWakes[0]!.delivery.text).toContain("pr.opened");
   expect(bobPrWakes[0]!.delivery.text).toContain("pr.state_changed");
-  expect(bobPrWakes[0]!.delivery.text).toContain('"prState":"merged"');
+  // Queued offline wake stays opaque (no private PR state/title/URL embedded); Bob reads full detail via events API.
+  expect(bobPrWakes[0]!.delivery.text).not.toContain('"prState"');
+  expect(bobPrWakes[0]!.delivery.text).not.toContain("Cross-repo backend");
+  const bobEvents = orgDo.listWorkstreamEvents(ws.id, {
+    userId: bob.userId,
+    userLogin: bob.githubLogin,
+    canWrite: true,
+  });
+  expect(
+    bobEvents?.events.some((e) => e.type === "pr.state_changed" && e.payload?.state === "merged"),
+  ).toBe(true);
   ackDeliveries(bobMachine, bobSocket);
+
+  // If Alice's machine refuses the direct PR merge notice after local settlement, Bob must NOT get a duplicate wake!
+  const alicePrDeliveries = deliveriesFor(aliceSocket, "alice-pr-thread");
+  expect(alicePrDeliveries.length).toBeGreaterThanOrEqual(1);
+  const mergedDirect = alicePrDeliveries.at(-1)!;
+  aliceMachine.webSocketMessage(
+    aliceSocket as unknown as WebSocket,
+    encodeMachineFrame({
+      type: "delivered",
+      deliveryId: mergedDirect.delivery.id,
+      outcome: { type: "refused", reason: "it is no longer waiting." },
+    }),
+  );
+  await aliceState.background();
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(1);
+
   // Carol never sees wakes for Alice's private thread.
   const carolThreadWakes = deliveriesFor(carolSocket, "carol-coord").filter((f) =>
     f.delivery.text.includes("alice-pr-thread"),
   );
   expect(carolThreadWakes).toHaveLength(0);
 
-  // 3. Thread settled -> unsettled (even with fromWatch: true!) wakes Bob with accurate topics.
+  // 3. Thread settled -> archived -> unarchived (archived -> settled) -> unsettled (even with fromWatch: true!).
   clock += 1_000;
   await orgDo.recordWorkstreamThread(
     alice.userId,
@@ -7095,13 +7151,58 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   expect(afterSettle[1]!.delivery.text).toContain('"topic":"settled"');
   ackDeliveries(bobMachine, bobSocket);
 
+  // Archive while settled, then unarchive (reports archived -> settled) -> must report "unarchived", not "settled"!
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "archived",
+      finishedAt: clock - 59_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterArchive = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterArchive).toHaveLength(3);
+  expect(afterArchive[2]!.delivery.text).toContain('"topic":"archived"');
+  ackDeliveries(bobMachine, bobSocket);
+
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "settled",
+      finishedAt: clock - 76_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterUnarchiveSettled = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterUnarchiveSettled).toHaveLength(4);
+  expect(afterUnarchiveSettled[3]!.delivery.text).toContain('"topic":"unarchived"');
+  ackDeliveries(bobMachine, bobSocket);
+
   clock += 1_000;
   await orgDo.recordWorkstreamThread(
     alice.userId,
     "alice-pr-thread",
     {
       status: "idle",
-      finishedAt: clock - 59_000,
+      finishedAt: clock - 93_000,
       fromWatch: true,
       about: {
         title: "Backend PR",
@@ -7114,18 +7215,18 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   clock += 16_000;
   await orgDo.alarm();
   const afterUnsettle = deliveriesFor(bobSocket, "bob-coord");
-  expect(afterUnsettle).toHaveLength(3);
-  expect(afterUnsettle[2]!.delivery.text).toContain('"topic":"unsettled"');
+  expect(afterUnsettle).toHaveLength(5);
+  expect(afterUnsettle[4]!.delivery.text).toContain('"topic":"unsettled"');
   ackDeliveries(bobMachine, bobSocket);
 
-  // 4. Visibility revoked during debounce window suppresses delivery at flush!
+  // 4. Visibility revoked during debounce window suppresses delivery at flush, AND recalls queued offline deliveries!
   clock += 1_000;
   await orgDo.recordWorkstreamThread(
     alice.userId,
     "alice-pr-thread",
     {
       status: "archived",
-      finishedAt: clock - 76_000,
+      finishedAt: clock - 110_000,
       about: {
         title: "Backend PR",
         branch: "feat/backend",
@@ -7137,7 +7238,7 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   await orgDo.updateWorkstreamParticipants(ws.id, { removeUserIds: [bob.userId] });
   clock += 16_000;
   await orgDo.alarm();
-  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(3);
+  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(5);
 
   // 5. Unwatching cleans up the watch row cleanly.
   const unwatchRes = await callTool(
@@ -7148,6 +7249,77 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   );
   expect(unwatchRes?.status).toBe(200);
   expect(await unwatchRes!.json()).toEqual({ workstreamId: ws.id, watching: false });
+
+  // 6. PR closure on an open thread that settles during debounce still triggers coordinator auto-start!
+  const wsClosed = await orgDo.createWorkstream({
+    title: "Closed PR Auto-Start",
+    createdByUserId: alice.userId,
+  });
+  await orgDo.linkWorkstreamThread(wsClosed.id, {
+    threadId: "alice-close-thread",
+    environmentId: "env_alice",
+    title: "Close PR Thread",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  const closePr = {
+    url: "https://github.com/semistrict/d7/pull/999",
+    repository: "semistrict/d7",
+    number: 999,
+    title: "Will be closed",
+    state: "open" as const,
+    isDraft: false,
+    checks: "passing" as const,
+    review: null,
+  };
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-close-thread",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: { title: "Close PR Thread", branch: "feat/close", pullRequests: [closePr] },
+    },
+    aliceMachineId,
+  );
+  clock += 1_000;
+  // PR closes while thread is still open -> direct PR notice queued, coordinator not started yet.
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-close-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 1_000,
+      about: {
+        title: "Close PR Thread",
+        branch: "feat/close",
+        pullRequests: [{ ...closePr, state: "closed" }],
+      },
+    },
+    aliceMachineId,
+  );
+  // Thread settles during the 15s debounce window before flush.
+  clock += 2_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-close-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: {
+        title: "Close PR Thread",
+        branch: "feat/close",
+        pullRequests: [{ ...closePr, state: "closed" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const startCoordFrames = aliceSocket.sent
+    .map((raw) => decodeCloudFrame(raw))
+    .filter((f) => f.type === "start-coordinator" && f.workstreamId === wsClosed.id);
+  expect(startCoordFrames).toHaveLength(1);
 
   aliceHost.close();
   bobHost.close();

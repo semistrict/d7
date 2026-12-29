@@ -23,6 +23,53 @@ export function isWorkstreamWatchEventCategory(
   return value === "pr" || value === "lifecycle" || value === "status" || value === "items";
 }
 
+export function parseWorkstreamWatchFilter(
+  raw: Readonly<Record<string, unknown>>,
+  allowedKeys: ReadonlySet<string> = new Set(["threadIds", "events"]),
+):
+  | { readonly ok: true; readonly filter: WorkstreamWatchFilter | undefined }
+  | { readonly ok: false; readonly error: string } {
+  for (const key of Object.keys(raw)) {
+    if (!allowedKeys.has(key)) {
+      return { ok: false, error: `Unexpected argument: ${key}.` };
+    }
+  }
+  let threadIds: ReadonlyArray<string> | undefined;
+  if (raw.threadIds !== undefined) {
+    if (
+      !Array.isArray(raw.threadIds) ||
+      raw.threadIds.length === 0 ||
+      raw.threadIds.length > WORKSTREAM_WATCH_MAX_FILTER_THREADS ||
+      raw.threadIds.some((id) => typeof id !== "string" || id.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: `threadIds must be a non-empty array of up to ${WORKSTREAM_WATCH_MAX_FILTER_THREADS} thread id strings.`,
+      };
+    }
+    threadIds = [...new Set(raw.threadIds.map((id: string) => id.trim()))];
+  }
+  let events: WorkstreamWatchFilter["events"];
+  if (raw.events !== undefined) {
+    if (
+      !Array.isArray(raw.events) ||
+      raw.events.length === 0 ||
+      raw.events.some((item) => !isWorkstreamWatchEventCategory(item))
+    ) {
+      return {
+        ok: false,
+        error: `events must be a non-empty subset of: ${WORKSTREAM_WATCH_EVENT_CATEGORIES.join(", ")}.`,
+      };
+    }
+    events = [...new Set(raw.events.filter(isWorkstreamWatchEventCategory))];
+  }
+  const filter: WorkstreamWatchFilter | undefined =
+    threadIds || events
+      ? { ...(threadIds ? { threadIds } : {}), ...(events ? { events } : {}) }
+      : undefined;
+  return { ok: true, filter };
+}
+
 export function sanitizeWorkstreamWatchFilter(raw: unknown): WorkstreamWatchFilter | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;

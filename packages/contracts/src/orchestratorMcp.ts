@@ -519,6 +519,7 @@ export const OrchestratorMcpThreadPullRequest = Schema.Struct({
   url: TrimmedNonEmptyString,
   source: ThreadPullRequestLinkSource,
   state: Schema.NullOr(PullRequestState),
+  isDraft: Schema.optional(Schema.Boolean),
   watching: Schema.Boolean,
   watchStartedAt: Schema.NullOr(IsoDateTime),
 });
@@ -1536,6 +1537,7 @@ export const OrchestratorMcpThreadWatchTargetStatus = Schema.Struct({
   title: Schema.String,
   link: Schema.optional(Schema.String),
   status: OrchestratorMcpThreadStatus,
+  settled: Schema.optional(Schema.Boolean),
   latestRunId: Schema.NullOr(RunId),
   waitingForInput: Schema.Boolean,
   pendingRequest: Schema.optional(

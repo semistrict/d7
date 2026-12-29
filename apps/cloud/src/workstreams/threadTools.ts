@@ -2,8 +2,7 @@ import type { DockyardThreadTool } from "@t3tools/contracts/dockyardProtocol";
 import {
   WORKSTREAM_WATCH_EVENT_CATEGORIES,
   WORKSTREAM_WATCH_MAX_FILTER_THREADS,
-  isWorkstreamWatchEventCategory,
-  type WorkstreamWatchFilter,
+  parseWorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
 import type { orgStub } from "../env.ts";
 import {
@@ -22,56 +21,10 @@ interface ThreadTool extends DockyardThreadTool {
 
 const WATCH_ALLOWED_KEYS = new Set(["workstreamId", "threadIds", "events"]);
 
-function parseWatchFilterArgs(
-  args: Readonly<Record<string, unknown>>,
-):
-  | { readonly ok: true; readonly filter: WorkstreamWatchFilter | undefined }
-  | { readonly ok: false; readonly error: string } {
-  for (const key of Object.keys(args)) {
-    if (!WATCH_ALLOWED_KEYS.has(key)) {
-      return { ok: false, error: `Unexpected argument: ${key}.` };
-    }
-  }
-  let threadIds: ReadonlyArray<string> | undefined;
-  if (args.threadIds !== undefined) {
-    if (
-      !Array.isArray(args.threadIds) ||
-      args.threadIds.length === 0 ||
-      args.threadIds.length > WORKSTREAM_WATCH_MAX_FILTER_THREADS ||
-      args.threadIds.some((id) => typeof id !== "string" || id.trim().length === 0)
-    ) {
-      return {
-        ok: false,
-        error: `threadIds must be a non-empty array of up to ${WORKSTREAM_WATCH_MAX_FILTER_THREADS} thread id strings.`,
-      };
-    }
-    threadIds = [...new Set(args.threadIds.map((id: string) => id.trim()))];
-  }
-  let events: WorkstreamWatchFilter["events"];
-  if (args.events !== undefined) {
-    if (
-      !Array.isArray(args.events) ||
-      args.events.length === 0 ||
-      args.events.some((item) => !isWorkstreamWatchEventCategory(item))
-    ) {
-      return {
-        ok: false,
-        error: `events must be a non-empty subset of: ${WORKSTREAM_WATCH_EVENT_CATEGORIES.join(", ")}.`,
-      };
-    }
-    events = [...new Set(args.events.filter(isWorkstreamWatchEventCategory))];
-  }
-  const filter: WorkstreamWatchFilter | undefined =
-    threadIds || events
-      ? { ...(threadIds ? { threadIds } : {}), ...(events ? { events } : {}) }
-      : undefined;
-  return { ok: true, filter };
-}
-
 const watch = (watching: boolean): ThreadTool => ({
   name: watching ? "d7_watch_workstream" : "d7_unwatch_workstream",
   description: watching
-    ? "Wake this thread on cross-user and cross-machine workstream updates: PR opened/merged/closed/ready, thread settled/unsettled/archived/deleted, run results, blockers, notes, tasks, and checks. Optionally filter by `threadIds` and/or `events`. Does not share this thread. Act on the returned snapshot now, then end your turn. Stop with d7_unwatch_workstream."
+    ? "Wake this thread on cross-user and cross-machine workstream updates: PR opened/merged/closed/ready (plus checks/reviews once the owning thread settles), thread settled/unsettled/archived/deleted, run results, blockers, notes, tasks, and checks. Optionally filter by `threadIds` and/or `events`. Does not share this thread. Act on the returned snapshot now, then end your turn. Stop with d7_unwatch_workstream."
     : "Stop this thread's workstream watch, including pending launch follow-ups. Leaves links and other watchers alone.",
   annotations: { idempotentHint: true, destructiveHint: false },
   inputSchema: watching
@@ -92,7 +45,7 @@ const watch = (watching: boolean): ThreadTool => ({
             items: { type: "string", enum: [...WORKSTREAM_WATCH_EVENT_CATEGORIES] },
             minItems: 1,
             description:
-              "Optional event categories to wake on: `pr` (PR opened/merged/closed/ready/checks/reviews), `lifecycle` (thread settled/unsettled/archived/deleted/linked/unlinked), `status` (run finished/failed/needs-user/recap), `items` (tasks/checks/notes/workstream updates). Omit to watch all.",
+              "Optional event categories to wake on: `pr` (PR opened/merged/closed/ready; plus checks/reviews once the owning thread is settled), `lifecycle` (thread settled/unsettled/archived/deleted/linked/unlinked), `status` (run finished/failed/needs-user/recap), `items` (tasks/checks/notes/workstream updates). Omit to watch all.",
           },
         },
         required: ["workstreamId"],
@@ -115,7 +68,7 @@ const watch = (watching: boolean): ThreadTool => ({
         ? Response.json(result)
         : Response.json({ error: "Active workstream not found." }, { status: 404 });
     }
-    const parsed = parseWatchFilterArgs(args);
+    const parsed = parseWorkstreamWatchFilter(args, WATCH_ALLOWED_KEYS);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
     const result = await org.setWorkstreamWatch(id, caller, true, parsed.filter);
     return result

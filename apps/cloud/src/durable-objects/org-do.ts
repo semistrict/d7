@@ -2782,11 +2782,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     threadId: string,
     changes: ReadonlyArray<WatchChange>,
   ): Promise<void> {
-    // pr.opened and pr.state_changed were already delivered to workstream watchers when recorded.
-    const fallbackChanges = changes.filter(
+    if (changes.length === 0) return;
+    // Existing watchers already received pr.opened and pr.state_changed when recorded;
+    // keep all changes when deciding coordinator auto-start (e.g. a closed PR whose thread settled during debounce).
+    const watcherChanges = changes.filter(
       (change) => change.eventType !== "pr.opened" && change.eventType !== "pr.state_changed",
     );
-    if (fallbackChanges.length === 0) return;
     const links = this.threadLinksSync(threadId);
     const activeWorkstreamIds = [
       ...new Set(
@@ -2804,7 +2805,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     for (const wsId of targetIds) {
       let excludedCoord: Watcher | undefined;
-      const failedChange = fallbackChanges.find((c) => c.failed);
+      const failedChange = changes.find((c) => c.failed);
       const link = links.find((l) => l.workstream_id === wsId);
       const wsRow = this.getWorkstreamRowSync(wsId);
       if (failedChange && link && wsRow && !this.isCoordinatorAliveSync(wsRow)) {
@@ -2833,7 +2834,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             environmentId: link.environment_id,
           })) ?? undefined;
       }
-      for (const change of fallbackChanges) {
+      for (const change of watcherChanges) {
         await this.watches.changed(wsId, change.topic, excludedCoord, {
           ...change,
           threadId,
@@ -2848,17 +2849,34 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     text: string,
     failed: boolean,
   ): Promise<void> {
-    const urls = [...text.matchAll(/https?:\/\/[^\s\],)]+/gi)].map((m) => m[0]);
+    const bulletChanges: WatchChange[] = [];
+    for (const line of text.split("\n")) {
+      const match = /^- \[?(https?:\/\/[^\s\],)]+)\]?\s*(.*)$/i.exec(line.trim());
+      if (!match) continue;
+      const prUrl = match[1]!;
+      const body = match[2] ?? "";
+      const eventType = /\bchecks:/i.test(body)
+        ? "pr.checks_changed"
+        : /\breview:/i.test(body)
+          ? "pr.review_changed"
+          : /\b(?:merged|closed|marked draft|ready for review)\b|→/i.test(body)
+            ? "pr.state_changed"
+            : "pr.updated";
+      const lineFailed =
+        /\bfailing\b|\bchanges-requested\b|\bclosed\b/i.test(body) ||
+        (eventType === "pr.updated" && failed);
+      bulletChanges.push({
+        topic: eventType,
+        eventType,
+        summary: body || `PR update for settled thread (${prUrl})`,
+        threadId,
+        prUrl,
+        failed: lineFailed,
+      });
+    }
     const changes: WatchChange[] =
-      urls.length > 0
-        ? urls.map((prUrl) => ({
-            topic: "pr.updated",
-            eventType: "pr.updated",
-            summary: `PR update for settled thread (${prUrl})`,
-            threadId,
-            prUrl,
-            failed,
-          }))
+      bulletChanges.length > 0
+        ? bulletChanges
         : [
             {
               topic: "pr.updated",
@@ -4185,8 +4203,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       news.status !== "deleted" &&
       news.status !== "moved";
     const wasClosed = previous?.status === "settled" || previous?.status === "archived";
+    const unarchivedToSettled = previous?.status === "archived" && news.status === "settled";
     const reopenedFromClosed = wasClosed && threadOpen;
     const statusChanged =
+      unarchivedToSettled ||
       reopenedFromClosed ||
       (!news.fromWatch &&
         (previous?.status !== news.status ||
@@ -4234,18 +4254,22 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       for (const link of activeLinks) {
         const threadTitle = title || link.title || threadId;
         if (statusChanged) {
-          const transition = reopenedFromClosed
-            ? previous?.status === "archived"
-              ? "unarchived"
-              : "unsettled"
-            : !threadOpen
-              ? news.status
-              : null;
-          const summary = reopenedFromClosed
-            ? `Thread "${threadTitle}" was ${transition} (now ${news.status})`
-            : !threadOpen
-              ? `Thread "${threadTitle}" was ${news.status}`
-              : `Thread "${threadTitle}" is now ${news.status}`;
+          const transition = unarchivedToSettled
+            ? "unarchived"
+            : reopenedFromClosed
+              ? previous?.status === "archived"
+                ? "unarchived"
+                : "unsettled"
+              : !threadOpen
+                ? news.status
+                : null;
+          const summary = unarchivedToSettled
+            ? `Thread "${threadTitle}" was unarchived (settled)`
+            : reopenedFromClosed
+              ? `Thread "${threadTitle}" was ${transition} (now ${news.status})`
+              : !threadOpen
+                ? `Thread "${threadTitle}" was ${news.status}`
+                : `Thread "${threadTitle}" is now ${news.status}`;
           const recordedStatus = await this.workstreamEvents.recordInTx(db, {
             workstreamId: link.workstream_id,
             type: "thread.status_changed",
@@ -4763,6 +4787,26 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const updated = this.getWorkstreamRowSync(workstreamId);
     if (!updated) return null;
+    // Recall any queued offline notices for users removed from participants so revoked metadata cannot replay.
+    const nextUserSet = new Set(nextUserIds);
+    const removedUsers = current.participantUserIds.filter((uid) => !nextUserSet.has(uid));
+    if (removedUsers.length > 0 && this.env.MACHINE_DO) {
+      await Promise.all(
+        removedUsers.flatMap((uid) =>
+          this.watches
+            .watchersForOwner(workstreamId, uid)
+            .map((w) =>
+              Promise.resolve(
+                this.env.MACHINE_DO.getByName(w.machine).recallWorkstreamNotice(
+                  w.owner,
+                  w.watcher,
+                  workstreamId,
+                ),
+              ).catch(() => undefined),
+            ),
+        ),
+      );
+    }
     const summary = this.buildWorkstreamSummarySync(updated);
     await this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, source, {
       skipWatch: true,
