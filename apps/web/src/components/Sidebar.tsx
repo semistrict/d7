@@ -1288,7 +1288,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [searchHighlight] = useState(createSearchHighlight);
   const isSearchHighlightMoved = useStore(searchHighlight, ({ key }) => key !== null);
   const [lostSearchHighlightKey, setLostSearchHighlightKey] = useState<string | null>(null);
-  const clearSearchHighlight = () => searchHighlight.setState({ key: null, scrollIntoView: true });
+  const clearSearchHighlight = () => searchHighlight.setState({ key: null, scrollIntoView: false });
   const connectedEnvironmentIds = useConnectedEnvironmentIds().filter(
     (id) => !excludedEnvironmentIds.has(id),
   );
@@ -2039,7 +2039,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const changeThreadSearch = (query: string) => {
     setThreadSearchQuery(query);
-    searchHighlight.setState({ key: null, isKeyboard: false, scrollIntoView: true });
+    searchHighlight.setState({ key: null, isKeyboard: false, scrollIntoView: false });
+    scrollSidebarToTop(sidebarContentRef.current);
   };
   const clearThreadSearch = () => {
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
@@ -4067,7 +4068,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
-      <WorkstreamsSidebarSection onWorkstreamScopeChange={handleWorkstreamScopeChange} />
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(
@@ -4190,6 +4190,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <WorkstreamsSidebarSection
+          onWorkstreamScopeChange={handleWorkstreamScopeChange}
+          scopedProjectGroups={effectiveScopedProjectGroups}
+          scopedProjectKeys={effectiveScopedProjectKeys}
+          searchQuery={threadSearchQuery}
+          threads={threads}
+          localProjects={projects}
+        />
         <SidebarQuestionsSection
           scopedProjectKeys={effectiveScopedProjectKeys}
           scopedThreadIds={scopedWorkstreamThreadIds}

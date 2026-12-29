@@ -1,4 +1,10 @@
 import {
+  cloudProjectRepoInfoFromIdentity,
+  normalizeCloudProjectRepoKey,
+  normalizeCloudProjectRepoSlug,
+  type CloudProject,
+} from "@t3tools/contracts/cloudProjects";
+import {
   DEFAULT_THREAD_ACCESS_MODE,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
@@ -16,7 +22,10 @@ import {
   type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { foldSearchText } from "@t3tools/shared/path";
 
+import type { LocalProjectLike } from "./cloudProjects.ts";
+import { createSharedThreadProjectLookup, type SharedThreadLike } from "./sharedThreads.ts";
 import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export {
@@ -574,4 +583,403 @@ export function buildPersistentAgentRestartPrompt(input: {
     `Role: ${input.description}`,
     `Your previous thread was ${input.previousThreadId}. Your identity and any event subscriptions have been transferred here. Use \`t3_thread_read\` on ${input.previousThreadId} only if you need prior context, check whether anything currently needs attention, and then end your turn ready for incoming work.`,
   ].join("\n\n");
+}
+
+export interface FilterWorkstreamsThreadLike {
+  readonly id: string;
+  readonly environmentId: string;
+  readonly projectId: string;
+}
+
+export interface FilterWorkstreamsOptions<TLocal extends LocalProjectLike = LocalProjectLike> {
+  readonly scopedProjects?: ReadonlyArray<TLocal> | undefined;
+  readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+  readonly cloudProjects?: ReadonlyArray<CloudProject> | undefined;
+  readonly localProjects?: ReadonlyArray<TLocal> | undefined;
+  readonly detailsById?:
+    | ReadonlyMap<string, Pick<WorkstreamDetail, "threads"> | null | undefined>
+    | undefined;
+  readonly threads?: ReadonlyArray<FilterWorkstreamsThreadLike> | undefined;
+  readonly threadAccessById?: ReadonlyMap<string, SharedThreadLike | null> | undefined;
+  readonly pendingDraftWorkstreams?: ReadonlyMap<string, { readonly id: string }> | undefined;
+  readonly searchQuery?: string | undefined;
+}
+
+function workstreamCheckoutKey(environmentId: string, projectId: string): string {
+  return `${environmentId}\0${projectId}`;
+}
+
+function workspaceBasenameLower(workspaceRoot: string): string {
+  const trimmed = workspaceRoot.replace(/[\\/]+$/, "");
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return (lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed).trim().toLowerCase();
+}
+
+function collectLocalProjectIdentifiers(
+  project: LocalProjectLike,
+  repoKeys: Set<string>,
+  repoSlugs: Set<string>,
+  bareNames: Set<string>,
+): void {
+  const identity = project.repositoryIdentity;
+  if (identity) {
+    const info = cloudProjectRepoInfoFromIdentity(identity);
+    if (info.repoCanonicalKey) repoKeys.add(info.repoCanonicalKey);
+    if (info.repoFullName) repoSlugs.add(info.repoFullName.toLowerCase());
+    if (identity.owner && identity.name) {
+      repoSlugs.add(`${identity.owner}/${identity.name}`.toLowerCase());
+    }
+    if (identity.name?.trim()) {
+      bareNames.add(identity.name.trim().toLowerCase());
+    }
+    for (const candidate of [
+      identity.canonicalKey,
+      identity.displayName,
+      identity.locator?.remoteUrl,
+      identity.origin?.canonicalKey,
+      identity.origin?.displayName,
+      identity.origin?.remoteUrl,
+    ]) {
+      const key = normalizeCloudProjectRepoKey(candidate);
+      if (key) repoKeys.add(key);
+      const slug = normalizeCloudProjectRepoSlug(candidate)?.toLowerCase();
+      if (slug) repoSlugs.add(slug);
+    }
+  }
+  const title = project.title.trim().toLowerCase();
+  if (title) bareNames.add(title);
+  const basename = workspaceBasenameLower(project.workspaceRoot);
+  if (basename) bareNames.add(basename);
+}
+
+function collectCloudProjectIdentifiers(
+  project: CloudProject,
+  repoKeys: Set<string>,
+  repoSlugs: Set<string>,
+  bareNames: Set<string>,
+): void {
+  for (const candidate of [project.repoCanonicalKey, project.remoteUrl]) {
+    const key = normalizeCloudProjectRepoKey(candidate);
+    if (key) repoKeys.add(key);
+  }
+  for (const candidate of [project.repoFullName, project.repoCanonicalKey, project.remoteUrl]) {
+    const slug = normalizeCloudProjectRepoSlug(candidate)?.toLowerCase();
+    if (slug) repoSlugs.add(slug);
+  }
+  const title = project.title.trim().toLowerCase();
+  if (title) bareNames.add(title);
+}
+
+function workstreamRepoMatches(
+  rawRepo: string,
+  repoKeys: ReadonlySet<string>,
+  repoSlugs: ReadonlySet<string>,
+  bareNames: ReadonlySet<string>,
+): boolean {
+  const key = normalizeCloudProjectRepoKey(rawRepo);
+  if (key && repoKeys.has(key)) return true;
+  const slug = normalizeCloudProjectRepoSlug(rawRepo)?.toLowerCase();
+  if (slug && repoSlugs.has(slug)) return true;
+  const bare = rawRepo.trim().toLowerCase();
+  return bare.length > 0 && !bare.includes("/") && bareNames.has(bare);
+}
+
+export function filterWorkstreams<
+  TWorkstream extends WorkstreamSummary,
+  TLocal extends LocalProjectLike = LocalProjectLike,
+>(
+  workstreams: ReadonlyArray<TWorkstream>,
+  options: FilterWorkstreamsOptions<TLocal>,
+): ReadonlyArray<TWorkstream> {
+  const {
+    scopedProjects,
+    scopedProjectKeys = null,
+    cloudProjects = [],
+    localProjects = [],
+    detailsById,
+    threads = [],
+    threadAccessById,
+    pendingDraftWorkstreams,
+    searchQuery,
+  } = options;
+
+  const hasProjectFilter =
+    scopedProjectKeys !== null || (scopedProjects !== undefined && scopedProjects.length > 0);
+  const tokens = foldSearchText(searchQuery ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+
+  if (!hasProjectFilter && tokens.length === 0) {
+    return workstreams;
+  }
+
+  const allLocalProjects =
+    localProjects.length > 0 ? localProjects : (scopedProjects ?? ([] as ReadonlyArray<TLocal>));
+
+  const cloudByCheckout = new Map<string, CloudProject>();
+  const cloudByRepoKey = new Map<string, CloudProject>();
+  for (const project of cloudProjects) {
+    for (const checkout of project.checkouts) {
+      cloudByCheckout.set(
+        workstreamCheckoutKey(checkout.environmentId, checkout.localProjectId),
+        project,
+      );
+    }
+    if (project.archivedAt === null && project.repoCanonicalKey) {
+      const normalized = normalizeCloudProjectRepoKey(project.repoCanonicalKey);
+      if (normalized && !cloudByRepoKey.has(normalized)) {
+        cloudByRepoKey.set(normalized, project);
+      }
+    }
+  }
+
+  const localProjectByScopedKey = new Map<string, TLocal>();
+  for (const project of allLocalProjects) {
+    localProjectByScopedKey.set(`${project.environmentId}:${project.id}`, project);
+  }
+
+  const directScopedKeys = new Set<string>(scopedProjectKeys ?? []);
+  const effectiveScopedProjects =
+    scopedProjects ??
+    allLocalProjects.filter((project) =>
+      directScopedKeys.has(`${project.environmentId}:${project.id}`),
+    );
+  const scopedRepoKeys = new Set<string>();
+  const scopedRepoSlugs = new Set<string>();
+  const scopedBareNames = new Set<string>();
+  const scopedCloudProjectIds = new Set<string>();
+  let includesScratch = false;
+
+  if (hasProjectFilter) {
+    for (const project of effectiveScopedProjects) {
+      directScopedKeys.add(`${project.environmentId}:${project.id}`);
+      if (project.isScratch) {
+        includesScratch = true;
+        continue;
+      }
+      collectLocalProjectIdentifiers(project, scopedRepoKeys, scopedRepoSlugs, scopedBareNames);
+      const repoKey = cloudProjectRepoInfoFromIdentity(project.repositoryIdentity).repoCanonicalKey;
+      const matchedCloud =
+        cloudByCheckout.get(workstreamCheckoutKey(project.environmentId, project.id)) ??
+        (repoKey ? cloudByRepoKey.get(repoKey) : undefined);
+      if (matchedCloud) {
+        scopedCloudProjectIds.add(matchedCloud.id);
+        collectCloudProjectIdentifiers(
+          matchedCloud,
+          scopedRepoKeys,
+          scopedRepoSlugs,
+          scopedBareNames,
+        );
+      }
+    }
+  }
+
+  const localThreadsById = new Map<string, FilterWorkstreamsThreadLike[]>();
+  for (const thread of threads) {
+    let list = localThreadsById.get(thread.id);
+    if (!list) {
+      list = [];
+      localThreadsById.set(thread.id, list);
+    }
+    list.push(thread);
+  }
+
+  const accessThreadIdsByWorkstream = new Map<string, Set<string>>();
+  if (threadAccessById) {
+    for (const access of threadAccessById.values()) {
+      if (!access?.linkedWorkstreams) continue;
+      for (const linked of access.linkedWorkstreams) {
+        let ids = accessThreadIdsByWorkstream.get(linked.id);
+        if (!ids) {
+          ids = new Set<string>();
+          accessThreadIdsByWorkstream.set(linked.id, ids);
+        }
+        ids.add(access.threadId);
+      }
+    }
+  }
+
+  const draftThreadIdsByWorkstream = new Map<string, Set<string>>();
+  if (pendingDraftWorkstreams) {
+    for (const [threadId, workstream] of pendingDraftWorkstreams) {
+      let ids = draftThreadIdsByWorkstream.get(workstream.id);
+      if (!ids) {
+        ids = new Set<string>();
+        draftThreadIdsByWorkstream.set(workstream.id, ids);
+      }
+      ids.add(threadId);
+    }
+  }
+
+  const sharedThreadLookup = createSharedThreadProjectLookup(cloudProjects, allLocalProjects);
+
+  const projectTitlesByRepoIdentifier = new Map<string, Set<string>>();
+  if (tokens.length > 0) {
+    const indexTitle = (identifier: string, title: string) => {
+      const cleanTitle = title.trim();
+      if (!cleanTitle) return;
+      let titles = projectTitlesByRepoIdentifier.get(identifier);
+      if (!titles) {
+        titles = new Set<string>();
+        projectTitlesByRepoIdentifier.set(identifier, titles);
+      }
+      titles.add(cleanTitle);
+    };
+    for (const project of allLocalProjects) {
+      if (project.isScratch || project.archivedAt != null) continue;
+      const keys = new Set<string>();
+      const slugs = new Set<string>();
+      const bare = new Set<string>();
+      collectLocalProjectIdentifiers(project, keys, slugs, bare);
+      for (const id of [...keys, ...slugs, ...bare]) {
+        indexTitle(id, project.title);
+      }
+    }
+    for (const project of cloudProjects) {
+      if (project.archivedAt !== null) continue;
+      const keys = new Set<string>();
+      const slugs = new Set<string>();
+      const bare = new Set<string>();
+      collectCloudProjectIdentifiers(project, keys, slugs, bare);
+      for (const id of [...keys, ...slugs, ...bare]) {
+        indexTitle(id, project.title);
+      }
+    }
+  }
+
+  const resolveThreadIds = (workstream: TWorkstream): Set<string> => {
+    const ids = new Set<string>();
+    const coordinator = workstream.coordinator ?? null;
+    if (coordinator?.threadId && coordinator.leaseState !== "released") {
+      ids.add(coordinator.threadId);
+    }
+    const draftIds = draftThreadIdsByWorkstream.get(workstream.id);
+    if (draftIds) {
+      for (const id of draftIds) ids.add(id);
+    }
+    const detail = detailsById?.get(workstream.id);
+    if (detail) {
+      for (const thread of detail.threads) ids.add(thread.threadId);
+    } else {
+      const accessIds = accessThreadIdsByWorkstream.get(workstream.id);
+      if (accessIds) {
+        for (const id of accessIds) ids.add(id);
+      }
+    }
+    return ids;
+  };
+
+  return workstreams.filter((workstream) => {
+    const threadIds = resolveThreadIds(workstream);
+
+    if (hasProjectFilter) {
+      const repos = workstream.projectRepos ?? [];
+      let matchesProject = repos.some((repo) =>
+        workstreamRepoMatches(repo, scopedRepoKeys, scopedRepoSlugs, scopedBareNames),
+      );
+      let hasNonScratchThread = false;
+
+      if (!matchesProject) {
+        for (const threadId of threadIds) {
+          const matchedLocalThreads = localThreadsById.get(threadId);
+          if (matchedLocalThreads) {
+            for (const thread of matchedLocalThreads) {
+              const scopedKey = `${thread.environmentId}:${thread.projectId}`;
+              if (directScopedKeys.has(scopedKey)) {
+                matchesProject = true;
+                break;
+              }
+              const project = localProjectByScopedKey.get(scopedKey);
+              if (project && !project.isScratch) {
+                hasNonScratchThread = true;
+              }
+            }
+          }
+          if (matchesProject) break;
+
+          const access = threadAccessById?.get(threadId);
+          if (access) {
+            const resolved = sharedThreadLookup.resolve(access);
+            const matchesDirect =
+              access.environmentId !== null &&
+              resolved.projectId !== null &&
+              directScopedKeys.has(`${access.environmentId}:${resolved.projectId}`);
+            const matchesCloudId =
+              resolved.cloudProjectId !== null &&
+              scopedCloudProjectIds.has(resolved.cloudProjectId);
+            const matchesRepo =
+              resolved.projectRepoKey !== null && scopedRepoKeys.has(resolved.projectRepoKey);
+            if (matchesDirect || matchesCloudId || matchesRepo) {
+              matchesProject = true;
+              break;
+            }
+            if (
+              resolved.cloudProjectId !== null ||
+              resolved.projectRepoKey !== null ||
+              (resolved.localProject !== null && !resolved.localProject.isScratch)
+            ) {
+              hasNonScratchThread = true;
+            }
+          }
+        }
+      }
+
+      if (!matchesProject && includesScratch && repos.length === 0 && !hasNonScratchThread) {
+        matchesProject = true;
+      }
+
+      if (!matchesProject) {
+        return false;
+      }
+    }
+
+    if (tokens.length === 0) {
+      return true;
+    }
+
+    const parts: string[] = [workstream.title];
+    if (workstream.goal) parts.push(workstream.goal);
+    if (workstream.teamSlug) {
+      parts.push(workstream.teamSlug, `@${workstream.teamSlug}`);
+    }
+    if (workstream.createdBy?.displayName) {
+      parts.push(workstream.createdBy.displayName);
+    }
+    for (const repo of workstream.projectRepos ?? []) {
+      parts.push(repo);
+      const repoKey = normalizeCloudProjectRepoKey(repo);
+      const repoSlug = normalizeCloudProjectRepoSlug(repo)?.toLowerCase();
+      const bare = repo.trim().toLowerCase();
+      for (const lookupKey of [repoKey, repoSlug, bare && !bare.includes("/") ? bare : null]) {
+        if (!lookupKey) continue;
+        const titles = projectTitlesByRepoIdentifier.get(lookupKey);
+        if (titles) {
+          for (const title of titles) parts.push(title);
+        }
+      }
+    }
+    for (const threadId of threadIds) {
+      const matchedLocalThreads = localThreadsById.get(threadId);
+      if (matchedLocalThreads) {
+        for (const thread of matchedLocalThreads) {
+          const project = localProjectByScopedKey.get(
+            `${thread.environmentId}:${thread.projectId}`,
+          );
+          if (project && !project.isScratch && project.title) {
+            parts.push(project.title);
+          }
+        }
+      }
+      const access = threadAccessById?.get(threadId);
+      if (access) {
+        const resolved = sharedThreadLookup.resolve(access);
+        if (resolved.projectTitle) parts.push(resolved.projectTitle);
+        if (resolved.projectRepoKey) parts.push(resolved.projectRepoKey);
+      }
+    }
+
+    const haystack = foldSearchText(parts.join("\n"));
+    return tokens.every((token) => haystack.includes(token));
+  });
 }

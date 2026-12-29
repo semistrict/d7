@@ -284,6 +284,7 @@ export class WorkstreamCache {
   list: readonly WorkstreamSummary[] = [];
   hydrated = false;
   readonly details = new Map<string, WorkstreamDetailState>();
+  private _detailsSnapshot: ReadonlyMap<string, WorkstreamDetailState> | null = null;
   private rawList: readonly WorkstreamSummary[] = [];
   private readonly rawDetails = new Map<string, WorkstreamDetailState>();
   private readonly optimisticLayers = new Map<
@@ -312,6 +313,13 @@ export class WorkstreamCache {
     this.optimisticLayers.clear();
   }
 
+  get detailsSnapshot(): ReadonlyMap<string, WorkstreamDetailState> {
+    if (this._detailsSnapshot === null) {
+      this._detailsSnapshot = new Map(this.details);
+    }
+    return this._detailsSnapshot;
+  }
+
   private key(id: string) {
     return JSON.stringify([this.options.orgId, id]);
   }
@@ -320,15 +328,18 @@ export class WorkstreamCache {
     const raw = this.rawDetails.get(id);
     if (!raw) {
       this.details.delete(id);
+      this._detailsSnapshot = null;
       return;
     }
     const layers = this.optimisticLayers.get(id);
     if (!layers?.length || !raw.detail) {
       this.details.set(id, raw);
+      this._detailsSnapshot = null;
       return;
     }
     const projected = layers.reduce((detail, layer) => layer.apply(detail), raw.detail);
     this.details.set(id, { ...raw, detail: projected });
+    this._detailsSnapshot = null;
   }
 
   private projectList() {
@@ -432,6 +443,7 @@ export class WorkstreamCache {
     this.optimisticLayers.delete(id);
     this.rawDetails.delete(id);
     this.details.delete(id);
+    this._detailsSnapshot = null;
     this.confirmed.delete(id);
     this.fresh.delete(id);
     void this.options.storage?.remove(this.key(id)).catch(() => {});

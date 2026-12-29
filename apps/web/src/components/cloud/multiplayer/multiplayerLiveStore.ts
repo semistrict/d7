@@ -98,6 +98,7 @@ const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   loading: false,
   error: null,
 };
+const EMPTY_WORKSTREAM_DETAILS_MAP: ReadonlyMap<string, WorkstreamDetailState> = new Map();
 
 const PRESENCE_COALESCE_MS = 150;
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -1417,6 +1418,10 @@ export function getWorkstreamDetailSnapshot(workstreamId: string | null): Workst
   return workstreamCache.details.get(workstreamId) ?? EMPTY_WORKSTREAM_DETAIL_STATE;
 }
 
+function getWorkstreamDetailsSnapshot(): ReadonlyMap<string, WorkstreamDetailState> {
+  return workstreamCache.detailsSnapshot;
+}
+
 export function getOnlineOrgPeersSnapshot(): ReadonlyArray<OrgPresencePeer> {
   return onlineOrgPeersSnapshot;
 }
@@ -2186,6 +2191,14 @@ export function useWorkstreamDetail(workstreamId: string | null): WorkstreamDeta
     subscribeMultiplayerLiveStore,
     () => getWorkstreamDetailSnapshot(workstreamId),
     () => EMPTY_WORKSTREAM_DETAIL_STATE,
+  );
+}
+
+export function useWorkstreamDetails(): ReadonlyMap<string, WorkstreamDetailState> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamDetailsSnapshot,
+    () => EMPTY_WORKSTREAM_DETAILS_MAP,
   );
 }
 

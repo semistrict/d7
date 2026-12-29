@@ -6,7 +6,11 @@ import {
 } from "@t3tools/client-runtime/shared-threads";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { resolveWorkstreamCoordinatorAvatarSeed } from "@t3tools/client-runtime/workstreams";
+import {
+  filterWorkstreams,
+  resolveWorkstreamCoordinatorAvatarSeed,
+  type FilterWorkstreamsThreadLike,
+} from "@t3tools/client-runtime/workstreams";
 import * as Arr from "effect/Array";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -79,8 +83,11 @@ import {
   applyWorkstreamUpserted,
   useCloudProjects,
   useOnlineOrgPeers,
+  usePendingDraftWorkstreams,
   useSharedThreads,
+  useThreadAccessById,
   useThreadPeers,
+  useWorkstreamDetails,
   useWorkstreamPeers,
   useWorkstreams,
 } from "./multiplayerLiveStore";
@@ -226,10 +233,12 @@ function WorkstreamProjectPicker({
 function CreateWorkstreamDialog({
   open,
   context,
+  defaultProjectRepos,
   onClose,
 }: {
   readonly open: boolean;
   readonly context: DockyardContext;
+  readonly defaultProjectRepos?: ReadonlyArray<string> | null | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -269,7 +278,12 @@ function CreateWorkstreamDialog({
     : null;
   const defaultProject = currentThreadProject ?? usableProjects[0];
   const selectedRepos =
-    projectReposOverride ?? (defaultProject ? [getPrimaryProjectRepoSlug(defaultProject)] : []);
+    projectReposOverride ??
+    (defaultProjectRepos != null
+      ? defaultProjectRepos
+      : defaultProject
+        ? [getPrimaryProjectRepoSlug(defaultProject)]
+        : []);
 
   const resetForm = () => {
     setTitle("");
@@ -701,7 +715,7 @@ function CollapsibleSidebarGroup({
         </button>
         {actions}
       </div>
-      {isExpanded ? (
+      {isExpanded && children ? (
         <SidebarMenu className={cn("mt-0.5", scrolls && "max-h-48 overflow-y-auto")}>
           {children}
         </SidebarMenu>
@@ -720,24 +734,26 @@ function useCloseMobileSidebar() {
 function WorkstreamsSidebarGroup({
   count = 0,
   actions,
+  forceExpanded = false,
   children,
 }: {
   readonly count?: number;
   readonly actions?: ReactNode;
+  readonly forceExpanded?: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <div className="shrink-0 border-b border-sidebar-border/60 pb-1">
-      <CollapsibleSidebarGroup
-        data-multiplayer-workstreams-section="true"
-        title={<T>Workstreams</T>}
-        count={count}
-        actions={actions}
-        scrolls
-      >
-        {children}
-      </CollapsibleSidebarGroup>
-    </div>
+    <CollapsibleSidebarGroup
+      data-multiplayer-workstreams-section="true"
+      className="shrink-0"
+      title={<T>Workstreams</T>}
+      count={count}
+      actions={actions}
+      scrolls
+      forceExpanded={forceExpanded}
+    >
+      {children}
+    </CollapsibleSidebarGroup>
   );
 }
 
@@ -763,15 +779,33 @@ function SharedThreadsSidebarGroup({
   );
 }
 
+export interface WorkstreamsSidebarSectionProps {
+  readonly onWorkstreamScopeChange?: (() => void) | undefined;
+  readonly scopedProjectGroups?: readonly SidebarProjectSnapshot[];
+  readonly scopedProjectKeys?: ReadonlySet<string> | null;
+  readonly searchQuery?: string;
+  readonly threads?: ReadonlyArray<FilterWorkstreamsThreadLike>;
+  readonly localProjects?: readonly Project[];
+}
+
 function WorkstreamsSidebarSectionConnected({
   context,
   onWorkstreamScopeChange,
-}: {
+  scopedProjectGroups,
+  scopedProjectKeys = null,
+  searchQuery,
+  threads,
+  localProjects,
+}: WorkstreamsSidebarSectionProps & {
   readonly context: DockyardContext;
-  readonly onWorkstreamScopeChange?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const workstreams = useWorkstreams();
+  const workstreamDetails = useWorkstreamDetails();
+  const cloudProjects = useCloudProjects();
+  const storeProjects = useProjects();
+  const threadAccessById = useThreadAccessById();
+  const pendingDraftWorkstreams = usePendingDraftWorkstreams();
   const onlinePeers = useOnlineOrgPeers();
   const closeMobileSidebar = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -781,68 +815,114 @@ function WorkstreamsSidebarSectionConnected({
   const [createOpen, setCreateOpen] = useState(false);
 
   const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const resolvedLocalProjects = localProjects ?? storeProjects;
+  const scopedProjects = scopedProjectGroups?.flatMap((group) => group.memberProjects);
+  const detailsById = new Map(
+    [...workstreamDetails.entries()].map(([id, state]) => [id, state.detail] as const),
+  );
+  const filteredWorkstreams = filterWorkstreams(visibleWorkstreams, {
+    scopedProjects,
+    scopedProjectKeys,
+    cloudProjects,
+    localProjects: resolvedLocalProjects,
+    detailsById,
+    threads,
+    threadAccessById,
+    pendingDraftWorkstreams,
+    searchQuery,
+  });
+
+  const isSearching = (searchQuery ?? "").trim().length > 0;
+  const hasProjectFilter =
+    scopedProjectKeys !== null ||
+    (scopedProjectGroups !== undefined && scopedProjectGroups.length > 0);
+  const showGroup = !isSearching || filteredWorkstreams.length > 0;
+
+  const defaultProjectRepos = (() => {
+    if (!scopedProjectGroups || scopedProjectGroups.length === 0) return null;
+    const seen = new Set<string>();
+    const repos: string[] = [];
+    for (const group of scopedProjectGroups) {
+      if (group.isScratch) continue;
+      for (const member of group.memberProjects) {
+        if (member.archivedAt != null || member.isScratch) continue;
+        const slug = getPrimaryProjectRepoSlug(member);
+        const key = slug.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        repos.push(slug);
+      }
+    }
+    return repos;
+  })();
 
   return (
     <>
-      <WorkstreamsSidebarGroup
-        count={visibleWorkstreams.length}
-        actions={
-          <div className="flex shrink-0 items-center gap-1.5">
-            {onlinePeers.length > 0 ? (
-              <PeerAvatarStack peers={onlinePeers} size="xs" maxVisible={2} surface="sidebar" />
-            ) : null}
-            <MentionsInboxButton onNavigate={closeMobileSidebar} />
-            <Button
-              size="icon-micro"
-              variant="ghost-muted"
-              aria-label={gt`New workstream`}
-              onClick={() => setCreateOpen(true)}
-            >
-              <PlusIcon />
-            </Button>
-          </div>
-        }
-      >
-        {visibleWorkstreams.length === 0 ? (
-          <SidebarMenuItem>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            >
-              <PlusIcon className="size-3 shrink-0" />
-              <span className="truncate">
-                <T>Create first workstream</T>
-              </span>
-            </button>
-          </SidebarMenuItem>
-        ) : (
-          visibleWorkstreams.map((ws) => {
-            const active =
-              pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
-              pathname === `/workstreams/${ws.id}`;
-            const filtered = sidebarWorkstreamScopeId === ws.id;
-            return (
-              <WorkstreamSidebarRow
-                key={ws.id}
-                workstream={ws}
-                active={active}
-                filtered={filtered}
-                onSelect={() => {
-                  clearSelection();
-                  // Clicking the already-open filtered workstream clears the filter without leaving it.
-                  setSidebarWorkstreamScopeId(active && filtered ? null : ws.id);
-                  onWorkstreamScopeChange?.();
-                  closeMobileSidebar();
-                }}
-              />
-            );
-          })
-        )}
-      </WorkstreamsSidebarGroup>
+      {showGroup ? (
+        <WorkstreamsSidebarGroup
+          count={filteredWorkstreams.length}
+          forceExpanded={isSearching}
+          actions={
+            <div className="flex shrink-0 items-center gap-1.5">
+              {onlinePeers.length > 0 ? (
+                <PeerAvatarStack peers={onlinePeers} size="xs" maxVisible={2} surface="sidebar" />
+              ) : null}
+              <MentionsInboxButton onNavigate={closeMobileSidebar} />
+              <Button
+                size="icon-micro"
+                variant="ghost-muted"
+                aria-label={gt`New workstream`}
+                onClick={() => setCreateOpen(true)}
+              >
+                <PlusIcon />
+              </Button>
+            </div>
+          }
+        >
+          {filteredWorkstreams.length === 0 ? (
+            hasProjectFilter ? null : (
+              <SidebarMenuItem>
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                >
+                  <PlusIcon className="size-3 shrink-0" />
+                  <span className="truncate">
+                    <T>Create first workstream</T>
+                  </span>
+                </button>
+              </SidebarMenuItem>
+            )
+          ) : (
+            filteredWorkstreams.map((ws) => {
+              const active =
+                pathname === `/workstreams/${encodeURIComponent(ws.id)}` ||
+                pathname === `/workstreams/${ws.id}`;
+              const filtered = sidebarWorkstreamScopeId === ws.id;
+              return (
+                <WorkstreamSidebarRow
+                  key={ws.id}
+                  workstream={ws}
+                  active={active}
+                  filtered={filtered}
+                  onSelect={() => {
+                    clearSelection();
+                    // Clicking the already-open filtered workstream clears the filter without leaving it.
+                    setSidebarWorkstreamScopeId(active && filtered ? null : ws.id);
+                    onWorkstreamScopeChange?.();
+                    closeMobileSidebar();
+                  }}
+                />
+              );
+            })
+          )}
+        </WorkstreamsSidebarGroup>
+      ) : null}
       <CreateWorkstreamDialog
         open={createOpen}
         context={context}
+        defaultProjectRepos={defaultProjectRepos}
         onClose={() => setCreateOpen(false)}
       />
     </>
@@ -941,23 +1021,14 @@ function SharedThreadsSidebarSectionConnected({
   );
 }
 
-export function WorkstreamsSidebarSection({
-  onWorkstreamScopeChange,
-}: {
-  readonly onWorkstreamScopeChange?: (() => void) | undefined;
-} = {}) {
+export function WorkstreamsSidebarSection(props: WorkstreamsSidebarSectionProps = {}) {
   const context = useDockyardContext();
   const signInOffered = useDockyardSignInOffered();
   const closeMobileSidebar = useCloseMobileSidebar();
   if (context) {
-    return (
-      <WorkstreamsSidebarSectionConnected
-        context={context}
-        onWorkstreamScopeChange={onWorkstreamScopeChange}
-      />
-    );
+    return <WorkstreamsSidebarSectionConnected {...props} context={context} />;
   }
-  if (!signInOffered) return null;
+  if (!signInOffered || (props.searchQuery ?? "").trim().length > 0) return null;
   return (
     <WorkstreamsSidebarGroup>
       <DockyardSignInSidebarItem onSelect={closeMobileSidebar} />
