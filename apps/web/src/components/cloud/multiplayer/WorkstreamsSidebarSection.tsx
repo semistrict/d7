@@ -891,33 +891,17 @@ function SharedThreadsSidebarSectionConnected({
     searchQuery,
   });
 
-  const isSearching = (searchQuery ?? "").trim().length > 0;
-  const hasFilter =
-    isSearching ||
-    scopedThreadIds != null ||
-    (scopedProjectKeys !== undefined && scopedProjectKeys !== null) ||
-    (scopedProjects !== undefined && scopedProjects.length > 0);
-  if ((isSearching || scopedThreadIds != null) && filteredSharedThreads.length === 0) {
+  if (filteredSharedThreads.length === 0) {
     return null;
   }
 
+  const isSearching = (searchQuery ?? "").trim().length > 0;
   const visibleSharedThreads = showAllSharedThreads
     ? filteredSharedThreads
     : filteredSharedThreads.slice(0, 8);
 
   return (
     <SharedThreadsSidebarGroup count={filteredSharedThreads.length} forceExpanded={isSearching}>
-      {filteredSharedThreads.length === 0 ? (
-        <SidebarMenuItem>
-          <p className="px-2 py-1.5 text-xs text-sidebar-muted-foreground">
-            {hasFilter ? (
-              <T>No shared threads match the current filter.</T>
-            ) : (
-              <T>Threads your team shares appear here.</T>
-            )}
-          </p>
-        </SidebarMenuItem>
-      ) : null}
       {visibleSharedThreads.map((thread) => {
         const encodedPath = thread.environmentId
           ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`

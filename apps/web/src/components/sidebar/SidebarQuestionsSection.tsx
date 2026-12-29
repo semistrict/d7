@@ -94,52 +94,48 @@ export function SidebarQuestionsSection({
           (entry) => `${entry.environmentId}:${entry.question.id}` === selectedQuestionKey,
         ) ?? null);
 
+  if (shownQuestions.length === 0 && selectedEntry === null) return null;
+
   return (
     <>
-      <SidebarGroup className="shrink-0" data-sidebar-questions-section="true">
-        <div className="flex items-center justify-between gap-1 px-2 pb-1">
-          <button
-            type="button"
-            onClick={() => setCollapsed((value) => !value)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase hover:text-sidebar-foreground"
-          >
-            <ChevronDownIcon
-              className={cn("size-3 shrink-0 transition-transform", isCollapsed && "-rotate-90")}
-              aria-hidden
-            />
-            <span className="truncate">
-              <T>Questions</T>
-            </span>
-            {!showResolved && !isSearching && shownQuestions.length > 0 ? (
-              <Badge variant="warning" size="sm">
-                {shownQuestions.length}
-              </Badge>
-            ) : (
-              <span className="text-3xs tabular-nums text-muted-foreground">
-                {shownQuestions.length}
+      {shownQuestions.length > 0 ? (
+        <SidebarGroup className="shrink-0" data-sidebar-questions-section="true">
+          <div className="flex items-center justify-between gap-1 px-2 pb-1">
+            <button
+              type="button"
+              onClick={() => setCollapsed((value) => !value)}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase hover:text-sidebar-foreground"
+            >
+              <ChevronDownIcon
+                className={cn("size-3 shrink-0 transition-transform", isCollapsed && "-rotate-90")}
+                aria-hidden
+              />
+              <span className="truncate">
+                <T>Questions</T>
               </span>
-            )}
-          </button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => setShowResolved((value) => !value)}
-            aria-label={showResolved ? gt`Show open questions only` : gt`Show all questions`}
-          >
-            {showResolved ? <T>Open</T> : <T>All</T>}
-          </Button>
-        </div>
+              {!showResolved && !isSearching ? (
+                <Badge variant="warning" size="sm">
+                  {shownQuestions.length}
+                </Badge>
+              ) : (
+                <span className="text-3xs tabular-nums text-muted-foreground">
+                  {shownQuestions.length}
+                </span>
+              )}
+            </button>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => setShowResolved((value) => !value)}
+              aria-label={showResolved ? gt`Show open questions only` : gt`Show all questions`}
+            >
+              {showResolved ? <T>Open</T> : <T>All</T>}
+            </Button>
+          </div>
 
-        {!isCollapsed ? (
-          <SidebarMenu>
-            {shownQuestions.length === 0 ? (
-              <SidebarMenuItem>
-                <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
-                  <T>All questions reviewed.</T>
-                </p>
-              </SidebarMenuItem>
-            ) : (
-              shownQuestions.map((entry) => {
+          {!isCollapsed ? (
+            <SidebarMenu>
+              {shownQuestions.map((entry) => {
                 const { environmentId, question: record } = entry;
                 const firstQuestion = record.questions[0];
                 const key = `${environmentId}:${record.id}`;
@@ -198,11 +194,11 @@ export function SidebarQuestionsSection({
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 );
-              })
-            )}
-          </SidebarMenu>
-        ) : null}
-      </SidebarGroup>
+              })}
+            </SidebarMenu>
+          ) : null}
+        </SidebarGroup>
+      ) : null}
 
       {selectedEntry !== null ? (
         <UserQuestionDetailDialog
