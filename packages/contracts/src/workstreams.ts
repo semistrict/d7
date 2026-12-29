@@ -12,6 +12,30 @@ export const WORKSTREAM_WATCH_EVENT_CATEGORIES = ["pr", "lifecycle", "status", "
 export type WorkstreamWatchEventCategory = (typeof WORKSTREAM_WATCH_EVENT_CATEGORIES)[number];
 export const WORKSTREAM_WATCH_MAX_FILTER_THREADS = 50;
 
+export const WORKSTREAM_TASK_PRIORITIES = ["urgent", "high", "medium", "low"] as const;
+export type WorkstreamTaskPriority = (typeof WORKSTREAM_TASK_PRIORITIES)[number];
+
+export function isWorkstreamTaskPriority(value: unknown): value is WorkstreamTaskPriority {
+  return value === "urgent" || value === "high" || value === "medium" || value === "low";
+}
+
+export function workstreamTaskPriorityRank(
+  priority: WorkstreamTaskPriority | null | undefined,
+): number {
+  switch (priority) {
+    case "urgent":
+      return 0;
+    case "high":
+      return 1;
+    case "medium":
+      return 2;
+    case "low":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
 export interface WorkstreamWatchFilter {
   readonly threadIds?: ReadonlyArray<string> | undefined;
   readonly events?: ReadonlyArray<WorkstreamWatchEventCategory> | undefined;

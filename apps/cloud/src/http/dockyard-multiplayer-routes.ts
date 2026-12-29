@@ -18,9 +18,12 @@ import {
   isThreadAccessRequestedRole,
   isWorkstreamItemKind,
   isWorkstreamStatus,
+  isWorkstreamTaskPriority,
   isWorkstreamTemplate,
+  validateWorkstreamItemPriority,
   validateWorkstreamItemStatus,
   validateWorkstreamTaskSchedulePatch,
+  WORKSTREAM_TASK_PRIORITIES,
   type WorkstreamTaskSchedulePatch,
 } from "../lib/multiplayer.ts";
 import type {
@@ -29,6 +32,7 @@ import type {
   ThreadAccessSummary,
   WorkstreamCheckStatus,
   WorkstreamStatus,
+  WorkstreamTaskPriority,
   WorkstreamTaskStatus,
   WorkstreamTemplate,
 } from "../lib/multiplayer-types.ts";
@@ -70,12 +74,28 @@ async function readOptionalJsonObject(request: Request): Promise<Record<string, 
 function parseOptionalTaskFields(body: Record<string, unknown>):
   | {
       readonly ok: true;
+      readonly priority?: WorkstreamTaskPriority | null;
       readonly prompt?: string | null;
       readonly provenance?: unknown;
       readonly schedule?: WorkstreamTaskSchedulePatch | null;
       readonly autoFileAfterMs?: number | null;
     }
   | { readonly ok: false; readonly error: string } {
+  let priority: WorkstreamTaskPriority | null | undefined;
+  const hasPriority = body.priority !== undefined;
+  if (hasPriority) {
+    if (body.priority === null) {
+      priority = null;
+    } else if (isWorkstreamTaskPriority(body.priority)) {
+      priority = body.priority;
+    } else {
+      return {
+        ok: false,
+        error: `Invalid task priority. Expected one of: ${WORKSTREAM_TASK_PRIORITIES.join(", ")}, or null.`,
+      };
+    }
+  }
+
   let prompt: string | null | undefined;
   if (body.prompt !== undefined) {
     if (body.prompt !== null && typeof body.prompt !== "string") {
@@ -126,6 +146,7 @@ function parseOptionalTaskFields(body: Record<string, unknown>):
 
   return {
     ok: true,
+    ...(priority !== undefined ? { priority } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(hasProvenance ? { provenance } : {}),
     ...(schedule !== undefined ? { schedule } : {}),
@@ -365,18 +386,45 @@ export async function handleDockyardMultiplayerRoutes(
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const workstreamIdParam = url.searchParams.get("workstreamId")?.trim() || null;
     const statusParam = url.searchParams.get("status")?.trim() || null;
-    const VALID_TASK_FILTERS = new Set(["ready", "scheduled", "claimed", "todo", "done", "all"]);
+    const priorityParam = url.searchParams.get("priority")?.trim() || null;
+    const searchParam =
+      (url.searchParams.get("search") ?? url.searchParams.get("q"))?.trim() || null;
+    const VALID_TASK_FILTERS = new Set([
+      "ready",
+      "scheduled",
+      "claimed",
+      "todo",
+      "in_progress",
+      "review",
+      "done",
+      "all",
+    ]);
     if (statusParam !== null && !VALID_TASK_FILTERS.has(statusParam)) {
       return json(
         {
           error:
-            "Invalid status filter. Expected one of: ready, scheduled, claimed, todo, done, all.",
+            "Invalid status filter. Expected one of: ready, scheduled, claimed, todo, in_progress, review, done, all.",
+        },
+        400,
+      );
+    }
+    if (
+      priorityParam !== null &&
+      priorityParam !== "none" &&
+      !isWorkstreamTaskPriority(priorityParam)
+    ) {
+      return json(
+        {
+          error: `Invalid priority filter. Expected one of: ${WORKSTREAM_TASK_PRIORITIES.join(", ")}, none.`,
         },
         400,
       );
     }
     const filters =
-      workstreamIdParam !== null || statusParam !== null
+      workstreamIdParam !== null ||
+      statusParam !== null ||
+      priorityParam !== null ||
+      searchParam !== null
         ? {
             ...(workstreamIdParam !== null ? { workstreamId: workstreamIdParam } : {}),
             ...(statusParam !== null
@@ -386,10 +434,16 @@ export async function handleDockyardMultiplayerRoutes(
                     | "scheduled"
                     | "claimed"
                     | "todo"
+                    | "in_progress"
+                    | "review"
                     | "done"
                     | "all",
                 }
               : {}),
+            ...(priorityParam !== null
+              ? { priority: priorityParam as WorkstreamTaskPriority | "none" }
+              : {}),
+            ...(searchParam !== null ? { search: searchParam } : {}),
           }
         : undefined;
     const result = await orgDo.listOrgTasks(session.userId, filters);
@@ -440,6 +494,7 @@ export async function handleDockyardMultiplayerRoutes(
             : {}),
           title: rawTitle,
           ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
+          ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
           ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
           ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
           ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
@@ -681,6 +736,10 @@ export async function handleDockyardMultiplayerRoutes(
     if (!statusCheck.ok) {
       return json({ error: statusCheck.error }, 400);
     }
+    const priorityCheck = validateWorkstreamItemPriority(body.kind, body.priority);
+    if (!priorityCheck.ok) {
+      return json({ error: priorityCheck.error }, 400);
+    }
     const taskFields = parseOptionalTaskFields(body);
     if (!taskFields.ok) {
       return json({ error: taskFields.error }, 400);
@@ -695,6 +754,7 @@ export async function handleDockyardMultiplayerRoutes(
           title: rawTitle,
           body: rawBody,
           status: statusCheck.status,
+          ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
           ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
           ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
           ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),
@@ -966,6 +1026,7 @@ export async function handleDockyardMultiplayerRoutes(
             ...(body.status !== undefined
               ? { status: body.status as WorkstreamTaskStatus | WorkstreamCheckStatus | null }
               : {}),
+            ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),
             ...(taskFields.prompt !== undefined ? { prompt: taskFields.prompt } : {}),
             ...(taskFields.provenance !== undefined ? { provenance: taskFields.provenance } : {}),
             ...(taskFields.schedule !== undefined ? { schedule: taskFields.schedule } : {}),

@@ -8473,3 +8473,127 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   bobSocket.close();
   carolSocket.close();
 });
+
+it("persists, updates, clears, and filters workstream task priorities over HTTP routes", async () => {
+  const { orgDo, env, alice: session } = await createTestOrgHarness();
+
+  const ws = await orgDo.createWorkstream({
+    title: "Security Minder",
+    createdByUserId: session.userId,
+  });
+
+  // Create tasks with urgent, high, and default (null) priority.
+  const createUrgent = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "task",
+        title: "Fix bash command injection",
+        body: "Escape absPath in read tool",
+        priority: "urgent",
+      }),
+    }),
+    env,
+    session,
+  );
+  expect(createUrgent?.status).toBe(201);
+  const urgentBody = (await createUrgent?.json()) as { item: WorkstreamItemRecord };
+  expect(urgentBody.item.priority).toBe("urgent");
+
+  const createUnprioritized = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "task",
+        title: "Audit preview timeouts",
+        status: "review",
+      }),
+    }),
+    env,
+    session,
+  );
+  expect(createUnprioritized?.status).toBe(201);
+  const unprioritizedBody = (await createUnprioritized?.json()) as { item: WorkstreamItemRecord };
+  expect(unprioritizedBody.item.priority).toBeNull();
+
+  // Reject invalid priority and priority on non-task items.
+  const badPriority = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "task", title: "Bad", priority: "critical" }),
+    }),
+    env,
+    session,
+  );
+  expect(badPriority?.status).toBe(400);
+
+  const noteWithPriority = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "note", title: "Note", priority: "high" }),
+    }),
+    env,
+    session,
+  );
+  expect(noteWithPriority?.status).toBe(400);
+
+  // Filter GET /api/dockyard/tasks by priority, status (review), and search.
+  const byUrgent = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws.id}&priority=urgent`),
+    env,
+    session,
+  );
+  expect(byUrgent?.status).toBe(200);
+  const urgentTasks = (await byUrgent!.json()) as { tasks: ReadonlyArray<OrgPickupableTask> };
+  expect(urgentTasks.tasks.map((t) => t.item.id)).toEqual([urgentBody.item.id]);
+
+  const byReviewAndNone = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/tasks?workstreamId=${ws.id}&status=review&priority=none&search=timeouts`,
+    ),
+    env,
+    session,
+  );
+  expect(byReviewAndNone?.status).toBe(200);
+  const reviewTasks = (await byReviewAndNone!.json()) as {
+    tasks: ReadonlyArray<OrgPickupableTask>;
+  };
+  expect(reviewTasks.tasks.map((t) => t.item.id)).toEqual([unprioritizedBody.item.id]);
+
+  // Update priority and then clear back to null.
+  const setHigh = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${unprioritizedBody.item.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ priority: "high" }),
+      },
+    ),
+    env,
+    session,
+  );
+  expect(setHigh?.status).toBe(200);
+  const highUpdated = (await setHigh!.json()) as { item: WorkstreamItemRecord };
+  expect(highUpdated.item.priority).toBe("high");
+
+  const clearPriority = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${unprioritizedBody.item.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ priority: null }),
+      },
+    ),
+    env,
+    session,
+  );
+  expect(clearPriority?.status).toBe(200);
+  const clearedUpdated = (await clearPriority!.json()) as { item: WorkstreamItemRecord };
+  expect(clearedUpdated.item.priority).toBeNull();
+});

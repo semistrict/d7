@@ -8,6 +8,7 @@ import {
 } from "./workstreamCache.ts";
 import {
   buildWorkstreamCoordinatorPrompt,
+  filterWorkstreamTasks,
   overlayLocalWorkstreamThreads,
   partitionWorkstreamTasks,
   resolveWorkstreamCoordinatorAvatarSeed,
@@ -642,4 +643,82 @@ it("resolves workstream thread ids from detail, coordinator, pending drafts, and
       coordinator: { avatarSeed: "custom-seed" },
     }),
   ).toBe("custom-seed");
+});
+
+it("filters workstream tasks by search, priority, and status and orders active tasks by priority", () => {
+  const makeTask = (
+    overrides: Partial<WorkstreamItemRecord> & { id: string },
+  ): WorkstreamItemRecord => ({
+    kind: "task",
+    title: "Task",
+    body: "",
+    status: "todo",
+    priority: null,
+    author: { userId: "u1", displayName: "Alice" },
+    createdAt: 100,
+    ...overrides,
+  });
+
+  const tasks: ReadonlyArray<WorkstreamItemRecord> = [
+    makeTask({ id: "t_none", title: "Docs cleanup", priority: null, createdAt: 400 }),
+    makeTask({
+      id: "t_high",
+      title: "Fix command injection",
+      body: "Escape absPath in read tool",
+      priority: "high",
+      status: "todo",
+      createdAt: 200,
+    }),
+    makeTask({
+      id: "t_urgent",
+      title: "Block SSRF schemes",
+      priority: "urgent",
+      status: "todo",
+      createdAt: 100,
+    }),
+    makeTask({
+      id: "t_in_prog_low",
+      title: "Refactor preview banner",
+      priority: "low",
+      status: "in_progress",
+      createdAt: 150,
+    }),
+    makeTask({
+      id: "t_done_high",
+      title: "Validate token scope",
+      priority: "high",
+      status: "done",
+      completedAt: 500,
+    }),
+  ];
+
+  // Partition keeps in_progress ahead of todo, and within todo ranks urgent -> high -> unprioritized.
+  const partitioned = partitionWorkstreamTasks(tasks);
+  expect(partitioned.active.map((t) => t.id)).toEqual([
+    "t_in_prog_low",
+    "t_urgent",
+    "t_high",
+    "t_none",
+  ]);
+  expect(partitioned.done.map((t) => t.id)).toEqual(["t_done_high"]);
+
+  expect(filterWorkstreamTasks(tasks, { searchQuery: "abspath escape" }).map((t) => t.id)).toEqual([
+    "t_high",
+  ]);
+  expect(
+    filterWorkstreamTasks(tasks, { priorities: new Set(["high", "none"]) }).map((t) => t.id),
+  ).toEqual(["t_none", "t_high", "t_done_high"]);
+  expect(
+    filterWorkstreamTasks(tasks, {
+      statuses: new Set(["todo", "in_progress"]),
+      priorities: new Set(["urgent", "high"]),
+    }).map((t) => t.id),
+  ).toEqual(["t_high", "t_urgent"]);
+  expect(
+    filterWorkstreamTasks(tasks, {
+      statuses: new Set(["done"]),
+      priorities: new Set(["high"]),
+      searchQuery: "token",
+    }).map((t) => t.id),
+  ).toEqual(["t_done_high"]);
 });

@@ -328,7 +328,7 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(6_500);
+  expect(totalBytes).toBeLessThan(7_000);
 });
 
 it.effect(
@@ -1256,5 +1256,79 @@ it.effect(
         Effect.provide(existingIdentityLayer),
       );
       expect(existingIdentityDispatched).toHaveLength(0);
+    }),
+);
+
+it.effect(
+  "forwards task priority and search filters across d7_add_workstream_item, d7_update_workstream_item, d7_suggest_task, and d7_list_tasks",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient(() => ({ status: 200, body: { ok: true, tasks: [] } }));
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const threadShell = makeThreadShell({
+        providerInstanceId: codexInstanceId,
+        modelSelection: {
+          instanceId: codexInstanceId,
+          model: "gpt-6.3-astra",
+          options: [{ id: "effort", value: "medium" }],
+        },
+      });
+      const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+      const layer = makeHandlerTestLayer({
+        credentials: makeCredentials(),
+        httpLayer: http.layer,
+        threadShell,
+        gitLayer,
+        scope: {
+          thread: {
+            threadId: TEST_THREAD_ID,
+            providerSessionId: "provider-session-1",
+            providerInstanceId: codexInstanceId,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        yield* callTool("d7_add_workstream_item", {
+          workstreamId: "ws_sec",
+          kind: "task",
+          title: "Patch SSRF",
+          priority: "urgent",
+        });
+        yield* callTool("d7_update_workstream_item", {
+          workstreamId: "ws_sec",
+          itemId: "wsi_1",
+          priority: "none",
+        });
+        yield* callTool("d7_suggest_task", {
+          title: "Follow up on CSP",
+          prompt: "Tighten CSP directives.",
+          priority: "high",
+        });
+        yield* callTool("d7_list_tasks", {
+          workstreamId: "ws_sec",
+          status: "review",
+          priority: "urgent",
+          search: "SSRF",
+        });
+      }).pipe(Effect.provide(layer));
+
+      expect(http.requests).toHaveLength(4);
+      expect(http.requests[0]?.body).toMatchObject({
+        kind: "task",
+        title: "Patch SSRF",
+        priority: "urgent",
+      });
+      expect(http.requests[1]?.body).toEqual({ priority: null });
+      expect(http.requests[2]?.body).toMatchObject({
+        title: "Follow up on CSP",
+        priority: "high",
+      });
+      const listUrl = new URL(http.requests[3]!.url);
+      expect(listUrl.pathname).toBe("/api/dockyard/tasks");
+      expect(listUrl.searchParams.get("workstreamId")).toBe("ws_sec");
+      expect(listUrl.searchParams.get("status")).toBe("review");
+      expect(listUrl.searchParams.get("priority")).toBe("urgent");
+      expect(listUrl.searchParams.get("search")).toBe("SSRF");
     }),
 );

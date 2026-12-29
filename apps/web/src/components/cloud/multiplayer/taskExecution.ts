@@ -82,6 +82,9 @@ export function buildTaskHandoffPrompt(
   }
 
   const contextLines: string[] = [`- Workstream: ${task.workstreamTitle}`];
+  if (item.priority) {
+    contextLines.push(`- Priority: ${item.priority}`);
+  }
   if (trimmedGoal) {
     contextLines.push(`- Goal: ${trimmedGoal}`);
   }

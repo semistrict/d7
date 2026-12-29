@@ -6,12 +6,19 @@ import type {
   ThreadAccessRole,
   WorkstreamCoordinator,
   WorkstreamRevision,
+  WorkstreamTaskPriority,
   WorkstreamThreadDefaults,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 
-export type { ThreadAccessMode, ThreadAccessRole, WorkstreamCoordinator, WorkstreamThreadDefaults };
+export type {
+  ThreadAccessMode,
+  ThreadAccessRole,
+  WorkstreamCoordinator,
+  WorkstreamTaskPriority,
+  WorkstreamThreadDefaults,
+};
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -159,6 +166,7 @@ export interface WorkstreamItemRecord {
   readonly title: string;
   readonly body: string;
   readonly status: WorkstreamTaskStatus | WorkstreamCheckStatus | null;
+  readonly priority?: WorkstreamTaskPriority | null;
   readonly author: WorkstreamAuthor;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -208,6 +216,7 @@ export interface WorkstreamContextTask {
   readonly id: string;
   readonly title: string;
   readonly status: WorkstreamTaskStatus;
+  readonly priority?: WorkstreamTaskPriority | null;
   readonly claimedBy: string | null;
 }
 

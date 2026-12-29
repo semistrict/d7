@@ -19,6 +19,7 @@ import {
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
   workstreamCoordinatorAvatarSeed,
+  type WorkstreamTaskPriority,
 } from "@t3tools/contracts/workstreams";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
@@ -57,7 +58,16 @@ const EFFORT_OPTION_KEYS = ["effort", "reasoningEffort", "thought_level", "varia
 
 export type WorkstreamTaskTriggerKind = "immediate" | "at_time" | "after_task";
 export type WorkstreamTaskGateMode = "none" | "warn_on_failing_checks";
-export type WorkstreamTaskListStatus = "ready" | "scheduled" | "claimed" | "todo" | "done" | "all";
+export type WorkstreamTaskListStatus =
+  | "ready"
+  | "scheduled"
+  | "claimed"
+  | "todo"
+  | "in_progress"
+  | "review"
+  | "done"
+  | "all";
+export type WorkstreamTaskListPriority = WorkstreamTaskPriority | "none";
 
 export interface WorkstreamTaskScheduleInput {
   readonly triggerKind?: WorkstreamTaskTriggerKind | undefined;
@@ -116,6 +126,7 @@ export interface DockyardSuggestTaskPayload {
   readonly title: string;
   readonly summary?: string | undefined;
   readonly prompt: string;
+  readonly priority?: WorkstreamTaskPriority | null | undefined;
   readonly workstreamId?: string | undefined;
   readonly autoFileAfterMs: number;
   readonly schedule?: WorkstreamTaskScheduleInput | undefined;
@@ -125,6 +136,8 @@ export interface DockyardSuggestTaskPayload {
 export interface DockyardListTasksQuery {
   readonly workstreamId?: string | undefined;
   readonly status?: WorkstreamTaskListStatus | undefined;
+  readonly priority?: WorkstreamTaskListPriority | undefined;
+  readonly search?: string | undefined;
 }
 
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -156,6 +169,7 @@ export interface DockyardAddWorkstreamItemPayload {
   readonly body?: string | undefined;
   readonly summary?: string | undefined;
   readonly status?: string | null | undefined;
+  readonly priority?: WorkstreamTaskPriority | null | undefined;
   readonly prompt?: string | undefined;
   readonly schedule?: WorkstreamTaskScheduleInput | undefined;
   readonly provenance?: WorkstreamTaskProvenance | undefined;
@@ -177,6 +191,7 @@ export interface DockyardUpdateWorkstreamItemPayload {
   readonly body?: string | undefined;
   readonly prompt?: string | undefined;
   readonly status?: string | null | undefined;
+  readonly priority?: WorkstreamTaskPriority | null | undefined;
   readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
 }
 
@@ -926,6 +941,12 @@ const make = Effect.gen(function* () {
       }
       if (query?.status !== undefined) {
         params.set("status", query.status);
+      }
+      if (query?.priority !== undefined) {
+        params.set("priority", query.priority);
+      }
+      if (query?.search !== undefined) {
+        params.set("search", query.search);
       }
       const search = params.toString();
       return yield* requestJson("GET", `/api/dockyard/tasks${search ? `?${search}` : ""}`);

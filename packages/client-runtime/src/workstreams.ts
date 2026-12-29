@@ -6,16 +6,20 @@ import {
 } from "@t3tools/contracts/cloudProjects";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  WORKSTREAM_TASK_PRIORITIES,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
+  isWorkstreamTaskPriority,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
+  workstreamTaskPriorityRank,
   type ThreadAccessMode,
   type ThreadAccessRole,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamRevision,
+  type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
   type WorkstreamThreadEnvMode,
@@ -32,6 +36,8 @@ import type { EnvironmentThreadShell } from "./state/models.ts";
 
 export {
   DEFAULT_THREAD_ACCESS_MODE,
+  WORKSTREAM_TASK_PRIORITIES,
+  isWorkstreamTaskPriority,
   sanitizeWorkstreamThreadDefaults,
   workstreamCoordinatorAvatarSeed,
   type ThreadAccessMode,
@@ -39,11 +45,14 @@ export {
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorHandoff,
   type WorkstreamCoordinatorLeaseState,
+  type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
   type WorkstreamThreadEnvMode,
   type WorkstreamThreadRuntimeMode,
 };
+
+export type WorkstreamTaskPriorityFilter = WorkstreamTaskPriority | "none";
 
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -171,6 +180,7 @@ export interface WorkstreamItemRecord {
   readonly title: string;
   readonly body: string;
   readonly status: WorkstreamItemStatus;
+  readonly priority?: WorkstreamTaskPriority | null;
   readonly author: MultiplayerAuthor;
   readonly prompt?: string | null;
   readonly filingState?: WorkstreamTaskFilingState;
@@ -531,8 +541,9 @@ function activeTaskStatusRank(status: WorkstreamItemStatus): number {
 }
 
 /**
- * Splits workstream tasks into active (in-progress first, then review, then to-do, newest first)
- * and completed (most recently completed first) so done tasks can be collapsed at the bottom.
+ * Splits workstream tasks into active (in-progress first, then review, then to-do; within each
+ * status highest priority first, then newest first) and completed (most recently completed first)
+ * so done tasks can be collapsed at the bottom.
  */
 export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemRecord>): {
   readonly active: ReadonlyArray<WorkstreamItemRecord>;
@@ -547,6 +558,9 @@ export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemReco
   active.sort((a, b) => {
     const rankDiff = activeTaskStatusRank(a.status) - activeTaskStatusRank(b.status);
     if (rankDiff !== 0) return rankDiff;
+    const priorityDiff =
+      workstreamTaskPriorityRank(a.priority) - workstreamTaskPriorityRank(b.priority);
+    if (priorityDiff !== 0) return priorityDiff;
     const timeDiff =
       itemTimestampMs(b.createdAt ?? b.updatedAt) - itemTimestampMs(a.createdAt ?? a.updatedAt);
     if (timeDiff !== 0) return timeDiff;
@@ -560,6 +574,71 @@ export function partitionWorkstreamTasks(tasks: ReadonlyArray<WorkstreamItemReco
     return a.id.localeCompare(b.id);
   });
   return { active, done };
+}
+
+export interface FilterWorkstreamTasksOptions {
+  readonly searchQuery?: string | undefined;
+  readonly statuses?: ReadonlySet<WorkstreamTaskStatus> | undefined;
+  readonly priorities?: ReadonlySet<WorkstreamTaskPriorityFilter> | undefined;
+}
+
+export function normalizeWorkstreamTaskStatus(
+  status: WorkstreamItemStatus | undefined,
+): WorkstreamTaskStatus {
+  return status === "in_progress" || status === "review" || status === "done" ? status : "todo";
+}
+
+export function filterWorkstreamTasks<TTask extends WorkstreamItemRecord>(
+  tasks: ReadonlyArray<TTask>,
+  options: FilterWorkstreamTasksOptions,
+): ReadonlyArray<TTask> {
+  const statuses = options.statuses;
+  const priorities = options.priorities;
+  const hasStatusFilter = statuses !== undefined && statuses.size > 0;
+  const hasPriorityFilter = priorities !== undefined && priorities.size > 0;
+  const tokens = foldSearchText(options.searchQuery ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+
+  if (!hasStatusFilter && !hasPriorityFilter && tokens.length === 0) {
+    return tasks;
+  }
+
+  return tasks.filter((task) => {
+    if (hasStatusFilter && !statuses.has(normalizeWorkstreamTaskStatus(task.status))) {
+      return false;
+    }
+    if (hasPriorityFilter) {
+      const taskPriority: WorkstreamTaskPriorityFilter = isWorkstreamTaskPriority(task.priority)
+        ? task.priority
+        : "none";
+      if (!priorities.has(taskPriority)) {
+        return false;
+      }
+    }
+    if (tokens.length === 0) {
+      return true;
+    }
+    const parts: string[] = [task.title];
+    if (task.body) parts.push(task.body);
+    if (task.prompt) parts.push(task.prompt);
+    if (task.outcomeSummary) parts.push(task.outcomeSummary);
+    if (task.priority) parts.push(task.priority);
+    if (task.author.displayName) parts.push(task.author.displayName);
+    if (task.claim?.displayName) parts.push(task.claim.displayName);
+    if (task.provenance) {
+      for (const path of task.provenance.relevantPaths) {
+        parts.push(path);
+      }
+      for (const checkout of task.provenance.checkouts) {
+        if (checkout.repoFullName) parts.push(checkout.repoFullName);
+        if (checkout.branch) parts.push(checkout.branch);
+      }
+    }
+    const haystack = foldSearchText(parts.join("\n"));
+    return tokens.every((token) => haystack.includes(token));
+  });
 }
 
 export function buildPersistentAgentRestartPrompt(input: {

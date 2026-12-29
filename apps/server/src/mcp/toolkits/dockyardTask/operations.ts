@@ -273,11 +273,13 @@ export const makeWorkstreamOperations = (
     d7_update_workstream_item: Effect.fnUntraced(function* ({
       workstreamId,
       itemId,
+      priority,
       schedule,
       ...patch
     }) {
       return yield* client.updateWorkstreamItem(workstreamId, itemId, {
         ...patch,
+        ...(priority === undefined ? {} : { priority: priority === "none" ? null : priority }),
         ...(schedule === undefined ? {} : { schedule: yield* taskSchedule(schedule) }),
       });
     }),
@@ -355,6 +357,7 @@ export const makeWorkstreamOperations = (
           title,
           body: summary || prompt,
           ...(summary ? { summary } : {}),
+          ...(stage.priority === undefined ? {} : { priority: stage.priority }),
           prompt,
           schedule,
           provenance,
