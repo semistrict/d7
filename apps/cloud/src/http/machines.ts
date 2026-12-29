@@ -252,6 +252,7 @@ async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
         environmentId: machine?.environmentId,
         label: machine?.label,
         linkedAt: row.linked_at,
+        lastSeenAt: machine?.lastSeenAt ?? null,
         endpoint: {
           httpBaseUrl: `${httpScheme}://${host}`,
           wsBaseUrl: `${wsScheme}://${host}`,

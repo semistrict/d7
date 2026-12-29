@@ -7,7 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { environmentSession } from "~/state/session";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { DockyardOrgSwitcher } from "../cloud/DockyardOrgSwitcher";
 import {
   SharedThreadsSidebarSection,
@@ -84,6 +84,62 @@ it("disambiguates duplicate machine rows and only unlinks offline entries by env
     // Offline machines are unlinked by their machine id.
     expect(await unlinkDockyardEnvironment(envOffline)).toBe(true);
     expect(calls).toContain("/api/dockyard/machines?action=unlink&id=m-offline");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows relative last seen timestamps for offline machines and omits last seen for online and pending machines", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(new Date("2026-12-29T12:00:00.000Z"));
+  vi.stubGlobal("__DOCKYARD_CLOUD__", true);
+  vi.stubGlobal("__D7_RELAY__", { accountId: "owner", relayUrl: "https://d7.example" });
+  const fiveMinutesAgo = "2026-12-29T11:55:00.000Z";
+  const justNow = "2026-12-29T11:59:50.000Z";
+  const machines = [
+    {
+      id: "m-offline-seen",
+      environmentId: EnvironmentId.make("env-1111aaaa"),
+      label: "Studio Mac",
+      online: false,
+      linkedAt: "2026-12-20T00:00:00.000Z",
+      lastSeenAt: fiveMinutesAgo,
+    },
+    {
+      id: "m-offline-unknown",
+      environmentId: EnvironmentId.make("env-2222bbbb"),
+      label: "Legacy Mac",
+      online: false,
+      linkedAt: "2026-12-20T00:00:00.000Z",
+      lastSeenAt: null,
+    },
+    {
+      id: "m-pending",
+      online: false,
+      linkedAt: "2026-12-25T00:00:00.000Z",
+      lastSeenAt: null,
+    },
+    {
+      id: "m-online",
+      environmentId: EnvironmentId.make("env-3333cccc"),
+      label: "Active Mac",
+      online: true,
+      linkedAt: "2026-12-26T00:00:00.000Z",
+      lastSeenAt: justNow,
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(machines)),
+  );
+  try {
+    await using screen = await render(<DockyardMachines />);
+    await expect.element(screen.getByText(/Offline · Last seen 5m ago · Linked/)).toBeVisible();
+    await expect.element(screen.getByText(/Offline · Last seen unknown · Linked/)).toBeVisible();
+    await expect.element(screen.getByText(/^Online · Linked/)).toBeVisible();
+    await expect.element(screen.getByText(/^Pending · Linked/)).toBeVisible();
+    const timeEl = document.querySelector(`time[datetime="${fiveMinutesAgo}"]`);
+    expect(timeEl?.textContent).toBe("5m ago");
   } finally {
     vi.unstubAllGlobals();
   }

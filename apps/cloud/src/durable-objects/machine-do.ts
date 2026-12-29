@@ -13,6 +13,7 @@ import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
 import type { WorkstreamCoordinatorModelSelection } from "@t3tools/contracts/workstreams";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -141,6 +142,8 @@ export class MachineDO extends DurableObject<AppEnv> {
   private readonly prompts: WebPrompts;
   private readonly workstreams: WorkstreamThreads;
   private historyPruneAt: number | null = null;
+  private lastSeenWriteMs = 0;
+  private static readonly LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60_000;
   private readonly wakeChanged: () => void;
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
@@ -172,6 +175,12 @@ export class MachineDO extends DurableObject<AppEnv> {
           "CREATE TABLE IF NOT EXISTS machine (id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT NOT NULL,environmentId TEXT,label TEXT)",
           "CREATE TABLE IF NOT EXISTS history (name TEXT, part INTEGER, content BLOB, PRIMARY KEY(name,part))",
           "CREATE TABLE IF NOT EXISTS revisions (name TEXT PRIMARY KEY, revision TEXT NOT NULL)",
+        ],
+      },
+      {
+        id: "005_machine_last_seen",
+        statements: [
+          "CREATE TABLE IF NOT EXISTS machine_last_seen (id INTEGER PRIMARY KEY CHECK(id=1), at TEXT NOT NULL)",
         ],
       },
       machineLinkMigration,
@@ -384,8 +393,40 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
   private get machine() {
     return this.ctx.storage.sql
-      .exec<Machine>("SELECT owner, environmentId,label FROM machine")
+      .exec<Machine>("SELECT owner, environmentId, label FROM machine")
       .toArray()[0];
+  }
+  private readLastSeenAtSync(): string | null {
+    return (
+      this.ctx.storage.sql
+        .exec<{ at: string }>("SELECT at FROM machine_last_seen WHERE id = 1")
+        .toArray()[0]?.at ?? null
+    );
+  }
+  private touchLastSeen(force = false): void {
+    const now = DateTime.nowUnsafe();
+    const nowMs = now.epochMilliseconds;
+    if (!force) {
+      if (nowMs - this.lastSeenWriteMs < MachineDO.LAST_SEEN_WRITE_INTERVAL_MS) {
+        return;
+      }
+      const stored = this.readLastSeenAtSync();
+      const storedMs = stored ? Date.parse(stored) : Number.NaN;
+      if (!Number.isNaN(storedMs) && nowMs - storedMs < MachineDO.LAST_SEEN_WRITE_INTERVAL_MS) {
+        this.lastSeenWriteMs = storedMs;
+        return;
+      }
+    }
+    try {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO machine_last_seen VALUES (1, ?)",
+        DateTime.formatIso(now),
+      );
+      this.lastSeenWriteMs = nowMs;
+    } catch (error) {
+      if (!isSqliteStorageFullError(error)) throw error;
+      this.lastSeenWriteMs = nowMs;
+    }
   }
   private get host() {
     return this.ctx.getWebSockets("host").find((s) => s.readyState === 1);
@@ -444,15 +485,16 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   describe(owner: string) {
     const machine = this.machine;
-    return machine?.owner === owner
-      ? {
-          environmentId: machine.environmentId,
-          label: machine.label,
-          online: Boolean(this.host),
-          protocol: this.link.protocol,
-          statusSeq: this.readStatusSeqSync(),
-        }
-      : null;
+    if (machine?.owner !== owner) return null;
+    const online = Boolean(this.host);
+    return {
+      environmentId: machine.environmentId,
+      label: machine.label,
+      online,
+      lastSeenAt: online ? DateTime.formatIso(DateTime.nowUnsafe()) : this.readLastSeenAtSync(),
+      protocol: this.link.protocol,
+      statusSeq: this.readStatusSeqSync(),
+    };
   }
   private rememberMachineId(machineId?: string | null) {
     const clean = machineId?.trim();
@@ -523,6 +565,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM sign_in");
       this.ctx.storage.sql.exec("DELETE FROM machine");
+      this.ctx.storage.sql.exec("DELETE FROM machine_last_seen");
       this.ctx.storage.sql.exec("DELETE FROM history");
       this.ctx.storage.sql.exec("DELETE FROM revisions");
       this.prompts.forget();
@@ -530,6 +573,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.link.forget();
     });
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
+    this.lastSeenWriteMs = 0;
     this.historyPruneAt = null;
     await this.ctx.storage.deleteAlarm();
   }
@@ -806,6 +850,7 @@ export class MachineDO extends DurableObject<AppEnv> {
   ): Promise<CloudCallResult | null> {
     this.rememberMachineId(machineId);
     if (this.machine?.environmentId !== environmentId) return null;
+    this.touchLastSeen();
     return this.questions.call(machineId, call);
   }
   /** This machine's environment, if it is the one with the thread. */
@@ -859,6 +904,7 @@ export class MachineDO extends DurableObject<AppEnv> {
 
   save(environmentId: string, name: string, revision: string, body: ArrayBuffer, keep?: string[]) {
     if (this.machine?.environmentId !== environmentId) return false;
+    this.touchLastSeen();
     const sql = this.ctx.storage.sql;
     let changedProjects: ReturnType<typeof syncedShellProjects> | null = null;
     let seedKnownThreadsJson: string | null = null;
@@ -1531,9 +1577,11 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (!machine) return new Response(null, { status: 404 });
     if (url.hostname === "threads.internal") {
       this.rememberMachineId(request.headers.get("X-D7-Machine-Id"));
-      return machine.environmentId === url.searchParams.get("id")
-        ? this.link.accept()
-        : new Response(null, { status: 409 });
+      if (machine.environmentId !== url.searchParams.get("id")) {
+        return new Response(null, { status: 409 });
+      }
+      this.touchLastSeen();
+      return this.link.accept();
     }
     if (url.hostname === "host.internal") {
       const id = url.searchParams.get("id");
@@ -1541,6 +1589,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         return new Response(null, { status: 409 });
       const label = url.searchParams.get("label") || id;
       this.ctx.storage.sql.exec("UPDATE machine SET environmentId=?, label=?", id, label);
+      this.touchLastSeen(true);
       for (const ws of this.ctx.getWebSockets()) {
         if (this.link.owns(ws)) continue;
         try {
@@ -1669,6 +1718,7 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
   override webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     if (this.link.owns(ws)) {
+      this.touchLastSeen();
       this.link.receive(ws, raw);
       return;
     }
@@ -1701,6 +1751,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       return;
     }
     if (ws !== this.host || typeof raw !== "string") return;
+    this.touchLastSeen();
     const [op, id, value] = JSON.parse(raw) as [string, string, string];
     if (op === "reply") {
       this.pending.get(id)?.(JSON.parse(value) as Reply);
@@ -1739,6 +1790,9 @@ export class MachineDO extends DurableObject<AppEnv> {
   }
   private handleHostDisconnect(closedWs: WebSocket) {
     const machine = this.machine;
+    if (machine) {
+      this.touchLastSeen(true);
+    }
     this.notifyOrgsConnectivity(false, {
       kind: "host",
       environmentId: machine?.environmentId ?? null,
@@ -1790,6 +1844,9 @@ export class MachineDO extends DurableObject<AppEnv> {
         .getWebSockets("threads")
         .some((socket) => socket !== ws && socket.readyState === 1);
       if (!hasOtherLiveThreads) {
+        if (this.machine) {
+          this.touchLastSeen(true);
+        }
         this.notifyOrgsConnectivity(false, { kind: "threads" });
       }
       return;
