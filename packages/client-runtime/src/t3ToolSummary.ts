@@ -2913,6 +2913,52 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "cloud-review-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Checked code reviews`,
+                other: part`Checked code reviews ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to check code reviews`,
+                other: part`Tried to check code reviews ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "cloud-review-write": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated code review`,
+                other: part`Updated code reviews ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update code review`,
+                other: part`Tried to update code reviews ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
   }
   return { label, failedCount };
 }

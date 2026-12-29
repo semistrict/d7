@@ -1857,6 +1857,42 @@ it.effect("tool_search for pull_request finds the tools that create and merge on
   }),
 );
 
+it.effect("tool_search for review ranks d7_review_* above preview_* tools", () =>
+  Effect.gen(function* () {
+    const previewTools = [
+      "preview_dialog",
+      "preview_status",
+      "preview_open",
+      "preview_navigate",
+      "preview_resize",
+      "preview_set_appearance",
+      "preview_act",
+      "preview_evaluate",
+      "preview_wait_for",
+      "preview_recording_start",
+      "preview_screenshot",
+    ].map((name) => ({ name, description: name, inputSchema: { type: "object" } }));
+    const reviewTools = [
+      "d7_review_request",
+      "d7_review_list",
+      "d7_review_show",
+      "d7_review_start",
+      "d7_review_findings",
+      "d7_review_finish",
+      "d7_review_triage",
+    ].map((name) => ({ name, description: name, inputSchema: { type: "object" } }));
+    const exposure = McpToolExposure.make(
+      () => previewTools,
+      () => Effect.void,
+      Effect.succeed(reviewTools),
+    );
+    const found = yield* exposure.search("session", "review", { mode: "deferred-proxy" });
+    expect(found.tools.slice(0, reviewTools.length).map((tool) => tool.name)).toEqual(
+      reviewTools.map((tool) => tool.name),
+    );
+  }),
+);
+
 // regression: #64624 Qwen Code's own tool_search answers for T3's and only finds listed tools.
 it("lists t3_submit_output to a proxying client before any search", () => {
   const exposure = McpToolExposure.make(

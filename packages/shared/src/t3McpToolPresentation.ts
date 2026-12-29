@@ -104,7 +104,9 @@ export type T3McpToolSummaryAction =
   | "tool-search"
   | "workstream-read"
   | "workstream-write"
-  | "workstream-task";
+  | "workstream-task"
+  | "cloud-review-read"
+  | "cloud-review-write";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -580,6 +582,37 @@ const T3_MCP_TOOL_DEFINITIONS = {
   ),
   d7_list_tasks: tool(["List", "Listing", "Listed", "workstream tasks"], "workstream-read"),
   d7_task_action: tool(["Update", "Updating", "Updated", "a workstream task"], "workstream-task"),
+  d7_review_request: tool(
+    ["Request", "Requesting", "Requested", "a code review"],
+    "cloud-review-write",
+  ),
+  d7_review_list: tool(["List", "Listing", "Listed", "code reviews"], "cloud-review-read"),
+  d7_review_show: tool(["Read", "Reading", "Read", "a code review"], "cloud-review-read"),
+  d7_review_start: tool(["Start", "Starting", "Started", "a code review"], "cloud-review-write"),
+  d7_review_findings: tool(
+    ["Report", "Reporting", "Reported", "review findings"],
+    "cloud-review-write",
+  ),
+  d7_review_finish: tool(
+    ["Finish", "Finishing", "Finished", "a code review"],
+    "cloud-review-write",
+  ),
+  d7_review_triage: tool(
+    ["Triage", "Triaging", "Triaged", "review findings"],
+    "cloud-review-write",
+  ),
+  d7_review_lifecycle: tool(
+    ["Update", "Updating", "Updated", "a code review"],
+    "cloud-review-write",
+  ),
+  d7_review_respond: tool(
+    ["Respond", "Responding", "Responded", "on a code review"],
+    "cloud-review-write",
+  ),
+  d7_review_walkthrough: tool(
+    ["Update", "Updating", "Updated", "a review walkthrough"],
+    "cloud-review-write",
+  ),
 } satisfies Record<string, T3McpToolDefinition>;
 
 /** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */

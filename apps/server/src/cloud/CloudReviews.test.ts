@@ -7,6 +7,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { describe, expect } from "vite-plus/test";
 
 import * as CloudReviews from "./CloudReviews.ts";
+import { CallingLocalProject } from "./dockyardApi.ts";
 import * as DockyardLink from "./DockyardLink.ts";
 
 function makeTestLayer(
@@ -129,10 +130,13 @@ describe("CloudReviews server service", () => {
 
       return Effect.gen(function* () {
         const service = yield* CloudReviews.CloudReviews;
-        const threadRes = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-1") });
+        const threadRes = yield* service
+          .getThreadReviews({ threadId: ThreadId.make("thread-1") })
+          .pipe(Effect.provideService(CallingLocalProject, "proj-local-1"));
         expect(threadRes.reviews).toHaveLength(1);
         expect(threadRes.reviews[0]?.number).toBe(1);
         expect(calls[0]?.headers["x-d7-thread-id"]).toBe("thread-1");
+        expect(calls[0]?.headers["x-d7-local-project-id"]).toBe("proj-local-1");
 
         const prRes = yield* service.getPullRequestReviews({
           repo: "github.com/semistrict/d7",

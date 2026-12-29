@@ -642,6 +642,26 @@ describe("authenticateMachineSession", () => {
     );
     expect(threadTool?.orgId).toBe("gh_user_349160");
 
+    // 2b. Newly-spawned review subagent threads not yet in MachineDO's shell route to the
+    // project's org via X-D7-Local-Project-Id rather than falling back to activeOrgId.
+    const reviewSubagentTool = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thread:delegated-task:review-unsynced",
+          "X-D7-Local-Project-Id": "proj_falsim",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "d7_review_start",
+          arguments: { reviewId: "rev_123" },
+        }),
+      }),
+      env,
+    );
+    expect(reviewSubagentTool?.orgId).toBe("gh_user_349160");
+
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.
     const scopedMoveLookup = await authenticateMachineSession(

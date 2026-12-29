@@ -759,7 +759,7 @@ function SubagentTimelineLink(props: {
       </Tooltip>
       <CloudReviewSubagentAttachment
         parentRef={props.parentRef}
-        childThreadId={threadId}
+        childThreadId={threadId ?? remote?.threadId ?? null}
         subagentTitle={props.title}
         startedAtMs={timing.startedAt ? Date.parse(timing.startedAt) : null}
         completedAtMs={timing.completedAt ? Date.parse(timing.completedAt) : null}

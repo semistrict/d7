@@ -17,7 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { CallingThread, makeDockyardApi } from "./dockyardApi.ts";
+import { CallingLocalProject, CallingThread, makeDockyardApi } from "./dockyardApi.ts";
 
 const EMPTY_REVIEWS_RESULT: CloudReviewsResult = { reviews: [] };
 
@@ -158,12 +158,16 @@ const make = Effect.gen(function* () {
       ...(input.repo ? { repo: input.repo } : {}),
       ...(input.branch ? { branch: input.branch } : {}),
     });
+    const localProjectId = yield* CallingLocalProject;
     const params = new URLSearchParams({ threadId: input.threadId });
     if (input.repo) params.set("repo", input.repo);
     if (input.branch) params.set("branch", input.branch);
-    return yield* deduplicatedList(`thread:${params.toString()}`, () =>
-      fetchList(params).pipe(Effect.provideService(CallingThread, input.threadId)),
-    );
+    return yield* deduplicatedList(`thread:${localProjectId ?? ""}:${params.toString()}`, () => {
+      const req = fetchList(params).pipe(Effect.provideService(CallingThread, input.threadId));
+      return localProjectId
+        ? req.pipe(Effect.provideService(CallingLocalProject, localProjectId))
+        : req;
+    });
   });
 
   const getPullRequestReviews = Effect.fn("CloudReviews.getPullRequestReviews")(function* (

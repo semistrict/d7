@@ -204,6 +204,7 @@ import * as ClientActivity from "./environment/ClientActivity.ts";
 import * as UserQuestions from "./questions/UserQuestions.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as CloudReviews from "./cloud/CloudReviews.ts";
+import { CallingLocalProject } from "./cloud/dockyardApi.ts";
 import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
@@ -5260,7 +5261,17 @@ const layerWsRpc = (
           [WS_METHODS.previewStopLocalServer]: (input) => portDiscovery.stopServer(input),
           [WS_METHODS.hotbedGetThreadCommands]: (input) => hotbedCommands.getThreadCommands(input),
           [WS_METHODS.hotbedStopCommand]: (input) => hotbedCommands.stopCommand(input),
-          [WS_METHODS.reviewsGetThreadReviews]: (input) => cloudReviews.getThreadReviews(input),
+          [WS_METHODS.reviewsGetThreadReviews]: (input) =>
+            orchestrationEngine.getThreadShell(input.threadId).pipe(
+              Effect.orElseSucceed(() => null),
+              Effect.flatMap((shell) =>
+                shell?.projectId
+                  ? cloudReviews
+                      .getThreadReviews(input)
+                      .pipe(Effect.provideService(CallingLocalProject, shell.projectId))
+                  : cloudReviews.getThreadReviews(input),
+              ),
+            ),
           [WS_METHODS.reviewsGetPullRequestReviews]: (input) =>
             cloudReviews.getPullRequestReviews(input),
           [WS_METHODS.reviewsList]: (input) => cloudReviews.list(input),
