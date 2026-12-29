@@ -29,6 +29,7 @@ import {
   type DirectDpopConnection,
 } from "../connection/model.ts";
 import { isNearbyAddress } from "../connection/routes.ts";
+import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
@@ -43,6 +44,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
@@ -224,6 +226,23 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       readonly issued: Effect.Effect<IssuedDpopToken, ConnectionAttemptError>;
     }
   >();
+  const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
+  if (Option.isSome(wakeups)) {
+    // A DPoP exchange started before OS suspension can hang on a dead socket; clear
+    // the dedup map on long wake so the fresh reconnect does not join the stalled fiber.
+    yield* wakeups.value.changes.pipe(
+      Stream.filter((reason) => reason === "application-active-long"),
+      Stream.runForEach(() =>
+        tokenLock.withPermits(1)(
+          Effect.sync(() => {
+            pendingTokens.clear();
+          }),
+        ),
+      ),
+      Effect.ignoreCause,
+      Effect.forkScoped,
+    );
+  }
 
   // A route or host check hands its descriptor to the connect it leads to, once,
   // so the connect skips a round trip. Only over HTTPS or loopback: any other
@@ -563,14 +582,20 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
               Effect.gen(function* () {
                 const { token } = issued;
                 yield* assertSession(identity);
-                if (pendingTokens.get(key)?.id === id) {
+                const ownedPending = pendingTokens.get(key)?.id === id;
+                if (ownedPending) {
                   pendingTokens.delete(key);
                 }
-                // Only a relay mint verifies the tunnel. A LAN mint must not undo a rotation or eviction.
+                // A pre-suspension exchange evicted on long wake must not overwrite a newer
+                // in-flight or persisted token, and a LAN mint must not undo a rotation or eviction.
                 if (
-                  input.directHttpBaseUrl !== undefined &&
-                  ((tokenCacheVersions.get(token.environmentId) ?? 0) !== startVersion ||
-                    Option.isSome(yield* readUsableToken))
+                  (!ownedPending &&
+                    (pendingTokens.has(key) ||
+                      (tokenCacheVersions.get(token.environmentId) ?? 0) !== startVersion ||
+                      Option.isSome(yield* readUsableToken))) ||
+                  (input.directHttpBaseUrl !== undefined &&
+                    ((tokenCacheVersions.get(token.environmentId) ?? 0) !== startVersion ||
+                      Option.isSome(yield* readUsableToken)))
                 ) {
                   return issued;
                 }

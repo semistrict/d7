@@ -44,6 +44,89 @@ export function reachesConnectionSupervisor(reason: ConnectionWakeup): boolean {
   return reason !== "application-focused";
 }
 
+export const WEB_LONG_HIDDEN_AFTER_MS = 10_000;
+
+export type WebPageReturnWakeup = Extract<
+  ConnectionWakeup,
+  "application-active" | "application-active-probe" | "application-active-long"
+>;
+
+export function classifyWebPageReturnWakeup(
+  hiddenAtMs: number | null,
+  activeAtMs: number,
+  persisted = false,
+  mobile = false,
+): WebPageReturnWakeup {
+  if (persisted) return "application-active-long";
+  if (hiddenAtMs !== null && activeAtMs - hiddenAtMs >= WEB_LONG_HIDDEN_AFTER_MS) {
+    return "application-active-long";
+  }
+  return mobile ? "application-active-probe" : "application-active";
+}
+
+/**
+ * Tracks browser visibility / pagehide / pageshow transitions and emits at most one wakeup per
+ * return to view, preserving BFCache `persisted` state regardless of event ordering.
+ */
+export function createWebPageReturnTracker(input: {
+  readonly initiallyVisible: boolean;
+  readonly initialNowMs: number;
+  readonly mobile: boolean;
+}) {
+  let hiddenAtMs: number | null = input.initiallyVisible ? null : input.initialNowMs;
+  let wasVisible = input.initiallyVisible;
+  let persistedRestore = false;
+  let emittedLongReturn = false;
+
+  const markHidden = (nowMs: number, persisted: boolean) => {
+    if (hiddenAtMs === null) hiddenAtMs = nowMs;
+    if (persisted) persistedRestore = true;
+    wasVisible = false;
+    emittedLongReturn = false;
+  };
+
+  const emitReturn = (nowMs: number, persisted: boolean): WebPageReturnWakeup | null => {
+    const isPersisted = persisted || persistedRestore;
+    persistedRestore = false;
+    const reason = classifyWebPageReturnWakeup(hiddenAtMs, nowMs, isPersisted, input.mobile);
+    hiddenAtMs = null;
+    if (reason === "application-active-long") {
+      if (emittedLongReturn) return null;
+      emittedLongReturn = true;
+    }
+    return reason;
+  };
+
+  return {
+    onVisibilityChange(visible: boolean, nowMs: number): WebPageReturnWakeup | null {
+      if (!visible) {
+        markHidden(nowMs, false);
+        return null;
+      }
+      if (!wasVisible) {
+        wasVisible = true;
+        return emitReturn(nowMs, false);
+      }
+      return null;
+    },
+    onPageHide(nowMs: number, persisted = false): void {
+      markHidden(nowMs, persisted);
+    },
+    onPageShow(visible: boolean, nowMs: number, persisted: boolean): WebPageReturnWakeup | null {
+      if (persisted) persistedRestore = true;
+      if (!visible) return null;
+      if (!wasVisible) {
+        wasVisible = true;
+        return emitReturn(nowMs, persisted);
+      }
+      if (persistedRestore && !emittedLongReturn) {
+        return emitReturn(nowMs, true);
+      }
+      return null;
+    },
+  };
+}
+
 export class ConnectionWakeups extends Context.Service<
   ConnectionWakeups,
   {

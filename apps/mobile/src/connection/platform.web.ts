@@ -56,39 +56,34 @@ const layerConnectivity = Connectivity.layer({
   ),
 });
 
-const WEB_LONG_HIDDEN_AFTER_MS = 10_000;
-
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
-      Stream.callback<"application-active-probe" | "application-active-long">((queue) =>
+      Stream.callback<Wakeups.WebPageReturnWakeup>((queue) =>
         Effect.acquireRelease(
           Effect.gen(function* () {
-            const nowMs = yield* Clock.currentTimeMillis;
-            let hiddenAtMs: number | null = document.visibilityState === "hidden" ? nowMs : null;
-            const onVisibilityChange = () => {
-              if (document.visibilityState === "hidden") {
-                if (hiddenAtMs === null) hiddenAtMs = Date.now();
-                return;
-              }
-              if (document.visibilityState === "visible") {
-                const longHidden =
-                  hiddenAtMs !== null && Date.now() - hiddenAtMs >= WEB_LONG_HIDDEN_AFTER_MS;
-                hiddenAtMs = null;
-                Queue.offerUnsafe(
-                  queue,
-                  longHidden ? "application-active-long" : "application-active-probe",
-                );
-              }
+            const tracker = Wakeups.createWebPageReturnTracker({
+              initiallyVisible: document.visibilityState === "visible",
+              initialNowMs: yield* Clock.currentTimeMillis,
+              mobile: true,
+            });
+            const offer = (reason: Wakeups.WebPageReturnWakeup | null) => {
+              if (reason !== null) Queue.offerUnsafe(queue, reason);
             };
-            const onPageHide = () => {
-              if (hiddenAtMs === null) hiddenAtMs = Date.now();
+            const onVisibilityChange = () => {
+              offer(tracker.onVisibilityChange(document.visibilityState === "visible", Date.now()));
+            };
+            const onPageHide = (event: PageTransitionEvent) => {
+              tracker.onPageHide(Date.now(), event.persisted);
             };
             const onPageShow = (event: PageTransitionEvent) => {
-              if (event.persisted && document.visibilityState === "visible") {
-                hiddenAtMs = null;
-                Queue.offerUnsafe(queue, "application-active-long");
-              }
+              offer(
+                tracker.onPageShow(
+                  document.visibilityState === "visible",
+                  Date.now(),
+                  event.persisted,
+                ),
+              );
             };
             document.addEventListener("visibilitychange", onVisibilityChange);
             window.addEventListener("pagehide", onPageHide);
