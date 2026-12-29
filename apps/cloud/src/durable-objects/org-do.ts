@@ -2863,8 +2863,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             ? "pr.state_changed"
             : "pr.updated";
       const lineFailed =
-        /\bfailing\b|\bchanges-requested\b|\bclosed\b/i.test(body) ||
-        (eventType === "pr.updated" && failed);
+        eventType === "pr.checks_changed"
+          ? /\bchecks:\s*failing\b/i.test(body)
+          : eventType === "pr.review_changed"
+            ? /\breview:\s*changes-requested\b/i.test(body)
+            : eventType === "pr.state_changed"
+              ? /(?:\bclosed\s*$|→\s*closed\b)/i.test(body)
+              : failed;
       bulletChanges.push({
         topic: eventType,
         eventType,
@@ -4787,23 +4792,30 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const updated = this.getWorkstreamRowSync(workstreamId);
     if (!updated) return null;
-    // Recall any queued offline notices for users removed from participants so revoked metadata cannot replay.
+    // Recall queued offline notices for watchers who lost participant access (direct user OR team removal).
     const nextUserSet = new Set(nextUserIds);
-    const removedUsers = current.participantUserIds.filter((uid) => !nextUserSet.has(uid));
-    if (removedUsers.length > 0 && this.env.MACHINE_DO) {
+    const nextTeamSet = new Set(nextTeamIds);
+    const removedAny =
+      current.participantUserIds.some((uid) => !nextUserSet.has(uid)) ||
+      current.participantTeamIds.some((tid) => !nextTeamSet.has(tid));
+    if (removedAny && this.env.MACHINE_DO) {
+      const revokedWatchers = this.watches.watchersForWorkstream(workstreamId).filter((w) => {
+        if (updated.created_by_user_id === w.owner || nextUserSet.has(w.owner)) return false;
+        const teamIds = this.getUserTeamIds(w.owner, w.login);
+        for (const tid of nextTeamSet) {
+          if (teamIds.has(tid)) return false;
+        }
+        return true;
+      });
       await Promise.all(
-        removedUsers.flatMap((uid) =>
-          this.watches
-            .watchersForOwner(workstreamId, uid)
-            .map((w) =>
-              Promise.resolve(
-                this.env.MACHINE_DO.getByName(w.machine).recallWorkstreamNotice(
-                  w.owner,
-                  w.watcher,
-                  workstreamId,
-                ),
-              ).catch(() => undefined),
+        revokedWatchers.map((w) =>
+          Promise.resolve(
+            this.env.MACHINE_DO.getByName(w.machine).recallWorkstreamNotice(
+              w.owner,
+              w.watcher,
+              workstreamId,
             ),
+          ).catch(() => undefined),
         ),
       );
     }

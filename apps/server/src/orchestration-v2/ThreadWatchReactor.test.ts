@@ -911,11 +911,23 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         assert.equal(initial.targets[0]!.pullRequests?.[0]?.isDraft, false);
         assert.include(initial.next ?? "", "Check the finished or blocked targets now");
 
-        // 8. Group watch wakes when a newly added idle member settles before first evaluation.
+        // 8. Group watch wakes when a newly added idle member settles before first evaluation,
+        // without falsely reporting an older PR linked before the watch started as newly linked.
         const group = { id: "group-fast-settle", name: "Fast Settle Group" };
+        const fastMember = yield* createThread(projectId, "tw-group-fast-member", "Fast Member");
+        yield* engine.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make(nextId("link-old-pr-789")),
+          threadId: fastMember,
+          host: "github.com",
+          repository: "semistrict/d7",
+          number: 789,
+          url: "https://github.com/semistrict/d7/pull/789",
+          source: "agent",
+        });
+        yield* TestClock.adjust("2 seconds");
         const groupWatcher = yield* createThread(projectId, "tw-group-watcher", "Group Coord");
         yield* watches.watch(scopeFor(groupWatcher), { groupId: group.id });
-        const fastMember = yield* createThread(projectId, "tw-group-fast-member", "Fast Member");
         yield* engine.dispatch({
           type: "thread.group.set",
           commandId: CommandId.make(nextId("set-fast-member-group")),
@@ -932,6 +944,7 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         const groupWakes = yield* monitorWakesFor(groupWatcher);
         assert.equal(groupWakes.length, 1);
         assert.include(groupWakes[0]!.text, "Thread was settled.");
+        assert.notInclude(groupWakes[0]!.text, "Linked pull request");
       }),
   );
 

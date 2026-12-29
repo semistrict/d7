@@ -39,6 +39,8 @@ export interface WatchChange {
   readonly seq?: number | undefined;
   readonly summary?: string | undefined;
   readonly threadId?: string | undefined;
+  /** Internal thread id used only for filter matching (never emitted in wake payloads, e.g. thread.unlinked). */
+  readonly filterThreadId?: string | undefined;
   readonly prUrl?: string | undefined;
   readonly prState?: string | null | undefined;
   readonly prIsDraft?: boolean | undefined;
@@ -126,7 +128,8 @@ function changeCategory(change: WatchChange): WorkstreamWatchEventCategory {
 
 function matchesFilter(row: Row, change: WatchChange): boolean {
   const filterThreads = filterThreadsOf(row);
-  if (filterThreads !== null && (!change.threadId || !filterThreads.includes(change.threadId))) {
+  const matchThreadId = change.threadId ?? change.filterThreadId;
+  if (filterThreads !== null && (!matchThreadId || !filterThreads.includes(matchThreadId))) {
     return false;
   }
   const filterEvents = filterEventsOf(row);
@@ -220,15 +223,13 @@ export class WorkstreamWatches {
     };
   }
 
-  watchersForOwner(workstream: string, owner: string): ReadonlyArray<Watcher> {
-    return this.watchRows(workstream)
-      .filter((row) => row.owner === owner)
-      .map(({ machine, watcher, owner: rowOwner, login }) => ({
-        machine,
-        watcher,
-        owner: rowOwner,
-        login,
-      }));
+  watchersForWorkstream(workstream: string): ReadonlyArray<Watcher> {
+    return this.watchRows(workstream).map(({ machine, watcher, owner, login }) => ({
+      machine,
+      watcher,
+      owner,
+      login,
+    }));
   }
 
   async watch(workstream: string, who: Watcher, launch?: string, filter?: WorkstreamWatchFilter) {
@@ -271,7 +272,11 @@ export class WorkstreamWatches {
               };
               clearedDue = row.due !== null;
             } else if (reconciled.length !== existingChanges.length) {
-              pendingFields = { changes: JSON.stringify(reconciled) };
+              // Rotate delivery id so an in-flight flush loop never dispatches the pre-narrowing batch.
+              pendingFields = {
+                changes: JSON.stringify(reconciled),
+                delivery: watchPrefix(workstream) + crypto.randomUUID(),
+              };
             }
           }
         }
@@ -331,10 +336,10 @@ export class WorkstreamWatches {
         const unlinkChange: WatchChange = {
           topic: launched ? "Launched thread left the workstream" : "thread unlinked",
           eventType: "thread.unlinked",
+          filterThreadId: threadId,
           ...(launched ? { forLaunch: true } : {}),
         };
-        const ongoingMatches =
-          row.ongoing === 1 && matchesFilter(row, { ...unlinkChange, threadId });
+        const ongoingMatches = row.ongoing === 1 && matchesFilter(row, unlinkChange);
         if (launched || ongoingMatches) {
           // Omit threadId: the link is already deleted, so keeping threadId would fail visibility checks at flush.
           await this.queue(row, unlinkChange, remaining);
@@ -490,8 +495,10 @@ export class WorkstreamWatches {
   }
 
   private async queue(row: Row, change: WatchChange, launches = launchesOf(row)) {
+    let replacedLaunch = false;
     const changes = changesOf(row).filter((entry) => {
       if (change.prUrl && entry.prUrl === change.prUrl && entry.eventType === change.eventType) {
+        if (entry.forLaunch === true) replacedLaunch = true;
         return false;
       }
       if (
@@ -501,21 +508,25 @@ export class WorkstreamWatches {
         !entry.prUrl &&
         entry.eventType === change.eventType
       ) {
+        if (entry.forLaunch === true) replacedLaunch = true;
         return false;
       }
       return true;
     });
+    const nextChange: WatchChange =
+      replacedLaunch && change.forLaunch !== true ? { ...change, forLaunch: true } : change;
     if (
       !changes.some(
         (entry) =>
-          entry.topic === change.topic &&
-          entry.eventType === change.eventType &&
-          entry.threadId === change.threadId &&
-          entry.prUrl === change.prUrl &&
-          entry.summary === change.summary,
+          entry.topic === nextChange.topic &&
+          entry.eventType === nextChange.eventType &&
+          entry.threadId === nextChange.threadId &&
+          entry.filterThreadId === nextChange.filterThreadId &&
+          entry.prUrl === nextChange.prUrl &&
+          entry.summary === nextChange.summary,
       )
     ) {
-      changes.push(change);
+      changes.push(nextChange);
     }
 
     const now = Date.now();
@@ -585,14 +596,11 @@ export class WorkstreamWatches {
     const rows = this.sql
       .exec<Row>("SELECT * FROM org_workstream_watches WHERE due <= ? ORDER BY due LIMIT 50", now)
       .toArray();
-    for (const row of rows) {
-      if (
-        !row.delivery ||
-        !this.sql
-          .exec("SELECT 1 FROM org_workstream_watches WHERE delivery = ?", row.delivery)
-          .toArray().length
-      )
-        continue;
+    for (const staleRow of rows) {
+      if (!staleRow.delivery) continue;
+      // Reload the latest row immediately before dispatch so concurrent filter updates take effect.
+      const row = this.lookup(staleRow.workstream, staleRow, isPrRow(staleRow) ? "pr" : "watch");
+      if (!row || row.delivery !== staleRow.delivery) continue;
       if (!this.host.active(row.owner)) {
         await this.shard.write((db) => db.delete("workstreamWatches", row.id));
         this.host.wakeChanged();
@@ -610,8 +618,6 @@ export class WorkstreamWatches {
               return false;
             }
             if (change.forLaunch === true) return true;
-            // thread.unlinked intentionally omits threadId so visibility checks pass; its filter was checked on enqueue.
-            if (change.eventType === "thread.unlinked" && !change.threadId) return true;
             return matchesFilter(row, change);
           });
 

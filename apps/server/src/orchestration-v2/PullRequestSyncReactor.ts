@@ -493,7 +493,8 @@ function isActiveEntry(
   group: ReadonlyArray<LinkEntry>,
   watchedThreadIds: ReadonlySet<ThreadId>,
 ): boolean {
-  if (!isUnsettled(entry.thread) && !watchedThreadIds.has(entry.thread.id)) return false;
+  if (watchedThreadIds.has(entry.thread.id)) return true;
+  if (!isUnsettled(entry.thread)) return false;
   const { lineage } = entry.thread;
   if (lineage.sideChat !== true || entry.link.watch !== undefined) return true;
   const parent = group.find(

@@ -54,6 +54,7 @@ export interface ThreadWatchPullRequestSummary {
   readonly state: PullRequestState | null;
   readonly isDraft: boolean;
   readonly title: string | null;
+  readonly linkedAt?: string | undefined;
 }
 
 export interface ThreadWatchTargetSnapshot {
@@ -74,6 +75,7 @@ export interface ThreadWatchTargetSnapshot {
   readonly latestAssistantSnippet: string | null;
   readonly lastActivityAt: string;
   readonly settled: boolean;
+  readonly settledAt: string | null;
   readonly archivedAt: DateTime.Utc | null;
   readonly deletedAt: DateTime.Utc | null;
   readonly group: ThreadGroup | null;
@@ -233,6 +235,7 @@ export function snapshotFromThreadShell(
       state: link.snapshot?.state ?? null,
       isDraft: link.snapshot?.isDraft ?? false,
       title: link.snapshot?.title ?? null,
+      linkedAt: link.linkedAt,
     }),
   );
   const latestAssistantSnippet =
@@ -262,6 +265,7 @@ export function snapshotFromThreadShell(
     latestAssistantSnippet,
     lastActivityAt: latestShellActivityAt(shell, options?.liveActivityAtIso),
     settled: shell.settledOverride === "settled" || shell.settledAt !== null,
+    settledAt: shell.settledAt !== null ? DateTime.formatIso(shell.settledAt) : null,
     archivedAt: shell.archivedAt,
     deletedAt: shell.deletedAt,
     group: shell.group ?? null,
@@ -634,23 +638,30 @@ export function evaluateThreadWatch(input: {
         member.status === "interrupted" ||
         member.status === "cancelled" ||
         member.status === "completed";
-      if (
-        recentEvent &&
-        (hasTerminalRun ||
-          member.pendingRequestCount > 0 ||
-          member.settled ||
-          member.pullRequests.length > 0)
-      ) {
+      const runRecent = recentEvent && hasTerminalRun;
+      const requestRecent = recentEvent && member.pendingRequestCount > 0;
+      const settledAtMs = member.settledAt !== null ? Date.parse(member.settledAt) : Number.NaN;
+      const settledRecently =
+        member.settled &&
+        !Number.isNaN(watchStartedMs) &&
+        (!Number.isNaN(settledAtMs) ? settledAtMs > watchStartedMs : recentEvent);
+      const olderPrs = member.pullRequests.filter((pr) => {
+        if (pr.linkedAt === undefined || Number.isNaN(watchStartedMs)) return true;
+        const linkedMs = Date.parse(pr.linkedAt);
+        return Number.isNaN(linkedMs) || linkedMs <= watchStartedMs;
+      });
+      const hasRecentPr = olderPrs.length < member.pullRequests.length;
+      if (runRecent || requestRecent || settledRecently || hasRecentPr) {
         const freshBaseline: ThreadWatchObservedThread = {
           threadId: member.threadId,
-          status: hasTerminalRun ? "running" : member.status,
-          latestRunId: null,
-          reportedRunId: null,
+          status: runRecent ? "running" : member.status,
+          latestRunId: runRecent ? null : member.latestRunId,
+          reportedRunId: runRecent ? null : member.latestRunId,
           hadPendingBackgroundWork: false,
-          pendingRequestIds: [],
-          pullRequestKeys: [],
-          pullRequestStates: {},
-          settled: false,
+          pendingRequestIds: requestRecent ? [] : [...member.pendingRequestIds],
+          pullRequestKeys: olderPrs.map((pr) => pr.key),
+          pullRequestStates: pullRequestStatesOf(olderPrs),
+          settled: member.settled && !settledRecently,
           lastActivityAt: watch.startedAt,
         };
         const { changes, nextObserved } = evaluateObservedThread(

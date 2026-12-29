@@ -702,6 +702,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
 
   /** What Dockyard 7 has asked for over one connection. It says all of it again on the next one. */
   const openSession = Effect.fn("DockyardThreads.openSession")(function* (
+    target: DockyardCloud,
     send: DockyardConnection["send"],
   ) {
     const reports = yield* KeyedLock.makeRunner<ThreadId>();
@@ -881,7 +882,10 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       describe: ReadonlyArray<DescribedThread> = [],
     ) {
       followed = new Set(threadIds);
-      if (coordinatorEnv?.pullRequestSync?.setExternalWatchedThreads !== undefined) {
+      if (
+        cloud === target &&
+        coordinatorEnv?.pullRequestSync?.setExternalWatchedThreads !== undefined
+      ) {
         yield* coordinatorEnv.pullRequestSync.setExternalWatchedThreads(followed);
       }
       for (const threadId of lastReports.keys()) {
@@ -1013,7 +1017,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     Effect.scoped(
       Effect.gen(function* () {
         const { send, frames } = yield* target.connect;
-        const { receive } = yield* openSession(send);
+        const { receive } = yield* openSession(target, send);
         yield* send({ type: "hello", protocol: DOCKYARD_PROTOCOL_VERSION });
         yield* Stream.runForEach(frames, receive);
       }),
@@ -1031,8 +1035,12 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       }),
       () => connectOnce(target).pipe(Effect.andThen(Effect.sleep(RECONNECT_DELAY)), Effect.forever),
       () =>
-        Effect.sync(() => {
-          if (cloud === target) cloud = null;
+        Effect.gen(function* () {
+          if (cloud !== target) return;
+          cloud = null;
+          if (coordinatorEnv?.pullRequestSync?.setExternalWatchedThreads !== undefined) {
+            yield* coordinatorEnv.pullRequestSync.setExternalWatchedThreads(new Set());
+          }
         }),
     ),
   );

@@ -7321,6 +7321,73 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
     .filter((f) => f.type === "start-coordinator" && f.workstreamId === wsClosed.id);
   expect(startCoordFrames).toHaveLength(1);
 
+  // 7. Refused "closed → open" (reopen) PR notice must NOT trigger coordinator auto-start.
+  const wsReopen = await orgDo.createWorkstream({
+    title: "Reopen PR No Auto-Start",
+    createdByUserId: alice.userId,
+  });
+  await orgDo.linkWorkstreamThread(wsReopen.id, {
+    threadId: "alice-reopen-thread",
+    environmentId: "env_alice",
+    title: "Reopen PR Thread",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.handlePrNoticeRefused(
+    wsReopen.id,
+    "alice-reopen-thread",
+    `Pull request update for workstream "${wsReopen.id}":\n- [https://github.com/semistrict/d7/pull/1000] PR semistrict/d7#1000 closed → open\n`,
+    false,
+  );
+  const reopenCoordFrames = aliceSocket.sent
+    .map((raw) => decodeCloudFrame(raw))
+    .filter((f) => f.type === "start-coordinator" && f.workstreamId === wsReopen.id);
+  expect(reopenCoordFrames).toHaveLength(0);
+
+  // 8. Re-registering the same threadIds filter before debounce preserves pending unlink wakes.
+  const wsUnlink = await orgDo.createWorkstream({
+    title: "Unlink Filter Re-register",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId, bob.userId],
+  });
+  await orgDo.linkWorkstreamThread(wsUnlink.id, {
+    threadId: "unlink-target",
+    environmentId: "env_alice",
+    title: "Unlink Target",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.setWorkstreamWatch(
+    wsUnlink.id,
+    {
+      machine: bobMachineId,
+      watcher: "bob-unlink-coord",
+      owner: bob.userId,
+      login: bob.githubLogin,
+    },
+    true,
+    { threadIds: ["unlink-target"], events: ["lifecycle"] },
+  );
+  await orgDo.unlinkWorkstreamThread(wsUnlink.id, "unlink-target");
+  // Re-register the identical watch before debounce expires -> unlink wake must still deliver.
+  await orgDo.setWorkstreamWatch(
+    wsUnlink.id,
+    {
+      machine: bobMachineId,
+      watcher: "bob-unlink-coord",
+      owner: bob.userId,
+      login: bob.githubLogin,
+    },
+    true,
+    { threadIds: ["unlink-target"], events: ["lifecycle"] },
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-unlink-coord")).toHaveLength(1);
+  expect(deliveriesFor(bobSocket, "bob-unlink-coord")[0]!.delivery.text).toContain(
+    "thread.unlinked",
+  );
+
   aliceHost.close();
   bobHost.close();
   carolHost.close();
