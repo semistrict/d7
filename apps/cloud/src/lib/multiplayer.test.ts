@@ -3585,7 +3585,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(retired.map(({ threadId }) => threadId)).toEqual(["coord-1", "coord-2", "coord-3"]);
   });
 
-  it("assigns the calling thread as coordinator when a thread creates a workstream", async () => {
+  it("leaves coordinator unassigned on workstream creation until explicitly assigned separately", async () => {
     const { orgDo, orgEnv, env, alice } = await createTestOrgHarness();
     const autoStarted: Array<{ owner: string; workstreamId: string; threadId: string }> = [];
     const machineDo = {
@@ -3612,7 +3612,7 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     const machineKey = "a".repeat(43);
     const machineSession: CloudSession = { ...alice, sessionMethod: "machine-proxy" };
 
-    // A thread creating a workstream becomes its coordinator while keeping its own thread title.
+    // A thread creating a workstream does NOT automatically become its coordinator.
     const fromThreadRes = await handleDockyardRoutes(
       new Request("https://acme.d7.example/api/dockyard/workstreams", {
         method: "POST",
@@ -3624,11 +3624,6 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
         body: JSON.stringify({
           title: "Falsim coverage",
           goal: "Optimize coverage tracking.",
-          coordinatorThread: {
-            environmentId: "env_alice",
-            title: "Making better use of Falsim",
-            branch: "t3/falsim-harness-perf",
-          },
         }),
       }),
       envWithMachines,
@@ -3636,7 +3631,43 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     );
     expect(fromThreadRes?.status).toBe(201);
     const fromThread = (await fromThreadRes!.json()) as { workstream: WorkstreamSummary };
-    expect(fromThread.workstream.coordinator).toMatchObject({
+    expect(fromThread.workstream.coordinator ?? null).toBeNull();
+    expect(autoStarted).toHaveLength(0);
+
+    // Linking the thread and then opting in via d7_set_workstream_coordinator preserves its metadata.
+    await orgDo.linkWorkstreamThread(
+      fromThread.workstream.id,
+      {
+        threadId: "thread-starter",
+        environmentId: "env_alice",
+        title: "Making better use of Falsim",
+        branch: "t3/falsim-harness-perf",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      },
+      { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+    );
+    const becomeCoordRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": "thread-starter",
+          "X-D7-Environment-Id": "env_alice",
+        },
+        body: JSON.stringify({
+          name: "d7_set_workstream_coordinator",
+          arguments: { workstreamId: fromThread.workstream.id, active: true },
+        }),
+      }),
+      envWithMachines,
+      machineSession,
+    );
+    expect(becomeCoordRes?.status).toBe(200);
+    const becomeCoord = (await becomeCoordRes!.json()) as {
+      coordinator: WorkstreamSummary["coordinator"];
+    };
+    expect(becomeCoord.coordinator).toMatchObject({
       threadId: "thread-starter",
       environmentId: "env_alice",
       ownerUserId: alice.userId,
@@ -3654,95 +3685,6 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
         branch: "t3/falsim-harness-perf",
       }),
     );
-
-    // Explicitly opting out leaves coordinator unassigned.
-    const optOutRes = await handleDockyardRoutes(
-      new Request("https://acme.d7.example/api/dockyard/workstreams", {
-        method: "POST",
-        headers: {
-          Authorization: `D7-Machine ${machineKey}`,
-          "X-D7-Thread-Id": "thread-starter",
-          "X-D7-Environment-Id": "env_alice",
-        },
-        body: JSON.stringify({
-          title: "Unowned stream",
-          assignCoordinator: false,
-        }),
-      }),
-      envWithMachines,
-      machineSession,
-    );
-    expect(optOutRes?.status).toBe(201);
-    const optOut = (await optOutRes!.json()) as { workstream: WorkstreamSummary };
-    expect(optOut.workstream.coordinator ?? null).toBeNull();
-
-    // Another user's thread cannot be hijacked as coordinator and reports coordinatorError.
-    await orgDo.updateThreadAccess({
-      threadId: "bob-private-thread",
-      environmentId: "env_bob",
-      title: "Bob thread",
-      actingUserId: "bob",
-      actingDisplayName: "Bob",
-      actingAvatarUrl: null,
-      actingCanWrite: true,
-      actingUserLogin: "bob",
-      accessMode: "private",
-    });
-    const hijackRes = await handleDockyardRoutes(
-      new Request("https://acme.d7.example/api/dockyard/workstreams", {
-        method: "POST",
-        headers: {
-          Authorization: `D7-Machine ${machineKey}`,
-          "X-D7-Thread-Id": "bob-private-thread",
-          "X-D7-Environment-Id": "env_alice",
-        },
-        body: JSON.stringify({ title: "Hijack attempt" }),
-      }),
-      envWithMachines,
-      machineSession,
-    );
-    expect(hijackRes?.status).toBe(201);
-    const hijack = (await hijackRes!.json()) as {
-      workstream: WorkstreamSummary;
-      coordinatorError?: string;
-    };
-    expect(hijack.workstream.coordinator ?? null).toBeNull();
-    expect(hijack.coordinatorError).toMatch(/owner/i);
-    const hijackDetail = await orgDo.getWorkstream(hijack.workstream.id, {
-      userId: alice.userId,
-      userLogin: alice.githubLogin,
-      canWrite: true,
-    });
-    expect(hijackDetail?.threads.map((t) => t.threadId)).not.toContain("bob-private-thread");
-
-    // Side chats / special threads opt out of self-assignment and auto-start a dedicated coordinator.
-    const autoStartRes = await handleDockyardRoutes(
-      new Request("https://acme.d7.example/api/dockyard/workstreams", {
-        method: "POST",
-        headers: {
-          Authorization: `D7-Machine ${machineKey}`,
-          "X-D7-Thread-Id": "side-chat-thread",
-          "X-D7-Environment-Id": "env_alice",
-        },
-        body: JSON.stringify({
-          title: "Side-chat launched stream",
-          assignCoordinator: false,
-          autoStartCoordinator: true,
-        }),
-      }),
-      envWithMachines,
-      machineSession,
-    );
-    expect(autoStartRes?.status).toBe(201);
-    const autoStartBody = (await autoStartRes!.json()) as {
-      workstream: WorkstreamSummary;
-      autoStartedCoordinator?: boolean;
-    };
-    expect(autoStartBody.autoStartedCoordinator).toBe(true);
-    expect(autoStartBody.workstream.coordinator?.threadId).toMatch(/^d7:coordinator:/);
-    expect(autoStartBody.workstream.coordinator?.threadId).not.toBe("side-chat-thread");
-    expect(autoStarted).toHaveLength(1);
-    expect(autoStarted[0]?.workstreamId).toBe(autoStartBody.workstream.id);
 
     // Creating a workstream from the web UI (no thread header) leaves coordinator unassigned.
     const fromUiRes = await handleDockyardRoutes(

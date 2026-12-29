@@ -3619,34 +3619,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return { ok: true, checkpoint };
   }
 
-  async autoStartWorkstreamCoordinator(
-    wsId: string,
-    origin: WorkstreamEventOrigin,
-  ): Promise<WorkstreamSummary | null> {
-    const row = this.getWorkstreamRowSync(wsId);
-    if (!row || row.status !== "active") return null;
-    const latestEvents = this.workstreamEvents.list(wsId, { limit: 1 });
-    const trigger: WorkstreamEventRecord = latestEvents.events.at(-1) ?? {
-      id: `wse_autostart_${wsId}`,
-      seq: latestEvents.latestSeq,
-      workstreamId: wsId,
-      type: "workstream.created",
-      summary: `Workstream created: "${row.title}"`,
-      actorUserId: origin.userId,
-      actorDisplayName: origin.displayName,
-      sourceThreadId: null,
-      itemId: null,
-      threadId: null,
-      prUrl: null,
-      payload: null,
-      createdAt: Date.now(),
-    };
-    const started = await this.maybeAutoStartCoordinator(wsId, trigger, origin);
-    if (!started) return null;
-    const updated = this.getWorkstreamRowSync(wsId);
-    return updated ? this.buildWorkstreamSummarySync(updated) : null;
-  }
-
   private async maybeAutoStartCoordinator(
     wsId: string,
     trigger: WorkstreamEventRecord,
@@ -3999,10 +3971,22 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (existingThreadAccess && existingThreadAccess.ownerUserId !== input.ownerUserId) {
       return null;
     }
-    const environmentId = cleanOptionalId(input.environmentId);
-    const title = (input.title ?? "").trim().slice(0, 300);
-    const branch = cleanOptionalId(input.branch);
-    const ownerDisplayName = input.ownerDisplayName.trim() || input.ownerUserId;
+    const existingLink = this.threadLinksSync(threadId).find((link) => link.workstream_id === wsId);
+    const environmentId =
+      cleanOptionalId(input.environmentId) ??
+      existingLink?.environment_id ??
+      cleanOptionalId(existingThreadAccess?.environmentId) ??
+      null;
+    const title =
+      (input.title ?? "").trim().slice(0, 300) ||
+      existingLink?.title ||
+      (existingThreadAccess?.title ?? "").trim().slice(0, 300);
+    const branch = cleanOptionalId(input.branch) ?? existingLink?.branch ?? null;
+    const ownerDisplayName =
+      input.ownerDisplayName.trim() ||
+      this.lookupMemberDisplayNameSync(input.ownerUserId) ||
+      input.ownerUserId;
+    const ownerAvatarUrl = input.ownerAvatarUrl ?? this.lookupMemberAvatarSync(input.ownerUserId);
     const avatarSeed =
       input.avatarSeed?.trim() || previous?.avatarSeed || workstreamCoordinatorAvatarSeed(wsId);
     const effectiveViewer: WorkstreamThreadViewer = viewer ?? {
@@ -4048,7 +4032,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       environmentId,
       ownerUserId: input.ownerUserId,
       ownerDisplayName,
-      ownerAvatarUrl: input.ownerAvatarUrl,
+      ownerAvatarUrl,
       ownerLogin: input.ownerLogin,
       machineId: cleanOptionalId(input.machineId),
       assignedAt: isSameThread ? (previous?.assignedAt ?? now) : now,
@@ -4078,7 +4062,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       checkpoint: previous?.checkpoint ?? null,
     };
 
-    const existingLink = this.threadLinksSync(threadId).find((link) => link.workstream_id === wsId);
     await this.workstreams.write(async (db) => {
       const fields = {
         environment_id: environmentId ?? existingLink?.environment_id ?? null,

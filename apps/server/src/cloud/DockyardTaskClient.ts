@@ -6,7 +6,6 @@ import * as Cache from "effect/Cache";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
-import { isListedThreadLineage, linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -123,15 +122,6 @@ export interface DockyardCreateWorkstreamPayload {
   readonly teamSlug?: string | null | undefined;
   readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
-  readonly assignCoordinator?: boolean | undefined;
-  readonly autoStartCoordinator?: boolean | undefined;
-  readonly coordinatorThread?:
-    | {
-        readonly environmentId?: string | null | undefined;
-        readonly title?: string | undefined;
-        readonly branch?: string | null | undefined;
-      }
-    | undefined;
 }
 
 export interface DockyardUpdateWorkstreamPayload {
@@ -164,10 +154,7 @@ export interface DockyardLinkWorkstreamThreadPayload {
   readonly shareWithWorkstream?: boolean | undefined;
 }
 
-export interface DescribedLocalThread extends DockyardLinkWorkstreamThreadPayload {
-  /** Only regular top-level threads (never side chats, subagents, workflows, fenced links, or persistent agents) may auto-coordinate a workstream. */
-  readonly canCoordinate?: boolean | undefined;
-}
+export type DescribedLocalThread = DockyardLinkWorkstreamThreadPayload;
 
 export interface DockyardUpdateWorkstreamItemPayload {
   readonly title?: string | undefined;
@@ -964,18 +951,11 @@ const make = Effect.gen(function* () {
         (thread.worktreePath === null
           ? null
           : ((yield* inspectCheckout(thread.worktreePath))?.branch ?? null));
-      const canCoordinate =
-        isListedThreadLineage(thread.lineage) &&
-        thread.delegatedFrom == null &&
-        thread.workflowRun == null &&
-        thread.persistentIdentity == null &&
-        !(thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin));
       return {
         threadId,
         ...(environmentId === undefined ? {} : { environmentId }),
         title: thread.title,
         ...(branch === null ? {} : { branch }),
-        canCoordinate,
       };
     }),
     getOrganization: requestJson("GET", "/api/dockyard/context"),

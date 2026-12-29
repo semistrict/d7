@@ -37,7 +37,6 @@ const fakeDockyard = (options?: {
   readonly workstreams?: ReadonlyArray<FakeWorkstream>;
   readonly refuses?: string;
   readonly createGate?: Effect.Effect<void>;
-  readonly autoAssignCoordinator?: boolean;
 }) => {
   const workstreams = new Map((options?.workstreams ?? []).map((entry) => [entry.id, entry]));
   const follows: Array<[string | undefined, string]> = [];
@@ -57,19 +56,13 @@ const fakeDockyard = (options?: {
     createWorkstream: (payload: DockyardTaskClient.DockyardCreateWorkstreamPayload) =>
       (options?.createGate ?? Effect.void).pipe(
         Effect.andThen(
-          Effect.gen(function* () {
+          Effect.sync(() => {
             createPayloads.push(payload);
-            const caller = yield* CallingThread;
-            const autoAssigned =
-              options?.autoAssignCoordinator === true &&
-              payload.assignCoordinator !== false &&
-              caller !== undefined;
             const workstream = {
               id: `ws_new_${workstreams.size}`,
               title: payload.title,
               status: "active",
-              threads: autoAssigned ? [caller] : [],
-              ...(autoAssigned ? { coordinator: { threadId: caller } } : {}),
+              threads: [],
             };
             workstreams.set(workstream.id, workstream);
             return { workstream };
@@ -175,19 +168,6 @@ it.effect("separate, fenced and subagent work leaves workstreams alone", () => {
   }).pipe(Effect.provide(dockyard.layer));
 });
 
-it.effect(
-  "skips redundant parent link when cloud already assigns the creator as coordinator",
-  () => {
-    const dockyard = fakeDockyard({ autoAssignCoordinator: true, refuses: PARENT });
-    return Effect.gen(function* () {
-      const result = yield* share({ child: child("a"), request: { title: "Checkout" } });
-      expect(result.workstream).toMatchObject({ title: "Checkout", created: true });
-      expect(dockyard.linkedCalls).toEqual(["thread-a"]);
-      expect(dockyard.members()).toEqual([{ title: "Checkout", threads: [PARENT, "thread-a"] }]);
-    }).pipe(Effect.provide(dockyard.layer));
-  },
-);
-
 it.effect("a workstream made for a thread that cannot join is removed again", () => {
   const dockyard = fakeDockyard({ refuses: "thread-a" });
   return Effect.gen(function* () {
@@ -263,7 +243,7 @@ it.effect(
         sideChat: true,
       },
     };
-    const dockyard = fakeDockyard({ autoAssignCoordinator: true });
+    const dockyard = fakeDockyard();
     return Effect.gen(function* () {
       const results = yield* Effect.all(
         [
@@ -288,8 +268,6 @@ it.effect(
           title: "Hotbed L1",
           goal: "Run on L0",
           projectRepos: ["acme/app"],
-          assignCoordinator: false,
-          autoStartCoordinator: true,
         },
       ]);
       expect(dockyard.members()).toEqual([

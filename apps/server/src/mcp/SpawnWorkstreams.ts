@@ -146,46 +146,21 @@ const make = Effect.gen(function* () {
     const repo = checkouts[0]?.repoFullName;
     const title = request?.title ?? parent.title.slice(0, TITLE_MAX_LENGTH);
     const goal = request?.goal?.trim();
-    const describedParent = yield* client.describeThread(parent.id);
-    const parentCanJoin = canShareGroup(parent);
-    const canCoordinate = parentCanJoin && describedParent?.canCoordinate !== false;
-    const coordinatorThread = canCoordinate
-      ? {
-          ...(describedParent?.environmentId !== undefined
-            ? { environmentId: describedParent.environmentId }
-            : {}),
-          title: describedParent?.title ?? parent.title,
-          ...(describedParent?.branch !== undefined ? { branch: describedParent.branch } : {}),
-        }
-      : undefined;
-    const createdReply = yield* client.createWorkstream({
-      title,
-      ...(goal ? { goal } : {}),
-      ...(repo ? { projectRepos: [repo] } : {}),
-      ...(canCoordinate
-        ? { coordinatorThread }
-        : { assignCoordinator: false, autoStartCoordinator: true }),
-    });
-    const created = workstreamIn(createdReply);
+    const created = workstreamIn(
+      yield* client.createWorkstream({
+        title,
+        ...(goal ? { goal } : {}),
+        ...(repo ? { projectRepos: [repo] } : {}),
+      }),
+    );
     if (created === undefined) return undefined;
-    const workstreamRecord =
-      typeof createdReply.workstream === "object" && createdReply.workstream !== null
-        ? (createdReply.workstream as Record<string, unknown>)
-        : null;
-    const coordinatorRecord =
-      workstreamRecord &&
-      typeof workstreamRecord.coordinator === "object" &&
-      workstreamRecord.coordinator !== null
-        ? (workstreamRecord.coordinator as Record<string, unknown>)
-        : null;
-    const parentAlreadyLinked = coordinatorRecord?.threadId === parent.id;
+    const parentCanJoin = canShareGroup(parent);
     // A workstream made only for these launches is worth nothing without the launched thread(s).
-    const linkThreads =
-      parentCanJoin && !parentAlreadyLinked
-        ? linkThread(client, { workstreamId: created.id, threadId: parent.id }).pipe(
-            Effect.andThen(linkChild(created.id, child, followLaunch)),
-          )
-        : linkChild(created.id, child, followLaunch);
+    const linkThreads = parentCanJoin
+      ? linkThread(client, { workstreamId: created.id, threadId: parent.id }).pipe(
+          Effect.andThen(linkChild(created.id, child, followLaunch)),
+        )
+      : linkChild(created.id, child, followLaunch);
     yield* linkThreads.pipe(
       Effect.tapError(() => client.deleteWorkstream(created.id).pipe(Effect.ignore)),
     );
