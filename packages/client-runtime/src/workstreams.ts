@@ -1004,14 +1004,14 @@ export function normalizeWorkstreamTaskStatus(
   return status === "in_progress" || status === "review" || status === "done" ? status : "todo";
 }
 
-export function tokenizeWorkstreamSearch(query: string | null | undefined): ReadonlyArray<string> {
+function tokenizeWorkstreamSearch(query: string | null | undefined): ReadonlyArray<string> {
   return foldSearchText(query ?? "")
     .trim()
     .split(/\s+/)
     .filter((token) => token.length > 0);
 }
 
-export function matchesWorkstreamSearchTokens(
+function matchesWorkstreamSearchTokens(
   parts: ReadonlyArray<string | null | undefined>,
   tokens: ReadonlyArray<string>,
 ): boolean {
