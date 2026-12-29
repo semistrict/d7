@@ -181,6 +181,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   localServerStop: Schema.optionalKey(Schema.Boolean),
   /** Server has the Hotbed CLI and answers `hotbed.getThreadCommands` / `hotbed.stopCommand`. */
   hotbedCommands: Schema.optionalKey(Schema.Boolean),
+  /** Server answers native Dockyard 7 cloud review RPCs (`reviews.*`). */
+  cloudReviews: Schema.optionalKey(Schema.Boolean),
   /** Honors `enablePreviewTunnel`; hide the switch where absent, since the tunnel stays on there. */
   previewTunnelSetting: Schema.optionalKey(Schema.Boolean),
   threadPullRequests: Schema.optionalKey(Schema.Boolean),

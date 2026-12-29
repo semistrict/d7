@@ -14,10 +14,12 @@ import {
   WORKSTREAM_TASK_PRIORITIES,
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
+  isClosedWorkstreamStatus,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
+  slugifyWorkstreamTitle,
   workstreamCoordinatorAvatarSeed,
   workstreamTaskPriorityRank,
   type ThreadAccessMode,
@@ -27,6 +29,8 @@ import {
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamCoordinatorModelOption,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
   type WorkstreamRevision,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
@@ -54,9 +58,11 @@ import type { EnvironmentThreadShell } from "./state/models.ts";
 export {
   DEFAULT_THREAD_ACCESS_MODE,
   WORKSTREAM_TASK_PRIORITIES,
+  isClosedWorkstreamStatus,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamThreadDefaults,
+  slugifyWorkstreamTitle,
   workstreamCoordinatorAvatarSeed,
   type ThreadAccessMode,
   type ThreadAccessRole,
@@ -65,6 +71,8 @@ export {
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamCoordinatorModelOption,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
@@ -189,6 +197,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
   readonly noteCount?: number;
   readonly threadCount?: number;
   readonly coordinator?: WorkstreamCoordinator | null;
+  readonly persistentAgent?: WorkstreamPersistentAgent | null;
   readonly createdAt?: string;
   readonly updatedAt?: string;
   readonly createdBy?: MultiplayerAuthor | null;
@@ -534,14 +543,20 @@ export function resolveWorkstreamThreadIds(input: {
 export function buildWorkstreamCoordinatorIdentity(workstream: {
   readonly id: string;
   readonly title: string;
+  readonly goal?: string | null;
   readonly coordinator?: WorkstreamCoordinator | null;
+  readonly persistentAgent?: WorkstreamPersistentAgent | null;
 }): {
   readonly name: string;
   readonly description: string;
   readonly avatarSeed: string;
 } {
   const name = formatWorkstreamCoordinatorName(workstream.title);
-  const description = formatWorkstreamCoordinatorDescription(workstream.id, workstream.title);
+  const description = formatWorkstreamCoordinatorDescription(
+    workstream.id,
+    workstream.title,
+    workstream.persistentAgent?.description || workstream.goal,
+  );
   const avatarSeed = resolveWorkstreamCoordinatorAvatarSeed(workstream);
   return { name, description, avatarSeed };
 }
@@ -601,7 +616,7 @@ function formatCoordinatorHandoffBlock(
 }
 
 export function buildWorkstreamCoordinatorPrompt(input: {
-  readonly workstream: Pick<WorkstreamSummary, "id" | "title" | "goal">;
+  readonly workstream: Pick<WorkstreamSummary, "id" | "title" | "goal" | "persistentAgent">;
   readonly mode: "start" | "restart" | "takeover";
   readonly previousThreadId?: string | null | undefined;
   readonly previousOwnerDisplayName?: string | null | undefined;
@@ -612,6 +627,7 @@ export function buildWorkstreamCoordinatorPrompt(input: {
   const effectivePreviousOwner =
     previousOwnerDisplayName ?? handoff?.previousOwnerDisplayName ?? null;
   const goal = workstream.goal.trim();
+  const persistentAgent = workstream.persistentAgent ?? null;
   const intro =
     mode === "restart"
       ? `You are continuing as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}) in a fresh thread.${effectivePreviousThreadId ? ` Your previous thread was ${effectivePreviousThreadId} (read it with t3_thread_read only if you need prior details beyond the handoff snapshot and workstream state).` : ""}`
@@ -623,13 +639,19 @@ export function buildWorkstreamCoordinatorPrompt(input: {
   return [
     intro,
     ...(goal ? [`Goal: ${goal}`] : []),
+    ...(persistentAgent
+      ? [
+          `Persistent agent role (@${persistentAgent.slug}): ${persistentAgent.description}`,
+          "Other threads across the organization see this workstream in their startup prompt and file tasks here for related issues or requests.",
+        ]
+      : []),
     ...(handoffBlock ? ["", handoffBlock] : []),
     "",
     "Your responsibilities:",
     `1. Call \`d7_get_workstream\` with \`workstreamId: ${JSON.stringify(workstream.id)}\` right now to inspect all tasks, checks, notes, pull requests, and linked threads.`,
     "2. Keep the workstream state accurate: reconcile task and check statuses with what linked threads have actually completed, and settle finished threads you own when their work is done so stale blockers do not linger.",
-    "3. Keep work in flight: nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
-    "4. Save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine can take over seamlessly if this environment goes offline.",
+    "3. Keep work in flight: triage newly filed tasks, nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
+    '4. Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) and save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine or fresh thread can take over seamlessly.',
     "5. Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
   ].join("\n");
 }

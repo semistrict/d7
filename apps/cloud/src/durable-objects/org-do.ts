@@ -16,11 +16,31 @@ import {
   type CloudProjectMachineCheckoutInput,
   type CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
+import type {
+  CloudReview,
+  CloudReviewBatchCommentInput,
+  CloudReviewDefaultReviewer,
+  CloudReviewDetail,
+  CloudReviewFinding,
+  CloudReviewResponse,
+  CloudReviewReviewer,
+  CloudReviewState,
+  CloudReviewSubmissionVerdict,
+} from "@t3tools/contracts/cloudReviews";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type { WorkstreamWatchHoldSync } from "@t3tools/contracts/dockyardProtocol";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
+import {
+  CloudReviews,
+  createCloudReviewForbiddenError,
+  type CloudReviewActor,
+  type CloudReviewFindingInput,
+  type CloudReviewRequestInput,
+  type CloudReviewTriageMutation,
+  type CloudReviewWalkthroughInput,
+} from "../reviews/cloudReviews.ts";
 import { DurableObject } from "cloudflare:workers";
 import {
   WorkstreamShard,
@@ -35,12 +55,16 @@ import { userProfileStub, type AppEnv } from "../env.ts";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
   formatWorkstreamCoordinatorName,
+  isClosedWorkstreamStatus,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
   sanitizeWorkstreamCoordinatorModelSelection,
+  sanitizeWorkstreamPersistentAgent,
   sanitizeWorkstreamThreadDefaults,
   sanitizeWorkstreamWatchFilter,
+  validateWorkstreamPersistentAgentInput,
   WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
+  WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinator,
   type WorkstreamCoordinatorCheckpoint,
@@ -49,6 +73,9 @@ import {
   type WorkstreamCoordinatorModelSelection,
   type WorkstreamEventRecord,
   type WorkstreamEventType,
+  type WorkstreamPersistentAgent,
+  type WorkstreamPersistentAgentInput,
+  type WorkstreamPersistentAgentRosterEntry,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadStatus,
@@ -706,6 +733,42 @@ interface StoredWorkstreamCoordinator {
   readonly pendingLaunches?: ReadonlyArray<string>;
 }
 
+const WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX = "WORKSTREAM_PERSISTENT_AGENT_CONFLICT:";
+const WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX = "WORKSTREAM_PERSISTENT_AGENT_INVALID:";
+
+export function isWorkstreamPersistentAgentConflictError(error: unknown): error is Error {
+  return (
+    error instanceof Error && error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX)
+  );
+}
+
+export function isWorkstreamPersistentAgentInvalidError(error: unknown): error is Error {
+  return (
+    error instanceof Error && error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX)
+  );
+}
+
+export function stripWorkstreamPersistentAgentErrorPrefix(error: Error): string {
+  if (error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX)) {
+    return error.message.slice(WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX.length);
+  }
+  if (error.message.startsWith(WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX)) {
+    return error.message.slice(WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX.length);
+  }
+  return error.message;
+}
+
+function parseStoredPersistentAgent(
+  raw: string | null | undefined,
+): WorkstreamPersistentAgent | null {
+  if (!raw) return null;
+  try {
+    return sanitizeWorkstreamPersistentAgent(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
 function parseLeaseState(value: unknown): StoredCoordinatorLeaseState {
   if (value === "offline_grace" || value === "released" || value === "stopped") return value;
   return "active";
@@ -1007,6 +1070,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   private readonly workstreams: WorkstreamShard;
   private readonly projects: CloudProjects;
   private readonly memories: CloudMemories;
+  private readonly reviews: CloudReviews;
   private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private readonly pendingCoordinatorStarts = new Set<string>();
@@ -1019,6 +1083,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.workstreamEvents = new WorkstreamEvents(ctx.storage.sql, this.workstreams);
     this.projects = new CloudProjects(ctx.storage.sql, this.workstreams);
     this.memories = new CloudMemories(ctx.storage.sql, this.workstreams);
+    this.reviews = new CloudReviews(ctx.storage.sql, this.workstreams);
     this.threadReports = new ThreadReports(ctx.storage.sql);
     this.watches = new WorkstreamWatches(ctx.storage.sql, this.workstreams, {
       active: (owner) => {
@@ -1040,7 +1105,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       },
       isThreadOpen: (workstream, threadId) => {
         const wsRow = this.getWorkstreamRowSync(workstream);
-        if (!wsRow || wsRow.status === "archived") return false;
+        if (!wsRow || isClosedWorkstreamStatus(wsRow.status)) return false;
         const row = this.threadLinksSync(threadId).find(
           (link) => link.workstream_id === workstream,
         );
@@ -1085,12 +1150,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         const coord = row ? parseStoredCoordinator(row.coordinator_json) : null;
         return coord !== null && coord.leaseState !== "released" && coord.threadId === threadId;
       },
+      isWorkstreamClosed: (workstream) => {
+        const row = this.getWorkstreamRowSync(workstream);
+        return !row || row.status === "archived" || row.status === "completed";
+      },
       watchesChanged: (targets) => this.tellMachinesOfWatches(targets),
     });
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, orgMigrations);
       this.workstreams.migrate();
       await this.backfillCoordinatorThreadRoles();
+      if (this.hasClosedWorkstreamsNeedingCleanupSync()) {
+        this.recomputeNextAlarmSync();
+      }
     });
   }
 
@@ -2009,6 +2081,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       workstreams: this.listWorkstreamsSync(),
       projects: this.projects.listSync(this.getOrgId(), userId),
       memories: this.memories.listSync(this.getOrgId()),
+      reviews: this.reviews.listSync(this.getOrgId(), {
+        limit: 100,
+        filter: (review) =>
+          this.resolveCloudReviewAccessSync(review, { userId, userLogin, canWrite }) !== "none",
+      }),
       machineStatuses: this.listMachineStatusesSync(userId),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
       threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
@@ -2422,6 +2499,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       storedCoordinator,
       storedCoordinator ? this.workstreamEvents.latestSeq(row.id) : 0,
     );
+    const persistentAgent = parseStoredPersistentAgent(row.persistent_agent_json);
     const threadCount = this.ctx.storage.sql
       .exec<{ thread_id: string; role: string | null }>(
         "SELECT thread_id, role FROM org_workstream_threads WHERE workstream_id = ?",
@@ -2454,6 +2532,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       noteCount,
       threadCount,
       coordinator,
+      persistentAgent,
       createdByUserId: row.created_by_user_id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -2918,7 +2997,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       coordinator && coordinator.leaseState !== "released" ? coordinator : null;
     return {
       title: row.title,
-      archived: row.status === "archived",
+      archived: isClosedWorkstreamStatus(row.status),
       coordinatorThreadId: activeCoordinator?.threadId ?? null,
       coordinatorPendingStart: activeCoordinator?.pendingStartAckSeq != null,
     };
@@ -3145,6 +3224,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     handoff?: WorkstreamCoordinatorHandoff | null,
   ): string {
     const goal = ws.goal.trim();
+    const persistentAgent = parseStoredPersistentAgent(ws.persistent_agent_json);
     const handoffLines: string[] = [];
     if (handoff) {
       if (handoff.disconnectedMidTurn) {
@@ -3185,6 +3265,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return [
       `You are the coordinator for Dockyard 7 workstream "${ws.title}" (${ws.id}).`,
       ...(goal ? [`Goal: ${goal}`] : []),
+      ...(persistentAgent
+        ? [
+            `Persistent agent role (@${persistentAgent.slug}): ${persistentAgent.description}`,
+            "Other threads across the organization see this workstream in their startup prompt and file tasks here for related issues or requests.",
+          ]
+        : []),
       `Triggered by event #${trigger.seq} (${trigger.type}): ${trigger.summary}`,
       ...(handoffLines.length > 0
         ? ["", `<coordinator_handoff>\n${handoffLines.join("\n\n")}\n</coordinator_handoff>`]
@@ -3193,8 +3279,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       "Your responsibilities:",
       `1. Call \`d7_get_workstream\` and \`d7_list_workstream_events\` with \`workstreamId: ${JSON.stringify(ws.id)}\` right now to inspect all tasks, checks, notes, pull requests, recent events, and linked threads.`,
       "2. Act on the triggering event and keep the workstream state accurate: reconcile task and check statuses with what linked threads have actually completed, and settle finished threads you own when their work is done so stale blockers do not linger.",
-      "3. Keep work in flight: nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
-      "4. Save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine can take over seamlessly if this environment goes offline.",
+      "3. Keep work in flight: triage newly filed tasks, nudge stalled threads, follow up on ready tasks or failing checks within the goal, and surface real blockers that need a human decision concisely.",
+      '4. Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) and save a brief running-state checkpoint with `d7_save_coordinator_state` whenever your focus, plan, or pending questions shift so another machine or fresh thread can take over seamlessly.',
       "5. Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
     ].join("\n");
   }
@@ -3431,6 +3517,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (coord.ownerUserId && coord.machineId) {
       this.tellMachinesOfWatches([{ owner: coord.ownerUserId, machine: coord.machineId }]);
     }
+  }
+
+  async acknowledgeWatchedEvents(
+    wsId: string,
+    who: Watcher,
+    seqs: ReadonlyArray<number>,
+  ): Promise<void> {
+    await this.watches.acknowledgeChangeSeqs(wsId, who, seqs);
   }
 
   private readonly machineReconcileEpochByOwner = new Map<string, number>();
@@ -4004,6 +4098,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         previousThreadId: coord.threadId,
         lastAckedEventSeq: released.lastAckedEventSeq ?? 0,
       },
+      notifyWatchers: false,
     });
   }
 
@@ -4016,7 +4111,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     | { readonly ok: false; readonly status: number; readonly error: string }
   > {
     const existing = this.getWorkstreamRowSync(wsId);
-    if (!existing || existing.status === "archived") {
+    if (!existing || isClosedWorkstreamStatus(existing.status)) {
       return { ok: false, status: 404, error: "Active workstream not found." };
     }
     const coord = parseStoredCoordinator(existing.coordinator_json);
@@ -4069,6 +4164,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       threadId: coord.threadId,
       payload: { currentFocus: checkpoint.currentFocus },
       source: caller,
+      notifyWatchers: false,
     });
     return { ok: true, checkpoint };
   }
@@ -4162,7 +4258,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         addCollaboratorTeamIds: participantTeamIds,
       }).catch(() => null);
 
-      await this.setWorkstreamCoordinator(
+      const reserved = await this.setWorkstreamCoordinator(
         wsId,
         {
           threadId,
@@ -4179,9 +4275,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         undefined,
         {
           suppressEvent: true,
+          onlyIfOpenAndUnassigned: true,
           pendingStartAckSeq: Math.max(trigger.seq, handoff?.latestEventSeq ?? 0),
         },
       );
+      if (!reserved) {
+        this.provisionalRestoreMap.delete(threadId);
+        return null;
+      }
 
       let coordinatorModelSelection: WorkstreamCoordinatorModelSelection | null = null;
       if (wsRow.coordinator_model_selection_json) {
@@ -4202,7 +4303,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           threadId,
           workstreamId: wsId,
           title: wsRow.title,
-          goal: wsRow.goal,
+          goal: parseStoredPersistentAgent(wsRow.persistent_agent_json)?.description || wsRow.goal,
           projectRepos,
           avatarSeed,
           prompt,
@@ -4214,6 +4315,26 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
       if (!startResult?.started) {
         await this.cleanupProvisionalCoordinator(wsId, threadId);
+        return null;
+      }
+
+      const postStartRow = this.getWorkstreamRowSync(wsId);
+      const postStartCoord = postStartRow
+        ? parseStoredCoordinator(postStartRow.coordinator_json)
+        : null;
+      if (
+        !postStartRow ||
+        postStartRow.status !== "active" ||
+        postStartCoord?.threadId !== threadId
+      ) {
+        this.provisionalRestoreMap.delete(threadId);
+        await Promise.resolve()
+          .then(() =>
+            machineStub.retireWorkstreamCoordinator(origin.userId, threadId, wsId, {
+              interrupt: true,
+            }),
+          )
+          .catch(() => undefined);
         return null;
       }
 
@@ -4294,6 +4415,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly origin?: WorkstreamEventOrigin | undefined;
       readonly autoStart?: boolean | undefined;
       readonly notifyWatchers?: boolean | undefined;
+      readonly allowNotifyWhenCompleted?: boolean | undefined;
       readonly failed?: boolean | undefined;
     },
   ): Promise<{ readonly event: WorkstreamEventRecord; readonly autoStartedCoordinator: boolean }> {
@@ -4302,7 +4424,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       sourceThreadId: input.sourceThreadId ?? input.source?.watcher ?? null,
     });
     const wsRow = this.getWorkstreamRowSync(input.workstreamId);
-    if (!wsRow || wsRow.status === "archived") {
+    if (
+      !wsRow ||
+      wsRow.status === "archived" ||
+      (wsRow.status === "completed" && !input.allowNotifyWhenCompleted)
+    ) {
       return { event, autoStartedCoordinator: false };
     }
 
@@ -4317,8 +4443,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     if (input.notifyWatchers !== false) {
-      // Exclude only the triggering actor or newly auto-started coordinator (already briefed in its prompt).
-      const excluded = startedCoordinatorWatcher ?? input.source;
+      // Exclude both the triggering actor and any newly auto-started coordinator (already briefed in its prompt).
+      const excluded = [
+        ...(input.source ? [input.source] : []),
+        ...(startedCoordinatorWatcher ? [startedCoordinatorWatcher] : []),
+      ];
       await this.watches.changed(input.workstreamId, input.type, excluded, {
         eventType: input.type,
         seq: event.seq,
@@ -4392,6 +4521,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     source?: Watcher,
     options?: {
       readonly suppressEvent?: boolean;
+      readonly onlyIfOpenAndUnassigned?: boolean;
       readonly pendingStartAckSeq?: number | null;
     },
   ): Promise<{
@@ -4478,6 +4608,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           actorUserId: viewer?.userId ?? source?.owner ?? null,
           threadId: previous?.threadId ?? previous?.previousThreadId ?? null,
           source,
+          notifyWatchers: false,
         });
       }
       this.recomputeNextAlarmSync();
@@ -4490,7 +4621,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       };
     }
 
-    if (existing.status === "archived") return null;
+    if (isClosedWorkstreamStatus(existing.status)) return null;
 
     const threadId = input.threadId.trim();
     const existingThreadAccess = this.readThreadAccessRowSync(threadId);
@@ -4524,6 +4655,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const handoff = isSameThread
       ? null
       : await this.buildCoordinatorHandoff(wsId, previous, effectiveViewer);
+
+    // Re-validate after awaiting handoff history in case the workstream closed while yielding.
+    const currentAfterHandoff = this.getWorkstreamRowSync(wsId);
+    if (!currentAfterHandoff || isClosedWorkstreamStatus(currentAfterHandoff.status)) {
+      return null;
+    }
 
     const oldWatcher = previous ? toWatcher(previous) : null;
     const inheritedLaunches =
@@ -4606,6 +4743,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ? this.threadLinksSync(prevLinkThreadId).map(({ owner_user_id }) => owner_user_id)
         : [];
 
+    let abortedReservation = false;
     const sanitizedCoordinatorModelSelection =
       input.modelSelection !== undefined
         ? sanitizeWorkstreamCoordinatorModelSelection(input.modelSelection)
@@ -4618,11 +4756,23 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
               : null,
           }
         : {};
-
     await this.workstreams.write(async (db) => {
+      const latestRow = this.getWorkstreamRowSync(wsId);
+      if (
+        !latestRow ||
+        latestRow.status === "archived" ||
+        latestRow.status === "completed" ||
+        (options?.onlyIfOpenAndUnassigned === true &&
+          (latestRow.status !== "active" ||
+            this.isCoordinatorAliveSync(latestRow) ||
+            this.isCoordinatorStoppedSync(latestRow)))
+      ) {
+        abortedReservation = true;
+        return;
+      }
       const fields = {
         environment_id: environmentId ?? existingLink?.environment_id ?? null,
-        title: title || existingLink?.title || `${existing.title} Coordinator`,
+        title: title || existingLink?.title || `${latestRow.title} Coordinator`,
         branch: branch ?? existingLink?.branch ?? null,
         owner_user_id: input.ownerUserId,
         owner_display_name: ownerDisplayName,
@@ -4654,6 +4804,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         updated_at: now,
       });
     });
+    if (abortedReservation) return null;
 
     if (
       previous &&
@@ -4697,6 +4848,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         actorDisplayName: ownerDisplayName,
         threadId,
         source: nextWatcher ?? source,
+        notifyWatchers: false,
       });
     }
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
@@ -4721,7 +4873,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       return { workstreamId: workstream, watching };
     }
     const current = this.getWorkstreamRowSync(workstream);
-    if (!current || current.status === "archived") return null;
+    if (!current || isClosedWorkstreamStatus(current.status)) return null;
     const sanitizedFilter = sanitizeWorkstreamWatchFilter(filter);
     await this.watches.watch(workstream, who, undefined, sanitizedFilter, { explicit: true });
     // The snapshot and subscription overlap so results that beat registration are visible now.
@@ -4792,9 +4944,23 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       previous !== null,
     );
 
-    const activeLinks = links.filter(
-      (link) => this.getWorkstreamRowSync(link.workstream_id)?.status !== "archived",
-    );
+    const isLifecycleTransition = unarchivedToSettled || reopenedFromClosed || !threadOpen;
+    const statusSourceThreadId = isLifecycleTransition
+      ? (news.lifecycleActorThreadId ?? null)
+      : news.status === "idle" && news.stoppedByThreadId
+        ? news.stoppedByThreadId
+        : null;
+    const recapSourceThreadId =
+      news.stoppedByThreadId &&
+      nextRecap !== null &&
+      (news.stoppedTurnId === undefined || nextRecap.turnId === news.stoppedTurnId)
+        ? news.stoppedByThreadId
+        : null;
+    const activeLinks = links.filter((link) => {
+      if (this.isCoordinatorOnlyThreadRow(link)) return false;
+      const wsStatus = this.getWorkstreamRowSync(link.workstream_id)?.status;
+      return wsStatus !== undefined && !isClosedWorkstreamStatus(wsStatus);
+    });
     const statusSeqByWorkstream = new Map<string, number>();
     const recapSeqByWorkstream = new Map<string, number>();
     const recordedPrByWorkstream = new Map<
@@ -4846,6 +5012,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             summary,
             actorUserId: owner,
             actorDisplayName: ownerDisplayName,
+            sourceThreadId: statusSourceThreadId,
             threadId,
             payload: {
               status: news.status,
@@ -4863,6 +5030,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             summary: `Thread "${threadTitle}" updated recap`,
             actorUserId: owner,
             actorDisplayName: ownerDisplayName,
+            sourceThreadId: recapSourceThreadId,
             threadId,
             payload: { recap: nextRecap },
           });
@@ -4941,8 +5109,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
 
     for (const row of updated) {
+      if (this.isCoordinatorOnlyThreadRow(row)) continue;
       const wsRow = this.getWorkstreamRowSync(row.workstream_id);
-      if (!wsRow || wsRow.status === "archived") continue;
+      if (!wsRow || isClosedWorkstreamStatus(wsRow.status)) continue;
       const entries = recordedPrByWorkstream.get(row.workstream_id) ?? [];
       const prForWatchers: WatchChange[] = [];
       let autoStartPrEvent: WorkstreamEventRecord | null = null;
@@ -4986,6 +5155,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const recapEventSeq = recapSeqByWorkstream.get(row.workstream_id);
       await this.watches.report(row.workstream_id, threadId, report, previous, {
         fromWatch: news.fromWatch,
+        statusSourceThreadId,
+        recapSourceThreadId,
         ...(statusEventSeq !== undefined ? { statusEventSeq } : {}),
         recapChanged: wakeForRecap,
         ...(recapEventSeq !== undefined ? { recapEventSeq } : {}),
@@ -5067,6 +5238,47 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }));
   }
 
+  private resolveActivePersistentAgentSlugSync(
+    desired: WorkstreamPersistentAgent,
+    options: {
+      readonly excludeWorkstreamId?: string;
+      readonly explicitSlug: boolean;
+      readonly active: boolean;
+    },
+  ): WorkstreamPersistentAgent {
+    if (!options.active) return desired;
+    const activeSlugs = new Set<string>();
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; persistent_agent_json: string | null }>(
+        "SELECT id, persistent_agent_json FROM org_workstreams WHERE status = 'active' AND persistent_agent_json IS NOT NULL",
+      )
+      .toArray();
+    for (const row of rows) {
+      if (options.excludeWorkstreamId && row.id === options.excludeWorkstreamId) continue;
+      const parsed = parseStoredPersistentAgent(row.persistent_agent_json);
+      if (parsed) activeSlugs.add(parsed.slug);
+    }
+    if (!activeSlugs.has(desired.slug)) return desired;
+    if (options.explicitSlug) {
+      throw new Error(
+        `${WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX}Slug "@${desired.slug}" is already used by another active persistent-agent workstream.`,
+      );
+    }
+    for (let suffix = 2; suffix < 1000; suffix += 1) {
+      const tail = `-${suffix}`;
+      const base = desired.slug
+        .slice(0, Math.max(1, WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS - tail.length))
+        .replace(/-+$/g, "");
+      const candidate = `${base || "agent"}${tail}`;
+      if (!activeSlugs.has(candidate)) {
+        return { ...desired, slug: candidate };
+      }
+    }
+    throw new Error(
+      `${WORKSTREAM_PERSISTENT_AGENT_CONFLICT_PREFIX}Could not find a unique persistent-agent slug for "${desired.slug}".`,
+    );
+  }
+
   async createWorkstream(input: {
     readonly title: string;
     readonly goal?: string;
@@ -5077,6 +5289,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly projectRepos?: ReadonlyArray<string>;
     readonly threadDefaults?: WorkstreamThreadDefaults | null;
     readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
+    readonly persistentAgent?: WorkstreamPersistentAgent | null;
+    readonly persistentAgentExplicitSlug?: boolean;
     readonly participantUserIds?: ReadonlyArray<string>;
     readonly participantTeamIds?: ReadonlyArray<string>;
     readonly createdByUserId: string;
@@ -5107,6 +5321,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const coordinatorModelSelectionJson = sanitizedCoordinatorModelSelection
       ? JSON.stringify(sanitizedCoordinatorModelSelection)
       : null;
+    const sanitizedPersistentAgent =
+      input.persistentAgent !== undefined && input.persistentAgent !== null
+        ? sanitizeWorkstreamPersistentAgent(input.persistentAgent)
+        : null;
+    const resolvedPersistentAgent = sanitizedPersistentAgent
+      ? this.resolveActivePersistentAgentSlugSync(sanitizedPersistentAgent, {
+          explicitSlug: input.persistentAgentExplicitSlug === true,
+          active: status === "active",
+        })
+      : null;
+    const persistentAgentJson = resolvedPersistentAgent
+      ? JSON.stringify(resolvedPersistentAgent)
+      : null;
     const participantUserIds = [
       ...new Set(
         [input.createdByUserId, ...(input.participantUserIds ?? [])]
@@ -5136,6 +5363,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           project_repos_json: projectReposJson,
           coordinator_model_selection_json: coordinatorModelSelectionJson,
           thread_defaults_json: threadDefaultsJson,
+          persistent_agent_json: persistentAgentJson,
           participant_user_ids_json: participantUserIdsJson,
           participant_team_ids_json: participantTeamIdsJson,
           created_by_user_id: input.createdByUserId,
@@ -5175,9 +5403,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     id: string,
     viewer?: WorkstreamThreadViewer,
     source?: Watcher,
+    options?: { readonly acknowledgeObserved?: boolean },
   ): Promise<WorkstreamDetail | null> {
     const row = this.getWorkstreamRowSync(id);
     if (!row) return null;
+    const shouldAcknowledge = source !== undefined && options?.acknowledgeObserved === true;
+    const snapshotSeq = shouldAcknowledge ? this.workstreamEvents.latestSeq(id) : 0;
     const workstream = this.buildWorkstreamSummarySync(row);
     const items = this.ctx.storage.sql
       .exec<WorkstreamItemRow>(
@@ -5190,6 +5421,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .map((itemRow) => this.mapWorkstreamItemRow(itemRow));
     const threads = this.listWorkstreamThreadsSync(id, viewer);
     const coordinatorThread = this.getCoordinatorThreadSync(id, viewer);
+    if (shouldAcknowledge && snapshotSeq > 0) {
+      await this.watches.acknowledgeChangesUpTo(id, source, snapshotSeq, {
+        includeUnlinksAndLaunches: false,
+      });
+    }
     return {
       workstream,
       items,
@@ -5211,6 +5447,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly projectRepos?: ReadonlyArray<string>;
       readonly threadDefaults?: WorkstreamThreadDefaults | null;
       readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null;
+      readonly persistentAgent?: WorkstreamPersistentAgentInput | null;
     },
     source?: Watcher,
   ): Promise<WorkstreamSummary | null> {
@@ -5251,6 +5488,31 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             return sanitized ? JSON.stringify(sanitized) : null;
           })()
         : (existing.coordinator_model_selection_json ?? null);
+    const existingPersistentAgent = parseStoredPersistentAgent(existing.persistent_agent_json);
+    let nextPersistentAgentCandidate: WorkstreamPersistentAgent | null = existingPersistentAgent;
+    let explicitSlug = true;
+    if (patch.persistentAgent !== undefined) {
+      const checked = validateWorkstreamPersistentAgentInput(patch.persistentAgent, {
+        title,
+        goal,
+        existing: existingPersistentAgent,
+      });
+      if (!checked.ok) {
+        throw new Error(`${WORKSTREAM_PERSISTENT_AGENT_INVALID_PREFIX}${checked.error}`);
+      }
+      nextPersistentAgentCandidate = checked.value;
+      explicitSlug = checked.explicitSlug;
+    }
+    const resolvedPersistentAgent = nextPersistentAgentCandidate
+      ? this.resolveActivePersistentAgentSlugSync(nextPersistentAgentCandidate, {
+          excludeWorkstreamId: id,
+          explicitSlug,
+          active: status === "active",
+        })
+      : null;
+    const persistentAgentJson = resolvedPersistentAgent
+      ? JSON.stringify(resolvedPersistentAgent)
+      : null;
 
     let teamId = existing.team_id;
     let teamSlug = existing.team_slug;
@@ -5268,8 +5530,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
-    const archivedNow = status === "archived" && existing.status !== "archived";
-    const prevCoordinator = archivedNow ? parseStoredCoordinator(existing.coordinator_json) : null;
+    const closed = isClosedWorkstreamStatus(status);
+    const clearingCoordinator = closed && existing.coordinator_json !== null;
+    const prevCoordinator = clearingCoordinator
+      ? parseStoredCoordinator(existing.coordinator_json)
+      : null;
     const prevCoordThreadId =
       prevCoordinator?.threadId ?? prevCoordinator?.previousThreadId ?? null;
     const prevCoordLink = prevCoordThreadId
@@ -5297,12 +5562,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         project_repos_json: projectReposJson,
         coordinator_model_selection_json: coordinatorModelSelectionJson,
         thread_defaults_json: threadDefaultsJson,
-        ...(archivedNow ? { coordinator_json: null } : {}),
+        persistent_agent_json: persistentAgentJson,
+        ...(clearingCoordinator ? { coordinator_json: null } : {}),
         updated_at: now,
       });
     });
 
-    if (archivedNow) {
+    if (clearingCoordinator) {
       await this.releaseCoordinator(id, prevCoordinator);
       if (removePrevCoordLink && prevCoordThreadId) {
         const accessRecord = this.readThreadAccessRowSync(prevCoordThreadId);
@@ -5310,6 +5576,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });
         }
       }
+    }
+    if (status === "completed") {
+      await this.watches.clearLaunchesOnComplete(id);
     }
     const updated = this.getWorkstreamRowSync(id);
     if (!updated) return null;
@@ -5326,8 +5595,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       teamId === existing.team_id &&
       teamSlug === existing.team_slug &&
       projectReposJson === (existing.project_repos_json ?? "[]") &&
-      threadDefaultsJson === (existing.thread_defaults_json ?? null);
+      threadDefaultsJson === (existing.thread_defaults_json ?? null) &&
+      persistentAgentJson === (existing.persistent_agent_json ?? null);
     if (status !== "archived" && !onlyCoordinatorModelChanged) {
+      const completedNow = status === "completed" && existing.status !== "completed";
       await this.emitWorkstreamEvent({
         workstreamId: id,
         type: "workstream.updated",
@@ -5335,20 +5606,25 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         actorUserId: source?.owner ?? null,
         payload: { status: summary.status, previousStatus: existing.status },
         source,
+        ...(completedNow ? { allowNotifyWhenCompleted: true } : {}),
+        ...(status === "completed" && !completedNow ? { notifyWatchers: false } : {}),
       });
     }
+    if (status === "completed") {
+      await this.watches.pruneUndeliveredOnComplete(id);
+    }
     const titleChanged = title !== existing.title;
-    const archivedChanged = (status === "archived") !== (existing.status === "archived");
-    if (titleChanged || archivedChanged) {
+    const closedChanged = closed !== isClosedWorkstreamStatus(existing.status);
+    if (titleChanged || closedChanged) {
       this.broadcastLinkedThreadsAccessUpdated(id);
     }
-    if (archivedChanged) {
+    if (closedChanged || clearingCoordinator) {
       if (prevCoordinator !== null) {
         this.broadcastWorkstreamThreadsUpdated(id, summary);
       }
       this.tellMachinesOfLinks(this.linkedThreadIdsSync(id), prevCoordOwners);
     }
-    if (status !== existing.status) {
+    if (status !== existing.status || clearingCoordinator) {
       this.recomputeNextAlarmSync();
     }
     return summary;
@@ -6112,6 +6388,25 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return activatedIds;
   }
 
+  private hasClosedWorkstreamsNeedingCleanupSync(): boolean {
+    const coordRow = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM org_workstreams WHERE status IN ('completed', 'archived') AND coordinator_json IS NOT NULL",
+      )
+      .toArray()[0];
+    if ((coordRow?.count ?? 0) > 0) return true;
+    const watchRow = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        `SELECT COUNT(*) AS count
+         FROM org_workstream_watches ww
+         INNER JOIN org_workstreams w ON w.id = ww.workstream
+         WHERE w.status = 'archived'
+            OR (w.status = 'completed' AND ww.delivery IS NULL)`,
+      )
+      .toArray()[0];
+    return (watchRow?.count ?? 0) > 0;
+  }
+
   private recomputeNextAlarmSync(): void {
     const autoFileRow = this.ctx.storage.sql
       .exec<{ next_at: number | null }>(
@@ -6180,6 +6475,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       scheduledRow?.next_at,
       claimRow?.next_at,
       nextLeaseExpiry,
+      this.hasClosedWorkstreamsNeedingCleanupSync() ? Date.now() : null,
     ].filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts > 0);
 
     if (candidates.length === 0) {
@@ -6430,6 +6726,92 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
+    // 5. Retire any lingering coordinators and watches on already-closed (completed/archived) workstreams
+    const closedCoordinatorIds = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM org_workstreams WHERE status IN ('completed', 'archived') AND coordinator_json IS NOT NULL",
+      )
+      .toArray()
+      .map((row) => row.id);
+    for (const wsId of closedCoordinatorIds) {
+      // Re-read immediately before mutating in case this workstream reopened while a prior row yielded.
+      const current = this.getWorkstreamRowSync(wsId);
+      if (
+        !current ||
+        !isClosedWorkstreamStatus(current.status) ||
+        current.coordinator_json === null
+      ) {
+        continue;
+      }
+      const prevCoordinator = parseStoredCoordinator(current.coordinator_json);
+      const prevCoordThreadId =
+        prevCoordinator?.threadId ?? prevCoordinator?.previousThreadId ?? null;
+      const prevCoordLink = prevCoordThreadId
+        ? this.threadLinksSync(prevCoordThreadId).find((link) => link.workstream_id === wsId)
+        : undefined;
+      const removePrevCoordLink =
+        prevCoordLink !== undefined && this.isCoordinatorOnlyThreadRow(prevCoordLink);
+      const prevCoordOwners =
+        removePrevCoordLink && prevCoordThreadId
+          ? this.threadLinksSync(prevCoordThreadId).map(({ owner_user_id }) => owner_user_id)
+          : [];
+      await this.workstreams.write(async (db) => {
+        if (removePrevCoordLink && prevCoordThreadId) {
+          await db.delete("workstreamThreads", linkId(wsId, prevCoordThreadId));
+          await this.threadReports.prune(db);
+        }
+        await db.patch("workstreams", wsId, {
+          coordinator_json: null,
+          updated_at: now,
+        });
+      });
+      if (current.status === "archived") {
+        await this.watches.stop(wsId);
+      } else {
+        await this.watches.clearLaunchesOnComplete(wsId);
+        await this.watches.pruneUndeliveredOnComplete(wsId);
+      }
+      await this.releaseCoordinator(wsId, prevCoordinator);
+      if (removePrevCoordLink && prevCoordThreadId) {
+        const accessRecord = this.readThreadAccessRowSync(prevCoordThreadId);
+        if (accessRecord) {
+          this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });
+        }
+      }
+      const updated = this.getWorkstreamRowSync(wsId);
+      if (updated) {
+        const summary = this.buildWorkstreamSummarySync(updated);
+        await this.broadcastEvent({ type: "workstream.upserted", workstream: summary }, undefined, {
+          skipWatch: true,
+        });
+        if (prevCoordinator !== null) {
+          this.broadcastWorkstreamThreadsUpdated(wsId, summary);
+        }
+        this.tellMachinesOfLinks(this.linkedThreadIdsSync(wsId), prevCoordOwners);
+      }
+    }
+
+    const closedWatchIds = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT w.id AS id
+         FROM org_workstream_watches ww
+         INNER JOIN org_workstreams w ON w.id = ww.workstream
+         WHERE w.status = 'archived'
+            OR (w.status = 'completed' AND ww.delivery IS NULL)`,
+      )
+      .toArray()
+      .map((row) => row.id);
+    for (const wsId of closedWatchIds) {
+      const current = this.getWorkstreamRowSync(wsId);
+      if (!current || !isClosedWorkstreamStatus(current.status)) continue;
+      if (current.status === "archived") {
+        await this.watches.stop(wsId);
+      } else {
+        await this.watches.clearLaunchesOnComplete(wsId);
+        await this.watches.pruneUndeliveredOnComplete(wsId);
+      }
+    }
+
     await this.watches.flush(now);
     await this.flushPendingWatchSyncs(now);
     this.recomputeNextAlarmSync();
@@ -6473,7 +6855,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           )
           .toArray()
       : this.ctx.storage.sql
-          .exec<WorkstreamRow>("SELECT * FROM org_workstreams WHERE status != 'archived'")
+          .exec<WorkstreamRow>(
+            "SELECT * FROM org_workstreams WHERE status NOT IN ('completed', 'archived')",
+          )
           .toArray();
     const wsById = new Map<string, WorkstreamRow>();
     for (const ws of workstreamRows) {
@@ -6485,7 +6869,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const whereClauses: Array<string> = [
       "i.kind = 'task'",
       "i.filing_state = 'filed'",
-      "w.status != 'archived'",
+      filterWsId ? "w.status != 'archived'" : "w.status NOT IN ('completed', 'archived')",
     ];
     const queryParams: Array<string | number> = [];
     if (filterWsId) {
@@ -6589,7 +6973,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
              INNER JOIN org_workstreams w ON w.id = i.workstream_id
              WHERE i.kind = 'task'
                AND i.filing_state = 'pending'
-               AND w.status != 'archived'
+               AND w.status NOT IN ('completed', 'archived')
              ORDER BY i.created_at ASC, i.id ASC`,
           )
           .toArray();
@@ -7299,7 +7683,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const backlog = this.ctx.storage.sql
         .exec<{ id: string }>(
           `SELECT id FROM org_workstreams
-           WHERE lower(title) = 'team backlog' AND status != 'archived'
+           WHERE lower(title) = 'team backlog' AND status NOT IN ('completed', 'archived')
            ORDER BY updated_at DESC, created_at DESC
            LIMIT 1`,
         )
@@ -8149,7 +8533,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         source,
       });
     }
-    if (input.followLaunch && source && newLink && existingWs.status !== "archived") {
+    if (input.followLaunch && source && newLink && !isClosedWorkstreamStatus(existingWs.status)) {
       await this.watches.watch(wsId, source, threadId);
       const report = this.threadReports.get(threadId);
       if (report) await this.watches.report(wsId, threadId, report, null, { registering: source });
@@ -8196,7 +8580,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       await this.releaseCoordinator(wsId, coordinator);
     }
     if (wasLinked) {
-      await this.workstreamEvents.record({
+      const unlinkedEvent = await this.workstreamEvents.record({
         workstreamId: wsId,
         type: "thread.unlinked",
         summary: `Thread unlinked: ${threadId}`,
@@ -8204,7 +8588,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         sourceThreadId: source?.watcher ?? null,
         threadId,
       });
-      await this.watches.unlinked(wsId, threadId, source);
+      if (existingWs.status !== "archived" && existingWs.status !== "completed") {
+        await this.watches.unlinked(wsId, threadId, source, unlinkedEvent.seq);
+      }
       const accessRecord = this.readThreadAccessRowSync(threadId);
       if (accessRecord) {
         this.broadcastThreadAccessUpdated(accessRecord, { skipPeerBroadcast: true });
@@ -8346,7 +8732,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
          FROM org_workstream_threads wt
          INNER JOIN org_workstreams w ON w.id = wt.workstream_id
          WHERE wt.thread_id = ?
-         ORDER BY CASE WHEN w.status = 'archived' THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC
+         ORDER BY CASE WHEN w.status IN ('completed', 'archived') THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC
          LIMIT ?`,
         threadId,
         MAX_LINKED_WORKSTREAMS_PER_THREAD,
@@ -8361,7 +8747,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         `SELECT wt.thread_id, w.id, w.title
          FROM org_workstream_threads wt
          INNER JOIN org_workstreams w ON w.id = wt.workstream_id
-         ORDER BY CASE WHEN w.status = 'archived' THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC`,
+         ORDER BY CASE WHEN w.status IN ('completed', 'archived') THEN 1 ELSE 0 END ASC, w.updated_at DESC, w.id ASC`,
       )
       .toArray();
     const byThread = new Map<string, Array<ThreadLinkedWorkstreamRef>>();
@@ -8385,6 +8771,51 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         this.broadcastThreadAccessUpdated(record, { skipPeerBroadcast: true });
       }
     }
+  }
+
+  async getPersistentAgentWorkstreamsContext(
+    threadId: string,
+  ): Promise<Array<WorkstreamPersistentAgentRosterEntry>> {
+    const cleanThreadId = threadId.trim();
+    const rows = this.ctx.storage.sql
+      .exec<WorkstreamRow>(
+        `SELECT * FROM org_workstreams
+         WHERE status = 'active' AND persistent_agent_json IS NOT NULL
+         ORDER BY LOWER(title) ASC, id ASC`,
+      )
+      .toArray();
+    const entries: Array<WorkstreamPersistentAgentRosterEntry> = [];
+    for (const row of rows) {
+      const persistentAgent = parseStoredPersistentAgent(row.persistent_agent_json);
+      if (!persistentAgent) continue;
+      const storedCoord = parseStoredCoordinator(row.coordinator_json);
+      const hasActiveCoord =
+        storedCoord !== null &&
+        storedCoord.threadId !== null &&
+        !isUnassignedLeaseState(storedCoord.leaseState);
+      const coordinatorThreadId = hasActiveCoord ? storedCoord.threadId : null;
+      const coordinatorEnvironmentId = hasActiveCoord ? storedCoord.environmentId : null;
+      const coordinatorStatus =
+        coordinatorThreadId !== null
+          ? (this.threadReports.get(coordinatorThreadId)?.status ?? null)
+          : null;
+      const coordinatorLeaseState: WorkstreamCoordinatorLeaseState | "stopped" | null =
+        storedCoord?.leaseState ?? null;
+      entries.push({
+        workstreamId: row.id,
+        title: row.title,
+        slug: persistentAgent.slug,
+        description: persistentAgent.description,
+        projectRepos: this.parseWorkstreamProjectReposSync(row),
+        coordinatorThreadId,
+        coordinatorEnvironmentId,
+        coordinatorStatus,
+        coordinatorLeaseState,
+        isCurrentThreadCoordinator:
+          cleanThreadId.length > 0 && coordinatorThreadId === cleanThreadId,
+      });
+    }
+    return entries;
   }
 
   async getThreadWorkstreamContext(
@@ -10909,5 +11340,692 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       await this.broadcastEvent({ type: "memory.upserted", memory });
     }
     return result;
+  }
+
+  private toCloudReviewSummary(detail: CloudReviewDetail): CloudReview {
+    const { responses: _r, events: _e, walkthrough: _w, reviewers, ...rest } = detail;
+    return {
+      ...rest,
+      reviewers: reviewers.map(({ reportMarkdown: _report, ...reviewer }) => reviewer),
+    };
+  }
+
+  private resolveCloudReviewAccessSync(
+    review: Pick<CloudReview, "requestedThreadId" | "implementerThreadId" | "requestedByUserId">,
+    viewer: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): "owner" | "collaborate" | "view" | "none" {
+    const threadIds = [review.requestedThreadId, review.implementerThreadId].filter(
+      (id): id is string => Boolean(id),
+    );
+    const roleRank = { none: 0, view: 1, collaborate: 2, owner: 3 } as const;
+    let sawAccessRow = false;
+    let bestRole: "owner" | "collaborate" | "view" | "none" = "none";
+    const viewerTeamIds =
+      threadIds.length > 0
+        ? this.getUserTeamIds(viewer.userId, viewer.userLogin)
+        : new Set<string>();
+    for (const threadId of threadIds) {
+      const access = this.readThreadAccessRowSync(threadId);
+      if (!access) continue;
+      sawAccessRow = true;
+      const effective = this.resolveEffectiveThreadRoleSync(access, {
+        viewerUserId: viewer.userId,
+        viewerTeamIds,
+        viewerCanWrite: viewer.canWrite,
+      });
+      if (roleRank[effective] > roleRank[bestRole]) {
+        bestRole = effective;
+      }
+    }
+    if (sawAccessRow) {
+      return bestRole;
+    }
+    if (review.requestedByUserId && review.requestedByUserId === viewer.userId) {
+      return "owner";
+    }
+    // Unsynced or unregistered threads default to private to the requester.
+    if (threadIds.length > 0) {
+      return "none";
+    }
+    return viewer.canWrite ? "collaborate" : "view";
+  }
+
+  private assertCloudReviewReadAccessSync(
+    idOrNumber: string | number,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): {
+    readonly review: CloudReviewDetail;
+    readonly role: "owner" | "collaborate" | "view";
+  } | null {
+    const existing = this.reviews.getDetailSync(this.getOrgId(), idOrNumber);
+    if (!existing) return null;
+    if (!viewer) return { review: existing, role: "owner" };
+    const role = this.resolveCloudReviewAccessSync(existing, viewer);
+    if (role === "none") return null;
+    return { review: existing, role };
+  }
+
+  private assertCloudReviewWriteAccessSync(
+    idOrNumber: string | number,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): {
+    readonly review: CloudReviewDetail;
+    readonly role: "owner" | "collaborate";
+  } | null {
+    const access = this.assertCloudReviewReadAccessSync(idOrNumber, viewer);
+    if (!access) return null;
+    if (access.role !== "owner" && access.role !== "collaborate") {
+      throw createCloudReviewForbiddenError(
+        "View-only access: ask the thread owner to enable collaboration.",
+      );
+    }
+    return { review: access.review, role: access.role };
+  }
+
+  private broadcastCloudReviewUpserted(review: CloudReview): void {
+    for (const [socket, recipient] of this.liveSockets.entries()) {
+      if (socket.readyState !== 1) {
+        this.liveSockets.delete(socket);
+        continue;
+      }
+      const role = this.resolveCloudReviewAccessSync(review, {
+        userId: recipient.userId,
+        userLogin: recipient.userLogin,
+        canWrite: recipient.canWrite,
+      });
+      if (role === "none") continue;
+      this.sendEvent(socket, { type: "review.upserted", review });
+    }
+  }
+
+  private resolveWorkstreamForReviewSync(review: CloudReviewDetail): string | null {
+    if (review.workstreamId) {
+      const ws = this.getWorkstreamRowSync(review.workstreamId);
+      if (ws && ws.status !== "archived") return ws.id;
+    }
+    const threadId = review.requestedThreadId ?? review.implementerThreadId;
+    if (threadId) {
+      for (const link of this.threadLinksSync(threadId)) {
+        const ws = this.getWorkstreamRowSync(link.workstream_id);
+        if (ws && ws.status !== "archived") return ws.id;
+      }
+    }
+    return null;
+  }
+
+  private async fileDeferredFindingsAsWorkstreamTasks(
+    review: CloudReviewDetail,
+    deferredFindings: ReadonlyArray<CloudReviewFinding>,
+    actor: CloudReviewActor,
+  ): Promise<{ readonly review: CloudReviewDetail; readonly deferredFilingSkipped: number }> {
+    if (deferredFindings.length === 0) return { review, deferredFilingSkipped: 0 };
+    const workstreamId = this.resolveWorkstreamForReviewSync(review);
+    if (!workstreamId) return { review, deferredFilingSkipped: deferredFindings.length };
+    const authorUserId = actor.userId ?? review.requestedByUserId;
+    if (!authorUserId) return { review, deferredFilingSkipped: deferredFindings.length };
+    const authorDisplayName =
+      actor.displayName ??
+      review.requestedByDisplayName ??
+      this.resolveMemberDisplayNameSync(authorUserId) ??
+      authorUserId;
+    const taskIdByFindingId = new Map<number, string>();
+    for (const finding of deferredFindings) {
+      const locText = finding.locations
+        .map((loc) =>
+          loc.startLine
+            ? `${loc.path}:${loc.startLine}${loc.endLine && loc.endLine > loc.startLine ? `-${loc.endLine}` : ""}`
+            : loc.path,
+        )
+        .join(", ");
+      const bodyParts = [
+        `Deferred from D7 Review #${review.number} (${review.title}), finding #${finding.id} (${finding.severity}).`,
+        finding.summary ? `\n${finding.summary}` : "",
+        finding.failureScenario ? `\nFailure scenario: ${finding.failureScenario}` : "",
+        locText ? `\nLocations: ${locText}` : "",
+        finding.decisionReason ? `\nDeferral note: ${finding.decisionReason}` : "",
+      ].filter(Boolean);
+      try {
+        const created = await this.addWorkstreamItem(workstreamId, {
+          kind: "task",
+          title: `[Review #${review.number}] ${finding.title}`,
+          body: bodyParts.join("\n"),
+          status: "todo",
+          priority: finding.severity === "important" ? "high" : "medium",
+          author: {
+            userId: authorUserId,
+            displayName: authorDisplayName,
+            avatarUrl: actor.avatarUrl ?? review.requestedByAvatarUrl ?? null,
+          },
+          prompt: bodyParts.join("\n"),
+        });
+        if (created?.item.id) {
+          taskIdByFindingId.set(finding.id, created.item.id);
+        }
+      } catch {
+        // Best-effort filing so closing a review never fails if workstream creation fails.
+      }
+    }
+    const skipped = Math.max(0, deferredFindings.length - taskIdByFindingId.size);
+    if (taskIdByFindingId.size === 0) return { review, deferredFilingSkipped: skipped };
+    const updated =
+      (await this.reviews.attachWorkstreamTasks(this.getOrgId(), review.id, taskIdByFindingId)) ??
+      review;
+    return { review: updated, deferredFilingSkipped: skipped };
+  }
+
+  private notifyOwningThreadOfReviewFeedback(
+    review: CloudReviewDetail,
+    actor: CloudReviewActor,
+    actorRole: "owner" | "collaborate",
+    summary: string,
+    text: string,
+    deliveryKey: string,
+    viewerLogin?: string | null,
+  ): void {
+    if (actor.kind !== "user") return;
+    const threadId = review.requestedThreadId ?? review.implementerThreadId;
+    const threadAccess = threadId ? this.readThreadAccessRowSync(threadId) : null;
+    const ownerUserId = threadAccess?.ownerUserId ?? review.requestedByUserId ?? actor.userId;
+    if (!threadId || !ownerUserId) return;
+    // Non-owner collaborators route through thread prompt suggestions so the thread owner
+    // retains prompt approval over incoming collaborator instructions.
+    if (actor.userId && actor.userId !== ownerUserId) {
+      if (actorRole !== "collaborate") return;
+      this.ctx.waitUntil(
+        this.createThreadPromptSuggestion({
+          threadId,
+          environmentId: review.environmentId ?? null,
+          authorUserId: actor.userId,
+          authorDisplayName: actor.displayName ?? actor.userId,
+          authorAvatarUrl: actor.avatarUrl ?? null,
+          authorLogin: viewerLogin ?? null,
+          authorCanWrite: true,
+          text,
+        }).catch(() => undefined),
+      );
+      return;
+    }
+    if (!this.env.USER_PROFILE_DO || !this.env.MACHINE_DO) return;
+    const deliver = async () => {
+      const machines = await userProfileStub(this.env, ownerUserId).machineList();
+      await Promise.allSettled(
+        machines.map(({ id }) =>
+          this.env.MACHINE_DO.getByName(id).deliverCloudReviewNotice({
+            owner: ownerUserId,
+            threadId,
+            environmentId: review.environmentId ?? null,
+            deliveryKey,
+            summary,
+            text,
+          }),
+        ),
+      );
+    };
+    this.ctx.waitUntil(deliver());
+  }
+
+  async listCloudReviews(
+    options?: {
+      readonly threadId?: string | undefined;
+      readonly repo?: string | undefined;
+      readonly branch?: string | undefined;
+      readonly projectId?: string | undefined;
+      readonly workstreamId?: string | undefined;
+      readonly state?: CloudReviewState | undefined;
+      readonly sinceRevision?: number | undefined;
+      readonly limit?: number | undefined;
+    },
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<ReadonlyArray<CloudReview>> {
+    return this.reviews.listSync(this.getOrgId(), {
+      ...options,
+      ...(viewer
+        ? { filter: (review) => this.resolveCloudReviewAccessSync(review, viewer) !== "none" }
+        : {}),
+    });
+  }
+
+  async getCloudReviewDetail(
+    idOrNumber: string | number,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<CloudReviewDetail | null> {
+    return this.assertCloudReviewReadAccessSync(idOrNumber, viewer)?.review ?? null;
+  }
+
+  async getCloudReviewDefaultReviewer(
+    projectId?: string | null,
+  ): Promise<CloudReviewDefaultReviewer> {
+    return this.reviews.getDefaultReviewerSync(projectId);
+  }
+
+  async getCloudReviewDefaultReviewerSettings(projectId?: string | null): Promise<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited: boolean;
+  }> {
+    return this.reviews.getDefaultReviewerSettingsSync(projectId);
+  }
+
+  async setCloudReviewDefaultReviewer(
+    config: CloudReviewDefaultReviewer | null,
+    projectId?: string | null,
+  ): Promise<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited: boolean;
+  }> {
+    if (projectId) {
+      const existing = this.projects.getSync(this.getOrgId(), projectId, null);
+      if (!existing) {
+        throw new Error("Cloud project not found.");
+      }
+    }
+    await this.reviews.setDefaultReviewer(config, projectId);
+    return this.reviews.getDefaultReviewerSettingsSync(projectId);
+  }
+
+  async requestCloudReview(
+    input: CloudReviewRequestInput,
+    actor: CloudReviewActor,
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+  }> {
+    const orgId = this.getOrgId();
+    let projectId = input.projectId?.trim() || null;
+    let resolvedProject: CloudProject | null = null;
+    if (projectId) {
+      resolvedProject = this.projects.getSync(orgId, projectId, null);
+      if (!resolvedProject) {
+        throw new Error(`Cloud project not found: ${projectId}`);
+      }
+    }
+    if (!projectId && input.environmentId && input.localProjectId) {
+      projectId = this.projects.findProjectIdForCheckoutSync(
+        input.environmentId,
+        input.localProjectId,
+      );
+      if (projectId) {
+        resolvedProject = this.projects.getSync(orgId, projectId, null);
+      }
+    }
+    if (!projectId && input.repo) {
+      const repoKey = normalizeCloudProjectRepoKey(input.repo);
+      const repoSlug = normalizeCloudProjectRepoSlug(input.repo)?.toLowerCase();
+      if (repoKey || repoSlug) {
+        const orgProjects = this.projects.listSync(orgId, null, { includeArchived: false });
+        const matched = orgProjects.find(
+          (p) =>
+            (repoKey && p.repoCanonicalKey === repoKey) ||
+            (repoSlug && p.repoFullName?.toLowerCase() === repoSlug),
+        );
+        if (matched) {
+          projectId = matched.id;
+          resolvedProject = matched;
+        } else {
+          const derivedSlug = normalizeCloudProjectRepoSlug(input.repo);
+          const derivedTitle = derivedSlug?.split("/").pop() || repoKey || input.repo.trim();
+          const created = await this.projects.create(
+            orgId,
+            {
+              title: derivedTitle,
+              repoCanonicalKey: repoKey,
+              repoFullName: derivedSlug,
+              remoteUrl: input.repo.trim(),
+            },
+            { userId: actor.userId ?? "system" },
+          );
+          projectId = created.project.id;
+          resolvedProject = created.project;
+          if (created.created) {
+            await this.broadcastEvent({
+              type: "project.upserted",
+              project: maskCloudProjectForViewer(created.project, null),
+            });
+          }
+        }
+      }
+    }
+    if (!projectId) {
+      throw new Error(
+        "Reviews must belong to a cloud project. Provide projectId or repo (or link this checkout to a cloud project).",
+      );
+    }
+    const repo =
+      input.repo?.trim() ||
+      resolvedProject?.remoteUrl ||
+      resolvedProject?.repoFullName ||
+      undefined;
+    let workstreamId = input.workstreamId ?? null;
+    if (!workstreamId && (input.requestedThreadId ?? actor.threadId)) {
+      const links = this.threadLinksSync((input.requestedThreadId ?? actor.threadId)!);
+      for (const link of links) {
+        const ws = this.getWorkstreamRowSync(link.workstream_id);
+        if (ws && ws.status !== "archived") {
+          workstreamId = ws.id;
+          break;
+        }
+      }
+    }
+    const review = await this.reviews.request(
+      orgId,
+      { ...input, projectId, ...(repo ? { repo } : {}), workstreamId },
+      actor,
+    );
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(review));
+    return {
+      review,
+      defaultReviewer: this.reviews.getDefaultReviewerSync(projectId),
+    };
+  }
+
+  async startCloudReviewReviewer(
+    idOrNumber: string | number,
+    input: {
+      readonly model?: string | undefined;
+      readonly subagent?: string | undefined;
+      readonly t3codeThreadId?: string | undefined;
+    },
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly reviewer: CloudReviewReviewer;
+  } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
+    const result = await this.reviews.startReviewer(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
+    return result;
+  }
+
+  async reportCloudReviewFindings(
+    idOrNumber: string | number,
+    input: {
+      readonly reviewerId?: number | undefined;
+      readonly model?: string | undefined;
+      readonly subagent?: string | undefined;
+      readonly findings: ReadonlyArray<CloudReviewFindingInput>;
+    },
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly addedFindings: ReadonlyArray<CloudReviewFinding>;
+  } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
+    const result = await this.reviews.reportFindings(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
+    return result;
+  }
+
+  async finishCloudReviewReviewer(
+    idOrNumber: string | number,
+    input: {
+      readonly reviewerId?: number | undefined;
+      readonly model?: string | undefined;
+      readonly subagent?: string | undefined;
+      readonly status?: "done" | "failed" | undefined;
+      readonly summary?: string | undefined;
+      readonly reason?: string | undefined;
+      readonly reportMarkdown?: string | undefined;
+    },
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly autoClosed: boolean;
+    readonly deferredFilingSkipped: number;
+  } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
+    const result = await this.reviews.finishReviewer(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    const filed = await this.fileDeferredFindingsAsWorkstreamTasks(
+      result.review,
+      result.deferredToFile,
+      actor,
+    );
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(filed.review));
+    return {
+      review: filed.review,
+      autoClosed: result.autoClosed,
+      deferredFilingSkipped: filed.deferredFilingSkipped,
+    };
+  }
+
+  async triageCloudReviewFindings(
+    idOrNumber: string | number,
+    mutation: CloudReviewTriageMutation,
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly autoClosed: boolean;
+    readonly deferredFilingSkipped: number;
+  } | null> {
+    const access = this.assertCloudReviewWriteAccessSync(idOrNumber, viewer);
+    if (!access) return null;
+    const result = await this.reviews.triageFindings(this.getOrgId(), idOrNumber, mutation, actor);
+    if (!result) return null;
+    const filed = await this.fileDeferredFindingsAsWorkstreamTasks(
+      result.review,
+      result.deferredToFile,
+      actor,
+    );
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(filed.review));
+    if (actor.kind === "user" && mutation.quickAction) {
+      const label =
+        mutation.quickAction === "verify"
+          ? "Verify"
+          : mutation.quickAction === "fix_if_verified"
+            ? "Fix if verified"
+            : "Won't fix";
+      const ids = result.updatedFindings.map((f) => `#${f.id} (${f.title})`).join(", ");
+      const who = actor.displayName ?? "User";
+      this.notifyOwningThreadOfReviewFeedback(
+        filed.review,
+        actor,
+        access.role,
+        `D7 review #${filed.review.number}`,
+        `[D7 Review #${filed.review.number}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7_review_show (reviewId: "${filed.review.id}").`,
+        `${filed.review.id}:triage:${Date.now()}`,
+        viewer?.userLogin,
+      );
+    }
+    return {
+      review: filed.review,
+      autoClosed: result.autoClosed,
+      deferredFilingSkipped: filed.deferredFilingSkipped,
+    };
+  }
+
+  async lifecycleCloudReview(
+    idOrNumber: string | number,
+    action: "close" | "reopen" | "cancel",
+    reason: string | undefined,
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly deferredFilingSkipped: number;
+  } | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
+    const result = await this.reviews.lifecycle(this.getOrgId(), idOrNumber, action, reason, actor);
+    if (!result) return null;
+    const filed = await this.fileDeferredFindingsAsWorkstreamTasks(
+      result.review,
+      result.deferredToFile,
+      actor,
+    );
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(filed.review));
+    return filed;
+  }
+
+  async respondCloudReview(
+    idOrNumber: string | number,
+    input: {
+      readonly body: string;
+      readonly findingId?: number | undefined;
+      readonly stepIndex?: number | undefined;
+      readonly hunkId?: string | undefined;
+      readonly path?: string | undefined;
+      readonly line?: number | undefined;
+    },
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly response: CloudReviewResponse;
+  } | null> {
+    const access = this.assertCloudReviewWriteAccessSync(idOrNumber, viewer);
+    if (!access) return null;
+    const result = await this.reviews.addResponse(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
+    const who = actor.displayName ?? "User";
+    const loc = input.findingId
+      ? ` on finding #${input.findingId}`
+      : input.path
+        ? ` on ${input.path}${input.line ? `:${input.line}` : ""}`
+        : "";
+    this.notifyOwningThreadOfReviewFeedback(
+      result.review,
+      actor,
+      access.role,
+      `D7 review #${result.review.number}`,
+      `[D7 Review #${result.review.number}] ${who} commented${loc}:\n${result.response.body}`,
+      `${result.review.id}:resp:${result.response.id}`,
+      viewer?.userLogin,
+    );
+    return result;
+  }
+
+  async submitCloudReview(
+    idOrNumber: string | number,
+    input: {
+      readonly verdict: CloudReviewSubmissionVerdict;
+      readonly comment?: string | undefined;
+      readonly comments?: ReadonlyArray<CloudReviewBatchCommentInput> | undefined;
+    },
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly addedResponses: ReadonlyArray<CloudReviewResponse>;
+  } | null> {
+    const access = this.assertCloudReviewWriteAccessSync(idOrNumber, viewer);
+    if (!access) return null;
+    const result = await this.reviews.submitReview(this.getOrgId(), idOrNumber, input, actor);
+    if (!result) return null;
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
+    const who = actor.displayName ?? "User";
+    const lines = [
+      `[D7 Review #${result.review.number}] ${who} submitted review (${input.verdict}):`,
+      ...result.addedResponses.map((r) => {
+        const prefix = r.findingId
+          ? `Finding #${r.findingId}: `
+          : r.path
+            ? `${r.path}${r.line ? `:${r.line}` : ""}: `
+            : "";
+        return `- ${prefix}${r.body}`;
+      }),
+    ];
+    this.notifyOwningThreadOfReviewFeedback(
+      result.review,
+      actor,
+      access.role,
+      `D7 review #${result.review.number}`,
+      lines.join("\n"),
+      `${result.review.id}:submit:${result.addedResponses[result.addedResponses.length - 1]?.id ?? Date.now()}`,
+      viewer?.userLogin,
+    );
+    return result;
+  }
+
+  async readCloudReviewResponses(
+    idOrNumber: string | number,
+    options?: {
+      readonly unreadOnly?: boolean | undefined;
+      readonly markRead?: boolean | undefined;
+    },
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<{
+    readonly review: CloudReviewDetail;
+    readonly responses: ReadonlyArray<CloudReviewResponse>;
+  } | null> {
+    if (options?.markRead) {
+      if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
+    } else if (!this.assertCloudReviewReadAccessSync(idOrNumber, viewer)) {
+      return null;
+    }
+    return this.reviews.readResponses(this.getOrgId(), idOrNumber, options);
+  }
+
+  async setCloudReviewWalkthrough(
+    idOrNumber: string | number,
+    input: CloudReviewWalkthroughInput,
+    actor: CloudReviewActor,
+    viewer?: {
+      readonly userId: string;
+      readonly userLogin?: string | null | undefined;
+      readonly canWrite: boolean;
+    },
+  ): Promise<CloudReviewDetail | null> {
+    if (!this.assertCloudReviewWriteAccessSync(idOrNumber, viewer)) return null;
+    const review = await this.reviews.setWalkthrough(this.getOrgId(), idOrNumber, input, actor);
+    if (!review) return null;
+    this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(review));
+    return review;
   }
 }

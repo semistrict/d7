@@ -16,7 +16,6 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadShell,
-  PersistentThreadIdentity,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -782,127 +781,102 @@ it.effect(
   },
 );
 
-it.effect("t3_thread_identity promotes, updates, validates, and clears persistent identity", () => {
-  const dispatched: Array<
-    Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0]
-  > = [];
-  let currentIdentity: PersistentThreadIdentity | null = null;
-  const fullAccessScope: McpInvocationContext.McpInvocationScope = {
-    ...scope,
-    capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
-  };
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const callIdentity = (
-      args: Record<string, unknown>,
-      invocation: McpInvocationContext.McpInvocationScope = fullAccessScope,
-    ) =>
-      server
-        .callTool({ name: "t3_thread_identity", arguments: args })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-
-    // Caller without orchestration capability is denied.
-    const denied = yield* callIdentity(
-      { name: "Triage Bot", description: "Should fail without orchestration capability." },
-      { ...scope, capabilities: new Set() },
-    );
-    expect(denied.isError).toBe(true);
-    expect(declaredFailure(denied)).toMatchObject({ code: "capability_denied" });
-
-    // Empty request fails clearly.
-    const emptyReq = yield* callIdentity({});
-    expect(emptyReq.isError).toBe(true);
-    expect(declaredFailure(emptyReq)).toMatchObject({ code: "invalid_request" });
-
-    // Promoting with name + description succeeds and dispatches patch under thread lock.
-    const promoted = yield* callIdentity({
-      name: "Triage Bot",
-      description: "Triages bugs in Project B.",
-      avatarSeed: "neon-bot",
-    });
-    expect(promoted.isError).toBe(false);
-    expect(dispatched.at(-1)).toMatchObject({
-      type: "thread.persistent-identity.set",
-      threadId,
-      patch: {
-        name: "Triage Bot",
-        description: "Triages bugs in Project B.",
-        avatarSeed: "neon-bot",
+it.effect(
+  "t3_thread_organize propagates actorThreadId for local and peer-forwarded callers",
+  () => {
+    const otherThreadId = ThreadId.make("organize-target-thread");
+    const remoteCallerId = ThreadId.make("remote-coord-thread");
+    const fullAccessScope: McpInvocationContext.McpInvocationScope = {
+      ...scope,
+      capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+    };
+    const remoteLinkedScope: McpInvocationContext.McpInvocationScope = {
+      environmentId: scope.environmentId,
+      capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+      requestNamespace: "peer-link",
+      thread: undefined,
+      issuedAt: 0,
+      client: {
+        sessionId: "peer-session",
+        label: "Remote Mac",
+        access: "full-access",
+        linked: true,
+        senderThread: {
+          environmentId: EnvironmentId.make("env-remote"),
+          threadId: remoteCallerId,
+          title: "Remote Coordinator",
+        },
       },
-    });
+    };
+    let threadsService!: ThreadManagement.ThreadManagementService["Service"];
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const callOrganize = (
+        args: Record<string, unknown>,
+        invocation: McpInvocationContext.McpInvocationScope = fullAccessScope,
+      ) =>
+        server
+          .callTool({ name: "t3_thread_organize", arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
 
-    // Updating description dispatches atomic partial patch and preserves existing name and avatarSeed.
-    const updated = yield* callIdentity({ description: "Triages all Project B issues and PRs." });
-    expect(updated.isError).toBe(false);
-    expect(dispatched.at(-1)).toMatchObject({
-      type: "thread.persistent-identity.set",
-      threadId,
-      patch: {
-        description: "Triages all Project B issues and PRs.",
-      },
-    });
-    expect(updated.structuredContent).toMatchObject({
-      threadId,
-      persistentIdentity: {
-        name: "Triage Bot",
-        description: "Triages all Project B issues and PRs.",
-        avatarSeed: "neon-bot",
-      },
-    });
+      const settled = yield* callOrganize({ action: "settle", threadId: otherThreadId });
+      expect(settled.isError).toBe(false);
+      expect(
+        (yield* threadsService.getThreadRecords(otherThreadId, [])).thread.lifecycleActorThreadId,
+      ).toBe(scope.thread?.threadId);
 
-    // Clearing removes persistent identity.
-    const cleared = yield* callIdentity({ clear: true });
-    expect(cleared.isError).toBe(false);
-    expect(dispatched.at(-1)).toMatchObject({
-      type: "thread.persistent-identity.set",
-      threadId,
-      persistentIdentity: null,
-    });
-  }).pipe(
-    Effect.provide(
-      layerThreadServer({
-        wrapThreads: () => ({
-          getThreadShell: (id) =>
-            Effect.succeed(
-              McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "full-access" }),
-            ),
-          getProjectThreadRecords: ({ threadId: id }) => {
-            const projection = McpToolAccessTestkit.idleThreadProjection(
-              McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "full-access" }),
-            );
-            return Effect.succeed({
-              ...projection,
-              thread: { ...projection.thread, persistentIdentity: currentIdentity },
-            });
-          },
-          dispatch: (command) => {
-            dispatched.push(command);
-            if (command.type === "thread.persistent-identity.set") {
-              if (command.persistentIdentity !== undefined) {
-                currentIdentity = command.persistentIdentity;
-              } else if (command.patch !== undefined) {
-                const name = command.patch.name ?? currentIdentity?.name;
-                const description = command.patch.description ?? currentIdentity?.description;
-                const avatarSeed = command.patch.avatarSeed ?? currentIdentity?.avatarSeed;
-                if (name !== undefined && description !== undefined) {
-                  currentIdentity = {
-                    name,
-                    description,
-                    ...(avatarSeed === undefined ? {} : { avatarSeed }),
-                  };
-                }
-              }
-            }
-            return Effect.succeed({ sequence: dispatched.length, storedEvents: [] });
+      const unsettled = yield* callOrganize(
+        { action: "unsettle", threadId: otherThreadId },
+        remoteLinkedScope,
+      );
+      expect(unsettled.isError).toBe(false);
+      expect(
+        (yield* threadsService.getThreadRecords(otherThreadId, [])).thread.lifecycleActorThreadId,
+      ).toBe(remoteCallerId);
+
+      const archived = yield* callOrganize({ action: "archive", threadId: otherThreadId });
+      expect(archived.isError).toBe(false);
+      expect(
+        (yield* threadsService.getThreadRecords(otherThreadId, [])).thread.lifecycleActorThreadId,
+      ).toBe(scope.thread?.threadId);
+    }).pipe(
+      Effect.provide(
+        layerThreadServer({
+          seedThreads: [
+            McpToolAccessTestkit.liveThreadShell(threadId, { runtimeMode: "full-access" }),
+            McpToolAccessTestkit.liveThreadShell(otherThreadId, {
+              runtimeMode: "auto",
+              activeRunId: null,
+            }),
+          ],
+          wrapThreads: (real) => {
+            threadsService = real;
+            return {};
           },
         }),
+      ),
+    );
+  },
+);
+
+it.effect("t3_thread_identity is retired in favor of persistent-agent workstreams", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    expect(server.tools.some(({ tool }) => tool.name === "t3_thread_identity")).toBe(false);
+    const result = yield* server.callTool({ name: "t3_thread_identity", arguments: {} }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scope,
+        capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
       }),
-    ),
-  );
-});
+      Effect.provideService(McpSchema.McpServerClient, client),
+      Effect.result,
+    );
+    expect(result._tag).toBe("Failure");
+  }).pipe(Effect.provide(layerThreadServer())),
+);
 
 it.effect(
   "renaming a persistent agent thread via ThreadMetadataMcpService requires owner access",

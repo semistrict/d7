@@ -23,7 +23,7 @@ import { WorkLogBlock, WorkLogIconSlot, WorkLogPressable } from "./work-log-layo
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
-import { MobileSubagentHotbedReviewCard } from "./MobileHotbedReviews";
+import { MobileSubagentCloudReviewCard } from "./MobileCloudReviews";
 
 type SubagentItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
 function AgentMark({ environmentId, item }: { environmentId: EnvironmentId; item: SubagentItem }) {
@@ -148,7 +148,7 @@ export function ThreadSubagentGroup(props: {
               <Text className="text-xs text-foreground-muted">{presentation.statusLabel}</Text>
               <SubagentStatusDot tone={presentation.tone} placement="sheet" />
             </WorkLogPressable>
-            <MobileSubagentHotbedReviewCard
+            <MobileSubagentCloudReviewCard
               environmentId={props.environmentId}
               threadId={members[0]!.threadId}
               childThreadId={agent.childThreadId ?? target?.threadId ?? null}

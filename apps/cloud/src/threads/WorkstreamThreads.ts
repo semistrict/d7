@@ -72,6 +72,12 @@ export const workstreamWatchHoldsMigration: SqlMigration = {
 export interface WorkstreamThreadNews {
   readonly status: WorkstreamThreadStatus;
   readonly fromWatch?: boolean;
+  /** Thread that initiated the latest lifecycle change (`settle`/`unsettle`/`archive`/`unarchive`). */
+  readonly lifecycleActorThreadId?: string;
+  /** Thread whose agent interrupted the latest turn, when a person did not. */
+  readonly stoppedByThreadId?: string;
+  /** Run id of the interrupted turn, so delayed recaps match the exact stopped turn. */
+  readonly stoppedTurnId?: string;
   /** When the last turn ended, for a thread at rest after one. */
   readonly finishedAt: number | null;
   /** Absent from a machine whose T3 Code is too old to describe its threads. */
@@ -134,12 +140,19 @@ const statusOf = (state: ThreadState): WorkstreamThreadStatus => {
   }
 };
 
-const newsOf = ({ state, about }: ThreadReport): WorkstreamThreadNews => ({
+const newsOf = ({ state, about, lifecycleActorThreadId }: ThreadReport): WorkstreamThreadNews => ({
   status: statusOf(state),
   ...(state.type === "idle" &&
   (state.lastTurn?.fromWatch === true ||
     state.lastTurn?.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX))
     ? { fromWatch: true }
+    : {}),
+  ...(lifecycleActorThreadId !== undefined ? { lifecycleActorThreadId } : {}),
+  ...(state.type === "idle" && state.lastTurn?.stoppedByThreadId !== undefined
+    ? {
+        stoppedByThreadId: state.lastTurn.stoppedByThreadId,
+        stoppedTurnId: state.lastTurn.id,
+      }
     : {}),
   finishedAt:
     state.type === "idle" && state.lastTurn !== null ? Date.parse(state.lastTurn.endedAt) : null,

@@ -33,7 +33,7 @@ import { confirmAction, copyText, showAlert } from "../../ui/uikit.ts";
 import { singlePullRequestMergeAllowed } from "@t3tools/client-runtime/pull-request-stack";
 import { labelColor, TextButton } from "../forge/ForgeUI.tsx";
 import { updatedAgo } from "@t3tools/client-runtime/relative-time";
-import { NitroPullRequestHotbedReviewsSection } from "../thread/NitroHotbedReviews.tsx";
+import { NitroPullRequestCloudReviewsSection } from "../thread/NitroCloudReviews.tsx";
 import { usePullRequestAgent } from "./pullRequestAgent.ts";
 import { PullRequestBody, PullRequestBodyToggle } from "./PullRequestBody.tsx";
 import { PullRequestOpenThreadButton } from "./PullRequestOpenThreadButton.tsx";
@@ -1025,7 +1025,7 @@ export function PullRequestStatusCard(props: {
         <BranchRow key="branch" pr={props.pr} />
         <MergeControls key="merge" pr={props.pr} />
       </CardGroup>
-      <NitroPullRequestHotbedReviewsSection
+      <NitroPullRequestCloudReviewsSection
         environmentId={params.environmentId}
         host={params.host}
         repository={params.repository}

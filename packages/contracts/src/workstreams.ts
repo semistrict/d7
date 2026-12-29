@@ -21,6 +21,11 @@ export const WORKSTREAM_WATCH_MAX_FILTER_THREADS = 50;
 export const WORKSTREAM_TASK_PRIORITIES = ["urgent", "high", "medium", "low"] as const;
 export type WorkstreamTaskPriority = (typeof WORKSTREAM_TASK_PRIORITIES)[number];
 
+/** Completed and archived workstreams are closed: hidden from active lists, with no live coordinator or watches. */
+export function isClosedWorkstreamStatus(status: string | null | undefined): boolean {
+  return status === "completed" || status === "archived";
+}
+
 export function isWorkstreamTaskPriority(value: unknown): value is WorkstreamTaskPriority {
   return value === "urgent" || value === "high" || value === "medium" || value === "low";
 }
@@ -271,6 +276,140 @@ export const isWorkstreamCoordinatorThreadId = (threadId: string | null | undefi
 
 const WORKSTREAM_COORDINATOR_NAME_MAX_CHARS = 80;
 const WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
+export const WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS = 64;
+const WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS = 1_000;
+const WORKSTREAM_PERSISTENT_AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** Opt-in persistent-agent roster identity for a workstream. */
+export interface WorkstreamPersistentAgent {
+  readonly slug: string;
+  readonly description: string;
+}
+
+/** Input patch for enabling, updating, or disabling a workstream's persistent-agent roster entry. */
+export interface WorkstreamPersistentAgentInput {
+  readonly slug?: string | undefined;
+  readonly description?: string | undefined;
+}
+
+/** Org-wide persistent-agent roster entry delivered to threads via workstream-context. */
+export interface WorkstreamPersistentAgentRosterEntry {
+  readonly workstreamId: string;
+  readonly title: string;
+  readonly slug: string;
+  readonly description: string;
+  readonly projectRepos: ReadonlyArray<string>;
+  readonly coordinatorThreadId: string | null;
+  readonly coordinatorEnvironmentId: string | null;
+  readonly coordinatorStatus: WorkstreamThreadStatus | null;
+  readonly coordinatorLeaseState: WorkstreamCoordinatorLeaseState | "stopped" | null;
+  readonly isCurrentThreadCoordinator: boolean;
+}
+
+function clipCodePoints(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  return chars.length > maxChars ? chars.slice(0, maxChars).join("") : text;
+}
+
+export function slugifyWorkstreamTitle(title: string): string {
+  const base = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS - 8)
+    .replace(/-+$/g, "");
+  return base || "agent";
+}
+
+export function sanitizeWorkstreamPersistentAgent(raw: unknown): WorkstreamPersistentAgent | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const slug = typeof record.slug === "string" ? record.slug.trim().toLowerCase() : "";
+  const description =
+    typeof record.description === "string"
+      ? clipCodePoints(record.description.trim(), WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS)
+      : "";
+  if (!WORKSTREAM_PERSISTENT_AGENT_SLUG_RE.test(slug) || !description) return null;
+  return { slug, description };
+}
+
+export function validateWorkstreamPersistentAgentInput(
+  raw: unknown,
+  fallback: {
+    readonly title: string;
+    readonly goal: string;
+    readonly existing?: WorkstreamPersistentAgent | null | undefined;
+  },
+):
+  | {
+      readonly ok: true;
+      readonly value: WorkstreamPersistentAgent | null;
+      readonly explicitSlug: boolean;
+    }
+  | { readonly ok: false; readonly error: string } {
+  if (raw === null) {
+    return { ok: true, value: null, explicitSlug: false };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "persistentAgent must be an object or null." };
+  }
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "slug" && key !== "description") {
+      return { ok: false, error: `Unexpected persistentAgent field: ${key}.` };
+    }
+  }
+  let slug = "";
+  let explicitSlug = false;
+  if (record.slug !== undefined) {
+    if (typeof record.slug !== "string") {
+      return { ok: false, error: "persistentAgent.slug must be a string." };
+    }
+    const trimmed = record.slug.trim().toLowerCase();
+    if (trimmed.length > 0) {
+      if (!WORKSTREAM_PERSISTENT_AGENT_SLUG_RE.test(trimmed)) {
+        return {
+          ok: false,
+          error: `persistentAgent.slug "${record.slug}" must be lowercase kebab-case (letters, digits, dashes; max ${WORKSTREAM_PERSISTENT_AGENT_SLUG_MAX_CHARS} chars).`,
+        };
+      }
+      slug = trimmed;
+      explicitSlug = true;
+    }
+  }
+  if (!slug) {
+    slug = fallback.existing?.slug || slugifyWorkstreamTitle(fallback.title);
+  }
+
+  let description = "";
+  if (record.description !== undefined) {
+    if (typeof record.description !== "string") {
+      return { ok: false, error: "persistentAgent.description must be a string." };
+    }
+    description = record.description.trim();
+    if (Array.from(description).length > WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS) {
+      return {
+        ok: false,
+        error: `persistentAgent.description exceeds ${WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS} characters.`,
+      };
+    }
+  }
+  if (!description) {
+    description = clipCodePoints(
+      fallback.existing?.description || fallback.goal.trim(),
+      WORKSTREAM_PERSISTENT_AGENT_DESCRIPTION_MAX_CHARS,
+    );
+  }
+  if (!description) {
+    return {
+      ok: false,
+      error:
+        "Provide persistentAgent.description or set the workstream goal so other threads know when to file tasks here.",
+    };
+  }
+  return { ok: true, value: { slug, description }, explicitSlug };
+}
 
 export function formatWorkstreamCoordinatorName(workstreamTitle: string): string {
   const cleanTitle = workstreamTitle.trim() || "Workstream";
@@ -284,10 +423,18 @@ export function formatWorkstreamCoordinatorName(workstreamTitle: string): string
 export function formatWorkstreamCoordinatorDescription(
   workstreamId: string,
   workstreamTitle: string,
+  routingDescription?: string | null,
 ): string {
   const cleanTitle = workstreamTitle.trim() || "Workstream";
-  return `Coordinates workstream "${cleanTitle}" (${workstreamId}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`.slice(
-    0,
+  const cleanRouting = routingDescription?.trim() ?? "";
+  if (cleanRouting) {
+    return clipCodePoints(
+      `${cleanRouting} (Workstream "${cleanTitle}", ${workstreamId})`,
+      WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS,
+    );
+  }
+  return clipCodePoints(
+    `Coordinates workstream "${cleanTitle}" (${workstreamId}): keeps tasks, checks, notes, and linked thread states accurate and drives work forward.`,
     WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS,
   );
 }

@@ -13,9 +13,9 @@ import {
   sortHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
-  buildHotbedReviewPullRequestCandidates,
-  groupHotbedReviewsByPullRequest,
-} from "@t3tools/client-runtime/hotbed-reviews";
+  buildCloudReviewPullRequestCandidates,
+  groupCloudReviewsByPullRequest,
+} from "@t3tools/client-runtime/cloud-reviews";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -36,11 +36,9 @@ import {
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  HotbedReviewsResult,
-  HotbedThreadCommand,
-  HotbedThreadCommandsResult,
-} from "@t3tools/contracts/hotbed";
+import type { CloudReviewsResult } from "@t3tools/contracts/cloudReviews";
+import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import { MobileCloudReviewExpandableCard } from "./MobileCloudReviews";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
   isPullRequestWatchTask,
@@ -86,10 +84,6 @@ import { useSubagentElapsed } from "./ThreadAgentsSheet";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import { CommandCodeText } from "./thread-work-log";
-import {
-  MobileHotbedReviewExpandableCard,
-  useMobileHotbedFindingFeedback,
-} from "./MobileHotbedReviews";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 function AgentElapsed({
@@ -111,8 +105,8 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile:background-work:hotbed:idle"));
 
-const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
-  Atom.withLabel("mobile:background-work:hotbed-reviews:idle"),
+const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
+  Atom.withLabel("mobile:background-work:cloud-reviews:idle"),
 );
 
 function HotbedCommandSubtitle({
@@ -148,6 +142,10 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     serverEnvironment.configValueAtom(target.environmentId),
     (config) => config?.environment.capabilities.hotbedCommands === true,
   );
+  const supportsCloudReviews = useAtomValue(
+    serverEnvironment.configValueAtom(target.environmentId),
+    (config) => config?.environment.capabilities.cloudReviews === true,
+  );
   const serverBrowserEnabled = useAtomValue(
     serverEnvironment.configValueAtom(target.environmentId),
     (config) => config?.environment.capabilities.serverBrowser === true,
@@ -167,25 +165,21 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
-  const hotbedReviewsAtom = serverEnvironment.hotbedThreadReviews({
+  const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
     environmentId: target.environmentId,
     input: { threadId: target.threadId },
   });
-  const hotbedReviewsResult = useAtomValue(
-    supportsHotbed ? hotbedReviewsAtom : IDLE_HOTBED_REVIEWS_ATOM,
-  );
-  const hotbedReviewsData = supportsHotbed
-    ? Option.getOrNull(AsyncResult.value(hotbedReviewsResult))
+  const activeCloudReviewsAtom = supportsCloudReviews ? cloudReviewsAtom : IDLE_CLOUD_REVIEWS_ATOM;
+  const cloudReviewsResult = useAtomValue(activeCloudReviewsAtom);
+  const refreshCloudReviews = useAtomRefresh(activeCloudReviewsAtom);
+  const cloudReviewsData = supportsCloudReviews
+    ? Option.getOrNull(AsyncResult.value(cloudReviewsResult))
     : null;
-  const hotbedReviews = hotbedReviewsData?.reviews ?? [];
-  const findingFeedback = useMobileHotbedFindingFeedback(target.environmentId, target.threadId);
+  const cloudReviews = cloudReviewsData?.reviews ?? [];
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
     environmentId: target.environmentId,
     threadId: target.threadId,
-    enabled:
-      serverBrowserEnabled &&
-      canOpenPreview &&
-      (hotbedCommands.length > 0 || hotbedReviews.length > 0),
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
   });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
@@ -206,8 +200,8 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const { themeAppearance } = useAppearancePreferences();
   const openPr = useOpenPullRequest({ replace: true, context: thread ?? undefined });
   const links = useReconciledThreadPullRequests(target.environmentId, thread?.pullRequests ?? []);
-  const reviewPrCandidates = buildHotbedReviewPullRequestCandidates(links, threadPullRequestKeyOf);
-  const reviewGroups = groupHotbedReviewsByPullRequest(hotbedReviews, reviewPrCandidates);
+  const reviewPrCandidates = buildCloudReviewPullRequestCandidates(links, threadPullRequestKeyOf);
+  const reviewGroups = groupCloudReviewsByPullRequest(cloudReviews, reviewPrCandidates);
   const hasReviewPrGroup = reviewGroups.some((group) => group.pullRequest !== null);
   const [expanded, setExpanded] = useState(true);
   const byTask = new Map(pendingTasks.map((task) => [task.taskId, task]));
@@ -354,14 +348,14 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
         >
           {presentation === null &&
           hotbedCommands.length === 0 &&
-          hotbedReviews.length === 0 &&
+          cloudReviews.length === 0 &&
           !hotbedLoading &&
           !hotbedFailed ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Nothing running in the background.</T>
             </Text>
           ) : null}
-          {presentation === null && hotbedLoading && hotbedReviews.length === 0 ? (
+          {presentation === null && hotbedLoading && cloudReviews.length === 0 ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Checking Hotbed…</T>
             </Text>
@@ -369,7 +363,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           {presentation === null &&
           hotbedFailed &&
           hotbedCommands.length === 0 &&
-          hotbedReviews.length === 0 ? (
+          cloudReviews.length === 0 ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Could not load Hotbed commands.</T>
             </Text>
@@ -684,7 +678,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
             >
               <View className="min-h-11 flex-row items-center justify-between gap-2">
                 <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
-                  {gt`Hotbed reviews`}
+                  {gt`Reviews`}
                 </Text>
               </View>
               {reviewGroups.map((group) => (
@@ -701,12 +695,13 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                     </Text>
                   ) : null}
                   {group.reviews.map((review) => (
-                    <MobileHotbedReviewExpandableCard
+                    <MobileCloudReviewExpandableCard
                       key={review.id}
+                      environmentId={target.environmentId}
+                      threadId={target.threadId}
                       review={review}
                       showBranchTag={group.pullRequest === null}
-                      findingFeedback={findingFeedback}
-                      onOpenUrl={(url) => void openHotbedUrl(url)}
+                      onMutated={refreshCloudReviews}
                     />
                   ))}
                 </View>

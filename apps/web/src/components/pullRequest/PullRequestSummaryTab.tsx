@@ -120,7 +120,7 @@ import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
-import { PullRequestHotbedReviewsSection } from "./PullRequestHotbedReviewsSection";
+import { PullRequestCloudReviewsSection } from "./PullRequestCloudReviewsSection";
 
 function reviewerKey(login: string): string {
   return login.toLowerCase();
@@ -1144,7 +1144,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           ) : null}
         </div>
         <WorkflowRunsAbout item={workflowRunsAboutPullRequest(reference, detail.url)} />
-        <PullRequestHotbedReviewsSection
+        <PullRequestCloudReviewsSection
           environmentId={environmentId}
           reference={reference}
           headBranch={detail.headBranch}

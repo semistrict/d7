@@ -398,6 +398,117 @@ it("clears the workstream filter pill while staying on the workstream route", as
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
 });
 
+it("hides completed workstreams from the sidebar list until searched and supports right-click actions", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+  applyWorkstreamUpserted({
+    id: "ws_done",
+    title: "Finished cleanup",
+    goal: "All done",
+    status: "completed",
+    teamId: null,
+    teamSlug: null,
+    coordinator: null,
+  });
+
+  const { readLocalApi } = await import("../localApi");
+  const localApi = readLocalApi();
+  expect(localApi).toBeDefined();
+  let nextMenuChoice: string | null = null;
+  let capturedMenuIds: string[] = [];
+  const showSpy = vi.spyOn(localApi!.contextMenu, "show").mockImplementation(async (items) => {
+    capturedMenuIds = items.map((item) => item.id);
+    return nextMenuChoice as never;
+  });
+  stack.defer(() => showSpy.mockRestore());
+
+  const patchBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+  using _fetchStub = stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (init?.method === "PATCH" && url.includes("/api/dockyard/workstreams/")) {
+        patchBodies.push({ url, body });
+        const id = url.split("/").at(-1) ?? "ws_alpha";
+        return Response.json({
+          workstream: {
+            id,
+            title: typeof body.title === "string" ? body.title : "Alpha launch",
+            goal: "Ship alpha",
+            status: typeof body.status === "string" ? body.status : "active",
+            teamId: null,
+            teamSlug: null,
+            coordinator: body.status === "completed" ? null : undefined,
+          },
+        });
+      }
+      return Response.json({ error: "Not found" }, { status: 404 });
+    }),
+  );
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  // Active workstream is shown, completed workstream does not stick around.
+  await expect.element(screen.getByRole("link", { name: /Alpha launch/ })).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: /Finished cleanup/ }))
+    .not.toBeInTheDocument();
+
+  // Searching reveals completed workstreams with their status label.
+  const searchInput = screen.getByPlaceholder("Search");
+  await userEvent.fill(searchInput, "Finished");
+  await expect.element(screen.getByRole("link", { name: /Finished cleanup/ })).toBeVisible();
+  await userEvent.clear(searchInput);
+  await expect
+    .element(screen.getByRole("link", { name: /Finished cleanup/ }))
+    .not.toBeInTheDocument();
+
+  // Right-clicking an active workstream offers workstream actions and inline rename works.
+  nextMenuChoice = "rename";
+  const alphaRow = screen.getByRole("link", { name: /Alpha launch/ });
+  alphaRow
+    .element()
+    .dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 }),
+    );
+  await expect.element(screen.getByRole("textbox", { name: "Workstream title" })).toBeVisible();
+  expect(capturedMenuIds).toEqual([
+    "filter-toggle",
+    "status:completed",
+    "status:paused",
+    "rename",
+    "open-coordinator",
+    "stop-coordinator",
+    "copy-link",
+    "copy-id",
+    "status:archived",
+    "delete",
+  ]);
+  const renameInput = screen.getByRole("textbox", { name: "Workstream title" });
+  await userEvent.fill(renameInput, "Alpha renamed");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("link", { name: /Alpha renamed/ })).toBeVisible();
+  expect(patchBodies.at(-1)?.body).toEqual({ title: "Alpha renamed" });
+
+  // Right-clicking and marking completed removes it from the active list and clears scope.
+  useUiStateStore.getState().setSidebarWorkstreamScopeId("ws_alpha");
+  nextMenuChoice = "status:completed";
+  screen
+    .getByRole("link", { name: /Alpha renamed/ })
+    .element()
+    .dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 }),
+    );
+  await expect.element(screen.getByRole("link", { name: /Alpha renamed/ })).not.toBeInTheDocument();
+  expect(patchBodies.at(-1)?.body).toEqual({ status: "completed" });
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+});
+
 // regression: #33251 opening a thread outside the project filter reset it to All projects
 it("keeps unrelated projects filtered out when a thread outside the filter opens", async () => {
   using stack = new DisposableStack();

@@ -81,13 +81,23 @@ import {
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
+  CloudPullRequestReviewsInput,
+  CloudReviewDetailInput,
+  CloudReviewDetailResult,
+  CloudReviewError,
+  CloudReviewLifecycleInput,
+  CloudReviewListInput,
+  CloudReviewRespondInput,
+  CloudReviewsResult,
+  CloudReviewSubmitInput,
+  CloudReviewTriageInput,
+  CloudThreadReviewsInput,
+} from "./cloudReviews.ts";
+import {
   HotbedCommandError,
-  HotbedPullRequestReviewsInput,
-  HotbedReviewsResult,
   HotbedStopCommandInput,
   HotbedThreadCommandsInput,
   HotbedThreadCommandsResult,
-  HotbedThreadReviewsInput,
 } from "./hotbed.ts";
 import {
   ProviderAuthCancelInput,
@@ -681,8 +691,14 @@ export const WS_METHODS = {
   previewStopLocalServer: "preview.stopLocalServer",
   hotbedGetThreadCommands: "hotbed.getThreadCommands",
   hotbedStopCommand: "hotbed.stopCommand",
-  hotbedGetThreadReviews: "hotbed.getThreadReviews",
-  hotbedGetPullRequestReviews: "hotbed.getPullRequestReviews",
+  reviewsGetThreadReviews: "reviews.getThreadReviews",
+  reviewsGetPullRequestReviews: "reviews.getPullRequestReviews",
+  reviewsList: "reviews.list",
+  reviewsGetDetail: "reviews.getDetail",
+  reviewsTriage: "reviews.triage",
+  reviewsRespond: "reviews.respond",
+  reviewsSubmit: "reviews.submit",
+  reviewsLifecycle: "reviews.lifecycle",
 
   deviceConfigure: "device.configure",
   deviceList: "device.list",
@@ -2398,16 +2414,52 @@ const WsHotbedStopCommandRpc = Rpc.make(WS_METHODS.hotbedStopCommand, {
   error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
 });
 
-const WsHotbedGetThreadReviewsRpc = Rpc.make(WS_METHODS.hotbedGetThreadReviews, {
-  payload: HotbedThreadReviewsInput,
-  success: HotbedReviewsResult,
-  error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
+const WsReviewsGetThreadReviewsRpc = Rpc.make(WS_METHODS.reviewsGetThreadReviews, {
+  payload: CloudThreadReviewsInput,
+  success: CloudReviewsResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
 });
 
-const WsHotbedGetPullRequestReviewsRpc = Rpc.make(WS_METHODS.hotbedGetPullRequestReviews, {
-  payload: HotbedPullRequestReviewsInput,
-  success: HotbedReviewsResult,
-  error: Schema.Union([HotbedCommandError, EnvironmentAuthorizationError]),
+const WsReviewsGetPullRequestReviewsRpc = Rpc.make(WS_METHODS.reviewsGetPullRequestReviews, {
+  payload: CloudPullRequestReviewsInput,
+  success: CloudReviewsResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewsListRpc = Rpc.make(WS_METHODS.reviewsList, {
+  payload: CloudReviewListInput,
+  success: CloudReviewsResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewsGetDetailRpc = Rpc.make(WS_METHODS.reviewsGetDetail, {
+  payload: CloudReviewDetailInput,
+  success: CloudReviewDetailResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewsTriageRpc = Rpc.make(WS_METHODS.reviewsTriage, {
+  payload: CloudReviewTriageInput,
+  success: CloudReviewDetailResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewsRespondRpc = Rpc.make(WS_METHODS.reviewsRespond, {
+  payload: CloudReviewRespondInput,
+  success: CloudReviewDetailResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewsSubmitRpc = Rpc.make(WS_METHODS.reviewsSubmit, {
+  payload: CloudReviewSubmitInput,
+  success: CloudReviewDetailResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewsLifecycleRpc = Rpc.make(WS_METHODS.reviewsLifecycle, {
+  payload: CloudReviewLifecycleInput,
+  success: CloudReviewDetailResult,
+  error: Schema.Union([CloudReviewError, EnvironmentAuthorizationError]),
 });
 
 const WsSubscribeDiscoveredLocalServersRpc = Rpc.make(WS_METHODS.subscribeDiscoveredLocalServers, {
@@ -3246,8 +3298,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewStopLocalServerRpc,
   WsHotbedGetThreadCommandsRpc,
   WsHotbedStopCommandRpc,
-  WsHotbedGetThreadReviewsRpc,
-  WsHotbedGetPullRequestReviewsRpc,
+  WsReviewsGetThreadReviewsRpc,
+  WsReviewsGetPullRequestReviewsRpc,
+  WsReviewsListRpc,
+  WsReviewsGetDetailRpc,
+  WsReviewsTriageRpc,
+  WsReviewsRespondRpc,
+  WsReviewsSubmitRpc,
+  WsReviewsLifecycleRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,

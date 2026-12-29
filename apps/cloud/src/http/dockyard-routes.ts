@@ -158,7 +158,13 @@ export async function handleDockyardRoutes(
     pathname === "/api/dockyard/access-requests" ||
     pathname.startsWith("/api/dockyard/access-requests/") ||
     pathname === "/api/dockyard/prompt-suggestions" ||
-    pathname.startsWith("/api/dockyard/prompt-suggestions/")
+    pathname.startsWith("/api/dockyard/prompt-suggestions/") ||
+    pathname === "/api/dockyard/projects" ||
+    pathname.startsWith("/api/dockyard/projects/") ||
+    pathname === "/api/dockyard/memories" ||
+    pathname.startsWith("/api/dockyard/memories/") ||
+    pathname === "/api/dockyard/reviews" ||
+    pathname.startsWith("/api/dockyard/reviews/")
   ) {
     return handleDockyardMultiplayerRoutes(request, env, session);
   }

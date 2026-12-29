@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { msg, part, plural, T, useGT, Var } from "gt-react";
@@ -494,7 +495,7 @@ function ThreadMultiplayerBarConnected({
   const [linkWorkstreamOpen, setLinkWorkstreamOpen] = useState(false);
   const [linkingWorkstreamId, setLinkingWorkstreamId] = useState<string | null>(null);
 
-  const visibleWorkstreams = workstreams.filter((item) => item.status !== "archived");
+  const visibleWorkstreams = workstreams.filter((item) => !isClosedWorkstreamStatus(item.status));
   const hasUnreadThreadMentions = mentions.some(
     (mention) =>
       mention.readAt === null && mention.targetKind === "thread" && mention.threadId === threadId,

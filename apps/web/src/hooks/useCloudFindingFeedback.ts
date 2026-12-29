@@ -1,8 +1,8 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
-  appendHotbedFindingFeedbackToDraft,
-  resolveHotbedFindingFeedbackEligibility,
-} from "@t3tools/client-runtime/hotbed-reviews";
+  appendCloudFindingFeedbackToDraft,
+  resolveCloudFindingFeedbackEligibility,
+} from "@t3tools/client-runtime/cloud-reviews";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
@@ -22,20 +22,20 @@ import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "../types";
 
-export interface HotbedFindingFeedbackHandlers {
+export interface CloudFindingFeedbackHandlers {
   readonly onAddToComposer?: ((text: string) => boolean) | undefined;
   readonly onSendFeedback?: ((text: string) => Promise<boolean>) | undefined;
 }
 
 /**
- * Provides thread-scoped composer staging and direct send handlers for Hotbed review finding
+ * Provides thread-scoped composer staging and direct send handlers for review finding
  * interactions. Direct sends require a verified existing server thread and synchronize any
  * pending composer runtime permission change before dispatch; local drafts only stage to composer.
  */
-export function useHotbedFindingFeedback(
+export function useCloudFindingFeedback(
   threadRef: ScopedThreadRef | null,
   options?: { readonly enabled?: boolean },
-): HotbedFindingFeedbackHandlers {
+): CloudFindingFeedbackHandlers {
   const gt = useGT();
   const m = useMessages();
   const canOperateScope = useEnvironmentScope(
@@ -48,10 +48,10 @@ export function useHotbedFindingFeedback(
     (store) => threadRef !== null && store.getDraftThreadByRef(threadRef) !== null,
   );
   const setThreadRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, {
-    label: "hotbed finding runtime mode",
+    label: "cloud finding runtime mode",
   });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, {
-    label: "hotbed finding feedback",
+    label: "cloud finding feedback",
   });
 
   const serverThread = threadShell?.source ?? threadOutline?.projection.thread ?? null;
@@ -60,7 +60,7 @@ export function useHotbedFindingFeedback(
     serverThread !== null &&
     (isProviderNativeSubagentThread(serverThread) || threadHandoffClosesComposer(handoff));
 
-  const eligibility = resolveHotbedFindingFeedbackEligibility({
+  const eligibility = resolveCloudFindingFeedbackEligibility({
     hasTarget: threadRef !== null,
     enabled: options?.enabled,
     canOperate: canOperateScope,
@@ -77,7 +77,7 @@ export function useHotbedFindingFeedback(
     ? (text: string): boolean => {
         const store = useComposerDraftStore.getState();
         const existingPrompt = store.getComposerDraft(threadRef)?.prompt ?? "";
-        const nextPrompt = appendHotbedFindingFeedbackToDraft(existingPrompt, text);
+        const nextPrompt = appendCloudFindingFeedbackToDraft(existingPrompt, text);
         store.setPrompt(threadRef, nextPrompt);
         return true;
       }

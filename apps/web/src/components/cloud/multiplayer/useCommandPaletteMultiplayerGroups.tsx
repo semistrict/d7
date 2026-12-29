@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { reconcileCloudAndLocalProjects } from "@t3tools/client-runtime/cloud-projects";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import { createSharedThreadProjectLookup } from "@t3tools/client-runtime/shared-threads";
 import { part, plural, useGT } from "gt-react";
 import { BookOpenIcon, EyeIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
@@ -94,11 +95,13 @@ export function useCommandPaletteMultiplayerGroups(input: {
   const projectLookup = createSharedThreadProjectLookup(cloudProjects, localProjects);
 
   const sortedWorkstreams = workstreams.toSorted(
-    (left, right) => Number(left.status === "archived") - Number(right.status === "archived"),
+    (left, right) =>
+      Number(isClosedWorkstreamStatus(left.status)) -
+      Number(isClosedWorkstreamStatus(right.status)),
   );
 
   const workstreamItems: CommandPaletteActionItem[] = sortedWorkstreams.map((ws) => {
-    const isArchived = ws.status === "archived";
+    const isClosed = isClosedWorkstreamStatus(ws.status);
     const statusLabel =
       ws.status === "active"
         ? gt`Active`
@@ -131,11 +134,16 @@ export function useCommandPaletteMultiplayerGroups(input: {
       title: ws.title,
       description: descriptionParts.join(" · "),
       descriptionBelow: true,
-      searchTerms: [ws.title, ws.goal, ws.teamSlug ? `@${ws.teamSlug}` : "", "workstream"].filter(
-        (term) => term.length > 0,
-      ),
+      searchTerms: [
+        ws.title,
+        ws.goal,
+        ws.teamSlug ? `@${ws.teamSlug}` : "",
+        ws.status,
+        statusLabel,
+        "workstream",
+      ].filter((term) => term.length > 0),
       icon: <WorkstreamAvatar workstream={ws} size={16} className={ITEM_ICON_CLASS} />,
-      ...(isArchived ? { secondary: true } : {}),
+      ...(isClosed ? { secondary: true } : {}),
       run: async () => {
         await navigate({
           to: "/workstreams/$workstreamId",

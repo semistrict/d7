@@ -1,50 +1,50 @@
 import {
-  formatHotbedFindingFeedbackPrompt,
-  formatHotbedReviewLocation,
-  hotbedFindingActionLabel,
-  hotbedFindingAvailableActions,
-  hotbedFindingDecisionLabel,
-  hotbedFindingSeverityLabel,
-  hotbedReviewCommitRange,
-  hotbedReviewCountsSummary,
-  hotbedReviewExternalUrl,
-  hotbedReviewStateLabel,
-  hotbedReviewTotalFindings,
-  hotbedReviewTriageSummary,
-  sortHotbedFindings,
-  type HotbedFindingActionKind,
-  type HotbedReviewPullRequestCandidate,
-} from "@t3tools/client-runtime/hotbed-reviews";
+  cloudFindingAvailableActions,
+  cloudFindingDecisionLabel,
+  cloudFindingFeedbackActionLabel,
+  cloudFindingSeverityLabel,
+  cloudReviewCommitRange,
+  cloudReviewCountsSummary,
+  cloudReviewStateLabel,
+  cloudReviewTotalFindings,
+  cloudReviewTriageSummary,
+  formatCloudFindingFeedbackPrompt,
+  formatCloudReviewLocation,
+  sortCloudFindings,
+  type CloudFindingFeedbackAction,
+  type CloudReviewPullRequestCandidate,
+} from "@t3tools/client-runtime/cloud-reviews";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  HotbedFindingDecision,
-  HotbedFindingSeverity,
-  HotbedReview,
-  HotbedReviewFinding,
-  HotbedReviewState,
-} from "@t3tools/contracts/hotbed";
+  CloudFindingDecision,
+  CloudFindingSeverity,
+  CloudReview,
+  CloudReviewFinding,
+  CloudReviewState,
+} from "@t3tools/contracts/cloudReviews";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
-  ArrowUpRightIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   FileCode2Icon,
+  PanelRightOpenIcon,
   PlusIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 import { useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 
-import type { HotbedFindingFeedbackHandlers } from "../../hooks/useHotbedFindingFeedback";
-import type { HotbedUrlClickEvent } from "../../hooks/useOpenHotbedUrl";
+import type { CloudFindingFeedbackHandlers } from "../../hooks/useCloudFindingFeedback";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { textDirection } from "~/textDirection";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { CloudReviewDetailDialog } from "./CloudReviewDetailDialog";
 
-const REVIEW_STATE_DOT_CLASS: Record<HotbedReviewState, string> = {
+const REVIEW_STATE_DOT_CLASS: Record<CloudReviewState, string> = {
   requested: "bg-amber-500",
   in_progress: "bg-info",
   done: "bg-amber-500",
@@ -53,13 +53,13 @@ const REVIEW_STATE_DOT_CLASS: Record<HotbedReviewState, string> = {
   cancelled: "bg-muted-foreground/50",
 };
 
-const SEVERITY_DOT_CLASS: Record<HotbedFindingSeverity, string> = {
+const SEVERITY_DOT_CLASS: Record<CloudFindingSeverity, string> = {
   important: "bg-amber-500",
   pre_existing: "bg-sky-500",
   nit: "bg-muted-foreground/55",
 };
 
-const DECISION_TONE_CLASS: Record<HotbedFindingDecision, string> = {
+const DECISION_TONE_CLASS: Record<CloudFindingDecision, string> = {
   open: "text-amber-600 dark:text-amber-400",
   accepted: "text-sky-600 dark:text-sky-400",
   fixed: "text-emerald-600 dark:text-emerald-400",
@@ -69,28 +69,28 @@ const DECISION_TONE_CLASS: Record<HotbedFindingDecision, string> = {
   dismissed: "text-muted-foreground",
 };
 
-function reviewStatusDotClass(review: HotbedReview): string {
+function reviewStatusDotClass(review: CloudReview): string {
   if (review.state === "done" && review.counts.open === 0 && review.counts.accepted === 0) {
     return "bg-emerald-500";
   }
   return REVIEW_STATE_DOT_CLASS[review.state];
 }
 
-function HotbedFindingRow({
+function CloudFindingRow({
   review,
   finding,
   compact = false,
   findingFeedback,
 }: {
-  readonly review: HotbedReview;
-  readonly finding: HotbedReviewFinding;
+  readonly review: CloudReview;
+  readonly finding: CloudReviewFinding;
   readonly compact?: boolean;
-  readonly findingFeedback?: HotbedFindingFeedbackHandlers | undefined;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
-  const [selectedAction, setSelectedAction] = useState<HotbedFindingActionKind | null>(null);
+  const [selectedAction, setSelectedAction] = useState<CloudFindingFeedbackAction | null>(null);
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [confirmation, setConfirmation] = useState<"added" | "sent" | null>(null);
@@ -104,15 +104,15 @@ function HotbedFindingRow({
   const canSend = findingFeedback?.onSendFeedback !== undefined;
   const canInteract = canAdd || canSend;
   const canExpand = hasDetail || canInteract;
-  const severityLabel = hotbedFindingSeverityLabel(finding.severity, m);
-  const decisionLabel = hotbedFindingDecisionLabel(finding.decision, m);
-  const actions = hotbedFindingAvailableActions(finding);
+  const severityLabel = cloudFindingSeverityLabel(finding.severity, m);
+  const decisionLabel = cloudFindingDecisionLabel(finding.decision, m);
+  const actions = cloudFindingAvailableActions(finding);
   if (selectedAction !== null && !actions.includes(selectedAction)) {
     setSelectedAction(null);
   }
   const effectiveAction =
     selectedAction !== null && actions.includes(selectedAction) ? selectedAction : null;
-  const payload = formatHotbedFindingFeedbackPrompt({
+  const payload = formatCloudFindingFeedbackPrompt({
     review,
     finding,
     action: effectiveAction,
@@ -155,15 +155,10 @@ function HotbedFindingRow({
   };
 
   const placeholder =
-    effectiveAction !== null
-      ? gt`Optional note for ${{ action: hotbedFindingActionLabel(effectiveAction, m) }}…`
-      : gt`Add a note about this finding…`;
+    effectiveAction !== null ? gt`Add an optional note...` : gt`Add feedback or pick an action...`;
 
   return (
-    <li
-      data-hotbed-finding-id={finding.id}
-      className="rounded-md transition-colors hover:bg-muted/40"
-    >
+    <li className="rounded-md transition-colors hover:bg-muted/40">
       <button
         type="button"
         disabled={!canExpand}
@@ -188,8 +183,7 @@ function HotbedFindingRow({
           <span className="flex min-w-0 items-baseline justify-between gap-2">
             <span
               className={cn(
-                "min-w-0 flex-1 font-medium text-foreground/90",
-                compact ? "text-xs leading-4" : "text-xs leading-4",
+                "min-w-0 flex-1 text-xs font-medium leading-4 text-foreground/90",
                 !expanded && "truncate",
               )}
               dir={textDirection(finding.title)}
@@ -208,7 +202,7 @@ function HotbedFindingRow({
               className="flex min-w-0 items-center gap-1 font-mono text-2xs text-muted-foreground"
             >
               <FileCode2Icon aria-hidden className="size-3 shrink-0 opacity-70" />
-              <span className="truncate">{formatHotbedReviewLocation(primaryLocation)}</span>
+              <span className="truncate">{formatCloudReviewLocation(primaryLocation)}</span>
             </span>
           ) : null}
         </span>
@@ -241,14 +235,14 @@ function HotbedFindingRow({
                   dir="ltr"
                   className="truncate font-mono text-2xs text-muted-foreground/80"
                 >
-                  {formatHotbedReviewLocation(loc)}
+                  {formatCloudReviewLocation(loc)}
                 </li>
               ))}
             </ul>
           ) : null}
           {canInteract ? (
             <div
-              data-hotbed-finding-actions={finding.id}
+              data-cloud-finding-actions={finding.id}
               className={cn(
                 "flex flex-col gap-1.5",
                 hasDetail && "mt-2 border-t border-border/40 pt-2",
@@ -273,7 +267,7 @@ function HotbedFindingRow({
                         }
                       }}
                     >
-                      {hotbedFindingActionLabel(action, m)}
+                      {cloudFindingFeedbackActionLabel(action, m)}
                     </Button>
                   );
                 })}
@@ -378,25 +372,22 @@ function HotbedFindingRow({
   );
 }
 
-function HotbedReviewExpandedBody({
+function CloudReviewExpandedBody({
   review,
   compact = false,
   findingFeedback,
-  onOpenUrl,
-  onOpenExternal,
+  onInspect,
 }: {
-  readonly review: HotbedReview;
+  readonly review: CloudReview;
   readonly compact?: boolean;
-  readonly findingFeedback?: HotbedFindingFeedbackHandlers | undefined;
-  readonly onOpenUrl: (url: string, event?: HotbedUrlClickEvent) => void;
-  readonly onOpenExternal: (url: string) => void;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
+  readonly onInspect: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const url = hotbedReviewExternalUrl(review);
-  const findings = sortHotbedFindings(review.findings);
-  const commitRange = hotbedReviewCommitRange(review);
-  const totalFindings = hotbedReviewTotalFindings(review);
+  const findings = sortCloudFindings(review.findings);
+  const commitRange = cloudReviewCommitRange(review);
+  const totalFindings = cloudReviewTotalFindings(review);
 
   return (
     <div className={cn("border-t border-border/50", compact ? "px-2 py-2" : "px-3 py-2.5")}>
@@ -421,7 +412,7 @@ function HotbedReviewExpandedBody({
           )}
         >
           {findings.map((finding) => (
-            <HotbedFindingRow
+            <CloudFindingRow
               key={`${review.id}:${finding.id}`}
               review={review}
               finding={finding}
@@ -442,7 +433,7 @@ function HotbedReviewExpandedBody({
 
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-2 text-2xs text-muted-foreground">
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span>{hotbedReviewStateLabel(review.state, m)}</span>
+          <span>{cloudReviewStateLabel(review.state, m)}</span>
           {review.model ? <span dir="ltr">{review.model}</span> : null}
           {commitRange ? (
             <span dir="ltr" className="font-mono">
@@ -457,242 +448,240 @@ function HotbedReviewExpandedBody({
             </span>
           ) : null}
         </span>
-        {url ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={gt`Open review #${{ id: review.id }} in Hotbed`}
-            onClick={(event) => onOpenUrl(url, event)}
-            onAuxClick={(event) => {
-              if (event.button === 1) {
-                event.preventDefault();
-                onOpenExternal(url);
-              }
-            }}
-          >
-            <T>Open in Hotbed</T>
-            <ArrowUpRightIcon aria-hidden className="size-3" />
-          </Button>
-        ) : null}
+        <Button
+          size="xs"
+          variant="ghost"
+          aria-label={gt`Inspect review #${{ id: review.number }}`}
+          onClick={onInspect}
+        >
+          <T>Open review</T>
+          <PanelRightOpenIcon aria-hidden className="size-3" />
+        </Button>
       </div>
     </div>
   );
 }
 
 /**
- * Compact expandable Hotbed review summary attached inline beneath a delegated review subagent
+ * Compact expandable D7 cloud review summary attached inline beneath a delegated review subagent
  * row in the chat timeline.
  */
-export function HotbedReviewInlineCard({
+export function CloudReviewInlineCard({
+  environmentId,
   review,
   pullRequest,
   findingFeedback,
   onOpenPr,
-  onOpenUrl,
-  onOpenExternal,
+  onMutated,
 }: {
-  readonly review: HotbedReview;
-  readonly pullRequest?: HotbedReviewPullRequestCandidate | null;
-  readonly findingFeedback?: HotbedFindingFeedbackHandlers | undefined;
+  readonly environmentId: EnvironmentId;
+  readonly review: CloudReview;
+  readonly pullRequest?: CloudReviewPullRequestCandidate | null;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
   readonly onOpenPr?: ((event: ReactMouseEvent<HTMLElement>, url: string) => void) | undefined;
-  readonly onOpenUrl: (url: string, event?: HotbedUrlClickEvent) => void;
-  readonly onOpenExternal: (url: string) => void;
+  readonly onMutated?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
-  const url = hotbedReviewExternalUrl(review);
-  const countsSummary = hotbedReviewCountsSummary(review, m);
-  const triageSummary = hotbedReviewTriageSummary(review, m);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const countsSummary = cloudReviewCountsSummary(review, m);
+  const triageSummary = cloudReviewTriageSummary(review, m);
 
   return (
-    <div
-      data-hotbed-review-card={review.id}
-      className="ml-6 mt-1 overflow-hidden rounded-lg border border-border/60 bg-card/45"
-    >
-      <div className="flex min-w-0 items-center gap-1.5 px-2.5 py-1.5">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          {expanded ? (
-            <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-          <span
-            aria-hidden
-            className={cn("size-1.5 shrink-0 rounded-full", reviewStatusDotClass(review))}
-          />
-          <span className="shrink-0 font-medium text-foreground/90">
-            <T>
-              Hotbed #<Var>{review.id}</Var>
-            </T>
-          </span>
-          <span className="min-w-0 truncate text-muted-foreground">{countsSummary}</span>
-          {triageSummary ? (
-            <span className="shrink-0 rounded bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-              {triageSummary}
-            </span>
-          ) : null}
-        </button>
-        {pullRequest && onOpenPr ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={gt`Open pull request #${{ number: pullRequest.number }}`}
-            onClick={(event) => onOpenPr(event, pullRequest.url)}
+    <>
+      <div
+        data-cloud-review-card={review.id}
+        className="ml-6 mt-1 overflow-hidden rounded-lg border border-border/60 bg-card/45"
+      >
+        <div className="flex min-w-0 items-center gap-1.5 px-2.5 py-1.5">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            <PullRequestGlyph.pullRequest aria-hidden className="size-3" />
-            <span>#{pullRequest.number}</span>
-          </Button>
-        ) : null}
-        {url ? (
+            {expanded ? (
+              <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <span
+              aria-hidden
+              className={cn("size-1.5 shrink-0 rounded-full", reviewStatusDotClass(review))}
+            />
+            <span className="shrink-0 font-medium text-foreground/90">
+              <T>
+                Review #<Var>{review.number}</Var>
+              </T>
+            </span>
+            <span className="min-w-0 truncate text-muted-foreground">{countsSummary}</span>
+            {triageSummary ? (
+              <span className="shrink-0 rounded bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                {triageSummary}
+              </span>
+            ) : null}
+          </button>
+          {pullRequest && onOpenPr ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={gt`Open pull request #${{ number: pullRequest.number }}`}
+              onClick={(event) => onOpenPr(event, pullRequest.url)}
+            >
+              <PullRequestGlyph.pullRequest aria-hidden className="size-3" />
+              <span>#{pullRequest.number}</span>
+            </Button>
+          ) : null}
           <SharedTooltipTrigger
             render={
               <Button
                 size="xs"
                 variant="ghost"
-                aria-label={gt`Open review #${{ id: review.id }} in Hotbed`}
-                onClick={(event) => onOpenUrl(url, event)}
-                onAuxClick={(event) => {
-                  if (event.button === 1) {
-                    event.preventDefault();
-                    onOpenExternal(url);
-                  }
-                }}
+                aria-label={gt`Inspect review #${{ id: review.number }}`}
+                onClick={() => setDetailOpen(true)}
               >
-                <T>Hotbed</T>
-                <ArrowUpRightIcon aria-hidden className="size-3" />
+                <T>Inspect</T>
+                <PanelRightOpenIcon aria-hidden className="size-3" />
               </Button>
             }
-            label={<T>Open review in Hotbed side panel</T>}
+            label={<T>Inspect review details and triage findings</T>}
+          />
+        </div>
+        {expanded ? (
+          <CloudReviewExpandedBody
+            review={review}
+            findingFeedback={findingFeedback}
+            onInspect={() => setDetailOpen(true)}
           />
         ) : null}
       </div>
-      {expanded ? (
-        <HotbedReviewExpandedBody
+      {detailOpen ? (
+        <CloudReviewDetailDialog
+          environmentId={environmentId}
           review={review}
-          findingFeedback={findingFeedback}
-          onOpenUrl={onOpenUrl}
-          onOpenExternal={onOpenExternal}
+          open={detailOpen}
+          onOpenChange={setDetailOpen}
+          onMutated={onMutated}
         />
       ) : null}
-    </div>
+    </>
   );
 }
 
 /**
- * Compact expandable Hotbed review item for the Thread Details panel and Pull Request summary.
+ * Compact expandable D7 cloud review item for the Thread Details panel and Pull Request summary.
  */
-export function HotbedReviewDetailsItem({
+export function CloudReviewDetailsItem({
+  environmentId,
   review,
   showBranchTag = false,
   findingFeedback,
-  onOpenUrl,
-  onOpenExternal,
+  onMutated,
 }: {
-  readonly review: HotbedReview;
+  readonly environmentId: EnvironmentId;
+  readonly review: CloudReview;
   readonly showBranchTag?: boolean;
-  readonly findingFeedback?: HotbedFindingFeedbackHandlers | undefined;
-  readonly onOpenUrl: (url: string, event?: HotbedUrlClickEvent) => void;
-  readonly onOpenExternal: (url: string) => void;
+  readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
+  readonly onMutated?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
-  const url = hotbedReviewExternalUrl(review);
-  const countsSummary = hotbedReviewCountsSummary(review, m);
-  const triageSummary = hotbedReviewTriageSummary(review, m);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const countsSummary = cloudReviewCountsSummary(review, m);
+  const triageSummary = cloudReviewTriageSummary(review, m);
   const subtitle = [countsSummary, triageSummary, showBranchTag ? review.branch : null]
     .filter(Boolean)
     .join(" · ");
 
   return (
-    <li
-      data-hotbed-review-item={review.id}
-      className={cn(
-        "rounded-lg transition-colors",
-        expanded && "border border-border/55 bg-card/50",
-      )}
-    >
-      <div className="group flex min-w-0 items-center gap-0.5 rounded-lg px-2 py-1.5 hover:bg-accent/55">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
-          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-sm text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <span className="relative mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
-            <ShieldCheckIcon aria-hidden className="size-3.5 text-muted-foreground" />
-            <span
-              aria-hidden
-              className={cn(
-                "absolute -right-0.5 -top-0.5 size-1.5 rounded-full",
-                reviewStatusDotClass(review),
-              )}
-            />
-          </span>
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="flex min-w-0 items-baseline gap-1.5">
-              <span className="shrink-0 text-xs font-medium text-foreground/90">#{review.id}</span>
+    <>
+      <li
+        data-cloud-review-item={review.id}
+        className={cn(
+          "rounded-lg transition-colors",
+          expanded && "border border-border/55 bg-card/50",
+        )}
+      >
+        <div className="group flex min-w-0 items-center gap-0.5 rounded-lg px-2 py-1.5 hover:bg-accent/55">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-sm text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <span className="relative mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
+              <ShieldCheckIcon aria-hidden className="size-3.5 text-muted-foreground" />
               <span
-                className="min-w-0 flex-1 truncate text-xs text-foreground/80"
-                dir={textDirection(review.title)}
-              >
-                {review.title}
+                aria-hidden
+                className={cn(
+                  "absolute -right-0.5 -top-0.5 size-1.5 rounded-full",
+                  reviewStatusDotClass(review),
+                )}
+              />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex min-w-0 items-baseline gap-1.5">
+                <span className="shrink-0 text-xs font-medium text-foreground/90">
+                  #{review.number}
+                </span>
+                <span
+                  className="min-w-0 flex-1 truncate text-xs text-foreground/80"
+                  dir={textDirection(review.title)}
+                >
+                  {review.title}
+                </span>
+              </span>
+              <span className="line-clamp-2 text-2xs leading-3.5 text-muted-foreground">
+                {subtitle}
               </span>
             </span>
-            <span className="line-clamp-2 text-2xs leading-3.5 text-muted-foreground">
-              {subtitle}
-            </span>
-          </span>
-          {expanded ? (
-            <ChevronDownIcon
-              aria-hidden
-              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-            />
-          ) : (
-            <ChevronRightIcon
-              aria-hidden
-              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-            />
-          )}
-        </button>
-        {url ? (
+            {expanded ? (
+              <ChevronDownIcon
+                aria-hidden
+                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+              />
+            ) : (
+              <ChevronRightIcon
+                aria-hidden
+                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+              />
+            )}
+          </button>
           <SharedTooltipTrigger
             render={
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt`Open review #${{ id: review.id }} in Hotbed`}
-                onClick={(event) => onOpenUrl(url, event)}
-                onAuxClick={(event) => {
-                  if (event.button === 1) {
-                    event.preventDefault();
-                    onOpenExternal(url);
-                  }
-                }}
+                aria-label={gt`Inspect review #${{ id: review.number }}`}
+                onClick={() => setDetailOpen(true)}
               >
-                <ArrowUpRightIcon aria-hidden className="size-3" />
+                <PanelRightOpenIcon aria-hidden className="size-3" />
               </Button>
             }
-            label={<T>Open review in Hotbed side panel</T>}
+            label={<T>Inspect review details</T>}
             side="left"
           />
+        </div>
+        {expanded ? (
+          <CloudReviewExpandedBody
+            review={review}
+            compact
+            findingFeedback={findingFeedback}
+            onInspect={() => setDetailOpen(true)}
+          />
         ) : null}
-      </div>
-      {expanded ? (
-        <HotbedReviewExpandedBody
+      </li>
+      {detailOpen ? (
+        <CloudReviewDetailDialog
+          environmentId={environmentId}
           review={review}
-          compact
-          findingFeedback={findingFeedback}
-          onOpenUrl={onOpenUrl}
-          onOpenExternal={onOpenExternal}
+          open={detailOpen}
+          onOpenChange={setDetailOpen}
+          onMutated={onMutated}
         />
       ) : null}
-    </li>
+    </>
   );
 }

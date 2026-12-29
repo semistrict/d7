@@ -46,6 +46,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
+import { MobileProjectCloudReviewsSection } from "../threads/MobileCloudReviews";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { leaveSettingsPage } from "./settings-navigation";
@@ -486,6 +487,11 @@ function ProjectOverviewContent(props: {
           />
         );
       })}
+      {props.members[0] ? (
+        <SettingsSection title={gt`Cloud reviews`}>
+          <MobileProjectCloudReviewsSection member={props.members[0]} />
+        </SettingsSection>
+      ) : null}
       <SettingsSection title={gt({ context: "section heading for destructive actions" })`Danger`}>
         <SettingsActionRow
           icon="trash"

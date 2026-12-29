@@ -21,8 +21,8 @@ import {
   pruneThreadHistory,
   totalThreadHistoryChunks,
 } from "../lib/machine-history.ts";
-import { createDurableObjectState } from "../testing/durableObject.ts";
-import { machineTransport } from "./machines.ts";
+import { createDurableObjectState, upgradeSocket } from "../testing/durableObject.ts";
+import { machineAccount, machineTransport } from "./machines.ts";
 
 const MACHINE_ID = "a".repeat(48);
 const MACHINE_ORIGIN = `https://m-${MACHINE_ID}.d7.semistrict.com`;
@@ -327,5 +327,102 @@ describe("machine history storage budget and recovery", () => {
     expect(machine.describe("gh:1")?.environmentId).toBe("env-1");
     expect(machine.history("gh:1", "thread:stale")).toBeNull();
     expect(machine.revisions("env-1")).toEqual({ "thread:stale": "2026-01-01T00:00:00.000Z" });
+  });
+});
+
+describe("machine lastSeenAt tracking", () => {
+  it("records lastSeenAt on connect, throttled ping, and disconnect, and exposes it via /api/dockyard/machines", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-29T10:00:00.000Z"));
+      const state = createDurableObjectState();
+      const machine = new MachineDO(state, {} as AppEnv);
+      machine.enroll("gh:1");
+
+      // Enrolled but never connected -> null lastSeenAt.
+      expect(machine.describe("gh:1")).toMatchObject({
+        online: false,
+        lastSeenAt: null,
+      });
+
+      // Host connects -> sets lastSeenAt.
+      const hostSocket = await upgradeSocket(() =>
+        machine.fetch(new Request("https://host.internal/?id=env-1&label=Office%20Mac")),
+      );
+      expect(machine.describe("gh:1")).toMatchObject({
+        online: true,
+        lastSeenAt: "2026-12-29T10:00:00.000Z",
+      });
+
+      // Ping 1 minute later is throttled for SQLite writes, while online describe returns now.
+      vi.setSystemTime(new Date("2026-12-29T10:01:00.000Z"));
+      machine.webSocketMessage(hostSocket as unknown as WebSocket, JSON.stringify(["ping", ""]));
+      expect(machine.describe("gh:1")?.lastSeenAt).toBe("2026-12-29T10:01:00.000Z");
+      expect(
+        state.storage.sql
+          .exec<{ at: string }>("SELECT at FROM machine_last_seen WHERE id = 1")
+          .toArray()[0]?.at,
+      ).toBe("2026-12-29T10:00:00.000Z");
+
+      // Ping 6 minutes later updates persisted lastSeenAt.
+      vi.setSystemTime(new Date("2026-12-29T10:06:00.000Z"));
+      machine.webSocketMessage(hostSocket as unknown as WebSocket, JSON.stringify(["ping", ""]));
+      expect(
+        state.storage.sql
+          .exec<{ at: string }>("SELECT at FROM machine_last_seen WHERE id = 1")
+          .toArray()[0]?.at,
+      ).toBe("2026-12-29T10:06:00.000Z");
+
+      // Host disconnects -> immediately persists disconnect time.
+      vi.setSystemTime(new Date("2026-12-29T10:08:30.000Z"));
+      hostSocket.close(1000, "bye");
+      machine.webSocketClose(hostSocket as unknown as WebSocket);
+
+      // Later query while offline reports the disconnect timestamp.
+      vi.setSystemTime(new Date("2026-12-29T10:20:00.000Z"));
+      expect(machine.describe("gh:1")).toMatchObject({
+        online: false,
+        lastSeenAt: "2026-12-29T10:08:30.000Z",
+      });
+
+      const env = {
+        BASE_DOMAIN: "d7.semistrict.com",
+        USER_PROFILE_DO: {
+          getByName: () => ({
+            machineList: async () => [{ id: MACHINE_ID, linked_at: "2026-12-20T00:00:00.000Z" }],
+          }),
+        },
+        MACHINE_DO: {
+          getByName: () => machine,
+        },
+      } as unknown as AppEnv;
+
+      const res = await machineAccount(
+        new Request("https://semistrict.d7.semistrict.com/api/dockyard/machines", {
+          method: "POST",
+          headers: {
+            "X-D7-Account": "gh:1",
+            Origin: "https://semistrict.d7.semistrict.com",
+          },
+        }),
+        env,
+        "gh:1",
+      );
+      expect(res?.status).toBe(200);
+      const rows = (await res!.json()) as Array<{
+        id: string;
+        online: boolean;
+        lastSeenAt: string | null;
+      }>;
+      expect(rows).toEqual([
+        expect.objectContaining({
+          id: MACHINE_ID,
+          online: false,
+          lastSeenAt: "2026-12-29T10:08:30.000Z",
+        }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

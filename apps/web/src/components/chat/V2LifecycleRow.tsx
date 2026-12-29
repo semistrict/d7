@@ -81,15 +81,14 @@ import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import {
-  matchHotbedReviewToPullRequest,
-  matchHotbedReviewToSubagent,
-} from "@t3tools/client-runtime/hotbed-reviews";
-import { useHotbedFindingFeedback } from "../../hooks/useHotbedFindingFeedback";
-import { useOpenHotbedUrl } from "../../hooks/useOpenHotbedUrl";
-import { useSupportsHotbed, useThreadHotbedReviews } from "../../hooks/useThreadHotbedReviews";
+  matchCloudReviewToPullRequest,
+  matchCloudReviewToSubagent,
+} from "@t3tools/client-runtime/cloud-reviews";
+import { useCloudFindingFeedback } from "../../hooks/useCloudFindingFeedback";
+import { useSupportsCloudReviews, useThreadCloudReviews } from "../../hooks/useThreadCloudReviews";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
-import { HotbedReviewInlineCard } from "./HotbedReviewCard";
-import { useThreadPullRequestCandidates } from "./ThreadHotbedReviewsPanel";
+import { CloudReviewInlineCard } from "./CloudReviewCard";
+import { useThreadPullRequestCandidates } from "./ThreadCloudReviewsPanel";
 import { Button, InlineButton } from "../ui/button";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { T3Wordmark } from "../T3Wordmark";
@@ -758,7 +757,7 @@ function SubagentTimelineLink(props: {
         />
         <ThreadHoverCardPopup>{tooltip}</ThreadHoverCardPopup>
       </Tooltip>
-      <HotbedReviewSubagentAttachment
+      <CloudReviewSubagentAttachment
         parentRef={props.parentRef}
         childThreadId={threadId}
         subagentTitle={props.title}
@@ -769,7 +768,7 @@ function SubagentTimelineLink(props: {
   );
 }
 
-function HotbedReviewSubagentAttachment({
+function CloudReviewSubagentAttachment({
   parentRef,
   childThreadId,
   subagentTitle,
@@ -782,10 +781,10 @@ function HotbedReviewSubagentAttachment({
   readonly startedAtMs: number | null;
   readonly completedAtMs: number | null;
 }) {
-  const supportsHotbed = useSupportsHotbed(parentRef.environmentId);
-  if (!supportsHotbed) return null;
+  const supportsCloudReviews = useSupportsCloudReviews(parentRef.environmentId);
+  if (!supportsCloudReviews) return null;
   return (
-    <HotbedReviewSubagentAttachmentInner
+    <CloudReviewSubagentAttachmentInner
       parentRef={parentRef}
       childThreadId={childThreadId}
       subagentTitle={subagentTitle}
@@ -795,7 +794,7 @@ function HotbedReviewSubagentAttachment({
   );
 }
 
-function HotbedReviewSubagentAttachmentInner({
+function CloudReviewSubagentAttachmentInner({
   parentRef,
   childThreadId,
   subagentTitle,
@@ -808,27 +807,25 @@ function HotbedReviewSubagentAttachmentInner({
   readonly startedAtMs: number | null;
   readonly completedAtMs: number | null;
 }) {
-  const { reviews } = useThreadHotbedReviews(parentRef.environmentId, parentRef.threadId);
-  const review = matchHotbedReviewToSubagent(reviews, childThreadId, subagentTitle, {
+  const { reviews, refresh } = useThreadCloudReviews(parentRef.environmentId, parentRef.threadId);
+  const review = matchCloudReviewToSubagent(reviews, childThreadId, subagentTitle, {
     startedAtMs,
     completedAtMs,
   });
   const candidates = useThreadPullRequestCandidates(parentRef.environmentId, parentRef.threadId);
   const openPrLink = useOpenPrLink(parentRef);
-  const { openHotbedUrl, openExternalUrl } = useOpenHotbedUrl(parentRef);
-  const canOperateThread = use(TimelineRowCtx)?.canOperateThread ?? true;
-  const findingFeedback = useHotbedFindingFeedback(parentRef, { enabled: canOperateThread });
+  const findingFeedback = useCloudFindingFeedback(parentRef, { enabled: review !== null });
   if (review === null) return null;
-  const pullRequest = matchHotbedReviewToPullRequest(review, candidates);
+  const pullRequest = matchCloudReviewToPullRequest(review, candidates);
   return (
-    <HotbedReviewInlineCard
+    <CloudReviewInlineCard
       key={review.id}
+      environmentId={parentRef.environmentId}
       review={review}
       pullRequest={pullRequest}
       findingFeedback={findingFeedback}
       onOpenPr={openPrLink}
-      onOpenUrl={(url, event) => void openHotbedUrl(url, event)}
-      onOpenExternal={openExternalUrl}
+      onMutated={refresh}
     />
   );
 }

@@ -12,6 +12,11 @@ import type {
   CloudProjectCreateInput,
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
+import type {
+  CloudReview,
+  CloudReviewDefaultReviewer,
+  CloudReviewState,
+} from "@t3tools/contracts/cloudReviews";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
   WorkstreamStatus,
@@ -31,6 +36,7 @@ import type {
   OrgPickupableTask,
   WorkstreamLinkedThread,
   WorkstreamDetail,
+  WorkstreamPersistentAgentInput,
   WorkstreamThreadDefaults,
 } from "@t3tools/client-runtime/workstreams";
 import { getMessages, msg } from "gt-react";
@@ -223,6 +229,7 @@ export type MultiplayerLiveServerEvent =
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
+      readonly reviews?: ReadonlyArray<CloudReview>;
       readonly machineStatuses?: ReadonlyArray<OrgMachineStatus>;
       readonly peers: ReadonlyArray<OrgPresencePeer>;
       readonly threadAccess: ReadonlyArray<ThreadAccessSummary>;
@@ -262,6 +269,10 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "memory.deleted";
       readonly memoryId: string;
+    }
+  | {
+      readonly type: "review.upserted";
+      readonly review: CloudReview;
     }
   | {
       readonly type: "workstream.upserted";
@@ -396,6 +407,7 @@ export function createWorkstream(input: {
   readonly projectRepos?: ReadonlyArray<string> | undefined;
   readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
   readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+  readonly persistentAgent?: WorkstreamPersistentAgentInput | undefined;
 }): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson("/api/dockyard/workstreams", {
     method: "POST",
@@ -428,6 +440,7 @@ export function updateWorkstream(
     readonly projectRepos?: ReadonlyArray<string> | undefined;
     readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
     readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
+    readonly persistentAgent?: WorkstreamPersistentAgentInput | null | undefined;
   },
 ): Promise<DockyardApiResult<{ readonly workstream: WorkstreamSummary }>> {
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`, {
@@ -1219,5 +1232,62 @@ export function importCloudMemories(entries: ReadonlyArray<CloudMemoryImportEntr
   return fetchMultiplayerJson("/api/dockyard/memories/import", {
     method: "POST",
     body: JSON.stringify({ memories: entries }),
+  });
+}
+
+export function listCloudReviews(options?: {
+  readonly projectId?: string;
+  readonly threadId?: string;
+  readonly repo?: string;
+  readonly branch?: string;
+  readonly state?: CloudReviewState;
+  readonly sinceRevision?: number;
+  readonly limit?: number;
+}): Promise<DockyardApiResult<{ readonly reviews: ReadonlyArray<CloudReview> }>> {
+  const params = new URLSearchParams();
+  if (options?.threadId) params.set("threadId", options.threadId);
+  if (options?.repo) params.set("repo", options.repo);
+  if (options?.branch) params.set("branch", options.branch);
+  if (options?.state) params.set("state", options.state);
+  if (options?.sinceRevision !== undefined && Number.isFinite(options.sinceRevision)) {
+    params.set("sinceRevision", String(Math.floor(options.sinceRevision)));
+  }
+  if (options?.limit !== undefined && Number.isFinite(options.limit)) {
+    params.set("limit", String(Math.trunc(options.limit)));
+  }
+  const query = params.toString();
+  const basePath = options?.projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(options.projectId)}/reviews`
+    : "/api/dockyard/reviews";
+  return fetchMultiplayerJson(`${basePath}${query ? `?${query}` : ""}`);
+}
+
+export function getCloudReviewSettings(projectId?: string | null): Promise<
+  DockyardApiResult<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited?: boolean;
+  }>
+> {
+  const path = projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
+    : "/api/dockyard/reviews/settings";
+  return fetchMultiplayerJson(path);
+}
+
+export function updateCloudReviewSettings(
+  defaultReviewer: CloudReviewDefaultReviewer | null,
+  projectId?: string | null,
+): Promise<
+  DockyardApiResult<{
+    readonly defaultReviewer: CloudReviewDefaultReviewer;
+    readonly inherited?: boolean;
+  }>
+> {
+  const path = projectId
+    ? `/api/dockyard/projects/${encodeURIComponent(projectId)}/reviews/settings`
+    : "/api/dockyard/reviews/settings";
+  return fetchMultiplayerJson(path, {
+    method: "PUT",
+    body: JSON.stringify({ defaultReviewer }),
   });
 }

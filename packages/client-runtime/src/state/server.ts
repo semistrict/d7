@@ -1768,23 +1768,41 @@ export function createServerEnvironmentAtoms<R, E>(
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetThreadCommands>) =>
         request(WS_METHODS.hotbedGetThreadCommands, input).pipe(Effect.timeout("8 seconds")),
     }),
-    /** Hotbed code reviews associated with a thread (and optionally its active repo/branch). */
-    hotbedThreadReviews: createEnvironmentQueryAtomFamily(runtime, {
-      label: "environment-data:server:hotbed-thread-reviews",
+    /** Dockyard 7 cloud code reviews associated with a thread (and optionally its active repo/branch). */
+    cloudThreadReviews: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-thread-reviews",
       idleTtlMs: 30_000,
       staleTimeMs: 15_000,
       refreshIntervalMs: 30_000,
-      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetThreadReviews>) =>
-        request(WS_METHODS.hotbedGetThreadReviews, input).pipe(Effect.timeout("10 seconds")),
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetThreadReviews>) =>
+        request(WS_METHODS.reviewsGetThreadReviews, input).pipe(Effect.timeout("10 seconds")),
     }),
-    /** Hotbed code reviews associated with a pull request's repository and head branch. */
-    hotbedPullRequestReviews: createEnvironmentQueryAtomFamily(runtime, {
-      label: "environment-data:server:hotbed-pr-reviews",
+    /** Dockyard 7 cloud code reviews associated with a pull request's repository and head branch. */
+    cloudPullRequestReviews: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-pr-reviews",
       idleTtlMs: 30_000,
       staleTimeMs: 30_000,
       refreshIntervalMs: 60_000,
-      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.hotbedGetPullRequestReviews>) =>
-        request(WS_METHODS.hotbedGetPullRequestReviews, input).pipe(Effect.timeout("10 seconds")),
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetPullRequestReviews>) =>
+        request(WS_METHODS.reviewsGetPullRequestReviews, input).pipe(Effect.timeout("10 seconds")),
+    }),
+    /** Organization-wide list of Dockyard 7 cloud reviews. */
+    cloudReviewsList: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-reviews-list",
+      idleTtlMs: 30_000,
+      staleTimeMs: 15_000,
+      refreshIntervalMs: 30_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsList>) =>
+        request(WS_METHODS.reviewsList, input).pipe(Effect.timeout("10 seconds")),
+    }),
+    /** Full detail of a single Dockyard 7 cloud review (responses, walkthrough, event history). */
+    cloudReviewDetail: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:cloud-review-detail",
+      idleTtlMs: 30_000,
+      staleTimeMs: 10_000,
+      refreshIntervalMs: 20_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.reviewsGetDetail>) =>
+        request(WS_METHODS.reviewsGetDetail, input).pipe(Effect.timeout("10 seconds")),
     }),
     processResourceHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-resource-history",
@@ -2466,6 +2484,22 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) => `${environmentId}:${input.commandId}`,
       },
+    }),
+    triageCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-triage",
+      tag: WS_METHODS.reviewsTriage,
+    }),
+    respondCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-respond",
+      tag: WS_METHODS.reviewsRespond,
+    }),
+    submitCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-submit",
+      tag: WS_METHODS.reviewsSubmit,
+    }),
+    lifecycleCloudReview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-review-lifecycle",
+      tag: WS_METHODS.reviewsLifecycle,
     }),
   };
 }

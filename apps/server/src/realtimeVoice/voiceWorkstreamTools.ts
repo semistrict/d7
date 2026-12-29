@@ -41,8 +41,10 @@ export const workstreamToolScope = (name: VoiceWorkstreamToolName): AuthEnvironm
 
 /** Text the user can empty on purpose. Elsewhere voice models send "" for a value they don't have. */
 const CLEARABLE_TEXT = new Set(["goal", "body", "summary"]);
-/** An empty one takes the workstream out of its team. */
+/** Fields that clear to null on d7_update_workstream when empty or explicitly null. */
 const CLEARABLE_TEAM = new Set(["teamSlug", "teamId"]);
+/** Object fields that clear to null on d7_update_workstream only when explicitly null. */
+const CLEARABLE_NULL_OBJECT = new Set(["coordinatorModelSelection", "persistentAgent"]);
 
 function withoutBlanks(value: unknown, name: WorkstreamToolName): unknown {
   if (Array.isArray(value)) {
@@ -56,7 +58,7 @@ function withoutBlanks(value: unknown, name: WorkstreamToolName): unknown {
     else if (entry === "" && CLEARABLE_TEXT.has(key)) kept[key] = entry;
     else if (
       name === "d7_update_workstream" &&
-      (CLEARABLE_TEAM.has(key) || (key === "coordinatorModelSelection" && raw === null))
+      (CLEARABLE_TEAM.has(key) || (CLEARABLE_NULL_OBJECT.has(key) && raw === null))
     )
       kept[key] = null;
   }

@@ -11,9 +11,9 @@ import {
   sortHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
-  buildHotbedReviewPullRequestCandidates,
-  groupHotbedReviewsByPullRequest,
-} from "@t3tools/client-runtime/hotbed-reviews";
+  buildCloudReviewPullRequestCandidates,
+  groupCloudReviewsByPullRequest,
+} from "@t3tools/client-runtime/cloud-reviews";
 import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
@@ -42,11 +42,9 @@ import {
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import type {
-  HotbedReviewsResult,
-  HotbedThreadCommand,
-  HotbedThreadCommandsResult,
-} from "@t3tools/contracts/hotbed";
+import type { CloudReviewsResult } from "@t3tools/contracts/cloudReviews";
+import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import { NitroCloudReviewExpandableCard } from "./NitroCloudReviews.tsx";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
@@ -102,10 +100,6 @@ import {
   toneColor,
 } from "../pull-requests/pullRequestPresentation.ts";
 import { DiffStats } from "../pull-requests/PullRequestUI.tsx";
-import {
-  NitroHotbedReviewExpandableCard,
-  useNitroHotbedFindingFeedback,
-} from "./NitroHotbedReviews.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
 
@@ -120,8 +114,8 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
 
-const IDLE_HOTBED_REVIEWS_ATOM = Atom.make(AsyncResult.initial<HotbedReviewsResult, never>()).pipe(
-  Atom.withLabel("mobile-nitro:background-work:hotbed-reviews:idle"),
+const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
+  Atom.withLabel("mobile-nitro:background-work:cloud-reviews:idle"),
 );
 
 function HotbedCommandSubtitle(props: {
@@ -696,6 +690,10 @@ export function ThreadBackgroundWorkScreen() {
     environmentServerConfigsAtom,
     (configs) => configs.get(environmentId)?.environment.capabilities.hotbedCommands === true,
   );
+  const supportsCloudReviews = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) => configs.get(environmentId)?.environment.capabilities.cloudReviews === true,
+  );
   const serverBrowserEnabled = useAtomValue(
     environmentServerConfigsAtom,
     (configs) => configs.get(environmentId)?.environment.capabilities.serverBrowser === true,
@@ -710,34 +708,29 @@ export function ThreadBackgroundWorkScreen() {
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
-  const hotbedReviewsAtom = serverEnvironment.hotbedThreadReviews({
+  const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
     environmentId,
     input: { threadId: threadRef.threadId },
   });
-  const hotbedReviewsResult = useAtomValue(
-    supportsHotbed ? hotbedReviewsAtom : IDLE_HOTBED_REVIEWS_ATOM,
-  );
-  const hotbedReviewsData = supportsHotbed
-    ? Option.getOrNull(AsyncResult.value(hotbedReviewsResult))
+  const activeCloudReviewsAtom = supportsCloudReviews ? cloudReviewsAtom : IDLE_CLOUD_REVIEWS_ATOM;
+  const cloudReviewsResult = useAtomValue(activeCloudReviewsAtom);
+  const cloudReviewsData = supportsCloudReviews
+    ? Option.getOrNull(AsyncResult.value(cloudReviewsResult))
     : null;
-  const hotbedReviews = hotbedReviewsData?.reviews ?? [];
-  const findingFeedback = useNitroHotbedFindingFeedback(environmentId, threadRef.threadId);
+  const cloudReviews = cloudReviewsData?.reviews ?? [];
   const reviewPrCandidates = useMemo(
-    () => buildHotbedReviewPullRequestCandidates(links, threadPullRequestKeyOf),
+    () => buildCloudReviewPullRequestCandidates(links, threadPullRequestKeyOf),
     [links],
   );
   const reviewGroups = useMemo(
-    () => groupHotbedReviewsByPullRequest(hotbedReviews, reviewPrCandidates),
-    [hotbedReviews, reviewPrCandidates],
+    () => groupCloudReviewsByPullRequest(cloudReviews, reviewPrCandidates),
+    [cloudReviews, reviewPrCandidates],
   );
   const hasReviewPrGroup = reviewGroups.some((group) => group.pullRequest !== null);
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
     environmentId,
     threadId: threadRef.threadId,
-    enabled:
-      serverBrowserEnabled &&
-      canOpenPreview &&
-      (hotbedCommands.length > 0 || hotbedReviews.length > 0),
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
   });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
@@ -831,7 +824,7 @@ export function ThreadBackgroundWorkScreen() {
       empty:
         items === undefined &&
         hotbedCommands.length === 0 &&
-        hotbedReviews.length === 0 &&
+        cloudReviews.length === 0 &&
         !hotbedLoading &&
         !hotbedFailed,
       ...backgroundWorkSections({
@@ -846,7 +839,7 @@ export function ThreadBackgroundWorkScreen() {
   }, [
     environmentId,
     hotbedCommands.length,
-    hotbedReviews.length,
+    cloudReviews.length,
     hotbedFailed,
     hotbedLoading,
     tasks,
@@ -908,7 +901,7 @@ export function ThreadBackgroundWorkScreen() {
         ) : null}
         {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
         hotbedLoading &&
-        hotbedReviews.length === 0 ? (
+        cloudReviews.length === 0 ? (
           <Text
             key="hotbed-loading"
             fontSize={14}
@@ -922,7 +915,7 @@ export function ThreadBackgroundWorkScreen() {
         {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
         hotbedFailed &&
         hotbedCommands.length === 0 &&
-        hotbedReviews.length === 0 ? (
+        cloudReviews.length === 0 ? (
           <Text
             key="hotbed-error"
             fontSize={14}
@@ -1163,7 +1156,7 @@ export function ThreadBackgroundWorkScreen() {
         ) : null}
         {reviewGroups.length > 0 ? (
           <View
-            key="hotbed-reviews"
+            key="cloud-reviews"
             layout={{
               gap: 6,
               paddingTop:
@@ -1187,7 +1180,7 @@ export function ThreadBackgroundWorkScreen() {
               <View layout={{ height: 1 }} style={{ background: theme.border }} />
             ) : null}
             <View layout={{ minHeight: 32, justifyContent: "center" }}>
-              <SectionTitle text={m(msg("Hotbed reviews"))} />
+              <SectionTitle text={m(msg("Reviews"))} />
             </View>
             {reviewGroups.map((group) => (
               <View
@@ -1204,12 +1197,15 @@ export function ThreadBackgroundWorkScreen() {
                   </Text>
                 ) : null}
                 {group.reviews.map((review) => (
-                  <NitroHotbedReviewExpandableCard
+                  <NitroCloudReviewExpandableCard
                     key={review.id}
+                    environmentId={environmentId}
+                    threadId={threadRef.threadId}
                     review={review}
                     showBranchTag={group.pullRequest === null}
-                    findingFeedback={findingFeedback}
-                    onOpenUrl={(url) => void openHotbedUrl(url)}
+                    onMutated={() => {
+                      if (supportsCloudReviews) appAtomRegistry.refresh(cloudReviewsAtom);
+                    }}
                   />
                 ))}
               </View>

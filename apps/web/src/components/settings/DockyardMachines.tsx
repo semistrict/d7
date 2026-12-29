@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useGT } from "gt-react";
+import { T, Var, useGT } from "gt-react";
 import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { AuthRelayWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DockyardLinkState } from "@t3tools/contracts/environmentHttp";
+import { useRelativeTimeState } from "~/hooks/useRelativeTimeState";
 import { getFormattingLocale } from "~/i18n/runtime";
 import { isElectron } from "~/env";
 import { isLoopbackHostname } from "~/environments/primary/target";
@@ -31,6 +32,7 @@ import { ensureLocalApi } from "~/localApi";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 type Machine = {
@@ -39,6 +41,7 @@ type Machine = {
   label?: string;
   online: boolean;
   linkedAt: string;
+  lastSeenAt?: string | null;
 };
 type Approval = { label: string; code: string };
 async function request<T>(query = "", body = ""): Promise<T> {
@@ -101,6 +104,79 @@ function Unlink({ label, onUnlink }: { label: string; onUnlink: () => Promise<vo
     </Button>
   );
 }
+function DockyardMachineRow({
+  machine,
+  label,
+  locale,
+}: {
+  readonly machine: Machine;
+  readonly label: string;
+  readonly locale: string | undefined;
+}) {
+  const gt = useGT();
+  const isPending = !machine.label;
+  const showLastSeen = !isPending && !machine.online;
+  const lastSeenAt = showLastSeen ? (machine.lastSeenAt ?? null) : null;
+  const lastSeenRelative = useRelativeTimeState(lastSeenAt);
+  const lastSeenExact =
+    lastSeenAt && !Number.isNaN(Date.parse(lastSeenAt))
+      ? new Date(lastSeenAt).toLocaleString(locale, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        })
+      : null;
+  const status = isPending ? gt`Pending` : machine.online ? gt`Online` : gt`Offline`;
+  const linkedDate = Number.isNaN(Date.parse(machine.linkedAt))
+    ? null
+    : new Date(machine.linkedAt).toLocaleDateString(locale, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      });
+
+  const lastSeenTime =
+    lastSeenRelative.status === "relative" && lastSeenAt && lastSeenExact ? (
+      <Tooltip>
+        <TooltipTrigger
+          delay={200}
+          render={<time dateTime={lastSeenAt} className="tabular-nums" />}
+        >
+          {lastSeenRelative.label}
+        </TooltipTrigger>
+        <TooltipPopup side="top">{lastSeenExact}</TooltipPopup>
+      </Tooltip>
+    ) : null;
+
+  const description = (() => {
+    if (lastSeenTime) {
+      return linkedDate ? (
+        <T context="the second variable is a relative time phrase such as '5m ago' or 'just now'">
+          <Var>{status}</Var> · Last seen <Var>{lastSeenTime}</Var> · Linked <Var>{linkedDate}</Var>
+        </T>
+      ) : (
+        <T context="the second variable is a relative time phrase such as '5m ago' or 'just now'">
+          <Var>{status}</Var> · Last seen <Var>{lastSeenTime}</Var>
+        </T>
+      );
+    }
+    if (showLastSeen && machine.lastSeenAt === null) {
+      return linkedDate
+        ? gt`${{ status }} · Last seen unknown · Linked ${{ date: linkedDate }}`
+        : gt`${{ status }} · Last seen unknown`;
+    }
+    return linkedDate ? gt`${{ status }} · Linked ${{ date: linkedDate }}` : status;
+  })();
+
+  return (
+    <SettingsRow title={label} description={description}>
+      <Unlink label={label} onUnlink={() => unlink(machine.id)} />
+    </SettingsRow>
+  );
+}
+
 export function DockyardMachines() {
   const gt = useGT();
   const [machines, setMachines] = useState<Machine[]>([]);
@@ -239,21 +315,8 @@ export function DockyardMachines() {
         return machines.map((machine) => {
           const fallbackLabel = machine.label ?? new Date(machine.linkedAt).toLocaleString(locale);
           const label = displayLabels.get(keyFor(machine)) ?? fallbackLabel;
-          const status = !machine.label ? gt`Pending` : machine.online ? gt`Online` : gt`Offline`;
-          const linkedDate = Number.isNaN(Date.parse(machine.linkedAt))
-            ? null
-            : new Date(machine.linkedAt).toLocaleDateString(locale, {
-                year: "numeric",
-                month: "short",
-                day: "numeric",
-              });
-          const description = linkedDate
-            ? gt`${{ status }} · Linked ${{ date: linkedDate }}`
-            : status;
           return (
-            <SettingsRow key={machine.id} title={label} description={description}>
-              <Unlink label={label} onUnlink={() => unlink(machine.id)} />
-            </SettingsRow>
+            <DockyardMachineRow key={machine.id} machine={machine} label={label} locale={locale} />
           );
         });
       })()}

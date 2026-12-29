@@ -1,3 +1,8 @@
+import type {
+  CloudReviewBatchCommentInput,
+  CloudReviewState,
+  CloudReviewSubmissionVerdict,
+} from "@t3tools/contracts/cloudReviews";
 import {
   DOCKYARD_WATCH_HOLD_HEADER,
   type DockyardThreadTool,
@@ -15,6 +20,13 @@ import {
   isCloudMemoryForbiddenError,
   stripCloudMemoryErrorPrefix,
 } from "../memories/cloudMemories.ts";
+import {
+  isCloudReviewForbiddenError,
+  normalizeDecisionAlias,
+  stripCloudReviewErrorPrefix,
+  type CloudReviewFindingInput,
+  type CloudReviewWalkthroughInput,
+} from "../reviews/cloudReviews.ts";
 import type { Watcher } from "./workstreamWatches.ts";
 
 export interface ThreadToolContext {
@@ -199,6 +211,8 @@ const coordinator: ThreadTool = {
       ? Response.json({
           workstreamId: id,
           workstreamTitle: result.workstream.title,
+          workstreamGoal: result.workstream.goal,
+          persistentAgent: result.workstream.persistentAgent ?? null,
           coordinator: result.workstream.coordinator ?? null,
           previousThreadId: result.previousThreadId,
           handoff: result.handoff ?? null,
@@ -250,9 +264,18 @@ const eventsTool: ThreadTool = {
         ...(limit !== undefined ? { limit } : {}),
       },
     );
-    if (result && result.latestSeq > 0) {
+    if (result && result.events.length > 0) {
+      if (result.latestSeq > 0) {
+        await org
+          .acknowledgeCoordinatorEvents(id, caller.watcher, result.latestSeq)
+          .catch(() => undefined);
+      }
       await org
-        .acknowledgeCoordinatorEvents(id, caller.watcher, result.latestSeq)
+        .acknowledgeWatchedEvents(
+          id,
+          caller,
+          result.events.map((event) => event.seq),
+        )
         .catch(() => undefined);
     }
     return result
@@ -734,6 +757,722 @@ const restoreMemory: ThreadTool = {
   },
 };
 
+function reviewViewer(caller: Watcher) {
+  return {
+    userId: caller.owner,
+    userLogin: caller.login || null,
+    canWrite: true,
+  };
+}
+
+function reviewErrorResponse(error: unknown, fallback: string): Response {
+  const status = isCloudReviewForbiddenError(error) ? 403 : 400;
+  return Response.json(
+    {
+      error: error instanceof Error ? stripCloudReviewErrorPrefix(error) : fallback,
+    },
+    { status },
+  );
+}
+
+function reviewActor(
+  caller: Watcher,
+  context: ThreadToolContext | undefined,
+  args: Readonly<Record<string, unknown>>,
+  options?: { readonly allowAsUser?: boolean },
+) {
+  return {
+    kind:
+      options?.allowAsUser === true && args.asUser === true
+        ? ("user" as const)
+        : ("agent" as const),
+    userId: caller.owner,
+    displayName: context?.displayName?.trim() || caller.login || caller.owner,
+    avatarUrl: context?.avatarUrl ?? null,
+    model:
+      typeof args.model === "string" && args.model.trim()
+        ? args.model.trim()
+        : typeof args.implementerModel === "string" && args.implementerModel.trim()
+          ? args.implementerModel.trim()
+          : undefined,
+    threadId: caller.watcher,
+  };
+}
+
+function reviewIdArg(args: Readonly<Record<string, unknown>>): string | number | null {
+  if (typeof args.reviewId === "string" && args.reviewId.trim()) return args.reviewId.trim();
+  if (typeof args.reviewId === "number" && Number.isFinite(args.reviewId) && args.reviewId > 0) {
+    return Math.trunc(args.reviewId);
+  }
+  if (typeof args.number === "number" && Number.isFinite(args.number) && args.number > 0) {
+    return Math.trunc(args.number);
+  }
+  return null;
+}
+
+const requestReviewTool: ThreadTool = {
+  name: "d7_review_request",
+  description:
+    "Create a native Dockyard 7 cloud code review for a change (base..head). Returns the review number/id and the organization's configured default reviewer (providerInstanceId and model) to delegate via delegate_task (role: 'review').",
+  annotations: { idempotentHint: false, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      title: { type: "string", minLength: 1, maxLength: 240 },
+      instructions: {
+        type: "string",
+        maxLength: 8000,
+        description: "Optional focus areas or review instructions.",
+      },
+      repo: { type: "string", description: "Repository slug or host/owner/repo." },
+      branch: { type: "string", description: "Git branch name." },
+      base: { type: "string", description: "Base commit SHA." },
+      head: { type: "string", description: "Head commit SHA being reviewed." },
+      snapshotOf: { type: "string", description: "Original HEAD if snapshotted." },
+      implementerModel: { type: "string", description: "Exact model ID of the implementer." },
+      workstreamId: { type: "string", description: "Optional workstream for deferred findings." },
+      projectId: {
+        type: "string",
+        description: "D7 cloud project id (auto-resolved from checkout or repo when omitted).",
+      },
+      localProjectId: {
+        type: "string",
+        description: "Local T3 Code project id used to resolve the linked cloud project.",
+      },
+    },
+    required: ["title"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const title = typeof args.title === "string" ? args.title.trim() : "";
+    if (!title) return Response.json({ error: "title is required." }, { status: 400 });
+    try {
+      const result = await org.requestCloudReview(
+        {
+          title,
+          ...(typeof args.instructions === "string" ? { instructions: args.instructions } : {}),
+          ...(typeof args.repo === "string" ? { repo: args.repo } : {}),
+          ...(typeof args.branch === "string" ? { branch: args.branch } : {}),
+          ...(typeof args.base === "string" ? { base: args.base } : {}),
+          ...(typeof args.head === "string" ? { head: args.head } : {}),
+          ...(typeof args.snapshotOf === "string" ? { snapshotOf: args.snapshotOf } : {}),
+          ...(typeof args.implementerModel === "string"
+            ? { implementerModel: args.implementerModel }
+            : {}),
+          ...(typeof args.workstreamId === "string" ? { workstreamId: args.workstreamId } : {}),
+          ...(typeof args.projectId === "string" ? { projectId: args.projectId } : {}),
+          ...(typeof args.localProjectId === "string"
+            ? { localProjectId: args.localProjectId }
+            : {}),
+          requestedThreadId: caller.watcher,
+          implementerThreadId: caller.watcher,
+          ...(context?.environmentId ? { environmentId: context.environmentId } : {}),
+        },
+        reviewActor(caller, context, args),
+      );
+      return Response.json(
+        {
+          ...result,
+          guidance: `Delegate review #${result.review.number} (${result.review.id}) via delegate_task (role: "review", isolation: "shared", target: { providerInstanceId: "${result.defaultReviewer.providerInstanceId}", model: "${result.defaultReviewer.model}" }). Instruct the reviewer to inspect read-only and call d7_review_start, d7_review_findings, and d7_review_finish with reviewId "${result.review.id}". Limit to at most 4 review rounds.`,
+        },
+        { status: 201 },
+      );
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not request review.");
+    }
+  },
+};
+
+const listReviewsTool: ThreadTool = {
+  name: "d7_review_list",
+  description:
+    "List Dockyard 7 cloud code reviews in the organization, optionally filtered by projectId, threadId, repo, branch, workstreamId, or state.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      threadId: { type: "string" },
+      repo: { type: "string" },
+      branch: { type: "string" },
+      projectId: { type: "string" },
+      workstreamId: { type: "string" },
+      state: {
+        type: "string",
+        enum: ["requested", "in_progress", "done", "failed", "cancelled", "closed"],
+      },
+      limit: { type: "integer", minimum: 1, maximum: 100 },
+    },
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const state =
+      args.state === "requested" ||
+      args.state === "in_progress" ||
+      args.state === "done" ||
+      args.state === "failed" ||
+      args.state === "cancelled" ||
+      args.state === "closed"
+        ? (args.state as CloudReviewState)
+        : undefined;
+    const reviews = await org.listCloudReviews(
+      {
+        ...(typeof args.threadId === "string" && args.threadId.trim()
+          ? { threadId: args.threadId.trim() }
+          : {}),
+        ...(typeof args.repo === "string" && args.repo.trim() ? { repo: args.repo.trim() } : {}),
+        ...(typeof args.branch === "string" && args.branch.trim()
+          ? { branch: args.branch.trim() }
+          : {}),
+        ...(typeof args.projectId === "string" && args.projectId.trim()
+          ? { projectId: args.projectId.trim() }
+          : {}),
+        ...(typeof args.workstreamId === "string" && args.workstreamId.trim()
+          ? { workstreamId: args.workstreamId.trim() }
+          : {}),
+        ...(state ? { state } : {}),
+        ...(typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? { limit: Math.trunc(args.limit) }
+          : {}),
+      },
+      reviewViewer(caller),
+    );
+    return Response.json({ reviews });
+  },
+};
+
+const showReviewTool: ThreadTool = {
+  name: "d7_review_show",
+  description:
+    "Read full details of a Dockyard 7 cloud review by id (rev_...) or review number, including reviewers, findings, locations, decisions, quick actions, responses, walkthrough, and event log.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: {
+        type: ["string", "integer"],
+        description: "Review id (rev_...) or sequential review number.",
+      },
+    },
+    required: ["reviewId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = reviewIdArg(args);
+    if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
+    const review = await org.getCloudReviewDetail(id, reviewViewer(caller));
+    return review
+      ? Response.json({ review })
+      : Response.json({ error: "Review not found." }, { status: 404 });
+  },
+};
+
+const startReviewTool: ThreadTool = {
+  name: "d7_review_start",
+  description:
+    "Claim or join a Dockyard 7 cloud review as a reviewer, recording your exact model ID and optional subagent label. Multiple reviewers may review the same review.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: { type: ["string", "integer"] },
+      model: { type: "string", description: "Exact reviewer model ID." },
+      subagent: {
+        type: "string",
+        description: "Optional label distinguishing concurrent reviewers.",
+      },
+    },
+    required: ["reviewId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const id = reviewIdArg(args);
+    if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
+    try {
+      const result = await org.startCloudReviewReviewer(
+        id,
+        {
+          ...(typeof args.model === "string" ? { model: args.model } : {}),
+          ...(typeof args.subagent === "string" ? { subagent: args.subagent } : {}),
+          t3codeThreadId: caller.watcher,
+        },
+        reviewActor(caller, context, args),
+        reviewViewer(caller),
+      );
+      return result
+        ? Response.json(result)
+        : Response.json({ error: "Review not found." }, { status: 404 });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not start review.");
+    }
+  },
+};
+
+const reportReviewFindingsTool: ThreadTool = {
+  name: "d7_review_findings",
+  description:
+    "Report structured findings for a Dockyard 7 cloud review. Pass findings: [] when no issues are found. Include code excerpts in locations so readers see context without opening files.",
+  annotations: { idempotentHint: false, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: { type: ["string", "integer"] },
+      reviewerId: { type: "integer", minimum: 1 },
+      model: { type: "string" },
+      subagent: { type: "string" },
+      findings: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            title: { type: "string", maxLength: 120 },
+            short_summary: { type: "string", maxLength: 120 },
+            summary: { type: "string", maxLength: 8000 },
+            failureScenario: { type: "string", maxLength: 8000 },
+            failure_scenario: { type: "string", maxLength: 8000 },
+            category: { type: "string", maxLength: 64 },
+            severity: { type: "string", enum: ["important", "pre_existing", "nit"] },
+            verdict: {
+              type: ["string", "null"],
+              enum: ["confirmed", "plausible", "CONFIRMED", "PLAUSIBLE", null],
+            },
+            file: { type: "string" },
+            line: { type: "integer", minimum: 1 },
+            locations: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  path: { type: "string", minLength: 1 },
+                  startLine: { type: "integer", minimum: 1 },
+                  start_line: { type: "integer", minimum: 1 },
+                  endLine: { type: "integer", minimum: 1 },
+                  end_line: { type: "integer", minimum: 1 },
+                  excerpt: { type: "string", maxLength: 4000 },
+                },
+                required: ["path"],
+              },
+            },
+          },
+        },
+      },
+    },
+    required: ["reviewId", "findings"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const id = reviewIdArg(args);
+    if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
+    if (!Array.isArray(args.findings)) {
+      return Response.json({ error: "findings must be an array." }, { status: 400 });
+    }
+    try {
+      const result = await org.reportCloudReviewFindings(
+        id,
+        {
+          ...(typeof args.reviewerId === "number"
+            ? { reviewerId: Math.trunc(args.reviewerId) }
+            : {}),
+          ...(typeof args.model === "string" ? { model: args.model } : {}),
+          ...(typeof args.subagent === "string" ? { subagent: args.subagent } : {}),
+          findings: args.findings as ReadonlyArray<CloudReviewFindingInput>,
+        },
+        reviewActor(caller, context, args),
+        reviewViewer(caller),
+      );
+      return result
+        ? Response.json(result)
+        : Response.json({ error: "Review not found." }, { status: 404 });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not record findings.");
+    }
+  },
+};
+
+const finishReviewTool: ThreadTool = {
+  name: "d7_review_finish",
+  description:
+    "Finish (or fail) a reviewer's pass on a Dockyard 7 cloud review with a summary and optional full Markdown report. Auto-closes the review when all reviewers finish with no open/accepted findings.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: { type: ["string", "integer"] },
+      reviewerId: { type: "integer", minimum: 1 },
+      model: { type: "string" },
+      subagent: { type: "string" },
+      status: { type: "string", enum: ["done", "failed"] },
+      summary: { type: "string", maxLength: 4000 },
+      reason: { type: "string", maxLength: 2000 },
+      reportMarkdown: { type: "string", maxLength: 64000 },
+    },
+    required: ["reviewId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const id = reviewIdArg(args);
+    if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
+    try {
+      const result = await org.finishCloudReviewReviewer(
+        id,
+        {
+          ...(typeof args.reviewerId === "number"
+            ? { reviewerId: Math.trunc(args.reviewerId) }
+            : {}),
+          ...(typeof args.model === "string" ? { model: args.model } : {}),
+          ...(typeof args.subagent === "string" ? { subagent: args.subagent } : {}),
+          status: args.status === "failed" ? "failed" : "done",
+          ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          ...(typeof args.reportMarkdown === "string"
+            ? { reportMarkdown: args.reportMarkdown }
+            : {}),
+        },
+        reviewActor(caller, context, args),
+        reviewViewer(caller),
+      );
+      if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
+      return Response.json({
+        ...result,
+        ...(result.deferredFilingSkipped > 0
+          ? {
+              warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
+            }
+          : {}),
+      });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not finish review.");
+    }
+  },
+};
+
+const triageReviewTool: ThreadTool = {
+  name: "d7_review_triage",
+  description:
+    "Triage one or more findings on a Dockyard 7 cloud review: accept, fixed (with commit/where/notes), defer (auto-filed into workstream tasks on close), dismiss, wont_fix, invalid (with evidence), or reopen. Auto-closes when no open or accepted findings remain.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: { type: ["string", "integer"] },
+      findingIds: {
+        type: "array",
+        items: { type: "integer", minimum: 1 },
+        minItems: 1,
+      },
+      decision: {
+        type: "string",
+        enum: [
+          "open",
+          "reopen",
+          "accept",
+          "accepted",
+          "fixed",
+          "defer",
+          "deferred",
+          "dismiss",
+          "dismissed",
+          "wont_fix",
+          "invalid",
+        ],
+      },
+      reason: { type: "string", maxLength: 2000 },
+      commit: { type: "string", maxLength: 80 },
+      where: { type: "string", maxLength: 240 },
+      notes: { type: "string", maxLength: 2000 },
+      evidence: { type: "string", maxLength: 8000 },
+      model: { type: "string" },
+    },
+    required: ["reviewId", "findingIds", "decision"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const id = reviewIdArg(args);
+    if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
+    const rawIds = Array.isArray(args.findingIds) ? args.findingIds : [];
+    const findingIds = rawIds
+      .filter((n): n is number => typeof n === "number" && Number.isFinite(n) && n > 0)
+      .map((n) => Math.trunc(n));
+    const decision = normalizeDecisionAlias(
+      typeof args.decision === "string" ? args.decision : null,
+    );
+    if (findingIds.length === 0 || !decision) {
+      return Response.json(
+        { error: "findingIds (non-empty) and a valid decision are required." },
+        { status: 400 },
+      );
+    }
+    try {
+      const result = await org.triageCloudReviewFindings(
+        id,
+        {
+          findingIds,
+          decision,
+          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          ...(typeof args.commit === "string" ? { commit: args.commit } : {}),
+          ...(typeof args.where === "string" ? { where: args.where } : {}),
+          ...(typeof args.notes === "string" ? { notes: args.notes } : {}),
+          ...(typeof args.evidence === "string" ? { evidence: args.evidence } : {}),
+        },
+        reviewActor(caller, context, args),
+        reviewViewer(caller),
+      );
+      if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
+      return Response.json({
+        ...result,
+        ...(result.deferredFilingSkipped > 0
+          ? {
+              warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
+            }
+          : {}),
+      });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not triage findings.");
+    }
+  },
+};
+
+const lifecycleReviewTool: ThreadTool = {
+  name: "d7_review_lifecycle",
+  description:
+    "Close, reopen, or cancel a Dockyard 7 cloud review. Closing submits any unfiled deferred findings as D7 workstream tasks.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: { type: ["string", "integer"] },
+      action: { type: "string", enum: ["close", "reopen", "cancel"] },
+      reason: { type: "string", maxLength: 2000 },
+    },
+    required: ["reviewId", "action"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const id = reviewIdArg(args);
+    const action = args.action;
+    if (id === null || (action !== "close" && action !== "reopen" && action !== "cancel")) {
+      return Response.json(
+        { error: "reviewId and action (close|reopen|cancel) are required." },
+        { status: 400 },
+      );
+    }
+    try {
+      const result = await org.lifecycleCloudReview(
+        id,
+        action,
+        typeof args.reason === "string" ? args.reason : undefined,
+        reviewActor(caller, context, args),
+        reviewViewer(caller),
+      );
+      if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
+      return Response.json({
+        ...result,
+        ...(result.deferredFilingSkipped > 0
+          ? {
+              warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
+            }
+          : {}),
+      });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not update review lifecycle.");
+    }
+  },
+};
+
+const respondReviewTool: ThreadTool = {
+  name: "d7_review_respond",
+  description:
+    "Post a comment on a Dockyard 7 cloud review (overall, on a finding, or on a walkthrough step/hunk/line), submit a batched review with verdict (comment|request_changes|approve), or read responses (mode: 'list').",
+  annotations: { idempotentHint: false, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: { type: ["string", "integer"] },
+      mode: {
+        type: "string",
+        enum: ["comment", "submit", "list"],
+        description:
+          "Default 'comment'. Use 'submit' for batched verdict, 'list' to read responses.",
+      },
+      body: { type: "string", maxLength: 16000 },
+      findingId: { type: "integer", minimum: 1 },
+      stepIndex: { type: "integer", minimum: 1 },
+      hunkId: { type: "string" },
+      path: { type: "string" },
+      line: { type: "integer", minimum: 1 },
+      verdict: { type: "string", enum: ["comment", "request_changes", "approve"] },
+      comments: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            body: { type: "string", minLength: 1 },
+            findingId: { type: "integer", minimum: 1 },
+            stepIndex: { type: "integer", minimum: 1 },
+            hunkId: { type: "string" },
+            path: { type: "string" },
+            line: { type: "integer", minimum: 1 },
+          },
+          required: ["body"],
+        },
+      },
+      unreadOnly: { type: "boolean" },
+      markRead: { type: "boolean" },
+      asUser: {
+        type: "boolean",
+        description: "Only set true when recording the user's explicit word.",
+      },
+      model: { type: "string" },
+    },
+    required: ["reviewId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const id = reviewIdArg(args);
+    if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
+    const mode = args.mode === "submit" || args.mode === "list" ? args.mode : "comment";
+    const viewer = reviewViewer(caller);
+    try {
+      if (mode === "list") {
+        const result = await org.readCloudReviewResponses(
+          id,
+          {
+            unreadOnly: args.unreadOnly === true,
+            markRead: args.markRead === true,
+          },
+          viewer,
+        );
+        return result
+          ? Response.json(result)
+          : Response.json({ error: "Review not found." }, { status: 404 });
+      }
+      const actor = reviewActor(caller, context, args, { allowAsUser: true });
+      if (mode === "submit") {
+        const verdict =
+          args.verdict === "approve" ||
+          args.verdict === "request_changes" ||
+          args.verdict === "comment"
+            ? (args.verdict as CloudReviewSubmissionVerdict)
+            : "comment";
+        const result = await org.submitCloudReview(
+          id,
+          {
+            verdict,
+            ...(typeof args.body === "string" ? { comment: args.body } : {}),
+            ...(Array.isArray(args.comments)
+              ? { comments: args.comments as ReadonlyArray<CloudReviewBatchCommentInput> }
+              : {}),
+          },
+          actor,
+          viewer,
+        );
+        return result
+          ? Response.json(result)
+          : Response.json({ error: "Review not found." }, { status: 404 });
+      }
+      const body = typeof args.body === "string" ? args.body.trim() : "";
+      if (!body) return Response.json({ error: "body is required." }, { status: 400 });
+      const result = await org.respondCloudReview(
+        id,
+        {
+          body,
+          ...(typeof args.findingId === "number" ? { findingId: Math.trunc(args.findingId) } : {}),
+          ...(typeof args.stepIndex === "number" ? { stepIndex: Math.trunc(args.stepIndex) } : {}),
+          ...(typeof args.hunkId === "string" ? { hunkId: args.hunkId } : {}),
+          ...(typeof args.path === "string" ? { path: args.path } : {}),
+          ...(typeof args.line === "number" ? { line: Math.trunc(args.line) } : {}),
+        },
+        actor,
+        viewer,
+      );
+      return result
+        ? Response.json(result)
+        : Response.json({ error: "Review not found." }, { status: 404 });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not respond to review.");
+    }
+  },
+};
+
+const walkthroughReviewTool: ThreadTool = {
+  name: "d7_review_walkthrough",
+  description:
+    "Attach or read a hunk-composed narrative walkthrough for a Dockyard 7 cloud review.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      reviewId: { type: ["string", "integer"] },
+      action: { type: "string", enum: ["get", "set"] },
+      overview: { type: "string", maxLength: 4000 },
+      otherSummary: { type: "string", maxLength: 4000 },
+      steps: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            title: { type: "string", minLength: 1 },
+            kind: { type: "string", enum: ["core", "supporting", "other"] },
+            narrative: { type: "string" },
+            hunks: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  hunkId: { type: "string" },
+                  path: { type: "string" },
+                  startLine: { type: "integer" },
+                  endLine: { type: "integer" },
+                  note: { type: "string" },
+                  diff: { type: "string" },
+                  movedFrom: { type: "string" },
+                },
+              },
+            },
+          },
+          required: ["title"],
+        },
+      },
+    },
+    required: ["reviewId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    const id = reviewIdArg(args);
+    if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
+    const action = args.action === "set" || Array.isArray(args.steps) ? "set" : "get";
+    const viewer = reviewViewer(caller);
+    try {
+      if (action === "get") {
+        const detail = await org.getCloudReviewDetail(id, viewer);
+        return detail
+          ? Response.json({
+              reviewId: detail.id,
+              number: detail.number,
+              walkthrough: detail.walkthrough,
+            })
+          : Response.json({ error: "Review not found." }, { status: 404 });
+      }
+      if (!Array.isArray(args.steps)) {
+        return Response.json(
+          { error: "steps array is required to set a walkthrough." },
+          { status: 400 },
+        );
+      }
+      const review = await org.setCloudReviewWalkthrough(
+        id,
+        args as unknown as CloudReviewWalkthroughInput,
+        reviewActor(caller, context, args),
+        viewer,
+      );
+      return review
+        ? Response.json({ review })
+        : Response.json({ error: "Review not found." }, { status: 404 });
+    } catch (error) {
+      return reviewErrorResponse(error, "Could not update review walkthrough.");
+    }
+  },
+};
+
 const tools = [
   watch(true),
   watch(false),
@@ -750,6 +1489,16 @@ const tools = [
   updateMemory,
   archiveMemory,
   restoreMemory,
+  requestReviewTool,
+  listReviewsTool,
+  showReviewTool,
+  startReviewTool,
+  reportReviewFindingsTool,
+  finishReviewTool,
+  triageReviewTool,
+  lifecycleReviewTool,
+  respondReviewTool,
+  walkthroughReviewTool,
 ];
 export const threadToolCatalog = tools.map(({ execute: _, ...tool }) => tool);
 

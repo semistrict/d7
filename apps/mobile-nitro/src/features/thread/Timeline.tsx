@@ -148,7 +148,7 @@ import {
   UserMessageMedia,
 } from "./MessageAttachments.tsx";
 import * as DateTime from "effect/DateTime";
-import { NitroSubagentHotbedReviewCard } from "./NitroHotbedReviews.tsx";
+import { NitroSubagentCloudReviewCard } from "./NitroCloudReviews.tsx";
 import { SubagentProviderMark, useSubagentProvider, SubagentStatusDot } from "./SubagentMeta.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
@@ -2109,7 +2109,7 @@ function Subagents({
               </Text>
               <SubagentStatusDot tone={presentation.tone} />
             </Pressable>
-            <NitroSubagentHotbedReviewCard
+            <NitroSubagentCloudReviewCard
               environmentId={threadRef.environmentId}
               threadId={threadRef.threadId}
               childThreadId={agent.childThreadId ?? target?.threadId ?? null}

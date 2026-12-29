@@ -24,6 +24,7 @@ const schema = defineSchema({
     coordinator_json: v.optional(nullableText),
     coordinator_model_selection_json: v.optional(nullableText),
     thread_defaults_json: v.optional(nullableText),
+    persistent_agent_json: v.optional(nullableText),
     created_by_user_id: v.string(),
     created_at: v.number(),
     updated_at: v.number(),
@@ -204,6 +205,52 @@ const schema = defineSchema({
     reason: nullableText,
     created_at: v.number(),
   }).index("byMemory", ["memory_id", "revision"]),
+  cloudReviews: defineTable({
+    number: v.number(),
+    project_id: nullableText,
+    repo: nullableText,
+    branch: nullableText,
+    base: nullableText,
+    head: nullableText,
+    snapshot_of: nullableText,
+    title: v.string(),
+    instructions: nullableText,
+    summary: nullableText,
+    state: v.string(),
+    model: nullableText,
+    implementer_model: nullableText,
+    requested_thread_id: nullableText,
+    implementer_thread_id: nullableText,
+    environment_id: nullableText,
+    workstream_id: nullableText,
+    requested_by_user_id: nullableText,
+    requested_by_display_name: nullableText,
+    requested_by_avatar_url: nullableText,
+    walkthrough_steps: nullableNumber,
+    reviewers_json: v.string(),
+    findings_json: v.string(),
+    responses_json: v.string(),
+    events_json: v.string(),
+    requested_at: v.number(),
+    updated_at: v.number(),
+    closed_at: nullableNumber,
+  })
+    .commitOrdered()
+    .index("byNumber", ["number"])
+    .index("byProject", ["project_id", "updated_at"])
+    .index("byThread", ["requested_thread_id", "updated_at"])
+    .index("byRepoBranch", ["repo", "branch", "updated_at"])
+    .index("byState", ["state", "updated_at"]),
+  cloudReviewWalkthroughs: defineTable({
+    review_id: v.string(),
+    walkthrough_json: v.string(),
+    updated_at: v.number(),
+  }).index("byReview", ["review_id"]),
+  cloudReviewSettings: defineTable({
+    project_id: v.optional(nullableText),
+    default_reviewer_json: nullableText,
+    updated_at: v.number(),
+  }).index("byProject", ["project_id"]),
 });
 
 type Tables = typeof schema.tables;
@@ -221,6 +268,9 @@ export type CloudProjectRow = Projection<"cloudProjects"> & { id: string; sync_r
 export type CloudProjectCheckoutRow = Projection<"cloudProjectCheckouts"> & { id: string };
 export type CloudMemoryRow = Projection<"cloudMemories"> & { id: string; sync_revision: number };
 export type CloudMemoryRevisionRow = Projection<"cloudMemoryRevisions"> & { id: string };
+export type CloudReviewRow = Projection<"cloudReviews"> & { id: string; sync_revision: number };
+export type CloudReviewWalkthroughRow = Projection<"cloudReviewWalkthroughs"> & { id: string };
+export type CloudReviewSettingsRow = Projection<"cloudReviewSettings"> & { id: string };
 
 // The engine accepts the server builder at runtime but its generic trigger context is narrower.
 const shardSchema = schema as unknown as SchemaLike;
@@ -288,7 +338,12 @@ const cutover = {
       "org_workstreams",
       "id",
       "created_at",
-      new Set(["coordinator_json", "coordinator_model_selection_json", "thread_defaults_json"]),
+      new Set([
+        "coordinator_json",
+        "coordinator_model_selection_json",
+        "thread_defaults_json",
+        "persistent_agent_json",
+      ]),
     ),
     ...importTable(
       "workstreamItems",
@@ -379,6 +434,14 @@ const coordinatorModelSelectionView = {
   ],
 };
 
+const persistentAgentView = {
+  id: "028_workstream_persistent_agent",
+  statements: [
+    "DROP VIEW IF EXISTS org_workstreams",
+    `CREATE VIEW org_workstreams AS SELECT ${viewColumns("workstreams").join(", ")} FROM workstreams`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -402,6 +465,7 @@ export class WorkstreamShard {
         watchHoldsView,
         taskPriorityView,
         coordinatorModelSelectionView,
+        persistentAgentView,
       ]);
     });
   }

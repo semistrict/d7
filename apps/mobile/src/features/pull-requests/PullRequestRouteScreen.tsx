@@ -167,7 +167,7 @@ import {
   sourceControlClients,
 } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
-import { MobilePullRequestHotbedReviewsSection } from "../threads/MobileHotbedReviews";
+import { MobilePullRequestCloudReviewsSection } from "../threads/MobileCloudReviews";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 
 function usePullRequestActivityRows(
@@ -424,7 +424,7 @@ function PullRequestOverview(props: {
           pr.url,
         )}
       />
-      <MobilePullRequestHotbedReviewsSection
+      <MobilePullRequestCloudReviewsSection
         environmentId={EnvironmentId.make(props.params.environmentId)}
         host={props.params.host}
         repository={props.params.repository}
