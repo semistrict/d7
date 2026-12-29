@@ -146,7 +146,9 @@ function WorkstreamSidebarRow({
           </span>
         ) : null}
         {peers.length > 0 ? (
-          <PeerAvatarStack peers={peers} size="xs" maxVisible={2} surface="sidebar" />
+          <span className="shrink-0" onFocus={(event) => event.stopPropagation()}>
+            <PeerAvatarStack peers={peers} size="xs" maxVisible={2} surface="sidebar" />
+          </span>
         ) : null}
       </ThreadHoverCardTrigger>
     </SidebarMenuItem>

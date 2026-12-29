@@ -161,6 +161,15 @@ function WorkstreamHighlightRow({ item }: { readonly item: WorkstreamHoverHighli
       ) : (
         <CircleDotIcon aria-hidden className="mt-0.5 size-3 shrink-0 text-info-foreground" />
       )}
+      <span className="sr-only">
+        {item.kind === "needs-you" ? (
+          <T>Needs you: </T>
+        ) : item.kind === "blocked" ? (
+          <T>Blocked: </T>
+        ) : (
+          <T>In progress: </T>
+        )}
+      </span>
       <span className="min-w-0 truncate text-foreground/85" dir={textDirection(item.title)}>
         {item.title}
       </span>
@@ -176,13 +185,11 @@ export function WorkstreamChipHoverCard(props: { readonly workstream: Workstream
   const localShells = useQuietThreadShells();
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
 
-  const needsDetail =
-    detailState.detail === null && !detailState.loading && detailState.error === null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads uncached workstream detail once when a hover card opens
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes stale or failed workstream detail once when a hover card opens
   useEffect(() => {
-    if (!needsDetail || getDockyardContextSnapshot() === null) return;
+    if (getDockyardContextSnapshot() === null) return;
     void loadWorkstreamDetail(workstream.id);
-  }, [needsDetail, workstream.id]);
+  }, [workstream.id]);
 
   const summary = deriveWorkstreamHoverSummary({
     workstream: detailState.detail?.workstream ?? workstream,
@@ -274,7 +281,13 @@ export function WorkstreamChipHoverCard(props: { readonly workstream: Workstream
               one: part`${{ count: threads.total }} thread`,
               other: part`${{ count: threads.total }} threads`,
             },
-          )} · ${{ needsUser: threads.needsUser }} needs you`
+          )} · ${plural(
+            { needsUser: threads.needsUser },
+            {
+              one: part`${{ needsUser: threads.needsUser }} needs you`,
+              other: part`${{ needsUser: threads.needsUser }} need you`,
+            },
+          )}`
         : threads.failed > 0
           ? gt`${plural(
               { count: threads.total },
@@ -513,8 +526,18 @@ export function WorkstreamChipHoverCard(props: { readonly workstream: Workstream
                 pullRequests.openChecksFailing > 0 ? "text-destructive" : "text-muted-foreground",
               )}
             />
-          ) : (
+          ) : pullRequests.merged > 0 ? (
             <PullRequestGlyph.merged
+              aria-hidden
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          ) : pullRequests.closed > 0 ? (
+            <PullRequestGlyph.closed
+              aria-hidden
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          ) : (
+            <PullRequestGlyph.pullRequest
               aria-hidden
               className="size-3 shrink-0 text-muted-foreground"
             />

@@ -1289,19 +1289,22 @@ export function deriveWorkstreamHoverSummary(input: {
   let settledThreads = 0;
   for (const thread of visibleThreads) {
     const status = thread.report?.status;
+    const isOwn =
+      thread.myRole === undefined || thread.myRole === null || thread.myRole === "owner";
     if (status === "working") workingThreads += 1;
-    else if (status === "needs-user") needsUserThreads += 1;
+    else if (status === "needs-user" && isOwn) needsUserThreads += 1;
     else if (status === "failed") failedThreads += 1;
     else if (isSettledThreadStatus(status)) settledThreads += 1;
   }
   const threadsTotal = Math.max(workstream.threadCount ?? 0, memberThreads.length);
   const allThreadsSettled =
-    memberThreads.length > 0 &&
+    threadsTotal > 0 &&
+    memberThreads.length === threadsTotal &&
     visibleThreads.length === memberThreads.length &&
     workingThreads === 0 &&
     needsUserThreads === 0 &&
     failedThreads === 0 &&
-    settledThreads === memberThreads.length;
+    settledThreads === threadsTotal;
 
   const prs = detail ? workstreamPullRequests(visibleThreads) : [];
   let openPrs = 0;
@@ -1336,9 +1339,11 @@ export function deriveWorkstreamHoverSummary(input: {
         (overlaidCoordinator?.threadId === coord.threadId ? overlaidCoordinator : null) ??
         overlaidThreads.find((thread) => thread.threadId === coord.threadId) ??
         null;
-      if (matched?.report) {
+      if (matched?.myRole === "none") {
+        coordinatorStatus = null;
+      } else if (matched?.report) {
         coordinatorStatus = matched.report.status;
-      } else {
+      } else if (matched === null) {
         const localShell = shells.find(
           (shell) =>
             connectedIds.has(shell.environmentId) &&

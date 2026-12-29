@@ -711,4 +711,100 @@ describe("deriveWorkstreamHoverSummary", () => {
     });
     expect(completed.focusNote).toBeNull();
   });
+
+  it("excludes collaborator needs-user from reader count, requires full thread count for allSettled, and skips private coordinator shell fallback", () => {
+    const workstream: WorkstreamSummary = {
+      id: "ws_privacy",
+      title: "Shared rollout",
+      goal: "Coordinate rollout.",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      threadCount: 2,
+      coordinator: {
+        avatarSeed: "workstream-coordinator:ws_privacy",
+        threadId: "coord_private",
+        environmentId: "env_1",
+        ownerUserId: "u_other",
+        ownerDisplayName: "Alice",
+        ownerAvatarUrl: null,
+        assignedAt: 100,
+        leaseState: "active",
+      },
+    };
+    const detail: WorkstreamDetail = {
+      workstream,
+      items: [],
+      threads: [
+        {
+          threadId: "t_collab",
+          environmentId: "env_1",
+          title: "Alice thread",
+          branch: null,
+          myRole: "collaborate",
+          ownerDisplayName: "Alice",
+          report: { status: "needs-user", finishedAt: 100, pullRequests: [], recap: null },
+        },
+      ],
+      coordinatorThread: {
+        threadId: "coord_private",
+        environmentId: "env_1",
+        title: null,
+        branch: null,
+        myRole: "none",
+        report: null,
+      },
+    };
+    const localShells: ReadonlyArray<LocalWorkstreamThreadShell> = [
+      {
+        id: "coord_private" as LocalWorkstreamThreadShell["id"],
+        environmentId: "env_1" as LocalWorkstreamThreadShell["environmentId"],
+        title: "Private coordinator",
+        branch: null,
+        archivedAt: null,
+        deletedAt: null,
+        handoff: null,
+        settledAt: null,
+        settledOverride: null,
+        runtime: null,
+        latestRun: null,
+        hasPendingApprovals: true,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        pendingBackgroundTasks: [],
+        limitRecovery: null,
+      },
+    ];
+
+    const summary = deriveWorkstreamHoverSummary({
+      workstream,
+      detail,
+      localShells,
+      connectedEnvironmentIds: new Set(["env_1"]),
+    });
+    expect(summary.threads.needsUser).toBe(0);
+    expect(summary.highlights.map((item) => item.kind)).toEqual(["blocked"]);
+    expect(summary.coordinator?.state).toBe("watching");
+
+    const partialSettled = deriveWorkstreamHoverSummary({
+      workstream: { ...workstream, threadCount: 2 },
+      detail: {
+        workstream: { ...workstream, threadCount: 2 },
+        items: [],
+        threads: [
+          {
+            threadId: "t_own_settled",
+            environmentId: "env_1",
+            title: "My settled thread",
+            branch: null,
+            myRole: "owner",
+            report: { status: "settled", finishedAt: 100, pullRequests: [], recap: null },
+          },
+        ],
+      },
+    });
+    expect(partialSettled.threads.total).toBe(2);
+    expect(partialSettled.threads.settled).toBe(1);
+    expect(partialSettled.threads.allSettled).toBe(false);
+  });
 });
