@@ -6,6 +6,78 @@ import type { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
 import type { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import type { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 
+export interface LinuxVmDoExecOptions {
+  readonly cwd?: string;
+  readonly env?: Record<string, string>;
+  readonly timeout?: number;
+  readonly input?: string | Uint8Array;
+}
+
+export interface LinuxVmDoExecResult {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number | null;
+  readonly signal: number | null;
+}
+
+export interface LinuxVmDoReadFileResult {
+  readonly exists: boolean;
+  readonly isDirectory?: boolean;
+  readonly contentBase64?: string;
+  readonly sizeBytes?: number;
+  readonly truncated?: boolean;
+}
+
+export interface LinuxVmDoMaterializeGitHubInput {
+  readonly owner: string;
+  readonly repo: string;
+  readonly ref?: string;
+  readonly destinationPath: string;
+  readonly token?: string | null;
+  readonly apiBaseUrl?: string;
+  readonly maxFiles?: number;
+  readonly maxTotalBytes?: number;
+  readonly maxCompressedBytes?: number;
+  readonly maxUncompressedTarBytes?: number;
+}
+
+export interface LinuxVmDoMaterializeGitHubResult {
+  readonly status: "complete" | "partial" | "skipped_too_large";
+  readonly fileCount: number;
+  readonly byteCount: number;
+  readonly skippedFiles: number;
+  readonly detail?: string;
+}
+
+export interface LinuxVmDoStatus {
+  readonly booted: boolean;
+  readonly cellId: string | null;
+  readonly cladefsBacked: boolean;
+  readonly diskSizeBytes: number;
+  readonly memoryMiB: number;
+}
+
+export interface LinuxVmDoStub {
+  exec(
+    cmd: string,
+    args?: ReadonlyArray<string>,
+    opts?: LinuxVmDoExecOptions,
+  ): Promise<LinuxVmDoExecResult>;
+  writeFile(path: string, contentBase64: string): Promise<void>;
+  readFile(path: string, opts?: { readonly maxBytes?: number }): Promise<LinuxVmDoReadFileResult>;
+  materializeGitHubRepo(
+    input: LinuxVmDoMaterializeGitHubInput,
+  ): Promise<LinuxVmDoMaterializeGitHubResult>;
+  flush(): Promise<void>;
+  status(): Promise<LinuxVmDoStatus>;
+  destroy(): Promise<void>;
+}
+
+export interface LinuxVmDoNamespace {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): LinuxVmDoStub;
+}
+
 export interface AppEnv {
   ASSETS?: Fetcher;
   AI?: Ai;
@@ -17,6 +89,7 @@ export interface AppEnv {
   INTEGRATION_DO: DurableObjectNamespace<IntegrationDO>;
   MACHINE_DO: DurableObjectNamespace<MachineDO>;
   CLOUD_MACHINE_DO: DurableObjectNamespace<CloudMachineDO>;
+  LINUX_VM_DO?: LinuxVmDoNamespace;
   ORG_DO: DurableObjectNamespace<OrgDO>;
   WORKSPACE_DISK?: R2Bucket;
   HOTBED_URL?: string;

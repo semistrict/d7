@@ -10,7 +10,7 @@ import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import * as Option from "effect/Option";
 
 import type { DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop.ts";
-import { userProfileStub, type AppEnv } from "../env.ts";
+import { userProfileStub, type AppEnv, type LinuxVmDoStub } from "../env.ts";
 
 export const CLOUD_WORKSPACE_BASE_DIR = "/home/agent/workspace";
 
@@ -481,18 +481,53 @@ function redactSecret(text: string, token: string | null): string {
   return out;
 }
 
+function resolveGitHubApiBaseUrl(env: AppEnv): string {
+  const host = env.GITHUB_HOST?.trim().replace(/\/+$/, "");
+  if (!host || host === "https://github.com" || host === "github.com") {
+    return "https://api.github.com";
+  }
+  const normalized = host.startsWith("http") ? host : `https://${host}`;
+  return `${normalized}/api/v3`;
+}
+
 /**
- * Clones a GitHub repository over HTTPS inside the Linux 7.4 guest without persisting tokens
- * into `.git/config`, process argv, or returned error messages.
+ * Materializes or clones a GitHub repository over HTTPS inside the Linux 7.4 guest without
+ * persisting tokens into `.git/config`, process argv, or returned error messages.
  */
 export async function cloneGitHubRepoIntoVm(input: {
   readonly vm: DoAgentToolExec;
+  readonly linuxVmStub?: LinuxVmDoStub | null;
   readonly env: AppEnv;
   readonly ownerUserId: string;
   readonly httpsUrl: string;
   readonly destinationPath: string;
-}): Promise<void> {
+  readonly spec?: ParsedGitHubRepoSpec;
+  readonly ref?: string | null;
+}): Promise<{ readonly detail?: string }> {
   const { token } = await readOwnerGitHubToken(input.env, input.ownerUserId);
+
+  if (input.linuxVmStub && typeof input.linuxVmStub.materializeGitHubRepo === "function") {
+    const spec = input.spec ?? parseGitHubRepoSpec(input.httpsUrl);
+    if (!spec) {
+      throw new Error("Invalid GitHub repository URL.");
+    }
+    try {
+      const result = await input.linuxVmStub.materializeGitHubRepo({
+        owner: spec.owner,
+        repo: spec.name,
+        ...(input.ref ? { ref: input.ref } : {}),
+        destinationPath: input.destinationPath,
+        token,
+        apiBaseUrl: resolveGitHubApiBaseUrl(input.env),
+      });
+      return result.detail ? { detail: result.detail } : {};
+    } catch (err) {
+      const detail = redactSecret(err instanceof Error ? err.message : String(err), token);
+      // oxlint-disable-next-line eslint/preserve-caught-error -- drop raw error so GitHub tokens cannot leak in cause
+      throw new Error(detail || "Failed to materialize GitHub repository in Linux workspace.");
+    }
+  }
+
   const authEnv: Record<string, string> = {
     GIT_TERMINAL_PROMPT: "0",
   };
@@ -518,4 +553,5 @@ export async function cloneGitHubRepoIntoVm(input: {
     const detail = redactSecret((result.stderr || result.stdout || "").trim(), token);
     throw new Error(detail || `git clone failed with exit code ${result.exitCode ?? 1}`);
   }
+  return {};
 }

@@ -72,7 +72,7 @@ import * as EventStore from "../../../server/src/orchestration-v2/EventStore.ts"
 import * as ProjectStore from "../../../server/src/orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../../../server/src/orchestration-v2/ProjectionStore.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
-import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
+import { orgStub, userProfileStub, type AppEnv, type LinuxVmDoStub } from "../env.ts";
 import { defaultCloudMachineId } from "../http/machines.ts";
 import {
   clearCodexOAuthCredential,
@@ -317,6 +317,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   readonly #wsHub = new DoWsRpcHub();
   #serverRuntime: ReturnType<typeof makeDoServerCoreRuntime> | null = null;
   #vmPromise: Promise<DoAgentToolExec> | null = null;
+  readonly #ensuredWorkspaceDirs = new Set<string>();
   #piHarness: PiHarness | null = null;
   #lifecycle: Lifecycle<AppEnv> | null = null;
   #lifecycleStarted = false;
@@ -498,7 +499,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       scheduleAlarm: (atMs) => this.#setAlarmSource("agent_loop", atMs),
       getApiKey: () => this.env.OPENAI_API_KEY,
       ...(this.env.OPENAI_BASE_URL ? { getBaseUrl: () => this.env.OPENAI_BASE_URL! } : {}),
-      hasVm: () => registeredVmFactory !== null,
+      hasVm: () => this.#hasVm(),
       getVm: () => this.#getVm(),
       getHotbedEnv: () => ({
         ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
@@ -684,7 +685,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       getRpcContext: () => this.#makeRpcContext(machine),
       defaultProjectId: "cloud-do-workspace",
       getDefaultModelSelection: () => this.#defaultModelSelection(),
-      hasVm: () => registeredVmFactory !== null,
+      hasVm: () => this.#hasVm(),
       scheduleAlarm: (atMs) => this.#setAlarmSource("scheduled_tasks", atMs),
       onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
     };
@@ -741,19 +742,64 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return this.#serverRuntime;
   }
 
+  #linuxVmStub(): LinuxVmDoStub | null {
+    if (!this.env.LINUX_VM_DO) return null;
+    const vmKey = this.ctx.id
+      ? this.ctx.id.toString()
+      : (this.#machine?.environment_id ?? "default");
+    return this.env.LINUX_VM_DO.get(this.env.LINUX_VM_DO.idFromName(vmKey));
+  }
+
+  #hasVm(): boolean {
+    return registeredVmFactory !== null || this.env.LINUX_VM_DO !== undefined;
+  }
+
   async #getVm(): Promise<DoAgentToolExec> {
     if (this.#vmPromise) return this.#vmPromise;
-    if (!registeredVmFactory) {
-      throw new Error(
-        "No Linux guest bundle registered on CloudMachineDO (call registerCloudMachineVmFactory with WorkerLinuxVm).",
-      );
+    if (registeredVmFactory) {
+      const p = registeredVmFactory(this.ctx, this.env);
+      this.#vmPromise = p;
+      p.catch(() => {
+        if (this.#vmPromise === p) this.#vmPromise = null;
+      });
+      return p;
     }
-    const p = registeredVmFactory(this.ctx, this.env);
-    this.#vmPromise = p;
-    p.catch(() => {
-      if (this.#vmPromise === p) this.#vmPromise = null;
-    });
-    return p;
+    const stub = this.#linuxVmStub();
+    if (stub) {
+      const p = Promise.resolve<DoAgentToolExec>({
+        exec: async (cmd, args, opts) => {
+          const res = await stub.exec(cmd, args, opts);
+          return {
+            exitCode: res.exitCode,
+            stdout: res.stdout,
+            stderr: res.stderr,
+          };
+        },
+      });
+      this.#vmPromise = p;
+      return p;
+    }
+    throw new Error(
+      "No Linux guest bundle registered on CloudMachineDO (bind LINUX_VM_DO or call registerCloudMachineVmFactory with WorkerLinuxVm).",
+    );
+  }
+
+  async #ensureWorkspaceDir(workspaceRoot: string): Promise<void> {
+    if (!this.#hasVm()) return;
+    const normalized = workspaceRoot.trim().replace(/\/+$/, "");
+    if (
+      !normalized ||
+      normalized === "/home/agent/workspace" ||
+      !normalized.startsWith("/home/agent/workspace/") ||
+      this.#ensuredWorkspaceDirs.has(normalized)
+    ) {
+      return;
+    }
+    const vm = await this.#getVm();
+    const res = await vm.exec("mkdir", ["-p", normalized], { timeout: 10_000 }).catch(() => null);
+    if (res && (res.exitCode ?? 1) === 0) {
+      this.#ensuredWorkspaceDirs.add(normalized);
+    }
   }
 
   #consumeDpopJti(thumbprint: string, jti: string): boolean {
@@ -1496,12 +1542,18 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#lifecycle = null;
     this.#lifecycleStarted = false;
     this.#vmPromise = null;
+    this.#ensuredWorkspaceDirs.clear();
     if (oldLifecycle) {
       await oldLifecycle.disableAlarms().catch(() => {});
       await oldLifecycle.dispose().catch(() => {});
     }
     if (oldRuntime) {
       await oldRuntime.dispose().catch(() => {});
+    }
+    if (!registeredVmFactory) {
+      await this.#linuxVmStub()
+        ?.destroy()
+        .catch(() => {});
     }
 
     this.ctx.storage.transactionSync(() => {
@@ -1582,7 +1634,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       providers: [
         buildCloudPiServerProvider(this.env, {
           sql: this.#sql,
-          hasVm: registeredVmFactory !== null,
+          hasVm: this.#hasVm(),
         }),
       ],
       settings: buildCloudPiServerSettings(),
@@ -1975,7 +2027,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             ),
           });
           const registry = createRegistry();
-          if (registeredVmFactory) {
+          if (this.#hasVm()) {
             registry.install(
               createCloudPiLinuxExtension({
                 getVm: () => this.#getVm(),
@@ -1987,6 +2039,17 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
                   ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
                 }),
                 canMutate,
+                onToolStart,
+                onToolEnd,
+              }),
+            );
+            registry.install(
+              createCloudPiGithubWorkspaceExtension({
+                env: this.env,
+                getOwner: () => this.#machine?.owner ?? null,
+                getWorkspaceContext: (conversationId) =>
+                  this.#resolveTurnContext(conversationId)?.repoContext ?? null,
+                toolPrefix: "github_",
                 onToolStart,
                 onToolEnd,
               }),
@@ -2101,7 +2164,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           registry.install(
             createCloudPiBrowserExtension({
               getBrowserBinding: () => this.env.BROWSER,
-              ...(registeredVmFactory ? { getVm: () => this.#getVm() } : {}),
+              ...(this.#hasVm() ? { getVm: () => this.#getVm() } : {}),
               onToolStart,
               onToolEnd,
             }),
@@ -2226,7 +2289,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           failed: true,
         };
       }
-      if (!registeredVmFactory) {
+      if (!this.#hasVm()) {
         return {
           text: "Shell commands (`! <cmd>`) are unavailable because no Linux guest is attached to this cloud environment.",
           failed: true,
@@ -2241,10 +2304,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       ) {
         return { text: "", aborted: true };
       }
+      const threadWorkspace = this.#resolveThreadWorkspaceSync(input.threadId);
+      await this.#ensureWorkspaceDir(threadWorkspace.workspaceRoot);
       const command = trimmed.replace(/^!\s*/, "");
       const t0 = performance.now();
       const res = await vm.exec("/bin/bash", ["-c", command], {
-        cwd: "/home/agent/workspace",
+        cwd: threadWorkspace.workspaceRoot,
         timeout: 25_000,
       });
       const elapsedMs = Math.round(performance.now() - t0);
@@ -2314,6 +2379,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     let toolSeq = 0;
     const activeToolIds = new Map<string, string>();
     const workspace = this.#resolveThreadWorkspaceSync(String(input.threadId));
+    if (!registeredVmFactory && this.#linuxVmStub()) {
+      await this.#ensureWorkspaceDir(workspace.workspaceRoot).catch(() => {});
+    }
     const turnCtx: ActiveTurnContext = {
       threadId: String(input.threadId),
       runId: runIdStr,
@@ -2997,12 +3065,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             endedAt: null,
             sequence: NonNegativeInt.make(++this.#projectCloneSeq),
           });
-          await cloneGitHubRepoIntoVm({
+          const cloneRes = await cloneGitHubRepoIntoVm({
             vm,
+            linuxVmStub: registeredVmFactory ? null : this.#linuxVmStub(),
             env: this.env,
             ownerUserId: machine.owner,
             httpsUrl: input.spec.httpsUrl,
             destinationPath: input.destinationPath,
+            spec: input.spec,
+            ref: input.defaultBranch,
           });
           if (!isCurrentAttempt()) {
             await cleanupPartialCheckout(vm);
@@ -3023,7 +3094,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             phase: "done",
             stage: "checkout",
             percent: 100,
-            detail: null,
+            detail: cloneRes.detail ?? null,
             error: null,
             startedAt: input.startedAt,
             endedAt: IsoDateTime.make(new Date().toISOString()),
@@ -3095,14 +3166,17 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           input.destinationPath,
           lookedUp.spec.name,
         );
-        if (registeredVmFactory) {
+        if (this.#hasVm()) {
           const vm = await this.#getVm();
           await cloneGitHubRepoIntoVm({
             vm,
+            linuxVmStub: registeredVmFactory ? null : this.#linuxVmStub(),
             env: this.env,
             ownerUserId: machine.owner,
             httpsUrl: lookedUp.spec.httpsUrl,
             destinationPath,
+            spec: lookedUp.spec,
+            ref: lookedUp.defaultBranch,
           });
         }
         return {
@@ -3181,7 +3255,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           repository: lookedUp.repository,
         });
 
-        if (registeredVmFactory) {
+        if (this.#hasVm()) {
           this.#emitProjectCloneSnapshot({
             projectId: resolvedProjectId,
             remoteUrl: TrimmedNonEmptyString.make(lookedUp.spec.httpsUrl),
@@ -3266,7 +3340,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         const startedAt = IsoDateTime.make(new Date().toISOString());
         const attemptToken = (this.#cloneAttemptTokens.get(projectId) ?? 0) + 1;
         this.#cloneAttemptTokens.set(projectId, attemptToken);
-        if (registeredVmFactory) {
+        if (this.#hasVm()) {
           this.#emitProjectCloneSnapshot({
             projectId: resolvedProjectId,
             remoteUrl: TrimmedNonEmptyString.make(last.spec.httpsUrl),
@@ -3331,7 +3405,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       getProviders: () => [
         buildCloudPiServerProvider(this.env, {
           sql: this.#sql,
-          hasVm: registeredVmFactory !== null,
+          hasVm: this.#hasVm(),
         }),
       ],
       getDefaultModelSelection: () => this.#defaultModelSelection(),
@@ -3417,8 +3491,67 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         });
       },
       readProjectFile: async (input) => {
+        const relSegments = input.relativePath
+          .trim()
+          .replaceAll("\\", "/")
+          .split("/")
+          .filter(Boolean);
+        const stub = registeredVmFactory ? null : this.#linuxVmStub();
+        if (
+          stub &&
+          relSegments.length > 0 &&
+          !input.relativePath.startsWith("/") &&
+          !relSegments.some((segment) => segment === "." || segment === "..")
+        ) {
+          const trimmedCwd = input.cwd.trim().replace(/\/+$/, "");
+          const baseDir =
+            trimmedCwd === "/home/agent/workspace"
+              ? "/home/agent/workspace"
+              : normalizeCloudCloneDestinationPath(trimmedCwd, "workspace");
+          const cleanRel = relSegments.join("/");
+          const fullPath = `${baseDir}/${cleanRel}`;
+          const vmFile = await stub.readFile(fullPath).catch(() => null);
+          if (vmFile?.exists) {
+            if (vmFile.isDirectory) {
+              throw new Error(`Path "${cleanRel}" is a directory, not a file.`);
+            }
+            const b64 = vmFile.contentBase64 ?? "";
+            if (input.encoding === "base64") {
+              return {
+                relativePath: cleanRel,
+                exists: true,
+                contents: b64,
+                byteLength: vmFile.sizeBytes ?? 0,
+                truncated: vmFile.truncated ?? false,
+                readOnly: false,
+              };
+            }
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+            const contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+            return {
+              relativePath: cleanRel,
+              exists: true,
+              contents,
+              byteLength: vmFile.sizeBytes ?? bytes.byteLength,
+              truncated: vmFile.truncated ?? false,
+              readOnly: false,
+            };
+          }
+        }
         const repo = this.#findRepoByCwd(input.cwd);
         if (!repo) {
+          if (input.allowMissing) {
+            return {
+              relativePath: relSegments.join("/") || input.relativePath,
+              exists: false,
+              contents: "",
+              byteLength: 0,
+              truncated: false,
+              readOnly: !stub,
+            };
+          }
           throw new Error(`No repository found for workspace ${input.cwd}.`);
         }
         const ctx = buildGithubWorkspaceContext(repo);
@@ -3446,7 +3579,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         };
       },
       writeProjectFile: async (input) => {
-        if (!registeredVmFactory) {
+        if (!this.#hasVm()) {
           throw new Error(
             "Writing local files is not available on this Dockyard Cloud environment without an attached Linux workspace.",
           );
@@ -3471,7 +3604,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         const cleanRel = relSegments.join("/");
         const fullPath = `${baseDir}/${cleanRel}`;
         const parentDir = fullPath.slice(0, fullPath.lastIndexOf("/")) || baseDir;
-        const vm = await this.#getVm();
         let b64: string;
         if (input.encoding === "base64") {
           b64 = input.contents.replace(/\s+/g, "");
@@ -3483,6 +3615,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           }
           b64 = btoa(binary);
         }
+        const stub = registeredVmFactory ? null : this.#linuxVmStub();
+        if (stub && typeof stub.writeFile === "function") {
+          await stub.writeFile(fullPath, b64);
+          return { relativePath: cleanRel };
+        }
+        const vm = await this.#getVm();
         const initRes = await vm.exec(
           "/bin/bash",
           ["-c", 'mkdir -p "$1" && : > "$2"', "--", parentDir, fullPath],
@@ -3921,8 +4059,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
     // Speculatively pre-warm the Linux guest + CladeFS handle in the background while the user
     // types their prompt, without blocking the WebSocket handshake.
-    if (registeredVmFactory) {
-      const warm = this.#getVm().catch(() => {});
+    if (this.#hasVm()) {
+      const warm = this.#getVm()
+        .then((vm) =>
+          registeredVmFactory
+            ? undefined
+            : vm.exec("true", [], { timeout: 15_000 }).catch(() => {}),
+        )
+        .catch(() => {});
       if (typeof this.ctx.waitUntil === "function") {
         this.ctx.waitUntil(warm);
       }
@@ -4098,7 +4242,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       if (!hasScope(AuthTerminalOperateScope) && !hasScope(AuthOrchestrationOperateScope)) {
         return Response.json({ error: "insufficient_scope" }, { status: 403 });
       }
-      if (!registeredVmFactory) {
+      if (!this.#hasVm()) {
         return Response.json(
           {
             error: "linux_guest_unavailable",

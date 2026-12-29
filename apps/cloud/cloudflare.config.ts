@@ -57,6 +57,10 @@ export default defineConfig((ctx) => {
           worker: "dockyard7",
           exportName: "CloudMachineDO",
         }),
+        LINUX_VM_DO: bindings.durableObject({
+          worker: "dockyard7-vm",
+          exportName: "LinuxVmDO",
+        }),
         WORKSPACE_DISK: bindings.r2({ name: "d7-cloud-do-disks" }),
         USER_PROFILE_DO: bindings.durableObject({
           worker: "dockyard7",

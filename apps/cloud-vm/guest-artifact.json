@@ -1,0 +1,7 @@
+{
+  "bucket": "d7-cloud-do-disks",
+  "key": "_artifacts/cloud-vm-guest-8260d58-f3e573f73f80.tar.gz",
+  "sha256": "f3e573f73f802c05fbb2ebbce94641ddda3b2a64d69ed4e9e810dc7f8856e1fe",
+  "rekernelCommit": "8260d5833ca57be4054ebf50325d42e9780ef7c1",
+  "unkernelCommit": "e9bb0c87bf4d5c88e7559b82a82738994ae676c2"
+}
