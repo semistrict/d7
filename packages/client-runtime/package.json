@@ -60,6 +60,7 @@
     "./environment-matrix": "./src/environmentMatrix.ts",
     "./workstreams": "./src/workstreams.ts",
     "./workstream-cache": "./src/workstreamCache.ts",
+    "./dockyard-references": "./src/dockyardReferences.ts",
     "./cloud-projects": "./src/cloudProjects.ts",
     "./cloud-projects-cache": "./src/cloudProjectsCache.ts",
     "./cloud-memories-cache": "./src/cloudMemoriesCache.ts",

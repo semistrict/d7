@@ -259,7 +259,11 @@ function scanMentionTokens(text: string): ReadonlyArray<RawMentionToken> {
       continue;
     }
 
-    if (i > 0 && EMAIL_LOCAL_BEFORE_AT_RE.test(text[i - 1]!)) {
+    if (
+      i > 0 &&
+      (EMAIL_LOCAL_BEFORE_AT_RE.test(text[i - 1]!) ||
+        !VALID_TRIGGER_BEFORE_AT_RE.test(text[i - 1]!))
+    ) {
       i += 1;
       continue;
     }
@@ -284,8 +288,11 @@ function scanMentionTokens(text: string): ReadonlyArray<RawMentionToken> {
       handleEnd -= 1;
     }
 
-    // Ignore email-like tokens immediately followed by another `@`.
-    if (handleEnd < text.length && text[handleEnd] === "@") {
+    // Ignore email-like tokens immediately followed by another `@`, and scoped paths/packages like `@org/pkg` or `@org\pkg`.
+    if (
+      handleEnd < text.length &&
+      (text[handleEnd] === "@" || text[handleEnd] === "/" || text[handleEnd] === "\\")
+    ) {
       i = handleEnd + 1;
       continue;
     }
