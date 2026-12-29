@@ -37,10 +37,32 @@ export function useRestartPersistentAgent() {
     const identity = thread.persistentIdentity;
     if (!identity) return false;
 
-    const project = readProjects().find(
-      (candidate) =>
-        candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+    const allWorkstreams = getWorkstreamsSnapshot();
+    const coordinatedWorkstreams = allWorkstreams.filter(
+      (ws) => ws.status !== "archived" && ws.coordinator?.threadId === thread.id,
     );
+    const linkedWorkstreamIds = new Set(
+      (getThreadAccessSnapshot(thread.id)?.linkedWorkstreams ?? []).map((ref) => ref.id),
+    );
+    // Unify standalone persistent agents with their linked workstream when that workstream has no active lease.
+    const targetWorkstreams =
+      coordinatedWorkstreams.length > 0
+        ? coordinatedWorkstreams
+        : allWorkstreams.filter(
+            (ws) =>
+              ws.status !== "archived" &&
+              linkedWorkstreamIds.has(ws.id) &&
+              (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
+          );
+    const primaryWorkstream = targetWorkstreams[0] ?? null;
+
+    const project =
+      primaryWorkstream !== null
+        ? undefined
+        : readProjects().find(
+            (candidate) =>
+              candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+          );
     const target: LaunchTarget = project
       ? { kind: "project", project }
       : { kind: "scratch", environmentId: thread.environmentId };
@@ -48,7 +70,10 @@ export function useRestartPersistentAgent() {
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
-      ...(thread.worktreePath === null ? { workspaceMode: "root" as const } : {}),
+      ...(primaryWorkstream !== null || thread.worktreePath === null
+        ? { workspaceMode: "root" as const }
+        : {}),
+      ...(primaryWorkstream !== null ? { threadDefaults: primaryWorkstream.threadDefaults } : {}),
     });
     if (!launched.ok) {
       toastManager.add({
@@ -75,24 +100,6 @@ export function useRestartPersistentAgent() {
       return false;
     }
 
-    const allWorkstreams = getWorkstreamsSnapshot();
-    const coordinatedWorkstreams = allWorkstreams.filter(
-      (ws) => ws.status !== "archived" && ws.coordinator?.threadId === thread.id,
-    );
-    const linkedWorkstreamIds = new Set(
-      (getThreadAccessSnapshot(thread.id)?.linkedWorkstreams ?? []).map((ref) => ref.id),
-    );
-    // Unify standalone persistent agents with their linked workstream when that workstream has no active lease.
-    const targetWorkstreams =
-      coordinatedWorkstreams.length > 0
-        ? coordinatedWorkstreams
-        : allWorkstreams.filter(
-            (ws) =>
-              ws.status !== "archived" &&
-              linkedWorkstreamIds.has(ws.id) &&
-              (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
-          );
-
     let primaryHandoff: WorkstreamCoordinatorHandoff | null = null;
     for (const workstream of targetWorkstreams) {
       const updated = await setWorkstreamCoordinator(workstream.id, {
@@ -110,7 +117,6 @@ export function useRestartPersistentAgent() {
       }
     }
 
-    const primaryWorkstream = targetWorkstreams[0] ?? null;
     const prompt = primaryWorkstream
       ? buildWorkstreamCoordinatorPrompt({
           workstream: primaryWorkstream,

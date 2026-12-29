@@ -15,8 +15,8 @@ import { ArrowRightLeftIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-
 import { useState } from "react";
 
 import { newMessageId } from "~/lib/utils";
-import { useProjects, useQuietThreadShells } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useQuietThreadShells } from "~/state/entities";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { PersistentAgentAvatar } from "../../PersistentAgentAvatar";
@@ -27,11 +27,7 @@ import { toastManager } from "../../ui/toast";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { clearWorkstreamCoordinator, setWorkstreamCoordinator } from "./multiplayerApi";
 import { applyWorkstreamThreadsUpdated, applyWorkstreamUpserted } from "./multiplayerLiveStore";
-import {
-  matchLocalProjectByRepoSlug,
-  useLaunchOnTarget,
-  type LaunchTarget,
-} from "./threadLaunchTarget";
+import { useLaunchOnTarget, type LaunchTarget } from "./threadLaunchTarget";
 
 function CoordinatorStatusBadge({
   status,
@@ -103,9 +99,9 @@ export function WorkstreamCoordinatorCard({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const projects = useProjects();
   const localShells = useQuietThreadShells();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const launchOnTarget = useLaunchOnTarget();
   const setPersistentIdentity = useAtomCommand(threadEnvironment.setPersistentIdentity, {
     reportFailure: false,
@@ -154,21 +150,11 @@ export function WorkstreamCoordinatorCard({
   const isArchived = workstream.status === "archived";
 
   const resolveLaunchTarget = (): LaunchTarget | null => {
-    const usableProjects = projects.filter(
-      (project) => project.archivedAt == null && project.isScratch !== true,
-    );
-    for (const repo of workstream.projectRepos ?? []) {
-      const matched = matchLocalProjectByRepoSlug(repo, usableProjects, primaryEnvironmentId);
-      if (matched) return { kind: "project", project: matched };
-    }
-    const primaryProject =
-      usableProjects.find(
-        (project) =>
-          primaryEnvironmentId !== null && project.environmentId === primaryEnvironmentId,
-      ) ?? usableProjects[0];
-    if (primaryProject) return { kind: "project", project: primaryProject };
-    if (primaryEnvironmentId) return { kind: "scratch", environmentId: primaryEnvironmentId };
-    return null;
+    const environmentId =
+      (primaryEnvironmentId !== null && connectedEnvironmentIds.includes(primaryEnvironmentId)
+        ? primaryEnvironmentId
+        : connectedEnvironmentIds[0]) ?? primaryEnvironmentId;
+    return environmentId ? { kind: "scratch", environmentId } : null;
   };
 
   const handleAssignCoordinator = async (mode: "start" | "restart" | "takeover") => {

@@ -1803,4 +1803,77 @@ describe("sidebar thread project name", () => {
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
   });
+
+  it("places a persistent agent avatar in the projectIcon slot on card rows, falling back to the title line when hidden", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+
+    const scratchProject: Project = {
+      ...project("scratch"),
+      title: "No project",
+      isScratch: true,
+    };
+    const coordinatorThread = makeThreadFixture({
+      environmentId: scratchProject.environmentId,
+      projectId: scratchProject.id,
+      id: ThreadId.make("coord-thread"),
+      title: "Rollout Coordinator",
+      persistentIdentity: {
+        name: "Rollout Coordinator",
+        description: "Coordinates rollout",
+        avatarSeed: "workstream-coordinator:ws_rollout",
+      },
+    });
+    vi.mocked(useProjects).mockReturnValue([scratchProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([coordinatorThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+
+    {
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+
+      const card = () =>
+        screen.container.querySelector<HTMLElement>('[data-testid="sidebar-row-card"]');
+      await expect.poll(card).not.toBeNull();
+      const lines = Array.from(card()!.firstElementChild!.children) as Array<HTMLElement>;
+
+      // Default layout: avatar replaces projectIcon on the top line, not duplicated on the title line.
+      expect(
+        lines[0]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).not.toBeNull();
+      expect(
+        lines[1]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).toBeNull();
+    }
+
+    // When projectIcon is hidden, the avatar falls back to the title line.
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: { hidden: ["projectIcon"] },
+    });
+    {
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+
+      const card = () =>
+        screen.container.querySelector<HTMLElement>('[data-testid="sidebar-row-card"]');
+      await expect.poll(card).not.toBeNull();
+      const lines = Array.from(card()!.firstElementChild!.children) as Array<HTMLElement>;
+
+      expect(
+        lines[0]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).toBeNull();
+      expect(
+        lines[1]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
+      ).not.toBeNull();
+    }
+  });
 });
