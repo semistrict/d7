@@ -187,6 +187,7 @@ export function WorkstreamCoordinatorCard({
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
+      workspaceMode: "root",
       threadDefaults: workstream.threadDefaults,
     });
     if (!launched.ok) {

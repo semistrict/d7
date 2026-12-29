@@ -4630,12 +4630,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   // A launch without a message prepares its worktree with no run to queue behind. A message
-  // waits for it, outside the thread lock the bind needs, rather than start in the checkout.
+  // waits for it, outside the thread lock the bind needs, rather than start in the checkout
+  // or before a blocking setup script finishes.
   const awaitLaunchWorktree = Effect.fn("Orchestrator.awaitLaunchWorktree")(
     function* (threadId: ThreadId) {
       if (!(yield* worktreeSetupTracker.workspaceIsHeld(threadId))) return;
-      const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-      if (thread.worktreePath !== null || runs.some(isActiveRun)) return;
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      if (runs.some(isActiveRun)) return;
       yield* worktreeSetupTracker.awaitWorkspaceRelease(threadId);
     },
     (effect) => Effect.ignore(effect),
@@ -4654,11 +4655,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
         ),
       );
-    if (thread.worktreePath !== null) return;
     return yield* new OrchestratorCommandRejectedError({
       commandId: command.commandId,
       commandType: command.type,
-      cause: `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${failure}`,
+      cause:
+        thread.worktreePath === null
+          ? `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${failure}`
+          : `This thread's worktree setup failed, so it will not run until its workspace is ready. Launch a new thread or move its workspace to try again. ${failure}`,
     });
   });
 

@@ -189,6 +189,7 @@ export interface LaunchRequest extends Pick<
    * `fromOrigin` prefers the pushed branch, for work that lives on someone else's machine.
    */
   readonly base: { readonly branch: string; readonly fromOrigin: boolean } | null;
+  readonly workspaceMode?: "root" | "worktree" | undefined;
   readonly threadDefaults?: WorkstreamThreadDefaults | null | undefined;
 }
 
@@ -235,9 +236,20 @@ export function useLaunchOnTarget() {
     if (!modelSelection) return { ok: false, reason: "unavailable" };
 
     const runtimeMode = resolveLaunchRuntimeMode(serverConfig, request.threadDefaults);
-    const { base, threadDefaults } = request;
+    const { base, threadDefaults, workspaceMode } = request;
+    const projectSettings = resolveProjectSettings(
+      serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+      project?.id ?? null,
+      project ?? undefined,
+    ).settings;
+    const defaultStartFromOrigin =
+      threadDefaults?.startFromOrigin ?? projectSettings.newWorktreesStartFromOrigin;
     const strategies: Array<OrchestrationV2ThreadLaunchInput["workspaceStrategy"]> = [];
-    if (threadDefaults?.envMode !== "local" && project?.repositoryIdentity != null) {
+    if (
+      workspaceMode !== "root" &&
+      threadDefaults?.envMode !== "local" &&
+      project?.repositoryIdentity != null
+    ) {
       if (base) {
         strategies.push({
           type: "worktree",
@@ -248,13 +260,13 @@ export function useLaunchOnTarget() {
         strategies.push({
           type: "worktree",
           baseRef: GitRefName.make(threadDefaults.baseBranch),
-          startFromOrigin: threadDefaults.startFromOrigin === true,
+          startFromOrigin: defaultStartFromOrigin,
         });
       }
       strategies.push({
         type: "worktree",
         baseRef: GitRefName.make("HEAD"),
-        ...(threadDefaults?.startFromOrigin ? { startFromOrigin: true } : {}),
+        startFromOrigin: defaultStartFromOrigin,
       });
     }
     strategies.push({ type: "root" });

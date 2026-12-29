@@ -12287,18 +12287,41 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const remoteNames = (yield* listRemoteNames(input.cwd)).toSorted(
         (left, right) => right.length - left.length,
       );
+      if (remoteNames.length === 0) return null;
+      let refName = input.refName;
+      if (refName === "HEAD") {
+        const symbolic = yield* executeGit(
+          "GitVcsDriver.resolveWorktreeBaseRemote",
+          input.cwd,
+          ["symbolic-ref", "--quiet", "--short", "HEAD"],
+          { allowNonZeroExit: true },
+        );
+        const checkedOutBranch = symbolic.exitCode === 0 ? symbolic.stdout.trim() : "";
+        if (checkedOutBranch.length > 0) {
+          refName = checkedOutBranch;
+        } else {
+          const primaryRemote = yield* findPrimaryRemoteName(input.cwd);
+          const defaultBranch =
+            primaryRemote !== null
+              ? yield* resolveDefaultBranchName(input.cwd, primaryRemote)
+              : null;
+          return primaryRemote !== null && defaultBranch !== null
+            ? { remoteName: primaryRemote, branchName: defaultBranch }
+            : null;
+        }
+      }
       // Upstream atoms read config even before the tracking ref has been fetched.
       // Match the exact local ref: for-each-ref also returns its descendants.
       const localBranch = yield* runGitStdout("GitVcsDriver.resolveWorktreeBaseRemote", input.cwd, [
         "for-each-ref",
         "--format=%(refname)\t%(upstream:remotename)\t%(upstream:remoteref)",
-        `refs/heads/${input.refName}`,
+        `refs/heads/${refName}`,
       ]).pipe(
         Effect.map((stdout) =>
           stdout
             .split("\n")
             .map((line) => line.split("\t"))
-            .find(([refName]) => refName === `refs/heads/${input.refName}`),
+            .find(([name]) => name === `refs/heads/${refName}`),
         ),
       );
       let target: { remoteName: string; branchName: string } | null;
@@ -12310,11 +12333,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ? { remoteName, branchName: merge.slice("refs/heads/".length) }
             : null;
       } else {
-        target = parseRemoteRefWithRemoteNames(input.refName, remoteNames);
+        target = parseRemoteRefWithRemoteNames(refName, remoteNames);
       }
       const { remoteName, branchName } = target ?? {
         remoteName: "origin",
-        branchName: input.refName,
+        branchName: refName,
       };
       // `<remote>/HEAD` is the remote's default-branch pointer, not a branch it can serve, and
       // a revision expression such as `HEAD~1`, `@{-1}` or `:/text` is no branch name at all.

@@ -48,6 +48,7 @@ export function useRestartPersistentAgent() {
     const launched = await launchOnTarget(target, {
       title: identity.name,
       base: null,
+      ...(thread.worktreePath === null ? { workspaceMode: "root" as const } : {}),
     });
     if (!launched.ok) {
       toastManager.add({

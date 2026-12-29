@@ -1136,3 +1136,56 @@ it.live(
       }),
     ),
 );
+
+it.live(
+  "does not start a message after an empty worktree launch fails its blocking setup script",
+  () =>
+    withGitRepo("launch-empty-setup-fail-", ({ repo }) =>
+      Effect.gen(function* () {
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          runSetup: ({ worktreePath }) =>
+            Effect.succeed({
+              status: "started" as const,
+              scriptId: "submodules",
+              scriptName: "Submodules",
+              scriptCommand: "scripts/worktree-submodules.sh",
+              terminalId: "setup-submodules",
+              cwd: worktreePath,
+              async: false,
+              completion: Effect.succeed({ exitCode: 127, durationMs: 0 }),
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const { threadId } = yield* launches.launch(
+            launchInput({
+              command: "command:launch:empty-setup-fail",
+              thread: "thread:empty-setup-fail",
+              workspace: { type: "worktree", baseRef: "main" },
+            }),
+          );
+          yield* tracker.awaitWorkspaceRelease(threadId);
+          const sent = yield* Effect.exit(
+            threads.sendToThread({
+              commandId: CommandId.make("command:send:empty-setup-fail"),
+              projectId,
+              threadId,
+              messageId: MessageId.make("message:empty-setup-fail"),
+              text: "Start coordinating",
+              attachments: [],
+              mode: "queue",
+              createdBy: "user",
+              creationSource: "web",
+            }),
+          );
+          assert.isTrue(Exit.isFailure(sent));
+          const { thread, runs } = yield* threads.getThreadProjection(threadId);
+          assert.isNotNull(thread.worktreePath);
+          assert.deepEqual(runs, []);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);
