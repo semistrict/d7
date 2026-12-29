@@ -93,7 +93,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 For this project (`semistrict/d7`), ship completed changes via a pull request to `origin/main` by default rather than pushing directly to `main`:
 
 1. Get one round of native Dockyard 7 code review by default before merging (use additional rounds for very large or risky changes): call `d7_review_request`, delegate with `delegate_task` (`role: "review"`) instructing the reviewer to call `d7_review_start`, `d7_review_findings`, and `d7_review_finish`, and record decisions with `d7_review_triage` (do not use legacy `hotbed review`).
-2. Open a PR (`pull_request_create`) with screenshot or video evidence in the PR body whenever the change affects UI, visuals, or user interactions.
+2. Open a PR (`pull_request_create`), and for any UI, visual, or interactive change attach required visual evidence to the PR description before merging (see [Pull requests](#pull-requests)).
 3. Babysit the PR to green (`watch_pull_request` with `until: "merged"`), fixing check failures and real review/bot findings until checks and bots are green on the latest commit.
 4. Merge the PR yourself (`pull_request_merge`) without waiting for user intervention, then verify the production deployment of the merged commit before handing back.
 
@@ -108,7 +108,7 @@ Run `hotbed run -- vp test run <files>` or `hotbed run -- vp run check <paths>` 
 - `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
 - Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
-- UI and interactive changes need screenshot or video evidence (before/after images for visual changes; a short video for motion, timing, or multi-step flows). Upload PR evidence to GitHub and embed it in the PR body—never commit PR-only screenshots or assets.
+- **Visual evidence (required for UI, visual, or interactive changes):** Prefer a short video over static screenshots; use before/after screenshots when a static comparison is clearer. On GitHub, attach media directly to the PR description with `gh pr edit <number> --attach <file>` (after `pull_request_create`) or `gh pr create --attach <file>`—repeat `--attach` for multiple files, append `#Alt text` for image alt text (`'./after.png#Alt text'`; omit `#...` for video), and to place an attached file inline, reference that same path in the body (e.g., `![alt](./after.png)`) alongside `--attach` so `gh` rewrites it to the uploaded asset URL. Never commit PR-only screenshots, videos, or assets to the repo.
 - One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
 - When babysitting: call `watch_pull_request` (`until: "merged"` when shipping automatically, `until: "checks"` if asked to hold) and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; merge once checks and bots are green on the latest commit unless asked to hold for review.
 
