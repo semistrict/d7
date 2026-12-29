@@ -164,3 +164,28 @@ export function hotbedCommandExternalUrl(command: HotbedThreadCommand): string |
 export function hotbedSessionExternalUrl(cockpitUrl: string | null | undefined): string | null {
   return safeHttpUrl(cockpitUrl);
 }
+
+function normalizedComparableUrl(raw: string): string | null {
+  const safe = safeHttpUrl(raw);
+  if (safe === null) return null;
+  const parsed = new URL(safe);
+  const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  return `${parsed.origin}${pathname}${parsed.search}${parsed.hash}`;
+}
+
+/** Finds an open preview tab already showing `url`, ignoring trailing slashes. */
+export function findHotbedPreviewTab<
+  Tab extends {
+    readonly navStatus: { readonly _tag: string; readonly url?: string };
+  },
+>(tabs: ReadonlyArray<Tab>, url: string): Tab | null {
+  const target = normalizedComparableUrl(url);
+  if (target === null) return null;
+  for (const tab of tabs) {
+    if (tab.navStatus._tag !== "Loading" && tab.navStatus._tag !== "Success") continue;
+    if (tab.navStatus.url && normalizedComparableUrl(tab.navStatus.url) === target) {
+      return tab;
+    }
+  }
+  return null;
+}

@@ -4,6 +4,7 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  findHotbedPreviewTab,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
   hotbedCommandSubtitle,
@@ -54,6 +55,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useChildThreadInputs } from "../../state/entities";
 import { useLinkedThreadReach } from "../../state/linkedThread";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
@@ -126,6 +128,14 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     serverEnvironment.configValueAtom(target.environmentId),
     (config) => config?.environment.capabilities.hotbedCommands === true,
   );
+  const serverBrowserEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(target.environmentId),
+    (config) => config?.environment.capabilities.serverBrowser === true,
+  );
+  const canOpenPreview = useAtomValue(previewEnvironment.open.permissionAtom(target.environmentId));
+  const openPreview = useAtomCommand(previewEnvironment.open, {
+    reportFailure: false,
+  });
   const hotbedAtom = serverEnvironment.hotbedThreadCommands({
     environmentId: target.environmentId,
     input: { threadId: target.threadId },
@@ -137,6 +147,11 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
+    environmentId: target.environmentId,
+    threadId: target.threadId,
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
+  });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
     serverEnvironment.stopHotbedCommand.permissionAtom(target.environmentId),
@@ -221,6 +236,45 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
         threadId: child.threadId,
       }),
     );
+  };
+  const openHotbedUrl = async (url: string) => {
+    void Haptics.selectionAsync();
+    if (!serverBrowserEnabled || !canOpenPreview) {
+      void tryOpenExternalUrl(url);
+      return;
+    }
+    const existingTab = findHotbedPreviewTab(serverBrowserTabs, url);
+    if (existingTab !== null) {
+      navigation.dispatch(
+        StackActions.replace("ThreadBrowserPreview", {
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          tabId: existingTab.tabId,
+        }),
+      );
+      return;
+    }
+    const result = await openPreview({
+      environmentId: target.environmentId,
+      input: {
+        threadId: target.threadId,
+        url,
+        runtime: "server",
+      },
+    });
+    if (result._tag === "Success") {
+      navigation.dispatch(
+        StackActions.replace("ThreadBrowserPreview", {
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          tabId: result.value.tabId,
+        }),
+      );
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      void tryOpenExternalUrl(url);
+    }
   };
   const stopHotbedCommand = async (command: HotbedThreadCommand) => {
     if (stoppingHotbedId !== null) return;
@@ -474,7 +528,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                 {hotbedData?.sessionId && hotbedSessionUrl ? (
                   <Pressable
                     accessibilityRole="link"
-                    onPress={() => void tryOpenExternalUrl(hotbedSessionUrl)}
+                    onPress={() => void openHotbedUrl(hotbedSessionUrl)}
                     className="min-h-11 flex-row items-center gap-1 justify-center active:opacity-60"
                   >
                     <Text className="text-xs text-foreground-muted">{hotbedData.sessionId}</Text>
@@ -496,7 +550,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                       accessibilityRole={url ? "link" : "text"}
                       disabled={!url}
                       onPress={() => {
-                        if (url) void tryOpenExternalUrl(url);
+                        if (url) void openHotbedUrl(url);
                       }}
                       className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-60"
                     >

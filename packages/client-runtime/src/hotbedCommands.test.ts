@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  findHotbedPreviewTab,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
   hotbedCommandProgressSummary,
@@ -150,5 +151,19 @@ describe("hotbedCommands", () => {
         cockpitUrl: "javascript:alert(1)",
       }),
     ).toBeNull();
+  });
+
+  it("reuses an open preview tab already at the Hotbed command URL", () => {
+    const tabs = [
+      { tabId: "tab-idle", navStatus: { _tag: "Idle" } },
+      {
+        tabId: "tab-cmd",
+        navStatus: { _tag: "Success", url: "https://hotbed.semistrict.com/commands/cmd-1/" },
+      },
+    ];
+    expect(findHotbedPreviewTab(tabs, "https://hotbed.semistrict.com/commands/cmd-1")?.tabId).toBe(
+      "tab-cmd",
+    );
+    expect(findHotbedPreviewTab(tabs, "https://hotbed.semistrict.com/commands/cmd-2")).toBeNull();
   });
 });

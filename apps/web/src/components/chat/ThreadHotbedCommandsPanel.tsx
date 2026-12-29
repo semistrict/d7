@@ -2,6 +2,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  findHotbedPreviewTab,
   hotbedCommandElapsedMs,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
@@ -36,12 +37,17 @@ import {
 } from "lucide-react";
 import { memo, use, useState, useSyncExternalStore } from "react";
 
+import { canOpenLinksInApp } from "../../browser/browserLinkTarget";
+import { openUrlInPreview } from "../../browser/openFileInPreview";
 import { isPageInView, subscribePageInView } from "../../lib/documentActivity";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { tickTextContent } from "../../lib/tickTextContent";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
+import { previewNavStatus, readThreadPreviewState } from "../../previewStateStore";
+import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { environmentPresentations } from "../../state/presentation";
+import { previewEnvironment } from "../../state/preview";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "~/textDirection";
@@ -144,6 +150,9 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
   const stopCommand = useAtomCommand(serverEnvironment.stopHotbedCommand, {
     label: "hotbed command stop",
   });
+  const openPreview = useAtomCommand(previewEnvironment.open, {
+    label: "hotbed cockpit preview",
+  });
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(HOTBED_PAGE_COUNT);
 
@@ -170,6 +179,47 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
     void readLocalApi()
       ?.shell.openExternal(url)
       .catch((error: unknown) => reportFailure(gt`Unable to open in browser`, error));
+  };
+
+  const openHotbedUrl = async (
+    url: string,
+    event?: {
+      readonly metaKey: boolean;
+      readonly ctrlKey: boolean;
+      readonly shiftKey: boolean;
+      readonly altKey: boolean;
+      readonly button: number;
+    },
+  ) => {
+    const forceExternal =
+      event !== undefined &&
+      (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1);
+    const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
+    if (forceExternal || !canOpenLinksInApp(threadRef)) {
+      openExternalUrl(url);
+      return;
+    }
+    const hostRef = rightPanelHostRef(threadRef);
+    const previewState = readThreadPreviewState(hostRef);
+    const openTabs = Object.values(previewState.sessions)
+      .filter((session) => !previewState.closingTabIds.has(session.tabId))
+      .map((session) => ({
+        tabId: session.tabId,
+        navStatus: previewNavStatus(session, previewState.desktopByTabId[session.tabId] ?? null),
+      }));
+    const existingTab = findHotbedPreviewTab(openTabs, url);
+    if (existingTab !== null) {
+      useRightPanelStore.getState().openBrowser(hostRef, existingTab.tabId);
+      return;
+    }
+    const outcome = await openUrlInPreview({
+      threadRef,
+      url,
+      openPreview,
+    });
+    if (outcome._tag === "Failure" && !isAtomCommandInterrupted(outcome)) {
+      openExternalUrl(url);
+    }
   };
 
   const stop = async (command: HotbedThreadCommand) => {
@@ -204,7 +254,13 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
                 variant="ghost"
                 part="meta"
                 aria-label={gt`Open Hotbed session ${{ session: data.sessionId }} in Cockpit`}
-                onClick={() => openExternalUrl(sessionUrl)}
+                onClick={(event) => void openHotbedUrl(sessionUrl, event)}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    openExternalUrl(sessionUrl);
+                  }
+                }}
               >
                 <span className="max-w-28 truncate">{data.sessionId}</span>
                 <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
@@ -251,8 +307,14 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
                       part="row"
                       multiline
                       disabled={url === null}
-                      onClick={() => {
-                        if (url) openExternalUrl(url);
+                      onClick={(event) => {
+                        if (url) void openHotbedUrl(url, event);
+                      }}
+                      onAuxClick={(event) => {
+                        if (url && event.button === 1) {
+                          event.preventDefault();
+                          openExternalUrl(url);
+                        }
                       }}
                     />
                   }

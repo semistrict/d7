@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  findHotbedPreviewTab,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
   hotbedCommandSubtitle,
@@ -65,6 +66,7 @@ import { useElapsedClock, useSecondClock } from "../../lib/useSecondClock.ts";
 import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview.ts";
 import { useReconciledThreadPullRequests } from "../../state/pullRequestObservations.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -677,6 +679,11 @@ export function ThreadBackgroundWorkScreen() {
     environmentServerConfigsAtom,
     (configs) => configs.get(environmentId)?.environment.capabilities.hotbedCommands === true,
   );
+  const serverBrowserEnabled = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) => configs.get(environmentId)?.environment.capabilities.serverBrowser === true,
+  );
+  const canOpenPreview = useAtomValue(previewEnvironment.open.permissionAtom(environmentId));
   const hotbedAtom = serverEnvironment.hotbedThreadCommands({
     environmentId,
     input: { threadId: threadRef.threadId },
@@ -686,11 +693,65 @@ export function ThreadBackgroundWorkScreen() {
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
   const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
+    environmentId,
+    threadId: threadRef.threadId,
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
+  });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
     serverEnvironment.stopHotbedCommand.permissionAtom(environmentId),
   );
   const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
+  const openHotbedUrl = useCallback(
+    async (url: string) => {
+      if (!serverBrowserEnabled || !canOpenPreview) {
+        openUrl(url);
+        return;
+      }
+      const existingTab = findHotbedPreviewTab(serverBrowserTabs, url);
+      if (existingTab !== null) {
+        navigation.replace("ThreadBrowserPreview", {
+          environmentId,
+          threadId: threadRef.threadId,
+          tabId: existingTab.tabId,
+        });
+        return;
+      }
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        previewEnvironment.open,
+        {
+          environmentId,
+          input: {
+            threadId: threadRef.threadId,
+            url,
+            runtime: "server",
+          },
+        },
+        { reportFailure: false },
+      );
+      if (result._tag === "Success") {
+        navigation.replace("ThreadBrowserPreview", {
+          environmentId,
+          threadId: threadRef.threadId,
+          tabId: result.value.tabId,
+        });
+        return;
+      }
+      if (!isAtomCommandInterrupted(result)) {
+        openUrl(url);
+      }
+    },
+    [
+      canOpenPreview,
+      environmentId,
+      navigation,
+      serverBrowserEnabled,
+      serverBrowserTabs,
+      threadRef.threadId,
+    ],
+  );
   const stopHotbedCommand = useCallback(
     async (command: HotbedThreadCommand) => {
       if (stoppingHotbedId !== null) return;
@@ -923,7 +984,7 @@ export function ThreadBackgroundWorkScreen() {
               <SectionTitle text={m(msg("Hotbed"))} />
               {hotbedData?.sessionId && hotbedSessionUrl ? (
                 <Pressable
-                  onPress={() => openUrl(hotbedSessionUrl)}
+                  onPress={() => void openHotbedUrl(hotbedSessionUrl)}
                   layout={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -956,7 +1017,7 @@ export function ThreadBackgroundWorkScreen() {
                   <Pressable
                     disabled={url === null}
                     onPress={() => {
-                      if (url) openUrl(url);
+                      if (url) void openHotbedUrl(url);
                     }}
                     layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
                   >

@@ -1,7 +1,17 @@
+import {
+  hotbedControllerForDockyardOrigin,
+  isLikelyHotbedOrigin,
+  parseHotbedTokenJson,
+  safeUrlOrigin,
+  shouldAttachHotbedAuthHeader,
+  type HotbedControllerAuth,
+} from "@t3tools/shared/hotbedAuth";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { Certificate, Session, WebContents } from "electron";
 import { app, BrowserWindow, session, systemPreferences } from "electron";
 import { msg } from "gt-i18n";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -9,8 +19,11 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -25,6 +38,18 @@ const PREVIEW_PARTITION_PREFIX = "persist:t3code-preview-";
 /** Ephemeral partitions omit persist: but retain a product prefix so the webview gate recognizes them. */
 const PREVIEW_EPHEMERAL_PARTITION_PREFIX = "t3code-preview-ephemeral-";
 const PROFILE_PARTITION_MARKER = "profile-";
+const HOTBED_TOKEN_HIT_TTL_MS = 60_000;
+const HOTBED_TOKEN_MISS_TTL_MS = 15_000;
+const HOTBED_TOKEN_JQ = "{controller,token}";
+
+/** Optional override for Hotbed ambient auth lookup in tests. */
+export const DesktopHotbedAuthProvider =
+  Context.Reference<Effect.Effect<HotbedControllerAuth | null> | null>(
+    "@t3tools/desktop/preview/DesktopHotbedAuthProvider",
+    {
+      defaultValue: () => null,
+    },
+  );
 
 export type BrowserSessionPartitionNamespace = "profile";
 
@@ -355,7 +380,87 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const hostEnv = yield* Effect.serviceOption(HostProcess.Environment);
+  const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+  const hotbedAuthOverride = yield* DesktopHotbedAuthProvider;
+  const runtimeContext = yield* Effect.context<never>();
+  const runFork = Effect.runForkWith(runtimeContext);
+  const runPromise = Effect.runPromiseWith(runtimeContext);
+  const configuredHotbedController = (): string | null => {
+    if (Option.isNone(hostEnv)) return null;
+    const explicit = hostEnv.value.HOTBED_CONTROLLER?.trim();
+    if (explicit) return explicit;
+    const dockyard = hostEnv.value.T3_DOCKYARD_ORIGIN?.trim();
+    return dockyard ? (hotbedControllerForDockyardOrigin(dockyard) ?? null) : null;
+  };
+  const readHotbedAuthEffect: Effect.Effect<HotbedControllerAuth | null> =
+    hotbedAuthOverride !== null
+      ? hotbedAuthOverride.pipe(Effect.orElseSucceed(() => null))
+      : Effect.gen(function* () {
+          if (Option.isNone(spawner) || Option.isNone(hostEnv)) return null;
+          if (hostEnv.value.T3CODE_HOTBED === "0") return null;
+          const command = yield* resolveCommandPath("hotbed").pipe(
+            Effect.provideService(HostProcess.Environment, hostEnv.value),
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+          if (!command || !path.isAbsolute(command)) return null;
+          const controller = configuredHotbedController();
+          const stdout = yield* spawner.value
+            .string(
+              ChildProcess.make(command, ["token", "--jq", HOTBED_TOKEN_JQ], {
+                env: {
+                  ...hostEnv.value,
+                  HOTBED_SESSION: "",
+                  ...(controller ? { HOTBED_CONTROLLER: controller } : {}),
+                },
+                stdout: "pipe",
+                stderr: "ignore",
+              }),
+            )
+            .pipe(
+              Effect.timeout("3 seconds"),
+              Effect.orElseSucceed(() => null),
+            );
+          return stdout === null ? null : parseHotbedTokenJson(stdout);
+        }).pipe(Effect.orElseSucceed(() => null));
+
+  let hotbedAuthCache: {
+    readonly value: HotbedControllerAuth | null;
+    readonly expiresAt: number;
+  } | null = null;
+  let lastKnownHotbedOrigin: string | null = null;
+  let hotbedAuthInFlight: Promise<HotbedControllerAuth | null> | null = null;
+  const hotbedAuthEnabled =
+    hotbedAuthOverride !== null || (Option.isSome(spawner) && Option.isSome(hostEnv));
+  const runSync = Effect.runSyncWith(runtimeContext);
+  const nowClockMs = () => runSync(Clock.currentTimeMillis);
+  const peekHotbedAuth = () => {
+    const now = nowClockMs();
+    if (hotbedAuthCache !== null && now < hotbedAuthCache.expiresAt) {
+      return { fresh: true as const, value: hotbedAuthCache.value };
+    }
+    return { fresh: false as const, lastOrigin: lastKnownHotbedOrigin };
+  };
+  const refreshHotbedAuth = (): Promise<HotbedControllerAuth | null> => {
+    if (!hotbedAuthEnabled) return Promise.resolve(null);
+    if (hotbedAuthInFlight !== null) return hotbedAuthInFlight;
+    const pending = runPromise(readHotbedAuthEffect)
+      .catch(() => null)
+      .then((value) => {
+        if (value !== null) lastKnownHotbedOrigin = value.origin;
+        hotbedAuthCache = {
+          value,
+          expiresAt:
+            nowClockMs() + (value !== null ? HOTBED_TOKEN_HIT_TTL_MS : HOTBED_TOKEN_MISS_TTL_MS),
+        };
+        if (hotbedAuthInFlight === pending) hotbedAuthInFlight = null;
+        return value;
+      });
+    hotbedAuthInFlight = pending;
+    return pending;
+  };
   // One prompt at a time, so a page cannot stack dialogs by looping a deep link.
   let permissionPromptOpen = false;
   let mediaRecoveryOpen = false;
@@ -924,10 +1029,16 @@ ${{ url: truncateForPrompt(url) }}`),
           );
           const clientHints = lowEntropyClientHints(process.versions.chrome, platform);
           const electronUserAgent = session.defaultSession.getUserAgent();
+          if (persistent && hotbedAuthEnabled) {
+            void refreshHotbedAuth();
+          }
           // Electron adds client hints to subresources only; sites that compare them across a session reject navigations without them.
           browserSession.webRequest.onBeforeSendHeaders(
             { urls: ["http://*/*", "https://*/*"] },
-            ({ url, resourceType, requestHeaders }, callback) => {
+            (
+              { url, method, resourceType, referrer, requestHeaders, frame, webContents },
+              callback,
+            ) => {
               let next = requestHeaders;
               if (
                 (resourceType === "mainFrame" || resourceType === "subFrame") &&
@@ -939,6 +1050,55 @@ ${{ url: truncateForPrompt(url) }}`),
               if (isGoogleSignInUrl(url)) {
                 const name = Object.keys(next).find((key) => key.toLowerCase() === "user-agent");
                 if (name !== undefined) next = { ...next, [name]: electronUserAgent };
+              }
+              const finishWithHotbedAuth = (auth: HotbedControllerAuth | null) => {
+                let finalHeaders = next;
+                if (auth !== null) {
+                  let frameUrl: string | undefined;
+                  try {
+                    frameUrl = frame?.url;
+                  } catch {
+                    frameUrl = undefined;
+                  }
+                  const webContentsUrl =
+                    webContents && !webContents.isDestroyed() ? webContents.getURL() : undefined;
+                  const frameOrigin =
+                    safeUrlOrigin(frameUrl) ??
+                    safeUrlOrigin(webContentsUrl) ??
+                    safeUrlOrigin(referrer);
+                  if (
+                    shouldAttachHotbedAuthHeader({
+                      requestUrl: url,
+                      controllerOrigin: auth.origin,
+                      method,
+                      isMainFrameNavigation: resourceType === "mainFrame",
+                      ...(frameOrigin !== null ? { frameOrigin } : {}),
+                      headers: finalHeaders,
+                    })
+                  ) {
+                    finalHeaders = { ...finalHeaders, Authorization: `Bearer ${auth.token}` };
+                  }
+                }
+                callback(finalHeaders === requestHeaders ? {} : { requestHeaders: finalHeaders });
+              };
+              if (!persistent || !hotbedAuthEnabled) {
+                callback(next === requestHeaders ? {} : { requestHeaders: next });
+                return;
+              }
+              const cached = peekHotbedAuth();
+              if (cached.fresh) {
+                finishWithHotbedAuth(cached.value);
+                return;
+              }
+              const requestOrigin = safeUrlOrigin(url);
+              const shouldAwait =
+                requestOrigin !== null &&
+                (cached.lastOrigin !== null
+                  ? requestOrigin === cached.lastOrigin
+                  : isLikelyHotbedOrigin(url, configuredHotbedController()));
+              if (shouldAwait) {
+                void refreshHotbedAuth().then(finishWithHotbedAuth);
+                return;
               }
               callback(next === requestHeaders ? {} : { requestHeaders: next });
             },

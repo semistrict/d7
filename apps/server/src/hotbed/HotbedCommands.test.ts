@@ -479,4 +479,35 @@ describe("HotbedCommands", () => {
       });
     },
   );
+
+  it.effect("reads and caches Hotbed controller auth from hotbed token", () => {
+    let calls = 0;
+    return withHotbedCommands(
+      (input) => {
+        calls += 1;
+        expect(input.args).toEqual(["token", "--jq", "{controller,token}"]);
+        return Effect.succeed(
+          makeRunOutput({
+            code: 0,
+            stdout: JSON.stringify({
+              controller: "https://hotbed.example.org/",
+              token: "hbo_secret_token",
+            }),
+          }),
+        );
+      },
+      Effect.gen(function* () {
+        const service = yield* HotbedCommands.HotbedCommands;
+        const first = yield* service.getControllerAuth;
+        const second = yield* service.getControllerAuth;
+        expect(first).toEqual({
+          origin: "https://hotbed.example.org",
+          token: "hbo_secret_token",
+        });
+        expect(second).toEqual(first);
+        expect(calls).toBe(1);
+      }),
+      { dockyardOrigin: "https://d7.example.org" },
+    );
+  });
 });
