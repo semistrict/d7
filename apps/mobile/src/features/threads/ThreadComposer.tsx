@@ -1,4 +1,5 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { recordThreadInteraction } from "../../connection/background-activity";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -1196,6 +1197,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   dictationEdit={voiceInput.dictationEdit}
                   onChangeText={(text) => {
                     perfProbe?.key();
+                    if (!props.isDraft && props.selectedThread !== null) {
+                      recordThreadInteraction({
+                        environmentId: props.environmentId,
+                        threadId: props.selectedThread.id,
+                      });
+                    }
                     // Native readOnly blocks new input. Events already accepted before a queued send still belong to this draft.
                     if (composerLocked || !ownsActiveDraft()) return;
                     // Mobile has no Tab key; a leading space has no other use in an empty draft.

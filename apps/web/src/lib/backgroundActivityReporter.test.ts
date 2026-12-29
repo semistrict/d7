@@ -4,12 +4,13 @@ import {
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import type { ClientActivityReportInput } from "@t3tools/contracts/background";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -34,6 +35,7 @@ vi.mock("@t3tools/client-runtime/rpc", async (importOriginal) => {
 import {
   layer,
   observeBackgroundActivitySubscription,
+  registerThreadInteractionSurface,
   retainedBackgroundScopes,
 } from "./backgroundActivityReporter.ts";
 
@@ -791,6 +793,193 @@ describe("layer", () => {
             yield* release;
           }),
         );
+      }),
+  );
+
+  it.effect(
+    "reports throttled fresh user interactions even right after a stale periodic heartbeat",
+    () =>
+      Effect.gen(function* () {
+        const entries = yield* SubscriptionRef.make(
+          new Map([[EnvironmentId.make("environment-interaction-test"), { enabled: true }]]),
+        );
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run: () => Effect.void,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        yield* Layer.build(
+          layer.pipe(
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+
+        // Initial report at t=0.25s and stale periodic heartbeat at t=75.25s.
+        yield* TestClock.adjust("76 seconds");
+        expect(reports).toHaveLength(2);
+        const initialInteractionAt = DateTime.toEpochMillis(reports[0]!.lastInteractionAt!);
+        expect(DateTime.toEpochMillis(reports[1]!.lastInteractionAt!)).toBe(initialInteractionAt);
+
+        // User starts typing 5s after the stale heartbeat (inside the 15s unchanged skip window);
+        // the fresh interaction still reports promptly.
+        yield* TestClock.adjust("4 seconds");
+        windowTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        expect(reports).toHaveLength(3);
+        const firstInteractionAt = DateTime.toEpochMillis(reports[2]!.lastInteractionAt!);
+        expect(firstInteractionAt).toBeGreaterThan(initialInteractionAt);
+
+        // Rapid follow-up interactions within 15s stay throttled.
+        yield* TestClock.adjust("5 seconds");
+        windowTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        expect(reports).toHaveLength(3);
+
+        // Once 15s have passed since the previous interaction report, the next interaction sends.
+        yield* TestClock.adjust("10 seconds");
+        windowTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        expect(reports).toHaveLength(4);
+        expect(DateTime.toEpochMillis(reports[3]!.lastInteractionAt!)).toBeGreaterThan(
+          firstInteractionAt,
+        );
+      }),
+  );
+
+  it.effect(
+    "attributes thread interactions per container/pop-out, preserves multi-thread input, isolates throttling across environments, and supersedes slow in-flight heartbeats",
+    () =>
+      Effect.gen(function* () {
+        const envA = EnvironmentId.make("environment-surface-a");
+        const envB = EnvironmentId.make("environment-surface-b");
+        const mainThread = ThreadId.make("thread-main");
+        const popoutThread = ThreadId.make("thread-popout");
+        const envBThread = ThreadId.make("thread-env-b");
+        const entries = yield* SubscriptionRef.make(
+          new Map([
+            [envA, { enabled: true }],
+            [envB, { enabled: true }],
+          ]),
+        );
+
+        let blockFirstEnvAHeartbeat = false;
+        const releaseBlockedHeartbeat = yield* Deferred.make<void>();
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run: (environmentId: EnvironmentId) => {
+            if (environmentId === envA && blockFirstEnvAHeartbeat) {
+              blockFirstEnvAHeartbeat = false;
+              return Deferred.await(releaseBlockedHeartbeat);
+            }
+            return Effect.void;
+          },
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        yield* Layer.build(
+          layer.pipe(
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+
+        // Initial reports at t=0.25s carry no thread interactions.
+        yield* TestClock.adjust("1 second");
+        expect(reports.every((r) => r.threadInteractions === undefined)).toBe(true);
+
+        // Simulate a chat root container, a side-chat pane inside it, and an outside sidebar target.
+        const chatInsideNode = { nodeType: 1, closest: () => null } as unknown as Element;
+        const sideChatNode = {
+          nodeType: 1,
+          closest: (selector: string) => (selector === "[data-side-chat-pane]" ? {} : null),
+        } as unknown as Element;
+        const sidebarNode = { nodeType: 1, closest: () => null } as unknown as Element;
+        const chatContainer = {
+          contains: (node: unknown) => node === chatInsideNode || node === sideChatNode,
+        } as unknown as Element;
+
+        const dispatchWithTarget = (target: EventTarget, eventTarget: unknown) => {
+          const event = new Event("pointerdown");
+          Object.defineProperty(event, "target", { value: eventTarget });
+          target.dispatchEvent(event);
+        };
+
+        const popoutTarget = new EventTarget();
+        const popoutWindow = {
+          addEventListener: popoutTarget.addEventListener.bind(popoutTarget),
+          removeEventListener: popoutTarget.removeEventListener.bind(popoutTarget),
+        } as unknown as Window;
+
+        const unregisterMain = registerThreadInteractionSurface(
+          window,
+          envA,
+          mainThread,
+          chatContainer,
+        );
+        const unregisterPopout = registerThreadInteractionSurface(popoutWindow, envA, popoutThread);
+
+        // Events inside the embedded side-chat pane or outside sidebar must NOT reset mainThread.
+        yield* TestClock.adjust("16 seconds");
+        reports.length = 0;
+        dispatchWithTarget(windowTarget, sideChatNode);
+        dispatchWithTarget(windowTarget, sidebarNode);
+        yield* TestClock.adjust("1 second");
+        expect(reports.every((r) => r.threadInteractions === undefined)).toBe(true);
+
+        // Interacting in both mainThread and popoutThread within the debounce window retains BOTH.
+        reports.length = 0;
+        dispatchWithTarget(windowTarget, chatInsideNode);
+        popoutTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        const envAReport = reports.find((r) => r.environmentId === envA);
+        const envBReport = reports.find((r) => r.environmentId === envB);
+        expect(envAReport?.threadInteractions?.map((t) => t.threadId).toSorted()).toEqual([
+          mainThread,
+          popoutThread,
+        ]);
+        expect(envBReport?.threadInteractions).toBeUndefined();
+
+        // Switching to envB/envBThread immediately after envA activity is NOT throttled by envA.
+        unregisterMain();
+        const unregisterEnvB = registerThreadInteractionSurface(window, envB, envBThread);
+        reports.length = 0;
+        windowTarget.dispatchEvent(new Event("keydown"));
+        yield* TestClock.adjust("1 second");
+        expect(
+          reports.find((r) => r.environmentId === envB)?.threadInteractions?.map((t) => t.threadId),
+        ).toEqual([envBThread]);
+        unregisterEnvB();
+
+        // Re-register mainThread on envA; a slow in-flight periodic heartbeat must NOT block a
+        // fresh thread interaction from dispatching immediately.
+        const unregisterMainAgain = registerThreadInteractionSurface(
+          window,
+          envA,
+          mainThread,
+          chatContainer,
+        );
+        blockFirstEnvAHeartbeat = true;
+        // Currently at t=20s; advance 54s to t=74s, then cross the t=75.25s periodic heartbeat.
+        yield* TestClock.adjust("54 seconds");
+        reports.length = 0;
+        yield* TestClock.adjust("2 seconds");
+        expect(reports.filter((r) => r.environmentId === envA)).toHaveLength(1);
+        expect(reports.find((r) => r.environmentId === envA)?.threadInteractions).toBeUndefined();
+
+        // While the stale heartbeat is still blocked in flight, user interacts on mainThread.
+        dispatchWithTarget(windowTarget, chatInsideNode);
+        yield* TestClock.adjust("1 second");
+        const envAReportsDuringFlight = reports.filter((r) => r.environmentId === envA);
+        expect(envAReportsDuringFlight).toHaveLength(2);
+        expect(envAReportsDuringFlight[1]?.threadInteractions?.map((t) => t.threadId)).toEqual([
+          mainThread,
+        ]);
+
+        // Unblocking the superseded stale heartbeat later must not trigger extra reports.
+        yield* Deferred.succeed(releaseBlockedHeartbeat, undefined);
+        yield* TestClock.adjust("1 second");
+        expect(reports.filter((r) => r.environmentId === envA)).toHaveLength(2);
+
+        unregisterMainAgain();
+        unregisterPopout();
       }),
   );
 });

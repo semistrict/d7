@@ -1,4 +1,5 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { recordThreadInteraction } from "../../connection/background-activity";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -1906,7 +1907,11 @@ function ThreadDetailBody(
   } satisfies Omit<ComponentProps<typeof ThreadFeed>, "feed">;
 
   return (
-    <View className="flex-1" onLayout={handleScreenLayout}>
+    <View
+      className="flex-1"
+      onLayout={handleScreenLayout}
+      onTouchStart={() => recordThreadInteraction(props.selectedThreadDetailRef)}
+    >
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (

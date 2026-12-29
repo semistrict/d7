@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts/settings";
 import { UserQuestionId, type UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -31,6 +32,7 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ClientActivity from "../environment/ClientActivity.ts";
 import * as UserQuestions from "../questions/UserQuestions.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -498,6 +500,7 @@ describe("IdleGuidanceReactor", () => {
     readonly records?: IdleGuidanceRecords;
     readonly shell?: IdleGuidanceShell | null;
     readonly questions?: ReadonlyArray<UserQuestionRecord>;
+    readonly onGetThreadRecords?: () => Effect.Effect<void>;
     readonly hasMcpSession?: boolean;
     readonly hasPendingWake?: boolean;
     readonly owesBackgroundWake?: boolean;
@@ -530,7 +533,10 @@ describe("IdleGuidanceReactor", () => {
       ProjectionStore.ProjectionStoreV2,
       ProjectionStore.ProjectionStoreV2.of({
         getThread: () => Effect.succeed(records.thread),
-        getThreadRecords: () => Effect.succeed(records),
+        getThreadRecords: () =>
+          options.onGetThreadRecords === undefined
+            ? Effect.succeed(records)
+            : options.onGetThreadRecords().pipe(Effect.as(records)),
         getThreadShell: () => Effect.succeed(shell),
       } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
     );
@@ -578,67 +584,211 @@ describe("IdleGuidanceReactor", () => {
       } as unknown as UserQuestions.UserQuestions["Service"]),
     );
 
+    const baseLayer = Layer.mergeAll(
+      orchestratorLayer,
+      projectionLayer,
+      settingsLayer,
+      providerSessionsLayer,
+      mcpSessionsLayer,
+      userQuestionsLayer,
+      ...(options.delayMs === undefined
+        ? []
+        : [Layer.succeed(IdleGuidanceReactor.IdleGuidanceDelayMs, options.delayMs)]),
+    );
+
     return IdleGuidanceReactor.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          orchestratorLayer,
-          projectionLayer,
-          settingsLayer,
-          providerSessionsLayer,
-          mcpSessionsLayer,
-          userQuestionsLayer,
-          Layer.succeed(IdleGuidanceReactor.IdleGuidanceDelayMs, options.delayMs ?? 5_000),
-        ),
-      ),
+      Layer.provide(baseLayer),
+      Layer.provideMerge(ClientActivity.layer),
     );
   }
 
-  it.effect("prompts once after the settle delay when enabled and eligible", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const dispatched: Array<OrchestrationV2Command> = [];
-      const eventsPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
-      const data = baseRecords();
+  it.effect(
+    "prompts once after the default 2-minute inactivity delay when enabled and eligible",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const eventsPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const data = baseRecords();
 
-      yield* Effect.gen(function* () {
-        const reactor = yield* IdleGuidanceReactor.IdleGuidanceReactor;
-        yield* reactor.start();
-        yield* Effect.yieldNow;
+        yield* Effect.gen(function* () {
+          const reactor = yield* IdleGuidanceReactor.IdleGuidanceReactor;
+          yield* reactor.start();
+          yield* Effect.yieldNow;
 
-        yield* PubSub.publish(eventsPubSub, {
-          id: EventId.make("evt-completed-1"),
-          type: "run.updated",
-          threadId,
-          runId,
-          occurredAt: at(),
-          payload: data.runs[0]!,
-        });
-        yield* TestClock.adjust("4 seconds");
-        expect(dispatched).toHaveLength(0);
-
-        yield* TestClock.adjust("2 seconds");
-        expect(dispatched).toHaveLength(1);
-        const cmd = dispatched[0]!;
-        expect(cmd.type).toBe("message.dispatch");
-        if (cmd.type === "message.dispatch") {
-          expect(cmd.commandId).toBe(idleGuidanceCommandId(threadId, runId));
-          expect(cmd.messageId).toBe(idleGuidanceMessageId(threadId, runId));
-          expect(cmd.text).toBe(IDLE_GUIDANCE_PROMPT);
-          expect(cmd.createdBy).toBe("agent");
-          expect(cmd.creationSource).toBe("server");
-          expect(cmd.dispatchMode).toEqual({ type: "start_immediately" });
-          expect(cmd.notification).toEqual({
-            source: { kind: "system" },
-            outcome: "updated",
-            summary: IDLE_GUIDANCE_SUMMARY,
-            detail: IDLE_GUIDANCE_PROMPT,
+          yield* PubSub.publish(eventsPubSub, {
+            id: EventId.make("evt-completed-1"),
+            type: "run.updated",
+            threadId,
+            runId,
+            occurredAt: at(),
+            payload: data.runs[0]!,
           });
-        }
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(makeTestLayer({ dispatched, eventsPubSub, records: data })),
-      );
-    }),
+          yield* TestClock.adjust("119 seconds");
+          expect(dispatched).toHaveLength(0);
+
+          yield* TestClock.adjust("1 second");
+          expect(dispatched).toHaveLength(1);
+          const cmd = dispatched[0]!;
+          expect(cmd.type).toBe("message.dispatch");
+          if (cmd.type === "message.dispatch") {
+            expect(cmd.commandId).toBe(idleGuidanceCommandId(threadId, runId));
+            expect(cmd.messageId).toBe(idleGuidanceMessageId(threadId, runId));
+            expect(cmd.text).toBe(IDLE_GUIDANCE_PROMPT);
+            expect(cmd.createdBy).toBe("agent");
+            expect(cmd.creationSource).toBe("server");
+            expect(cmd.dispatchMode).toEqual({ type: "start_immediately" });
+            expect(cmd.notification).toEqual({
+              source: { kind: "system" },
+              outcome: "updated",
+              summary: IDLE_GUIDANCE_SUMMARY,
+              detail: IDLE_GUIDANCE_PROMPT,
+            });
+          }
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeTestLayer({ dispatched, eventsPubSub, records: data })),
+        );
+      }),
+  );
+
+  it.effect(
+    "resets the 2-minute timer on thread interaction, preserves pre-hide input, and ignores timestamp-less renewals or other threads",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const eventsPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const data = baseRecords();
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* IdleGuidanceReactor.IdleGuidanceReactor;
+          const activity = yield* ClientActivity.ClientActivity;
+          yield* reactor.start();
+          yield* Effect.yieldNow;
+
+          yield* PubSub.publish(eventsPubSub, {
+            id: EventId.make("evt-completed-1"),
+            type: "run.updated",
+            threadId,
+            runId,
+            occurredAt: at(),
+            payload: data.runs[0]!,
+          });
+
+          // Fresh interaction on this thread at t=60s resets the deadline to t=180s.
+          yield* TestClock.adjust("60 seconds");
+          yield* activity.reportClientActivity("client-1", true, 0, {
+            hasInteractionTimestamp: true,
+            threadInteractions: [{ threadId, idleMs: 0 }],
+          });
+
+          // A hidden transition at t=150s that carries a fresh interaction timestamp must still
+          // reset the deadline to t=270s.
+          yield* TestClock.adjust("90 seconds");
+          expect(dispatched).toHaveLength(0);
+          yield* activity.reportClientActivity("client-1", false, 0, {
+            hasInteractionTimestamp: true,
+            threadInteractions: [{ threadId, idleMs: 0 }],
+          });
+
+          // A stale hidden heartbeat at t=225s reporting the t=150s interaction (idleMs=75s)
+          // must NOT reset the deadline.
+          yield* TestClock.adjust("75 seconds");
+          yield* activity.reportClientActivity("client-1", false, 75_000, {
+            hasInteractionTimestamp: true,
+            threadInteractions: [{ threadId, idleMs: 75_000 }],
+          });
+
+          // A timestamp-less lease renewal (e.g. idle mobile heartbeat) must NOT reset it.
+          yield* activity.reportClientActivity("mobile-1", true, 0);
+
+          // Activity on a different thread must NOT reset this thread's timer.
+          yield* activity.recordActivity("client-2", ThreadId.make("other-thread"));
+          yield* activity.reportClientActivity("client-2", true, 0, {
+            hasInteractionTimestamp: true,
+            threadInteractions: [{ threadId: ThreadId.make("other-thread"), idleMs: 0 }],
+          });
+
+          // t=269s: still within 2 minutes of the t=150s interaction.
+          yield* TestClock.adjust("44 seconds");
+          expect(dispatched).toHaveLength(0);
+
+          // t=270s: 2 full minutes after the last real interaction on this thread.
+          yield* TestClock.adjust("1 second");
+          expect(dispatched).toHaveLength(1);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeTestLayer({ dispatched, eventsPubSub, records: data })),
+        );
+      }),
+  );
+
+  it.effect(
+    "rechecks thread activity after async eligibility reads and defers dispatch if input arrived",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const eventsPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const data = baseRecords();
+        const firstReadStarted = yield* Deferred.make<void>();
+        const releaseFirstRead = yield* Deferred.make<void>();
+        let readCount = 0;
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* IdleGuidanceReactor.IdleGuidanceReactor;
+          const activity = yield* ClientActivity.ClientActivity;
+          yield* reactor.start();
+          yield* Effect.yieldNow;
+
+          yield* PubSub.publish(eventsPubSub, {
+            id: EventId.make("evt-completed-1"),
+            type: "run.updated",
+            threadId,
+            runId,
+            occurredAt: at(),
+            payload: data.runs[0]!,
+          });
+
+          // Reach initial 2m deadline; eligibility read pauses in flight.
+          yield* TestClock.adjust("120 seconds");
+          yield* Deferred.await(firstReadStarted);
+
+          // User interacts on the thread while the async read is in flight.
+          yield* activity.recordActivity("client-1", threadId);
+          yield* Deferred.succeed(releaseFirstRead, undefined);
+          yield* Effect.yieldNow;
+          expect(dispatched).toHaveLength(0);
+
+          // Another 119s later: still waiting out the reset 2-minute window.
+          yield* TestClock.adjust("119 seconds");
+          expect(dispatched).toHaveLength(0);
+
+          // At t=240s: 2 full minutes after the in-flight interaction, now dispatches.
+          yield* TestClock.adjust("1 second");
+          expect(dispatched).toHaveLength(1);
+          expect(readCount).toBe(2);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeTestLayer({
+              dispatched,
+              eventsPubSub,
+              records: data,
+              onGetThreadRecords: () => {
+                readCount += 1;
+                if (readCount === 1) {
+                  return Deferred.succeed(firstReadStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseFirstRead)),
+                  );
+                }
+                return Effect.void;
+              },
+            }),
+          ),
+        );
+      }),
   );
 
   it.effect("cancels the pending prompt when a new run starts during the settle window", () =>
@@ -661,17 +811,17 @@ describe("IdleGuidanceReactor", () => {
           occurredAt: at(),
           payload: data.runs[0]!,
         });
-        yield* TestClock.adjust("2 seconds");
+        yield* TestClock.adjust("30 seconds");
 
         yield* PubSub.publish(eventsPubSub, {
           id: EventId.make("evt-new-run"),
           type: "run.created",
           threadId,
           runId: RunId.make("run-2"),
-          occurredAt: at(2_000),
+          occurredAt: at(30_000),
           payload: { ...data.runs[0]!, id: RunId.make("run-2"), ordinal: 2, status: "starting" },
         });
-        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("3 minutes");
         expect(dispatched).toHaveLength(0);
       }).pipe(
         Effect.scoped,

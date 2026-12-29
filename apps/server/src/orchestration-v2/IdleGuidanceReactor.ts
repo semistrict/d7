@@ -1,6 +1,7 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -11,6 +12,7 @@ import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as ClientActivity from "../environment/ClientActivity.ts";
 import * as UserQuestions from "../questions/UserQuestions.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -25,9 +27,9 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
-// Short settle window after run completion so post-turn PR detection, checkpoint capture, and
-// immediate user replies land before deciding whether the thread stopped idle without a PR.
-const DEFAULT_IDLE_GUIDANCE_DELAY_MS = 5_000;
+// Wait for 2 minutes of inactivity on the thread before prompting, resetting whenever the user
+// interacts with the thread so active reading or typing is not interrupted.
+const DEFAULT_IDLE_GUIDANCE_DELAY_MS = 120_000;
 
 export class IdleGuidanceDelayMs extends Context.Reference<number>(
   "t3/orchestration-v2/IdleGuidanceReactor/DelayMs",
@@ -49,123 +51,159 @@ const make = Effect.gen(function* () {
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const mcpSessionsOption = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   const userQuestionsOption = yield* Effect.serviceOption(UserQuestions.UserQuestions);
+  const clientActivityOption = yield* Effect.serviceOption(ClientActivity.ClientActivity);
   const delayMs = yield* IdleGuidanceDelayMs;
 
   const evaluateCompletedRun: IdleGuidanceReactor["Service"]["evaluateCompletedRun"] = Effect.fn(
     "IdleGuidanceReactor.evaluateCompletedRun",
   )(
     function* (threadId: ThreadId, completedRunId: RunId) {
-      if (delayMs > 0) {
-        yield* Effect.sleep(Duration.millis(delayMs));
-      }
+      const startedWaitingAtMs = yield* Clock.currentTimeMillis;
+      let deadlineMs = startedWaitingAtMs + delayMs;
 
-      const currentSettings = yield* settings.getSettings;
-      if (!currentSettings.promptIdleAgentsForGuidance) return;
-
-      const thread = yield* projections.getThread(threadId);
-      if (
-        !resolveProjectProviderInstanceEnabled(
-          currentSettings,
-          thread.projectId,
-          thread.providerInstanceId,
-        )
-      ) {
-        return;
-      }
-
-      if (Option.isSome(mcpSessionsOption)) {
-        const mcpSession = yield* mcpSessionsOption.value.read(threadId);
-        // Only nudge threads whose active session exposes T3 MCP tools (`ask_user_question`).
-        if (mcpSession === undefined) return;
-        if (mcpSession.hasPendingWake !== undefined && (yield* mcpSession.hasPendingWake)) {
-          return;
+      const waitForInactivity = Effect.gen(function* () {
+        if (delayMs <= 0) return;
+        while (true) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          if (Option.isSome(clientActivityOption)) {
+            const threadActivityAt =
+              yield* clientActivityOption.value.lastThreadActivityAt(threadId);
+            if (threadActivityAt !== null && threadActivityAt > startedWaitingAtMs) {
+              deadlineMs = Math.max(deadlineMs, threadActivityAt + delayMs);
+            }
+          }
+          const remainingMs = deadlineMs - nowMs;
+          if (remainingMs <= 0) break;
+          yield* Effect.sleep(Duration.millis(remainingMs));
         }
-      }
-
-      const activeProviderThreadIds =
-        thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
-      const [records, shell, questionsResult] = yield* Effect.all([
-        projections.getThreadRecords(
-          threadId,
-          [
-            "runs",
-            "messages",
-            "providerThreads",
-            "runtimeRequests",
-            "turnItems",
-            "contextTransfers",
-          ],
-          {
-            messageRoles: ["user"],
-            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-            turnItemStatuses: ["pending", "running", "waiting"],
-            runStatuses: ["preparing", "queued", "starting", "running", "waiting", "rolled_back"],
-            includeLatestRun: true,
-            providerThreadIds: activeProviderThreadIds,
-            runtimeRequestStatuses: ["pending"],
-            contextTransferStatuses: ["pending"],
-          },
-        ),
-        projections.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null)),
-        Option.isSome(userQuestionsOption)
-          ? userQuestionsOption.value
-              .list({ threadId, includeResolved: true })
-              .pipe(Effect.map((result) => result.questions))
-          : Effect.succeed([]),
-      ]);
-
-      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-      const candidate = idleGuidanceCandidate({
-        records,
-        shell,
-        questions: questionsResult,
-        nowMs,
       });
-      if (candidate === null || candidate.runId !== completedRunId) return;
 
-      const latestRun = records.runs.find((run) => run.id === candidate.runId);
-      if (
-        latestRun?.checkpointId === null &&
-        (yield* orchestrator.hasUnsettledCheckpointCapture(threadId))
-      ) {
-        return;
-      }
+      while (true) {
+        yield* waitForInactivity;
 
-      if (candidate.providerThreadId !== null) {
-        const providerThread = records.providerThreads.find(
-          (entry) => entry.id === candidate.providerThreadId,
-        );
-        const session =
-          providerThread?.providerSessionId == null
-            ? Option.none()
-            : yield* providerSessions.get(providerThread.providerSessionId);
+        const currentSettings = yield* settings.getSettings;
+        if (!currentSettings.promptIdleAgentsForGuidance) return;
+
+        const thread = yield* projections.getThread(threadId);
         if (
-          providerThread !== undefined &&
-          Option.isSome(session) &&
-          session.value.owesBackgroundWake !== undefined &&
-          (yield* session.value.owesBackgroundWake(providerThread))
+          !resolveProjectProviderInstanceEnabled(
+            currentSettings,
+            thread.projectId,
+            thread.providerInstanceId,
+          )
         ) {
           return;
         }
-      }
 
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: idleGuidanceCommandId(threadId, candidate.runId),
-        messageId: idleGuidanceMessageId(threadId, candidate.runId),
-        threadId,
-        text: IDLE_GUIDANCE_PROMPT,
-        notification: {
-          source: { kind: "system" },
-          outcome: "updated",
-          summary: IDLE_GUIDANCE_SUMMARY,
-          detail: IDLE_GUIDANCE_PROMPT,
-        },
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "agent",
-        creationSource: "server",
-      });
+        if (Option.isSome(mcpSessionsOption)) {
+          const mcpSession = yield* mcpSessionsOption.value.read(threadId);
+          // Only nudge threads whose active session exposes T3 MCP tools (`ask_user_question`).
+          if (mcpSession === undefined) return;
+          if (mcpSession.hasPendingWake !== undefined && (yield* mcpSession.hasPendingWake)) {
+            return;
+          }
+        }
+
+        const activeProviderThreadIds =
+          thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
+        const [records, shell, questionsResult] = yield* Effect.all([
+          projections.getThreadRecords(
+            threadId,
+            [
+              "runs",
+              "messages",
+              "providerThreads",
+              "runtimeRequests",
+              "turnItems",
+              "contextTransfers",
+            ],
+            {
+              messageRoles: ["user"],
+              turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+              turnItemStatuses: ["pending", "running", "waiting"],
+              runStatuses: ["preparing", "queued", "starting", "running", "waiting", "rolled_back"],
+              includeLatestRun: true,
+              providerThreadIds: activeProviderThreadIds,
+              runtimeRequestStatuses: ["pending"],
+              contextTransferStatuses: ["pending"],
+            },
+          ),
+          projections.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null)),
+          Option.isSome(userQuestionsOption)
+            ? userQuestionsOption.value
+                .list({ threadId, includeResolved: true })
+                .pipe(Effect.map((result) => result.questions))
+            : Effect.succeed([]),
+        ]);
+
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const candidate = idleGuidanceCandidate({
+          records,
+          shell,
+          questions: questionsResult,
+          nowMs,
+        });
+        if (candidate === null || candidate.runId !== completedRunId) return;
+
+        const latestRun = records.runs.find((run) => run.id === candidate.runId);
+        if (
+          latestRun?.checkpointId === null &&
+          (yield* orchestrator.hasUnsettledCheckpointCapture(threadId))
+        ) {
+          return;
+        }
+
+        if (candidate.providerThreadId !== null) {
+          const providerThread = records.providerThreads.find(
+            (entry) => entry.id === candidate.providerThreadId,
+          );
+          const session =
+            providerThread?.providerSessionId == null
+              ? Option.none()
+              : yield* providerSessions.get(providerThread.providerSessionId);
+          if (
+            providerThread !== undefined &&
+            Option.isSome(session) &&
+            session.value.owesBackgroundWake !== undefined &&
+            (yield* session.value.owesBackgroundWake(providerThread))
+          ) {
+            return;
+          }
+        }
+
+        // Recheck thread activity immediately before dispatch in case input landed during async checks.
+        if (delayMs > 0 && Option.isSome(clientActivityOption)) {
+          const recheckNowMs = yield* Clock.currentTimeMillis;
+          const threadActivityAt = yield* clientActivityOption.value.lastThreadActivityAt(threadId);
+          if (
+            threadActivityAt !== null &&
+            threadActivityAt > startedWaitingAtMs &&
+            threadActivityAt + delayMs > recheckNowMs
+          ) {
+            deadlineMs = Math.max(deadlineMs, threadActivityAt + delayMs);
+            continue;
+          }
+        }
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: idleGuidanceCommandId(threadId, candidate.runId),
+          messageId: idleGuidanceMessageId(threadId, candidate.runId),
+          threadId,
+          text: IDLE_GUIDANCE_PROMPT,
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: IDLE_GUIDANCE_SUMMARY,
+            detail: IDLE_GUIDANCE_PROMPT,
+          },
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        return;
+      }
     },
     (effect, threadId) =>
       effect.pipe(
