@@ -23,6 +23,8 @@ export interface CloudPiGithubWorkspaceHost {
   readonly env: AppEnv;
   readonly getOwner: () => string | null;
   readonly getWorkspaceContext: (conversationId?: string) => CloudGithubWorkspaceContext | null;
+  /** Optional prefix (e.g. `"github_"`) when mounted alongside Linux VM workspace tools. */
+  readonly toolPrefix?: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly onToolStart?: (call: {
     readonly conversationId?: string;
@@ -199,7 +201,7 @@ async function readBoundedResponseBytes(
   return { bytes: combined, byteLength, truncated };
 }
 
-function decodeStrictUtf8OrThrowBinary(bytes: Uint8Array, truncated: boolean): string {
+export function decodeStrictUtf8OrThrowBinary(bytes: Uint8Array, truncated: boolean): string {
   if (bytes.includes(0)) {
     throw new Error("Cannot read binary file as UTF-8 (binary_file).");
   }
@@ -677,8 +679,14 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
     }
   };
 
+  const prefix = host.toolPrefix ?? "";
+  const lsToolName = `${prefix}ls`;
+  const readToolName = `${prefix}read`;
+  const findToolName = `${prefix}find`;
+  const grepToolName = `${prefix}grep`;
+
   const lsTool = defineTool({
-    name: "ls",
+    name: lsToolName,
     description:
       "List files and directories in the active cloned GitHub repository (or a specified GitHub repository) over HTTPS.",
     replay: "safe",
@@ -689,7 +697,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
     }),
     execute: (args, api) =>
       runTool(
-        "ls",
+        lsToolName,
         args,
         async (conversationId) => {
           const target = resolveRepoTarget(conversationId, args.repository, args.ref);
@@ -722,7 +730,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
   });
 
   const readTool = defineTool({
-    name: "read",
+    name: readToolName,
     description:
       "Read a file from the active cloned GitHub repository (or a specified GitHub repository) with 1-based line numbers.",
     replay: "safe",
@@ -735,7 +743,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
     }),
     execute: (args, api) =>
       runTool(
-        "read",
+        readToolName,
         args,
         async (conversationId) => {
           const target = resolveRepoTarget(conversationId, args.repository, args.ref);
@@ -766,7 +774,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
   });
 
   const findTool = defineTool({
-    name: "find",
+    name: findToolName,
     description:
       "Find files matching a path prefix or glob pattern in the active cloned GitHub repository.",
     replay: "safe",
@@ -779,7 +787,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
     }),
     execute: (args, api) =>
       runTool(
-        "find",
+        findToolName,
         args,
         async (conversationId) => {
           const target = resolveRepoTarget(conversationId, args.repository, args.ref);
@@ -816,7 +824,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
   });
 
   const grepTool = defineTool({
-    name: "grep",
+    name: grepToolName,
     description:
       "Search code on the default branch of the active cloned GitHub repository using GitHub Code Search (requires GitHub authentication).",
     replay: "safe",
@@ -828,7 +836,7 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
     }),
     execute: (args, api) =>
       runTool(
-        "grep",
+        grepToolName,
         args,
         async (conversationId) => {
           const target = resolveRepoTarget(conversationId, args.repository);
@@ -886,23 +894,25 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
   });
 
   return defineExtension({
-    name: "d7-cloud-github-workspace",
-    sections: [
-      section("cloud-workspace", () => {
-        const active = host.getWorkspaceContext();
-        if (active) {
-          return [
-            `You are running in Dockyard 7 Cloud for GitHub repository \`${active.repoFullName}\` (branch \`${active.ref}\`, workspace \`${active.workspaceRoot}\`).`,
-            `Use the \`ls\`, \`read\`, \`find\`, and \`grep\` tools to list, read, and search files in \`${active.repoFullName}\` directly over GitHub HTTPS (they default to \`${active.repoFullName}\` at \`${active.ref}\`).`,
-            "A Linux shell guest is not attached to this cloud deployment yet, so shell commands and local disk writes are unavailable. Never use `preview_open` with `file:///` to browse files.",
-          ].join("\n");
-        }
-        return [
-          "You are running in Dockyard 7 Cloud (no Linux shell guest is attached to this deployment yet).",
-          'Use `ls`, `read`, `find`, and `grep` to inspect files in the current thread\'s cloned GitHub repository (or pass `repository: "owner/repo"` to inspect another repository). Never use `preview_open` with `file:///` to browse files.',
-        ].join("\n");
-      }),
-    ],
+    name: prefix ? `d7-cloud-github-workspace-${prefix}` : "d7-cloud-github-workspace",
+    sections: prefix
+      ? []
+      : [
+          section("cloud-workspace", () => {
+            const active = host.getWorkspaceContext();
+            if (active) {
+              return [
+                `You are running in Dockyard 7 Cloud for GitHub repository \`${active.repoFullName}\` (branch \`${active.ref}\`, workspace \`${active.workspaceRoot}\`).`,
+                `Use the \`ls\`, \`read\`, \`find\`, and \`grep\` tools to list, read, and search files in \`${active.repoFullName}\` directly over GitHub HTTPS (they default to \`${active.repoFullName}\` at \`${active.ref}\`).`,
+                "A Linux shell guest is not attached to this cloud deployment yet, so shell commands and local disk writes are unavailable. Never use `preview_open` with `file:///` to browse files.",
+              ].join("\n");
+            }
+            return [
+              "You are running in Dockyard 7 Cloud (no Linux shell guest is attached to this deployment yet).",
+              'Use `ls`, `read`, `find`, and `grep` to inspect files in the current thread\'s cloned GitHub repository (or pass `repository: "owner/repo"` to inspect another repository). Never use `preview_open` with `file:///` to browse files.',
+            ].join("\n");
+          }),
+        ],
     tools: [lsTool, readTool, findTool, grepTool],
   });
 }

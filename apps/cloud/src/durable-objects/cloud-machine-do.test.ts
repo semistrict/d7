@@ -2318,4 +2318,212 @@ describe("CloudMachineDO", () => {
       fetchMock.mockRestore();
     }
   });
+
+  it("delegates exec, file I/O, GitHub materialization, and revoke cleanup to bound LINUX_VM_DO", async () => {
+    registerCloudMachineVmFactory(null);
+    const ctx = createDurableObjectState();
+    const writtenFiles = new Map<string, string>();
+    const materializedCalls: Array<{ owner: string; repo: string; destinationPath: string }> = [];
+    let destroyedCount = 0;
+
+    const fakeStub = {
+      async exec(cmd: string, args: ReadonlyArray<string> = []) {
+        return {
+          stdout: `linux-vm-do:${cmd} ${args.join(" ")}`,
+          stderr: "",
+          exitCode: 0,
+          signal: null,
+        };
+      },
+      async writeFile(path: string, contentBase64: string) {
+        writtenFiles.set(path, contentBase64);
+      },
+      async readFile(path: string) {
+        const b64 = writtenFiles.get(path);
+        if (!b64) return { exists: false };
+        return {
+          exists: true,
+          isDirectory: false,
+          contentBase64: b64,
+          sizeBytes: Buffer.from(b64, "base64").byteLength,
+          truncated: false,
+        };
+      },
+      async materializeGitHubRepo(input: { owner: string; repo: string; destinationPath: string }) {
+        materializedCalls.push({
+          owner: input.owner,
+          repo: input.repo,
+          destinationPath: input.destinationPath,
+        });
+        return {
+          status: "skipped_too_large" as const,
+          fileCount: 0,
+          byteCount: 0,
+          skippedFiles: 0,
+          detail: "Large repository browsable via GitHub tools.",
+        };
+      },
+      async flush() {},
+      async status() {
+        return {
+          booted: true,
+          cellId: "0000000000001/0000000000001",
+          cladefsBacked: true,
+          diskSizeBytes: 128 * 1024 * 1024,
+          memoryMiB: 48,
+        };
+      },
+      async destroy() {
+        destroyedCount += 1;
+      },
+    };
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://api.github.com/repos/semistrict/d7") {
+        return new Response(
+          JSON.stringify({
+            full_name: "semistrict/d7",
+            default_branch: "main",
+            private: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      const env = makeTestEnv({
+        LINUX_VM_DO: {
+          idFromName: (name: string) => ({ toString: () => `vm:${name}` }) as DurableObjectId,
+          get: () => fakeStub,
+        },
+        USER_PROFILE_DO: {
+          getByName: () => ({
+            getFreshForgeToken: async () => ({
+              provider: "github",
+              accessToken: "gho_vm_token",
+            }),
+            getProfile: async () => ({ login: "alice" }),
+            listCachedOrgs: async () => [],
+          }),
+        } as unknown as AppEnv["USER_PROFILE_DO"],
+      });
+
+      const machineDo = new CloudMachineDO(ctx, env);
+      expect(machineDo.enroll("usr_alice", "Dockyard Cloud VM", "env-cloud-vm-bound")).toBe(true);
+      const baseUrl = "https://m-c0d000000000000000000000000000000000000000000099.d7.example";
+      const key = await makeDpopKeyPair();
+      const issued = await machineDo.issueCredential("usr_alice", key.thumbprint);
+      const tokenRes = await machineDo.fetch(
+        new Request(`${baseUrl}/oauth/token`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            DPoP: await key.sign({ method: "POST", url: `${baseUrl}/oauth/token` }),
+          },
+          body: new URLSearchParams({ subject_token: issued!.credential }),
+        }),
+      );
+      const { access_token: accessToken } = (await tokenRes.json()) as { access_token: string };
+
+      // Direct /api/do/exec runs against LINUX_VM_DO without needing registerCloudMachineVmFactory.
+      const execUrl = `${baseUrl}/api/do/exec`;
+      const execRes = await machineDo.fetch(
+        new Request(execUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `DPoP ${accessToken}`,
+            DPoP: await key.sign({ method: "POST", url: execUrl, accessToken }),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ cmd: "uname", args: ["-a"] }),
+        }),
+      );
+      expect(execRes.status).toBe(200);
+      expect(await execRes.json()).toMatchObject({
+        exitCode: 0,
+        stdout: "linux-vm-do:uname -a",
+      });
+
+      // RPC writeFile + readFile use LINUX_VM_DO directly and return readOnly: false for VM files.
+      const messages: Array<string> = [];
+      let attachment: unknown = {};
+      const socket = {
+        send: (raw: string) => messages.push(raw),
+        close: () => {},
+        serializeAttachment: (next: unknown) => {
+          attachment = next;
+        },
+        deserializeAttachment: () => attachment,
+      } as unknown as WebSocket;
+
+      const rpcCall = async (id: string, tag: string, payload: Record<string, unknown>) => {
+        const startIdx = messages.length;
+        await machineDo.webSocketMessage(
+          socket,
+          JSON.stringify({ _tag: "Request", id, tag, payload }),
+        );
+        return messages
+          .slice(startIdx)
+          .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+          .find((m) => m._tag === "Exit" && m.requestId === id)?.exit as
+          | { _tag: string; value?: unknown }
+          | undefined;
+      };
+
+      const writeRes = await rpcCall("w1", WS_METHODS.projectsWriteFile, {
+        cwd: "/home/agent/workspace/d7",
+        relativePath: "notes.txt",
+        contents: "hello cladefs",
+      });
+      expect(writeRes?._tag).toBe("Success");
+      expect(writtenFiles.get("/home/agent/workspace/d7/notes.txt")).toBe(btoa("hello cladefs"));
+
+      const readRes = await rpcCall("r1", WS_METHODS.projectsReadFile, {
+        cwd: "/home/agent/workspace/d7",
+        relativePath: "notes.txt",
+      });
+      expect(readRes?._tag).toBe("Success");
+      expect(readRes?.value).toMatchObject({
+        relativePath: "notes.txt",
+        exists: true,
+        contents: "hello cladefs",
+        readOnly: false,
+      });
+
+      // Cloning uses LINUX_VM_DO.materializeGitHubRepo and handles skipped_too_large gracefully.
+      const cloneRes = await rpcCall("c1", WS_METHODS.sourceControlCloneRepository, {
+        provider: "github",
+        repository: "semistrict/d7",
+        destinationPath: "/home/agent/workspace/d7",
+      });
+      expect(cloneRes?._tag).toBe("Success");
+      expect(materializedCalls).toEqual([
+        { owner: "semistrict", repo: "d7", destinationPath: "/home/agent/workspace/d7" },
+      ]);
+
+      // Prefixed GitHub workspace tools coexist cleanly with Linux tools.
+      const ghExt = createCloudPiGithubWorkspaceExtension({
+        env,
+        getOwner: () => "usr_alice",
+        getWorkspaceContext: () => null,
+        toolPrefix: "github_",
+      });
+      expect(ghExt.tools!.map((t) => t.name)).toEqual([
+        "github_ls",
+        "github_read",
+        "github_find",
+        "github_grep",
+      ]);
+      expect(ghExt.sections).toEqual([]);
+
+      // Unlinking the cloud machine destroys the companion LINUX_VM_DO.
+      await machineDo.revoke("usr_alice");
+      expect(destroyedCount).toBe(1);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

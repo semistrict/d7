@@ -4,6 +4,25 @@ import type { DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop
 
 const DEFAULT_WORKSPACE_ROOT = "/home/agent/workspace";
 const MAX_TOOL_OUTPUT_CHARS = 32_000;
+const BASE64_WRITE_CHUNK_CHARS = 48_000;
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function base64ToUtf8(b64: string): string {
+  const bin = atob(b64.replace(/\s+/g, ""));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
 
 function truncateOutput(text: string): string {
   if (text.length <= MAX_TOOL_OUTPUT_CHARS) return text;
@@ -182,17 +201,45 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
         };
       }
       const absPath = resolvePath(root(conversationId), args.path);
-      const b64 = btoa(unescape(encodeURIComponent(args.content)));
+      const b64 = utf8ToBase64(args.content);
       const parent = absPath.slice(0, absPath.lastIndexOf("/")) || "/";
-      const res = await execBash(
-        `mkdir -p ${shellQuote(parent)} && printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
-        undefined,
-        undefined,
-        conversationId,
-      );
-      if ((res.exitCode ?? 0) !== 0) {
+      let writeErr: string | null = null;
+      if (b64.length <= BASE64_WRITE_CHUNK_CHARS) {
+        const res = await execBash(
+          `mkdir -p ${shellQuote(parent)} && printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
+          undefined,
+          undefined,
+          conversationId,
+        );
+        if ((res.exitCode ?? 0) !== 0) {
+          writeErr = res.stderr.trim() || `Failed to write ${absPath}`;
+        }
+      } else {
+        const initRes = await execBash(
+          `mkdir -p ${shellQuote(parent)} && : > ${shellQuote(absPath)}`,
+          undefined,
+          undefined,
+          conversationId,
+        );
+        if ((initRes.exitCode ?? 0) !== 0) {
+          writeErr = initRes.stderr.trim() || `Failed to create ${absPath}`;
+        }
+        for (let offset = 0; !writeErr && offset < b64.length; offset += BASE64_WRITE_CHUNK_CHARS) {
+          const chunk = b64.slice(offset, offset + BASE64_WRITE_CHUNK_CHARS);
+          const res = await execBash(
+            `printf '%s' ${shellQuote(chunk)} | base64 -d >> ${shellQuote(absPath)}`,
+            undefined,
+            undefined,
+            conversationId,
+          );
+          if ((res.exitCode ?? 0) !== 0) {
+            writeErr = res.stderr.trim() || `Failed to write ${absPath}`;
+          }
+        }
+      }
+      if (writeErr) {
         return {
-          output: [{ type: "text", text: res.stderr.trim() || `Failed to write ${absPath}` }],
+          output: [{ type: "text", text: writeErr }],
           isError: true,
         };
       }
@@ -250,7 +297,7 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
           isError: true,
         };
       }
-      const existing = decodeURIComponent(escape(atob(readRes.stdout.replace(/\s+/g, ""))));
+      const existing = base64ToUtf8(readRes.stdout);
       if (!existing.includes(args.oldText)) {
         return {
           output: [{ type: "text", text: `Target text not found in ${absPath}.` }],
@@ -272,16 +319,44 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
       const next = args.replaceAll
         ? existing.replaceAll(args.oldText, () => args.newText)
         : existing.replace(args.oldText, () => args.newText);
-      const b64 = btoa(unescape(encodeURIComponent(next)));
-      const writeRes = await execBash(
-        `printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
-        undefined,
-        undefined,
-        conversationId,
-      );
-      if ((writeRes.exitCode ?? 0) !== 0) {
+      const b64 = utf8ToBase64(next);
+      let writeErr: string | null = null;
+      if (b64.length <= BASE64_WRITE_CHUNK_CHARS) {
+        const writeRes = await execBash(
+          `printf '%s' ${shellQuote(b64)} | base64 -d > ${shellQuote(absPath)}`,
+          undefined,
+          undefined,
+          conversationId,
+        );
+        if ((writeRes.exitCode ?? 0) !== 0) {
+          writeErr = writeRes.stderr.trim() || `Failed to write ${absPath}`;
+        }
+      } else {
+        const initRes = await execBash(
+          `: > ${shellQuote(absPath)}`,
+          undefined,
+          undefined,
+          conversationId,
+        );
+        if ((initRes.exitCode ?? 0) !== 0) {
+          writeErr = initRes.stderr.trim() || `Failed to truncate ${absPath}`;
+        }
+        for (let offset = 0; !writeErr && offset < b64.length; offset += BASE64_WRITE_CHUNK_CHARS) {
+          const chunk = b64.slice(offset, offset + BASE64_WRITE_CHUNK_CHARS);
+          const writeRes = await execBash(
+            `printf '%s' ${shellQuote(chunk)} | base64 -d >> ${shellQuote(absPath)}`,
+            undefined,
+            undefined,
+            conversationId,
+          );
+          if ((writeRes.exitCode ?? 0) !== 0) {
+            writeErr = writeRes.stderr.trim() || `Failed to write ${absPath}`;
+          }
+        }
+      }
+      if (writeErr) {
         return {
-          output: [{ type: "text", text: writeRes.stderr.trim() || `Failed to write ${absPath}` }],
+          output: [{ type: "text", text: writeErr }],
           isError: true,
         };
       }
@@ -387,10 +462,13 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
   return defineExtension({
     name: "d7-cloud-do-linux",
     sections: [
-      section(
-        "workspace",
-        () =>
-          `You are running in Dockyard 7 Cloud on a Cloudflare Durable Object with a persistent Linux 7.4 (wasm64, --mode separate) environment backed by encrypted CladeFS storage.\nWorkspace root: ${root()}\nUse the bash, read, write, edit, ls, find, and grep tools to inspect and modify files or run commands (including hotbed if configured).`,
+      section("workspace", () =>
+        [
+          "You are running in Dockyard 7 Cloud on a Cloudflare Durable Object with a persistent Linux 7.4 (wasm64, --mode separate) environment backed by encrypted CladeFS storage.",
+          `Workspace root: ${root()}`,
+          "Use the bash, read, write, edit, ls, find, and grep tools to inspect and modify local files or run commands (including hotbed and curl).",
+          "If the active project is a large GitHub repository that was not materialized in full onto local disk, you can also browse or search its remote GitHub files using github_ls, github_read, github_find, and github_grep.",
+        ].join("\n"),
       ),
     ],
     tools: [bashTool, readTool, writeTool, editTool, lsTool, findTool, grepTool],

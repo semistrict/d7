@@ -595,6 +595,7 @@ export default defineConfig({
           "apps/mobile/**",
           "apps/mobile-nitro/**",
           "apps/cloud/**",
+          "apps/cloud-vm/**",
           "apps/d7mini/**",
           "packages/terminal-ghostty/**",
         ],
