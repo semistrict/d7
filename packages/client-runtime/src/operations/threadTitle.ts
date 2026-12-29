@@ -8,6 +8,7 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { truncate } from "@t3tools/shared/String";
 
 import { composerModelMentionsToPlainText } from "../composerModelMentions.ts";
+import { dockyardReferencesToPlainText } from "../dockyardReferences.ts";
 
 export interface ThreadTitleSeedInput {
   readonly text: string;
@@ -15,6 +16,7 @@ export interface ThreadTitleSeedInput {
     Pick<ChatAttachment, "type" | "name" | "sizeBytes" | "mimeType">
   >;
   readonly fallbackLabels?: ReadonlyArray<string | null | undefined>;
+  readonly workstreamTitleFor?: (workstreamId: string) => string | undefined;
 }
 
 function normalizeTitleSeed(value: string): string {
@@ -26,7 +28,11 @@ function attachedImagesTitle(count: number, resolve: M): string {
   return count === 1 ? resolve(msg("Attached image")) : resolve(msg("Attached images"));
 }
 
-export function threadTitleTextFromPrompt(value: string, resolve: M = mSource): string {
+export function threadTitleTextFromPrompt(
+  value: string,
+  resolve: M = mSource,
+  workstreamTitleFor?: (workstreamId: string) => string | undefined,
+): string {
   const imageIds = new Set<string>();
   const prose = replaceComposerContextReferences(value, (reference) => {
     if (reference.kind === "image") {
@@ -35,18 +41,23 @@ export function threadTitleTextFromPrompt(value: string, resolve: M = mSource): 
     }
     return reference.label;
   });
+  const withoutModelPrefixes = composerModelMentionsToPlainText(
+    composerFileLinksToPlainText(prose),
+    (_source, { model }) => model,
+  );
+  const resolved = workstreamTitleFor
+    ? dockyardReferencesToPlainText(withoutModelPrefixes, (reference) =>
+        reference.kind === "workstream" ? workstreamTitleFor(reference.id) : undefined,
+      )
+    : withoutModelPrefixes;
   return (
-    normalizeTitleSeed(
-      composerModelMentionsToPlainText(
-        composerFileLinksToPlainText(prose),
-        (_source, { model }) => model,
-      ),
-    ) || (imageIds.size > 0 ? attachedImagesTitle(imageIds.size, resolve) : "")
+    normalizeTitleSeed(resolved) ||
+    (imageIds.size > 0 ? attachedImagesTitle(imageIds.size, resolve) : "")
   );
 }
 
 export function deriveThreadTitleSeed(input: ThreadTitleSeedInput, resolve: M = mSource): string {
-  const text = threadTitleTextFromPrompt(input.text, resolve);
+  const text = threadTitleTextFromPrompt(input.text, resolve, input.workstreamTitleFor);
   if (text.length > 0) {
     return truncate(text);
   }

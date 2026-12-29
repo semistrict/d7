@@ -27,7 +27,10 @@ import type {
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { ContextChipShell } from "../contextChipParts";
 import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
-import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
+import {
+  useWorkstreamById,
+  useWorkstreamMergedInto,
+} from "../cloud/multiplayer/multiplayerLiveStore";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { SavedSecretChip } from "./SavedSecretChip";
 import { SkillChipIcon } from "./SkillInlineText";
@@ -60,6 +63,25 @@ function resolvedContextRecord(
   return entry;
 }
 
+function CollapsedWorkstreamChip(props: {
+  readonly workstreamId: string;
+  readonly fallback: string;
+}) {
+  const mergedTargetId = useWorkstreamMergedInto(props.workstreamId);
+  const workstream = useWorkstreamById(mergedTargetId ?? props.workstreamId);
+  if (!workstream) return props.fallback;
+  return (
+    <ContextChip kind="workstream">
+      <WorkstreamAvatar
+        workstream={workstream}
+        size={14}
+        className="size-[1em] self-center rounded-xs"
+      />
+      <ContextChipLabel>{workstream.title.trim() || workstream.id}</ContextChipLabel>
+    </ContextChip>
+  );
+}
+
 /**
  * The draft as the editor's chips, drawn inert: the collapsed row is a single button that
  * expands the composer, so these chips carry no popovers, links or focus stops.
@@ -70,15 +92,12 @@ export function CollapsedComposerPromptPreview(props: {
   contextRecords: ComposerDraftContextRecords;
   theme: Theme;
 }) {
-  const workstreams = useWorkstreams();
-  const workstreamsById = new Map(workstreams.map((workstream) => [workstream.id, workstream]));
-  return renderSegments(props, useMessages(), workstreamsById);
+  return renderSegments(props, useMessages());
 }
 
 function renderSegments(
   props: Parameters<typeof CollapsedComposerPromptPreview>[0],
   m: ReturnType<typeof useMessages>,
-  workstreamsById: ReadonlyMap<string, ReturnType<typeof useWorkstreams>[number]>,
 ): ReactNode[] {
   let offset = 0;
   return splitPromptIntoComposerSegments(props.prompt).map((segment) => {
@@ -90,21 +109,14 @@ function renderSegments(
       // The editor's model chip is a popover trigger, which cannot nest in the row's button.
       case "model":
         return segment.source;
-      case "workstream": {
-        const workstream = workstreamsById.get(segment.workstreamId);
-        return workstream ? (
-          <ContextChip key={key} kind="workstream">
-            <WorkstreamAvatar
-              workstream={workstream}
-              size={14}
-              className="size-[1em] self-center rounded-xs"
-            />
-            <ContextChipLabel>{workstream.title.trim() || workstream.id}</ContextChipLabel>
-          </ContextChip>
-        ) : (
-          segment.source
+      case "workstream":
+        return (
+          <CollapsedWorkstreamChip
+            key={key}
+            workstreamId={segment.workstreamId}
+            fallback={segment.source}
+          />
         );
-      }
       case "secret":
         return <SavedSecretChip key={key} name={segment.name} />;
       case "citation":

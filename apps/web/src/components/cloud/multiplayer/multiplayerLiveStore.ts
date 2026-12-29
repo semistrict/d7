@@ -86,6 +86,7 @@ export interface PresenceEntry {
 
 const EMPTY_WORKSTREAMS: ReadonlyArray<WorkstreamSummary> = [];
 const EMPTY_KNOWN_WORKSTREAM_IDS: ReadonlySet<string> = new Set();
+const EMPTY_WORKSTREAM_TITLES: ReadonlyMap<string, string> = new Map();
 const EMPTY_CLOUD_PROJECTS: ReadonlyArray<CloudProject> = [];
 const EMPTY_CLOUD_MEMORIES: ReadonlyArray<CloudMemory> = [];
 const EMPTY_CLOUD_REVIEWS: ReadonlyArray<CloudReview> = [];
@@ -155,6 +156,9 @@ const mergedInto = new Map<string, string>();
 let cachedKnownWorkstreamIdsList: ReadonlyArray<WorkstreamSummary> | null = null;
 let cachedKnownWorkstreamIdsMergedSize = -1;
 let cachedKnownWorkstreamIds: ReadonlySet<string> = EMPTY_KNOWN_WORKSTREAM_IDS;
+let cachedWorkstreamTitlesList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedWorkstreamTitlesMergedSize = -1;
+let cachedWorkstreamTitles: ReadonlyMap<string, string> = EMPTY_WORKSTREAM_TITLES;
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let onlineOrgPeersSnapshot: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
@@ -1322,6 +1326,39 @@ function getKnownWorkstreamIdsSnapshot(): ReadonlySet<string> {
   return cachedKnownWorkstreamIds;
 }
 
+export function getWorkstreamTitlesSnapshot(): ReadonlyMap<string, string> {
+  const list = workstreamCache.list;
+  if (cachedWorkstreamTitlesList === list && cachedWorkstreamTitlesMergedSize === mergedInto.size) {
+    return cachedWorkstreamTitles;
+  }
+  cachedWorkstreamTitlesList = list;
+  cachedWorkstreamTitlesMergedSize = mergedInto.size;
+  if (list.length === 0) {
+    cachedWorkstreamTitles = EMPTY_WORKSTREAM_TITLES;
+    return cachedWorkstreamTitles;
+  }
+  const next = new Map<string, string>();
+  for (const workstream of list) {
+    next.set(workstream.id, workstream.title.trim() || workstream.id);
+  }
+  for (const [sourceId, targetId] of mergedInto) {
+    const title = next.get(targetId);
+    if (title !== undefined) next.set(sourceId, title);
+  }
+  if (next.size === cachedWorkstreamTitles.size) {
+    let unchanged = true;
+    for (const [id, title] of next) {
+      if (cachedWorkstreamTitles.get(id) !== title) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return cachedWorkstreamTitles;
+  }
+  cachedWorkstreamTitles = next;
+  return cachedWorkstreamTitles;
+}
+
 function getWorkstreamsHydratedSnapshot(): boolean {
   return workstreamCache.hydrated;
 }
@@ -2352,6 +2389,15 @@ export function useKnownWorkstreamIds(): ReadonlySet<string> {
   );
 }
 
+/** Content-stable, merge-aware workstream id → display title map. */
+export function useWorkstreamTitles(): ReadonlyMap<string, string> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamTitlesSnapshot,
+    () => EMPTY_WORKSTREAM_TITLES,
+  );
+}
+
 export function useWorkstreamsHydrated(): boolean {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
@@ -2763,5 +2809,11 @@ export function resetMultiplayerLiveStoreForTests(): void {
   reconnectAttempt = 0;
   lastPresenceSentAt = 0;
   lastHttpRefreshAt = 0;
+  cachedKnownWorkstreamIdsList = null;
+  cachedKnownWorkstreamIdsMergedSize = -1;
+  cachedKnownWorkstreamIds = EMPTY_KNOWN_WORKSTREAM_IDS;
+  cachedWorkstreamTitlesList = null;
+  cachedWorkstreamTitlesMergedSize = -1;
+  cachedWorkstreamTitles = EMPTY_WORKSTREAM_TITLES;
   clearCachedData();
 }

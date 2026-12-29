@@ -18,7 +18,7 @@ import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
-import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
+import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
 
 const SNIPPET_MAX_CHARS = 90;
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
@@ -157,10 +157,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
 }) {
   const { entries, stashShortcutLabel, composerFormRef, onRestore, onDelete, onClose } = props;
   const modelKeys = useAtomValue(modelMentionKeysAtom(props.environmentId ?? ""));
-  const workstreams = useWorkstreams();
-  const workstreamTitles = new Map(
-    workstreams.map((workstream) => [workstream.id, workstream.title.trim() || workstream.id]),
-  );
+  const workstreamTitles = useWorkstreamTitles();
   const view = useOwnerWindow();
   const gt = useGT();
   const m = useMessages();

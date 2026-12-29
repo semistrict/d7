@@ -99,6 +99,7 @@ import {
   terminalContextDisplayLabels,
   type TerminalContextDraft,
 } from "../lib/terminalContext";
+import { getWorkstreamTitlesSnapshot } from "./cloud/multiplayer/multiplayerLiveStore";
 import {
   formatInlineContextReference,
   removeInlineContextReference,
@@ -1684,8 +1685,14 @@ export function deriveComposerSendTitle(
       : undefined,
     previewAnnotation ? previewAnnotationContextLabel(previewAnnotation, resolve) : undefined,
   ];
+  const workstreamTitles = getWorkstreamTitlesSnapshot();
   return deriveThreadTitleSeed(
-    { text, attachments: snapshot.attachments, fallbackLabels },
+    {
+      text,
+      attachments: snapshot.attachments,
+      fallbackLabels,
+      workstreamTitleFor: (workstreamId) => workstreamTitles.get(workstreamId),
+    },
     resolve,
   );
 }

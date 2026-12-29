@@ -40,7 +40,7 @@ import { serverEnvironment } from "../../state/server";
 import { dockyardReferencesToPlainText } from "@t3tools/client-runtime/dockyard-references";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
-import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
+import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
 import { memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
@@ -1069,7 +1069,7 @@ function UserTimelineRow({
     (reference) => reference.label,
   );
   const promptLink = promptLinkFor(plainText);
-  const workstreams = useWorkstreams();
+  const workstreamTitles = useWorkstreamTitles();
   const foldSummary = folded
     ? dockyardReferencesToPlainText(
         composerFileLinksToPlainText(
@@ -1078,11 +1078,8 @@ function UserTimelineRow({
             .find((line) => line.trim().length > 0)
             ?.trim() ?? "",
         ),
-        (reference) => {
-          if (reference.kind !== "workstream") return undefined;
-          const workstream = workstreams.find((candidate) => candidate.id === reference.id);
-          return workstream ? workstream.title.trim() || workstream.id : undefined;
-        },
+        (reference) =>
+          reference.kind === "workstream" ? workstreamTitles.get(reference.id) : undefined,
       ).trim()
     : "";
   const mediaCopyRecords = mediaOnly

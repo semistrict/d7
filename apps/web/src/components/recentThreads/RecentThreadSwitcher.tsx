@@ -28,7 +28,7 @@ import {
 import { resolveShortcutCommand } from "../../keybindings";
 import { isEditableFocused } from "../../lib/editableFocus";
 import { composerDraftPreview } from "../../lib/terminalContext";
-import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
+import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
 import { readPagePanelRef } from "../../state/pagePanel";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
@@ -401,14 +401,13 @@ function RecentThreadRow(props: {
     draftId === null ? undefined : store.draftThreadsByThreadKey[draftId],
   );
   const resolve = useMessages();
-  const workstreams = useWorkstreams();
+  const workstreamTitles = useWorkstreamTitles();
   const draftText = useComposerDraftStore((store) => {
     const composer = draftId === null ? undefined : store.draftsByThreadKey[draftId];
     return composer
-      ? composerDraftPreview(composer, resolve, (workstreamId) => {
-          const workstream = workstreams.find((candidate) => candidate.id === workstreamId);
-          return workstream ? workstream.title.trim() || workstream.id : undefined;
-        })
+      ? composerDraftPreview(composer, resolve, (workstreamId) =>
+          workstreamTitles.get(workstreamId),
+        )
       : "";
   });
   const gt = useGT();

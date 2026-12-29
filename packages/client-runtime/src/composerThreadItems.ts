@@ -211,7 +211,7 @@ export function matchComposerEnvironmentItems(
 
 export type ComposerWorkstreamCandidate = Pick<
   WorkstreamSummary,
-  "id" | "title" | "goal" | "status" | "teamSlug" | "coordinator" | "persistentAgent" | "updatedAt"
+  "id" | "title" | "status" | "teamSlug" | "persistentAgent" | "updatedAt"
 >;
 
 export interface ComposerWorkstreamItem<
@@ -234,12 +234,15 @@ const WORKSTREAM_STATUS_RANK: Record<WorkstreamSummary["status"], number> = {
 function workstreamMatchTier(workstream: ComposerWorkstreamCandidate, query: string): number {
   const title = foldSearchQuery(workstream.title);
   const slug = foldSearchQuery(workstream.persistentAgent?.slug ?? "");
-  const id = foldSearchQuery(workstream.id);
-  if (title === query || (slug.length > 0 && slug === query) || id === query) return 0;
+  // Only match opaque `ws_…` ids once the user actually types the prefix, so short queries like
+  // `@s` or `@w` never match random base64url characters in unrelated workstream ids.
+  const idQuery = query.startsWith("ws_") && query.length > 3;
+  const id = idQuery ? foldSearchQuery(workstream.id) : "";
+  if (title === query || (slug.length > 0 && slug === query) || (idQuery && id === query)) return 0;
   if (title.startsWith(query) || (slug.length > 0 && slug.startsWith(query))) return 1;
   const words = title.split(/[\s._/-]+/).filter((word) => word.length > 0);
-  if (words.some((word) => word.startsWith(query)) || id.startsWith(query)) return 2;
-  if (title.includes(query) || (slug.length > 0 && slug.includes(query)) || id.includes(query)) {
+  if (words.some((word) => word.startsWith(query)) || (idQuery && id.startsWith(query))) return 2;
+  if (title.includes(query) || (slug.length > 0 && slug.includes(query))) {
     return 3;
   }
   const teamSlug = foldSearchQuery(workstream.teamSlug ?? "");
@@ -287,11 +290,11 @@ export function matchComposerWorkstreamItems<T extends ComposerWorkstreamCandida
     ranked.push({ tier, workstream });
   }
   ranked.sort((left, right) => {
+    if (left.tier !== right.tier) return left.tier - right.tier;
     const statusDiff =
       WORKSTREAM_STATUS_RANK[left.workstream.status] -
       WORKSTREAM_STATUS_RANK[right.workstream.status];
     if (statusDiff !== 0) return statusDiff;
-    if (left.tier !== right.tier) return left.tier - right.tier;
     const leftUpdated = left.workstream.updatedAt ? Date.parse(left.workstream.updatedAt) : 0;
     const rightUpdated = right.workstream.updatedAt ? Date.parse(right.workstream.updatedAt) : 0;
     if (
