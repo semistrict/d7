@@ -22,6 +22,7 @@ import {
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+  makeBackgroundWorkTurnItemsSelector,
   type PendingBackgroundWorkItem,
   presentPendingBackgroundWork,
   splitPendingBackgroundWork,
@@ -100,7 +101,6 @@ const REVIEW_LABELS = {
 } as const;
 
 const NO_TASKS: ReadonlyArray<PendingBackgroundWorkTask> = [];
-const NO_TURN_ITEMS: ReadonlyArray<ThreadStructureTurnItem> = [];
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
@@ -663,12 +663,10 @@ export function ThreadBackgroundWorkScreen() {
     environmentId,
     useAtomValue(shellAtom, (shell) => shell?.pullRequests),
   );
-  // The quiet thread holds through streamed text, so a reply in progress re-renders nothing here.
-  const turnItems =
-    useAtomValue(
-      environmentThreadDetails.quietThreadAtom(threadRef),
-      (thread) => thread?.projection.turnItems,
-    ) ?? NO_TURN_ITEMS;
+  const selectTurnItems = useMemo(() => makeBackgroundWorkTurnItemsSelector(tasks), [tasks]);
+  const turnItems = useAtomValue(
+    environmentThreadDetails.structureValueAtom(threadRef, selectTurnItems),
+  );
   const requests = useAtomValue(environmentThreadShells.childThreadInputsAtom(threadRef));
   const streams = useAtomValue(
     environmentServerConfigsAtom,

@@ -544,7 +544,7 @@ export function WorkstreamCoordinatorCard({
                 popupAlign="end"
                 isComposerOwned={false}
                 disabled={busyAction !== null}
-                triggerAriaLabel={gt`Coordinator model`}
+                triggerLabel={gt`Coordinator model`}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                 onOpenProviderSetup={(instanceId) => {
                   void navigate({

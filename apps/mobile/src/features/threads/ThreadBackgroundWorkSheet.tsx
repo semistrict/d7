@@ -18,6 +18,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import {
+  makeBackgroundWorkTurnItemsSelector,
   presentPendingBackgroundWork,
   watchedThreadStatusSummary,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -58,8 +59,9 @@ import { useLinkedThreadReach } from "../../state/linkedThread";
 import { previewEnvironment, useThreadServerBrowserTabs } from "../../state/preview";
 import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
 import { serverEnvironment } from "../../state/server";
-import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadStructureValue } from "../../state/use-thread-detail";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { PullRequestDiffStats } from "../pull-requests/PullRequestPresentation";
 import { pullRequestListReviewStatus } from "../pull-requests/pullRequestList";
@@ -123,7 +125,6 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const target = route.params;
   const threadRef = scopeThreadRef(target.environmentId, target.threadId);
   const thread = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
-  const detail = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef));
   const supportsHotbed = useAtomValue(
     serverEnvironment.configValueAtom(target.environmentId),
     (config) => config?.environment.capabilities.hotbedCommands === true,
@@ -161,7 +162,10 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   });
   const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
   const pendingTasks = thread?.pendingBackgroundTasks ?? [];
-  const turnItems = detail?.projection.turnItems ?? [];
+  const turnItems = useThreadStructureValue(
+    threadRef,
+    makeBackgroundWorkTurnItemsSelector(pendingTasks),
+  );
   const presentation = presentPendingBackgroundWork(pendingTasks, m);
   const requests = useChildThreadInputs(threadRef);
   const streams = useCommandOutputStreaming(target.environmentId);

@@ -425,192 +425,203 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       </CollapsibleTrigger>
       <CollapsiblePanel>
         {/* A new question starts at the top, not at the previous question's scroll offset. */}
-        <ComposerBanner.Scroll key={activeQuestion.id}>
-          <ComposerBanner.Body className="ps-6 pe-4 pb-2 wrap-anywhere sm:ps-5.5">
-            <div id={questionTextId}>
-              <ChatMarkdown
-                text={activeQuestion.question}
-                cwd={cwd}
-                threadRef={threadRef}
-                lineBreaks
-                className={cn("pt-0.5 text-foreground/90 font-medium", questionTextAlign)}
-              />
-              {activeQuestion.body ? (
+        <ComposerBanner.ScrollGroup key={activeQuestion.id}>
+          {/* The options get their room first. A longer question shrinks to this height, at most half of the group, and scrolls; `basis-[content]` keeps a shorter one at its own. */}
+          <div className="flex h-[min(5rem,20dvh)] shrink-999 basis-[content] flex-col">
+            <ComposerBanner.Scroll className="flex flex-col">
+              <ComposerBanner.Body
+                id={questionTextId}
+                className="ps-6 pe-4 wrap-anywhere sm:ps-5.5"
+              >
                 <ChatMarkdown
-                  text={activeQuestion.body}
+                  text={activeQuestion.question}
                   cwd={cwd}
                   threadRef={threadRef}
                   lineBreaks
-                  className={cn("mt-1 text-xs text-muted-foreground", questionTextAlign)}
+                  className={cn("pt-0.5 text-foreground/90 font-medium", questionTextAlign)}
                 />
-              ) : null}
-            </div>
-            <div
-              className={cn(
-                "mt-2",
-                hasOptionPreviews &&
-                  "grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
-              )}
-            >
-              {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
-              <div
-                ref={optionsRef}
-                role="group"
-                aria-labelledby={questionTextId}
-                className="-ms-2 sm:-ms-1.5"
-              >
-                {activeQuestion.options.map((option, index) => {
-                  const optionValue = option.value ?? option.label;
-                  const isOptimisticallySelected =
-                    optimisticSingleSelect?.questionId === activeQuestion.id &&
-                    optimisticSingleSelect.optionValue === optionValue;
-                  const isSelected =
-                    isOptimisticallySelected || draftSelectedOptions?.[index] === true;
-                  const className = cn(
-                    questionTextAlign,
-                    "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 pe-1 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
-                    isSelected
-                      ? "bg-primary/8 text-foreground"
-                      : "text-foreground/75 hover:bg-muted/35",
-                    (disabled || isResponding) && "opacity-50 cursor-not-allowed",
-                    !disabled && !isResponding && "cursor-pointer",
-                  );
-                  // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
-                  const content = (
-                    <>
-                      <span className="pointer-events-none flex h-5 shrink-0 items-center">
-                        {activeQuestion.multiSelect ? (
-                          <CheckboxMark checked={isSelected} />
-                        ) : (
-                          <OptionRadio checked={isSelected} />
-                        )}
-                      </span>
-                      <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-medium" dir={textDirection(option.label)}>
-                            {option.label}
-                          </span>
-                          {option.recommended ? (
-                            <Badge variant="info" size="sm">
-                              {gt`Recommended`}
-                            </Badge>
-                          ) : null}
-                        </div>
-                        {option.description && option.description !== option.label ? (
-                          <span
-                            className="text-secondary-label text-2xs"
-                            dir={textDirection(option.description)}
-                          >
-                            {option.description}
-                          </span>
-                        ) : null}
-                      </div>
-                      {index < 9 ? (
-                        <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
-                          <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
-                        </span>
-                      ) : null}
-                    </>
-                  );
-                  return (
-                    <div key={`${activeQuestion.id}:${optionValue}`}>
-                      <button
-                        type="button"
-                        aria-pressed={isSelected}
-                        disabled={disabled || isResponding}
-                        onMouseEnter={() => {
-                          if (option.preview) {
-                            setPreviewOptionState({
-                              questionId: activeQuestion.id,
-                              optionIndex: index,
-                            });
-                          }
-                        }}
-                        onFocus={() => {
-                          if (option.preview) {
-                            setPreviewOptionState({
-                              questionId: activeQuestion.id,
-                              optionIndex: index,
-                            });
-                          }
-                        }}
-                        onClick={() => {
-                          handleOptionSelection(activeQuestion.id, optionValue);
-                        }}
-                        className={className}
-                      >
-                        {content}
-                      </button>
-                      {/* Inline preview fallback on narrow viewports where the side pane collapses. */}
-                      {option.preview && (isSelected || activePreviewIndex === index) ? (
-                        <div className="sm:hidden">
-                          <ChatMarkdown
-                            text={option.preview}
-                            cwd={cwd}
-                            threadRef={threadRef}
-                            lineBreaks
-                            className="ps-9 pe-2 pb-1.5 text-xs text-foreground/75"
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-                {showOtherRow ? (
-                  <button
-                    type="button"
-                    disabled={disabled || isResponding}
-                    onClick={() => {
-                      onFocusCustomAnswer();
-                    }}
-                    className={cn(
-                      questionTextAlign,
-                      "group flex w-full items-center gap-2.5 rounded-md bg-transparent py-1.5 ps-2 pe-1 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
-                      customAnswerActive
-                        ? "bg-primary/8 text-foreground"
-                        : "text-muted-foreground hover:bg-muted/35 hover:text-foreground",
-                      (disabled || isResponding) && "opacity-50 cursor-not-allowed",
-                      !disabled && !isResponding && "cursor-pointer",
-                    )}
-                  >
-                    <span className="pointer-events-none flex h-5 shrink-0 items-center">
-                      {activeQuestion.multiSelect ? (
-                        <CheckboxMark checked={customAnswerActive} />
-                      ) : (
-                        <OptionRadio checked={customAnswerActive} />
-                      )}
-                    </span>
-                    <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-                      <PenLineIcon className="size-3.5 shrink-0 opacity-70" aria-hidden />
-                      <span className="truncate">
-                        {customAnswerActive
-                          ? progress.customAnswer.trim()
-                          : gt`Other: type your own answer below`}
-                      </span>
-                    </span>
-                  </button>
-                ) : null}
-              </div>
-              {hasOptionPreviews && activePreviewOption?.preview ? (
-                <div className="hidden min-w-0 rounded-md border border-border/70 bg-muted/25 p-3 sm:block">
-                  <div
-                    className="mb-1.5 text-2xs font-medium text-muted-foreground"
-                    dir={textDirection(activePreviewOption.label)}
-                  >
-                    {activePreviewOption.label}
-                  </div>
+                {activeQuestion.body ? (
                   <ChatMarkdown
-                    text={activePreviewOption.preview}
+                    text={activeQuestion.body}
                     cwd={cwd}
                     threadRef={threadRef}
                     lineBreaks
-                    className="text-xs text-foreground/85"
+                    className={cn("mt-1 text-xs text-muted-foreground", questionTextAlign)}
                   />
+                ) : null}
+              </ComposerBanner.Body>
+            </ComposerBanner.Scroll>
+          </div>
+          <ComposerBanner.Scroll className="flex flex-col">
+            <ComposerBanner.Body className="ps-6 pe-4 pb-2 wrap-anywhere sm:ps-5.5">
+              <div
+                className={cn(
+                  "mt-1.5",
+                  hasOptionPreviews &&
+                    "grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
+                )}
+              >
+                {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
+                <div
+                  ref={optionsRef}
+                  role="group"
+                  aria-labelledby={questionTextId}
+                  className="-ms-2 sm:-ms-1.5"
+                >
+                  {activeQuestion.options.map((option, index) => {
+                    const optionValue = option.value ?? option.label;
+                    const isOptimisticallySelected =
+                      optimisticSingleSelect?.questionId === activeQuestion.id &&
+                      optimisticSingleSelect.optionValue === optionValue;
+                    const isSelected =
+                      isOptimisticallySelected || draftSelectedOptions?.[index] === true;
+                    const className = cn(
+                      questionTextAlign,
+                      "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 pe-1 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                      isSelected
+                        ? "bg-primary/8 text-foreground"
+                        : "text-foreground/75 hover:bg-muted/35",
+                      (disabled || isResponding) && "opacity-50 cursor-not-allowed",
+                      !disabled && !isResponding && "cursor-pointer",
+                    );
+                    // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
+                    const content = (
+                      <>
+                        <span className="pointer-events-none flex h-5 shrink-0 items-center">
+                          {activeQuestion.multiSelect ? (
+                            <CheckboxMark checked={isSelected} />
+                          ) : (
+                            <OptionRadio checked={isSelected} />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium" dir={textDirection(option.label)}>
+                              {option.label}
+                            </span>
+                            {option.recommended ? (
+                              <Badge variant="info" size="sm">
+                                {gt`Recommended`}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          {option.description && option.description !== option.label ? (
+                            <span
+                              className="text-secondary-label text-2xs"
+                              dir={textDirection(option.description)}
+                            >
+                              {option.description}
+                            </span>
+                          ) : null}
+                        </div>
+                        {index < 9 ? (
+                          <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
+                            <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
+                          </span>
+                        ) : null}
+                      </>
+                    );
+                    // The preview sits outside the button: it can hold links, and a click on a single-select option advances.
+                    return (
+                      <div key={`${activeQuestion.id}:${optionValue}`}>
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          disabled={disabled || isResponding}
+                          onMouseEnter={() => {
+                            if (option.preview) {
+                              setPreviewOptionState({
+                                questionId: activeQuestion.id,
+                                optionIndex: index,
+                              });
+                            }
+                          }}
+                          onFocus={() => {
+                            if (option.preview) {
+                              setPreviewOptionState({
+                                questionId: activeQuestion.id,
+                                optionIndex: index,
+                              });
+                            }
+                          }}
+                          onClick={() => {
+                            handleOptionSelection(activeQuestion.id, optionValue);
+                          }}
+                          className={className}
+                        >
+                          {content}
+                        </button>
+                        {/* Inline preview fallback on narrow viewports where the side pane collapses. */}
+                        {option.preview && (isSelected || activePreviewIndex === index) ? (
+                          <div className="sm:hidden">
+                            <ChatMarkdown
+                              text={option.preview}
+                              cwd={cwd}
+                              threadRef={threadRef}
+                              lineBreaks
+                              className="ps-9 pe-2 pb-1.5 text-xs text-foreground/75"
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {showOtherRow ? (
+                    <button
+                      type="button"
+                      disabled={disabled || isResponding}
+                      onClick={() => {
+                        onFocusCustomAnswer();
+                      }}
+                      className={cn(
+                        questionTextAlign,
+                        "group flex w-full items-center gap-2.5 rounded-md bg-transparent py-1.5 ps-2 pe-1 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                        customAnswerActive
+                          ? "bg-primary/8 text-foreground"
+                          : "text-muted-foreground hover:bg-muted/35 hover:text-foreground",
+                        (disabled || isResponding) && "opacity-50 cursor-not-allowed",
+                        !disabled && !isResponding && "cursor-pointer",
+                      )}
+                    >
+                      <span className="pointer-events-none flex h-5 shrink-0 items-center">
+                        {activeQuestion.multiSelect ? (
+                          <CheckboxMark checked={customAnswerActive} />
+                        ) : (
+                          <OptionRadio checked={customAnswerActive} />
+                        )}
+                      </span>
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+                        <PenLineIcon className="size-3.5 shrink-0 opacity-70" aria-hidden />
+                        <span className="truncate">
+                          {customAnswerActive
+                            ? progress.customAnswer.trim()
+                            : gt`Other: type your own answer below`}
+                        </span>
+                      </span>
+                    </button>
+                  ) : null}
                 </div>
-              ) : null}
-            </div>
-          </ComposerBanner.Body>
-        </ComposerBanner.Scroll>
+                {hasOptionPreviews && activePreviewOption?.preview ? (
+                  <div className="hidden min-w-0 rounded-md border border-border/70 bg-muted/25 p-3 sm:block">
+                    <div
+                      className="mb-1.5 text-2xs font-medium text-muted-foreground"
+                      dir={textDirection(activePreviewOption.label)}
+                    >
+                      {activePreviewOption.label}
+                    </div>
+                    <ChatMarkdown
+                      text={activePreviewOption.preview}
+                      cwd={cwd}
+                      threadRef={threadRef}
+                      lineBreaks
+                      className="text-xs text-foreground/85"
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </ComposerBanner.Body>
+          </ComposerBanner.Scroll>
+        </ComposerBanner.ScrollGroup>
       </CollapsiblePanel>
     </Collapsible>
   );

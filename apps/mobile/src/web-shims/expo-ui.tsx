@@ -30,6 +30,7 @@ export const Button = ({
   label?: string;
   onPress?: () => void;
 }) => <Pressable onPress={onPress}>{children ?? <RNText>{label ?? ""}</RNText>}</Pressable>;
+export const ColorPicker = Passthrough;
 export const Picker = Passthrough;
 export const Popover = Passthrough;
 export const ProgressView = Passthrough;
