@@ -1,4 +1,7 @@
-import { connectionStatusText } from "@t3tools/client-runtime/connection";
+import {
+  connectionStatusText,
+  disambiguateEnvironmentLabels,
+} from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   canCreateProjectInEnvironment,
@@ -58,9 +61,14 @@ function platformFromOs(os: string | null | undefined): string {
 }
 
 export const addProjectEnvironmentsAtom = Atom.make((get) => {
-  const enabled = get(workspaceConnections.environmentsAtom).filter(
-    (environment) => environment.isEnabled,
+  const allEnvironments = get(workspaceConnections.environmentsAtom);
+  const displayLabelById = disambiguateEnvironmentLabels(
+    allEnvironments.map((environment) => ({
+      environmentId: environment.environmentId,
+      label: environment.environmentLabel,
+    })),
   );
+  const enabled = allEnvironments.filter((environment) => environment.isEnabled);
   const pinnedIds = new Set(
     enabled
       .filter((environment) => environment.isPinned)
@@ -72,7 +80,7 @@ export const addProjectEnvironmentsAtom = Atom.make((get) => {
         const config = get(serverEnvironment.configValueAtom(environment.environmentId));
         return {
           environmentId: environment.environmentId,
-          label: environment.environmentLabel,
+          label: displayLabelById.get(environment.environmentId) ?? environment.environmentLabel,
           platform: platformFromOs(config?.environment.platform.os),
           baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
           newProjectsRoot: config?.newProjectsRoot ?? null,

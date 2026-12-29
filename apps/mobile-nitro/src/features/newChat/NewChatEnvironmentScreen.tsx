@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { findSameRepositoryFolderProject } from "@t3tools/client-runtime/state/project-grouping";
@@ -199,6 +200,7 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
     }
     navigation.goBack();
   };
+  const displayLabelById = disambiguateEnvironmentLabels(targets);
   const pinnedTargets = targets.filter((target) => target.pinned);
   const otherTargets = targets.filter((target) => !target.pinned);
   const renderRows = (items: typeof targets) =>
@@ -206,7 +208,7 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
       <EnvironmentRow
         key={target.environmentId}
         environmentId={target.environmentId}
-        title={target.label}
+        title={displayLabelById.get(target.environmentId) ?? target.label}
         pinned={target.pinned}
         selected={target.environmentId === environmentId}
         onPress={() => select(target.environmentId)}

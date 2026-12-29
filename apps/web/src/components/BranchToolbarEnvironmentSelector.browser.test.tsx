@@ -159,3 +159,44 @@ it("pins from an open selector without selecting or jumping rows, then reorders 
   await trigger.click();
   await expect.poll(optionLabels).toEqual(["Studio", "This machine", "VPS"]);
 });
+
+it("marks offline environments clearly in the selector", async () => {
+  const onlineMac = EnvironmentId.make("env-a9a8-online");
+  const offlineMac = EnvironmentId.make("env-3f12-offline");
+  await using screen = await render(
+    <BranchToolbarEnvironmentSelector
+      envLocked={false}
+      environmentId={onlineMac}
+      availableEnvironments={[
+        {
+          environmentId: onlineMac,
+          projectId: ProjectId.make("project-online"),
+          label: "Ramon's MacBook Pro (a9a8)",
+          machine: "laptop",
+          isPrimary: false,
+          online: true,
+        },
+        {
+          environmentId: offlineMac,
+          projectId: ProjectId.make("project-offline"),
+          label: "Ramon's MacBook Pro (3f12)",
+          machine: "server",
+          isPrimary: false,
+          online: false,
+        },
+      ]}
+      onEnvironmentChange={vi.fn()}
+    />,
+    { router: false },
+  );
+
+  await screen.getByRole("combobox", { name: "Run on" }).click();
+  await expect
+    .poll(() =>
+      page
+        .getByRole("option")
+        .elements()
+        .map((element) => element.textContent?.trim()),
+    )
+    .toEqual(["Ramon's MacBook Pro (a9a8)", "Ramon's MacBook Pro (3f12)Offline"]);
+});

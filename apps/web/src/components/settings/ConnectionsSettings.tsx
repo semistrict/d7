@@ -1,3 +1,4 @@
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import {
   connectedPairingEndpoints,
@@ -344,6 +345,7 @@ function ConnectionsSettingsContent({
   const listedEnvironments = savedEnvironments.filter(
     (environment) => !isDesktopLocalConnectionTarget(environment.entry.target),
   );
+  const environmentDisplayLabelById = disambiguateEnvironmentLabels(environments);
   const hasPinnedListedEnvironments = listedEnvironments.some((environment) => environment.pinned);
   const savedUpdateStates = useAtomValue(
     environmentUpdateStatesAtom(
@@ -702,8 +704,10 @@ function ConnectionsSettingsContent({
       setPendingT3ConnectRemoval(environment);
       return;
     }
+    const displayLabel =
+      environmentDisplayLabelById.get(environment.environmentId) ?? environment.label;
     const confirmed = await requestConfirmDialog(
-      gt`Remove ${{ environment: environment.label }} from this device?
+      gt`Remove ${{ environment: displayLabel }} from this device?
 This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.`,
       { variant: "destructive" },
     );
@@ -1723,6 +1727,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 <SavedBackendListRow
                   key={environment.environmentId}
                   environment={environment}
+                  displayLabel={environmentDisplayLabelById.get(environment.environmentId)}
                   initialRoutesOpen
                   removingEnvironmentId={removingSavedEnvironmentId}
                   onSetEnabled={handleSetSavedBackendEnabled}
@@ -1761,6 +1766,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   ) : null}
                   <SavedBackendListRow
                     environment={environment}
+                    displayLabel={environmentDisplayLabelById.get(environment.environmentId)}
                     removingEnvironmentId={removingSavedEnvironmentId}
                     onSetEnabled={handleSetSavedBackendEnabled}
                     onSetPinned={handleSetEnvironmentPinned}
@@ -1779,7 +1785,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       </SettingsSection>
       {hasCloudPublicConfig() ? (
         <RemoveT3ConnectEnvironmentDialog
-          environmentLabel={pendingT3ConnectRemoval?.label ?? null}
+          environmentLabel={
+            pendingT3ConnectRemoval
+              ? (environmentDisplayLabelById.get(pendingT3ConnectRemoval.environmentId) ??
+                pendingT3ConnectRemoval.label)
+              : null
+          }
           environmentId={pendingT3ConnectRemoval?.environmentId ?? null}
           onCancel={() => setPendingT3ConnectRemoval(null)}
           onConfirm={() => {

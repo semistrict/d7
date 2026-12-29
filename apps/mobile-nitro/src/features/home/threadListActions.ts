@@ -139,17 +139,6 @@ async function executeAction(
   pendingActions.set(key, action);
   impactHaptic();
   const succeeded = await (async () => {
-    if ((action === "settle" || action === "unsettle") && !configLoaded(thread)) {
-      alert(
-        title,
-        m(
-          msg(
-            "This environment's server does not support settling yet. Update the server to use Settle.",
-          ),
-        ),
-      );
-      return false;
-    }
     if (action === "archive" && !threadRuntimeCanArchive(thread.runtime)) {
       alert(title, m(msg("This thread is working. Interrupt it first, then try again.")));
       return false;
@@ -441,17 +430,6 @@ export async function snoozeThread(input: Thread, snoozedUntil: string) {
   if (snoozesInFlight.has(key)) return false;
   snoozesInFlight.add(key);
   try {
-    if (!configLoaded(thread)) {
-      alert(
-        title,
-        m(
-          msg(
-            "This environment's server does not support snoozing yet. Update the server to use Snooze.",
-          ),
-        ),
-      );
-      return false;
-    }
     if (!canSnooze(thread, { now: new Date().toISOString() })) {
       alert(
         title,
@@ -498,17 +476,6 @@ export async function unsnoozeThread(input: Thread) {
   if (snoozesInFlight.has(key)) return false;
   snoozesInFlight.add(key);
   try {
-    if (!configLoaded(thread)) {
-      alert(
-        title,
-        m(
-          msg(
-            "This environment's server does not support snoozing yet. Update the server to wake this thread.",
-          ),
-        ),
-      );
-      return false;
-    }
     impactHaptic();
     ThreadUndo.invalidate("snooze", key);
     const result = await runAtomCommand(
@@ -772,7 +739,6 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
         ? "pinned"
         : "active";
   if (section === "settled") {
-    if (!configLoaded(thread)) return false;
     appAtomRegistry.set(threadDropBusyAtom, true);
     const settled = await settleThread(thread);
     appAtomRegistry.set(threadDropBusyAtom, false);
@@ -780,9 +746,9 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
   }
   const prefs = readPreferences();
   if (section === "active" && (prefs.boringSidebarEnabled || prefs.workingShelfEnabled)) {
-    if (!configLoaded(thread)) return false;
     const lifecycle = threadDropLifecycle(thread, "active", new Date().toISOString());
     if (!lifecycle.unpin && !lifecycle.unsettle && !lifecycle.unsnooze) return false;
+    if (lifecycle.unpin && !configLoaded(thread)) return false;
     appAtomRegistry.set(threadDropBusyAtom, true);
     const moved =
       (!lifecycle.unpin || (await unpinThread(thread))) &&

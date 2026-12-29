@@ -1,3 +1,4 @@
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -27,7 +28,8 @@ const isAwaitingFirstCheck = ({ installed, status, version }: ServerProvider) =>
 
 /**
  * Whether the project's machine has a provider that can start a thread. Null while that is
- * unknown: the machine is not connected, or a provider's first check is still pending.
+ * unknown (startup connecting, or a provider's first check is still pending); false when the
+ * machine is known to be unavailable so another online member of the project group can take over.
  */
 export function projectHasReadyProvider(
   connected: boolean,
@@ -39,8 +41,17 @@ export function projectHasReadyProvider(
       }
     | undefined,
   projectId: ProjectId,
+  connectionPhase?: EnvironmentConnectionPhase | undefined,
 ): boolean | null {
-  if (!connected || config === undefined) return null;
+  if (!connected) {
+    return connectionPhase === "offline" ||
+      connectionPhase === "reconnecting" ||
+      connectionPhase === "error" ||
+      connectionPhase === "unsupported"
+      ? false
+      : null;
+  }
+  if (config === undefined) return null;
   const { managedPolicy, providers, settings } = config;
   const usable = providers.filter(
     (provider) =>

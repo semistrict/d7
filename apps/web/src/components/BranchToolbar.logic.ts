@@ -24,6 +24,8 @@ export interface EnvironmentOption {
   label: string;
   isPrimary: boolean;
   pinned?: boolean;
+  /** False when the environment is known to be unavailable; omitted in tests that do not model connectivity. */
+  online?: boolean;
   machine: EnvironmentMachineKind;
 }
 

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import { AuthRelayWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DockyardLinkState } from "@t3tools/contracts/environmentHttp";
+import { getFormattingLocale } from "~/i18n/runtime";
 import { isElectron } from "~/env";
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { usePrimaryEnvironment } from "~/state/environments";
@@ -31,7 +33,13 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
-type Machine = { id: string; label?: string; online: boolean; linkedAt: string };
+type Machine = {
+  id: string;
+  environmentId?: string;
+  label?: string;
+  online: boolean;
+  linkedAt: string;
+};
 type Approval = { label: string; code: string };
 async function request<T>(query = "", body = ""): Promise<T> {
   const account = dockyardRelay()?.accountId;
@@ -59,6 +67,17 @@ async function request<T>(query = "", body = ""): Promise<T> {
 async function unlink(id: string) {
   await request("?action=unlink&id=" + encodeURIComponent(id));
   window.location.reload();
+}
+
+/** Unlinks offline Dockyard 7 machine(s) backing `environmentId`. Never unlinks an online host. */
+export async function unlinkDockyardEnvironment(environmentId: EnvironmentId): Promise<boolean> {
+  const rows = await request<Machine[]>();
+  const offlineMatches = rows.filter((row) => row.environmentId === environmentId && !row.online);
+  if (offlineMatches.length === 0) return false;
+  for (const target of offlineMatches) {
+    await request("?action=unlink&id=" + encodeURIComponent(target.id));
+  }
+  return true;
 }
 function Unlink({ label, onUnlink }: { label: string; onUnlink: () => Promise<void> }) {
   const gt = useGT();
@@ -196,18 +215,48 @@ export function DockyardMachines() {
           {failed ? gt`Try again` : gt`Refresh`}
         </Button>
       </SettingsRow>
-      {machines.map((machine) => {
-        const label = machine.label ?? new Date(machine.linkedAt).toLocaleString();
-        return (
-          <SettingsRow
-            key={machine.id}
-            title={label}
-            description={!machine.label ? gt`Pending` : machine.online ? gt`Online` : gt`Offline`}
-          >
-            <Unlink label={label} onUnlink={() => unlink(machine.id)} />
-          </SettingsRow>
+      {(() => {
+        const locale = getFormattingLocale();
+        const envIdCounts = new Map<string, number>();
+        for (const machine of machines) {
+          if (machine.environmentId) {
+            envIdCounts.set(
+              machine.environmentId,
+              (envIdCounts.get(machine.environmentId) ?? 0) + 1,
+            );
+          }
+        }
+        const keyFor = (machine: Machine) =>
+          machine.environmentId && envIdCounts.get(machine.environmentId) === 1
+            ? machine.environmentId
+            : machine.id;
+        const displayLabels = disambiguateEnvironmentLabels(
+          machines.map((machine) => ({
+            environmentId: keyFor(machine),
+            label: machine.label ?? new Date(machine.linkedAt).toLocaleString(locale),
+          })),
         );
-      })}
+        return machines.map((machine) => {
+          const fallbackLabel = machine.label ?? new Date(machine.linkedAt).toLocaleString(locale);
+          const label = displayLabels.get(keyFor(machine)) ?? fallbackLabel;
+          const status = !machine.label ? gt`Pending` : machine.online ? gt`Online` : gt`Offline`;
+          const linkedDate = Number.isNaN(Date.parse(machine.linkedAt))
+            ? null
+            : new Date(machine.linkedAt).toLocaleDateString(locale, {
+                year: "numeric",
+                month: "short",
+                day: "numeric",
+              });
+          const description = linkedDate
+            ? gt`${{ status }} · Linked ${{ date: linkedDate }}`
+            : status;
+          return (
+            <SettingsRow key={machine.id} title={label} description={description}>
+              <Unlink label={label} onUnlink={() => unlink(machine.id)} />
+            </SettingsRow>
+          );
+        });
+      })()}
     </SettingsSection>
   );
 }

@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { disambiguateEnvironmentLabels } from "@t3tools/client-runtime/connection";
 import {
   parseScopedThreadKey,
   scopedThreadKey,
@@ -315,9 +316,7 @@ function RecentThreadList(props: {
   const projectLookups = useProjectLookups();
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
   const environmentMachineById = useEnvironmentMachines();
-  const environmentLabelById = new Map(
-    useEnvironmentIdentities().map((environment) => [environment.environmentId, environment.label]),
-  );
+  const environmentLabelById = disambiguateEnvironmentLabels(useEnvironmentIdentities());
 
   return (
     <div

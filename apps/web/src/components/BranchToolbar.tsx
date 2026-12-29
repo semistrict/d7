@@ -481,10 +481,29 @@ const RunContextSelector = memo(function RunContextSelector({
                         closeOnClick
                       >
                         <span className="flex w-full min-w-0 items-center gap-1.5">
-                          <EnvironmentMachineIcon kind={env.machine} className="size-3 shrink-0" />
-                          <span className="min-w-0 flex-1 truncate" dir={textDirection(env.label)}>
+                          <EnvironmentMachineIcon
+                            kind={env.machine}
+                            className={
+                              env.online === false
+                                ? "size-3 shrink-0 opacity-60"
+                                : "size-3 shrink-0"
+                            }
+                          />
+                          <span
+                            className={
+                              env.online === false
+                                ? "min-w-0 flex-1 truncate opacity-60"
+                                : "min-w-0 flex-1 truncate"
+                            }
+                            dir={textDirection(env.label)}
+                          >
                             {env.label}
                           </span>
+                          {env.online === false ? (
+                            <span className="shrink-0 text-2xs text-muted-foreground">
+                              <T context="connection status">Offline</T>
+                            </span>
+                          ) : null}
                           <ProjectPinButton
                             name={env.label}
                             pinned={env.pinned === true}
