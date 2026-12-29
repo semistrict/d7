@@ -634,4 +634,174 @@ describe("CloudProjects on Lunora OrgDO", () => {
     ).toBe(0);
     expect(await orgRemoved.getThreadAccess("thr_removed", "u_bob", true)).toBeNull();
   });
+
+  it("syncs project icons and favicons onto cloud projects and shared thread summaries", async () => {
+    const { org } = await createOrg();
+    await org.setForgeMeta({ provider: "github", login: "semistrict" });
+    await org.upsertMember({
+      userId: "u_bob",
+      githubLogin: "bob",
+      displayName: "Bob",
+      avatarUrl: null,
+      role: "member",
+      roles: ["member"],
+      permissions: ["threads:write"],
+      status: "active",
+    });
+    const faviconDataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    const machineState = createDurableObjectState();
+    const env = {
+      ORG_DO: { getByName: () => org },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getProfile: async () => ({ displayName: "Alice", login: "alice" }),
+          listCachedOrgs: async () => [{ orgId: "org_1", login: "semistrict", isPersonal: false }],
+        }),
+      },
+    } as unknown as AppEnv;
+    const machine = new MachineDO(machineState, env);
+    machine.enroll("u_alice");
+    machineState.storage.sql.exec(
+      "UPDATE machine SET environmentId = ?, label = ? WHERE id = 1",
+      "env_mac",
+      "MacBook Pro",
+    );
+
+    // Pre-existing shared thread registered before shell sync carried project metadata.
+    await org.updateThreadAccess({
+      threadId: "thr_existing",
+      actingUserId: "u_alice",
+      actingDisplayName: "Alice",
+      actingCanWrite: true,
+      environmentId: "env_mac",
+      title: "Existing thread",
+      accessMode: "org_view",
+    });
+
+    // Shell 1 seeds known threads and pushes faviconDataUrl + projectIcon for projects.
+    const shell1 = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [{ id: "thr_existing", projectId: "local_cladefs", title: "Existing thread" }],
+        archivedThreads: [],
+        projects: [
+          {
+            id: "local_cladefs",
+            title: "cladefs",
+            workspaceRoot: "/Users/alice/cladefs",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/cladefs",
+              owner: "semistrict",
+              name: "cladefs",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/cladefs.git",
+              },
+            },
+            faviconDataUrl,
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_hotbed",
+            title: "hotbed",
+            workspaceRoot: "/Users/alice/hotbed",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/hotbed",
+              owner: "semistrict",
+              name: "hotbed",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/hotbed.git",
+              },
+            },
+            projectIcon: { kind: "monogram", text: "HD", color: "orange" },
+            scripts: [],
+            archivedAt: null,
+          },
+        ],
+      }),
+    ).buffer;
+
+    expect(machine.save("env_mac", "shell", "1", shell1, [])).toBe(true);
+    await machineState.background();
+    expect(machine.revisions("env_mac")).toEqual({ shell: "1" });
+
+    const projects = await org.listCloudProjects("u_bob");
+    const cladefs = projects.find((p) => p.repoCanonicalKey === "github.com/semistrict/cladefs");
+    const hotbed = projects.find((p) => p.repoCanonicalKey === "github.com/semistrict/hotbed");
+    expect(cladefs?.faviconDataUrl).toBe(faviconDataUrl);
+    expect(hotbed?.projectIcon).toEqual({ kind: "monogram", text: "HD", color: "orange" });
+
+    // Existing thread got backfilled with project metadata and favicon without re-registering.
+    const existingAccess = await org.getThreadAccess("thr_existing", "u_bob", true, "bob");
+    expect(existingAccess?.projectId).toBe("local_cladefs");
+    expect(existingAccess?.cloudProjectId).toBe(cladefs?.id);
+    expect(existingAccess?.projectRepoKey).toBe("github.com/semistrict/cladefs");
+    expect(existingAccess?.projectFaviconDataUrl).toBe(faviconDataUrl);
+
+    // Shell 2 adds a new thread in hotbed and updates cladefs to an explicit monogram icon.
+    const shell2 = new TextEncoder().encode(
+      JSON.stringify({
+        threads: [
+          { id: "thr_existing", projectId: "local_cladefs", title: "Existing thread" },
+          { id: "thr_new_hotbed", projectId: "local_hotbed", title: "Hotbed Fixer" },
+        ],
+        archivedThreads: [],
+        projects: [
+          {
+            id: "local_cladefs",
+            title: "cladefs",
+            workspaceRoot: "/Users/alice/cladefs",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/cladefs",
+              owner: "semistrict",
+              name: "cladefs",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/cladefs.git",
+              },
+            },
+            projectIcon: { kind: "monogram", text: "CF", color: "amber" },
+            faviconDataUrl,
+            scripts: [],
+            archivedAt: null,
+          },
+          {
+            id: "local_hotbed",
+            title: "hotbed",
+            workspaceRoot: "/Users/alice/hotbed",
+            repositoryIdentity: {
+              canonicalKey: "github.com/semistrict/hotbed",
+              owner: "semistrict",
+              name: "hotbed",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/semistrict/hotbed.git",
+              },
+            },
+            projectIcon: { kind: "monogram", text: "HD", color: "orange" },
+            scripts: [],
+            archivedAt: null,
+          },
+        ],
+      }),
+    ).buffer;
+
+    expect(machine.save("env_mac", "shell", "2", shell2, [])).toBe(true);
+    await machineState.background();
+
+    const updatedCladefs = await org.getCloudProject(cladefs!.id, "u_bob");
+    expect(updatedCladefs?.projectIcon).toEqual({ kind: "monogram", text: "CF", color: "amber" });
+
+    const newHotbedAccess = await org.getThreadAccess("thr_new_hotbed", "u_bob", true, "bob");
+    expect(newHotbedAccess?.projectId).toBe("local_hotbed");
+    expect(newHotbedAccess?.cloudProjectId).toBe(hotbed?.id);
+    expect(newHotbedAccess?.projectIcon).toEqual({ kind: "monogram", text: "HD", color: "orange" });
+  });
 });

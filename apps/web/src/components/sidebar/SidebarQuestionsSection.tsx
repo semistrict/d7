@@ -1,7 +1,9 @@
 import {
+  filterUserQuestions,
   formatUserQuestionSelectionSummary,
   isUserQuestionAttentionStatus,
 } from "@t3tools/client-runtime/user-question";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 import { useState } from "react";
@@ -21,7 +23,25 @@ import {
   useSidebarMobile,
 } from "../ui/sidebar";
 
-export function SidebarQuestionsSection() {
+export interface SidebarQuestionsSectionProps {
+  readonly scopedProjectKeys?: ReadonlySet<string> | null;
+  readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly searchQuery?: string;
+  readonly threads?: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+  }>;
+  readonly projectByKey?: ReadonlyMap<string, { readonly title: string }>;
+}
+
+export function SidebarQuestionsSection({
+  scopedProjectKeys = null,
+  excludedEnvironmentIds,
+  searchQuery,
+  threads,
+  projectByKey,
+}: SidebarQuestionsSectionProps = {}) {
   const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const allQuestions = useAllUserQuestions();
@@ -31,10 +51,34 @@ export function SidebarQuestionsSection() {
 
   if (allQuestions.length === 0) return null;
 
-  const attentionQuestions = allQuestions.filter((entry) =>
+  const threadProjectIdByKey =
+    threads && threads.length > 0
+      ? new Map(
+          threads.map(
+            (thread) => [`${thread.environmentId}:${thread.id}`, thread.projectId] as const,
+          ),
+        )
+      : undefined;
+  const projectTitleByKey =
+    projectByKey && projectByKey.size > 0
+      ? new Map([...projectByKey.entries()].map(([key, project]) => [key, project.title] as const))
+      : undefined;
+  const filteredQuestions = filterUserQuestions(allQuestions, {
+    scopedProjectKeys,
+    excludedEnvironmentIds,
+    searchQuery,
+    threadProjectIdByKey,
+    projectTitleByKey,
+  });
+
+  if (filteredQuestions.length === 0) return null;
+
+  const isSearching = (searchQuery ?? "").trim().length > 0;
+  const isCollapsed = collapsed && !isSearching;
+  const attentionQuestions = filteredQuestions.filter((entry) =>
     isUserQuestionAttentionStatus(entry.question.status),
   );
-  const visibleQuestions = showResolved ? allQuestions : attentionQuestions;
+  const visibleQuestions = showResolved || isSearching ? filteredQuestions : attentionQuestions;
   const shownQuestions = visibleQuestions.slice(0, 12);
   const selectedEntry =
     selectedQuestionKey === null
@@ -53,13 +97,13 @@ export function SidebarQuestionsSection() {
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase hover:text-sidebar-foreground"
           >
             <ChevronDownIcon
-              className={cn("size-3 shrink-0 transition-transform", collapsed && "-rotate-90")}
+              className={cn("size-3 shrink-0 transition-transform", isCollapsed && "-rotate-90")}
               aria-hidden
             />
             <span className="truncate">
               <T>Questions</T>
             </span>
-            {!showResolved && shownQuestions.length > 0 ? (
+            {!showResolved && !isSearching && shownQuestions.length > 0 ? (
               <Badge variant="warning" size="sm">
                 {shownQuestions.length}
               </Badge>
@@ -79,7 +123,7 @@ export function SidebarQuestionsSection() {
           </Button>
         </div>
 
-        {!collapsed ? (
+        {!isCollapsed ? (
           <SidebarMenu>
             {shownQuestions.length === 0 ? (
               <SidebarMenuItem>

@@ -509,3 +509,74 @@ export function formatUserQuestionCountdown(
   const seconds = totalSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
+
+export interface ScopedUserQuestionLike {
+  readonly environmentId: string;
+  readonly question: UserQuestionRecord;
+}
+
+export function filterUserQuestions<TEntry extends ScopedUserQuestionLike>(
+  entries: ReadonlyArray<TEntry>,
+  options: {
+    readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+    readonly excludedEnvironmentIds?: ReadonlySet<string> | undefined;
+    readonly searchQuery?: string | undefined;
+    readonly threadProjectIdByKey?: ReadonlyMap<string, string> | undefined;
+    readonly projectTitleByKey?: ReadonlyMap<string, string> | undefined;
+  },
+): ReadonlyArray<TEntry> {
+  const {
+    scopedProjectKeys = null,
+    excludedEnvironmentIds,
+    searchQuery,
+    threadProjectIdByKey,
+    projectTitleByKey,
+  } = options;
+  const tokens = (searchQuery ?? "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+  const hasEnvFilter = excludedEnvironmentIds !== undefined && excludedEnvironmentIds.size > 0;
+  if (!hasEnvFilter && scopedProjectKeys === null && tokens.length === 0) {
+    return entries;
+  }
+
+  return entries.filter((entry) => {
+    if (hasEnvFilter && excludedEnvironmentIds.has(entry.environmentId)) {
+      return false;
+    }
+    const projectId =
+      entry.question.projectId ??
+      threadProjectIdByKey?.get(`${entry.environmentId}:${entry.question.threadId}`) ??
+      null;
+    const projectKey = projectId !== null ? `${entry.environmentId}:${projectId}` : null;
+    if (scopedProjectKeys !== null) {
+      if (projectKey === null || !scopedProjectKeys.has(projectKey)) {
+        return false;
+      }
+    }
+    if (tokens.length === 0) {
+      return true;
+    }
+    const parts: string[] = [];
+    if (entry.question.threadTitle) parts.push(entry.question.threadTitle);
+    if (entry.question.waitingReason) parts.push(entry.question.waitingReason);
+    if (entry.question.assumption?.reasoning) parts.push(entry.question.assumption.reasoning);
+    if (projectKey !== null) {
+      const projectTitle = projectTitleByKey?.get(projectKey);
+      if (projectTitle) parts.push(projectTitle);
+    }
+    for (const item of entry.question.questions) {
+      if (item.header) parts.push(item.header);
+      if (item.question) parts.push(item.question);
+      if (item.body) parts.push(item.body);
+      for (const option of item.options) {
+        if (option.label) parts.push(option.label);
+        if (option.description) parts.push(option.description);
+      }
+    }
+    const haystack = parts.join("\n").toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
+}

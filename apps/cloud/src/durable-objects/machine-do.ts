@@ -756,6 +756,8 @@ export class MachineDO extends DurableObject<AppEnv> {
     let seedKnownThreadsJson: string | null = null;
     let newThreadsForDefaultAccess: ReadonlyArray<SyncedListedThread> = [];
     let nextKnownThreadsJson: string | null = null;
+    let changedThreadMetadata: ReadonlyArray<SyncedListedThread> | null = null;
+    let nextThreadProjectsFingerprint: string | null = null;
     if (name === "shell") {
       try {
         const extracted = syncedShellProjects(body);
@@ -773,6 +775,16 @@ export class MachineDO extends DurableObject<AppEnv> {
       }
       try {
         const listedThreads = syncedShellListedThreads(body);
+        const threadMetaFingerprint = JSON.stringify(listedThreads);
+        const previousThreadMetaFingerprint = sql
+          .exec<{ revision: string }>(
+            "SELECT revision FROM revisions WHERE name = '__thread_projects_fingerprint_v1'",
+          )
+          .toArray()[0]?.revision;
+        if (previousThreadMetaFingerprint !== threadMetaFingerprint) {
+          changedThreadMetadata = listedThreads;
+          nextThreadProjectsFingerprint = threadMetaFingerprint;
+        }
         const currentIds = listedThreads.map((entry) => entry.threadId);
         const previousKnownRaw = sql
           .exec<{ revision: string }>(
@@ -802,6 +814,8 @@ export class MachineDO extends DurableObject<AppEnv> {
         seedKnownThreadsJson = null;
         newThreadsForDefaultAccess = [];
         nextKnownThreadsJson = null;
+        changedThreadMetadata = null;
+        nextThreadProjectsFingerprint = null;
       }
     }
     if (name !== "shell") {
@@ -873,7 +887,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       const keys = new Set(keep);
       for (const row of sql
         .exec<{ name: string }>(
-          "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
+          "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint' AND name <> '__known_threads_v1' AND name <> '__thread_projects_fingerprint_v1'",
         )
         .toArray()) {
         if (keys.has(row.name)) continue;
@@ -922,16 +936,20 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.scheduleHistoryPrune();
       writeShell();
     }
-    if (changedProjects !== null) {
-      this.ctx.waitUntil(this.syncCloudProjectsToOrgs(environmentId, changedProjects));
-    }
-    if (newThreadsForDefaultAccess.length > 0 && nextKnownThreadsJson !== null) {
+    if (
+      changedProjects !== null ||
+      (newThreadsForDefaultAccess.length > 0 && nextKnownThreadsJson !== null) ||
+      (changedThreadMetadata !== null && nextThreadProjectsFingerprint !== null)
+    ) {
       this.ctx.waitUntil(
-        this.syncNewThreadsDefaultAccessToOrgs(
+        this.syncShellToOrgs({
           environmentId,
+          changedProjects,
           newThreadsForDefaultAccess,
           nextKnownThreadsJson,
-        ),
+          changedThreadMetadata,
+          nextThreadProjectsFingerprint,
+        }),
       );
     }
     return true;
@@ -989,102 +1007,78 @@ export class MachineDO extends DurableObject<AppEnv> {
     return { allResolved, activeScopes };
   }
 
-  private async syncNewThreadsDefaultAccessToOrgs(
-    environmentId: string,
+  private routeThreadsByOrg(
     threads: ReadonlyArray<SyncedListedThread>,
-    nextKnownThreadsJson: string,
-  ): Promise<void> {
-    const machine = this.machine;
-    if (!machine || machine.environmentId !== environmentId) return;
-    try {
-      const profile = userProfileStub(this.env, machine.owner);
-      const [user, orgs] = await Promise.all([profile.getProfile(), profile.listCachedOrgs()]);
-      const ownerDisplayName = user?.displayName?.trim() || user?.login?.trim() || machine.owner;
-      const { allResolved, activeScopes } = await this.resolveActiveOrgProjectScopes(
-        environmentId,
-        machine.owner,
-        orgs,
+    activeScopes: ReadonlyArray<{
+      readonly orgId: string;
+      readonly isPersonal: boolean;
+      readonly forgeLogin: string | null;
+      readonly projectRepoKeys: ReadonlySet<string>;
+      readonly manualLocalProjectIds: ReadonlySet<string>;
+    }>,
+  ): Map<string, SyncedListedThread[]> {
+    const sharedScopes = activeScopes.filter((scope) => !scope.isPersonal);
+    const personalScopes = activeScopes.filter((scope) => scope.isPersonal);
+    const sharedForgeLogins = new Set(
+      sharedScopes
+        .map((scope) => scope.forgeLogin)
+        .filter((login): login is string => Boolean(login)),
+    );
+
+    const threadsByOrgId = new Map<string, SyncedListedThread[]>();
+    for (const entry of threads) {
+      const repoOwner = repoOwnerNamespace(entry.repoFullName, entry.repoCanonicalKey);
+      const manualMatches = sharedScopes.filter(
+        (scope) =>
+          entry.localProjectId !== null && scope.manualLocalProjectIds.has(entry.localProjectId),
       );
-      if (!allResolved) return;
-
-      const sharedScopes = activeScopes.filter((scope) => !scope.isPersonal);
-      const personalScopes = activeScopes.filter((scope) => scope.isPersonal);
-      const sharedForgeLogins = new Set(
-        sharedScopes
-          .map((scope) => scope.forgeLogin)
-          .filter((login): login is string => Boolean(login)),
-      );
-
-      const threadsByOrgId = new Map<string, SyncedListedThread[]>();
-      for (const entry of threads) {
-        const repoOwner = repoOwnerNamespace(entry.repoFullName, entry.repoCanonicalKey);
-        const manualMatches = sharedScopes.filter(
-          (scope) =>
-            entry.localProjectId !== null && scope.manualLocalProjectIds.has(entry.localProjectId),
-        );
-        let matchedShared = manualMatches;
-        if (matchedShared.length === 0 && repoOwner && sharedForgeLogins.has(repoOwner)) {
-          matchedShared = sharedScopes.filter((scope) => scope.forgeLogin === repoOwner);
-        }
-        if (matchedShared.length === 0 && entry.repoCanonicalKey) {
-          matchedShared = sharedScopes.filter((scope) =>
-            scope.projectRepoKeys.has(entry.repoCanonicalKey!),
-          );
-        }
-
-        // Only auto-publish when a thread maps unambiguously to a single organization.
-        if (matchedShared.length === 1) {
-          const targetOrgId = matchedShared[0]!.orgId;
-          const bucket = threadsByOrgId.get(targetOrgId) ?? [];
-          bucket.push(entry);
-          threadsByOrgId.set(targetOrgId, bucket);
-        } else if (
-          matchedShared.length === 0 &&
-          personalScopes.length === 1 &&
-          (!repoOwner || !sharedForgeLogins.has(repoOwner))
-        ) {
-          const targetOrgId = personalScopes[0]!.orgId;
-          const bucket = threadsByOrgId.get(targetOrgId) ?? [];
-          bucket.push(entry);
-          threadsByOrgId.set(targetOrgId, bucket);
-        }
+      let matchedShared = manualMatches;
+      if (matchedShared.length === 0 && repoOwner && sharedForgeLogins.has(repoOwner)) {
+        matchedShared = sharedScopes.filter((scope) => scope.forgeLogin === repoOwner);
       }
-
-      const results = await Promise.allSettled(
-        [...threadsByOrgId.entries()].map(([orgId, scopedThreads]) =>
-          orgStub(this.env, orgId).ensureDefaultThreadAccess({
-            environmentId,
-            ownerUserId: machine.owner,
-            ownerDisplayName,
-            ownerAvatarUrl: user?.avatarUrl ?? null,
-            threads: scopedThreads,
-          }),
-        ),
-      );
-      if (results.every((result) => result.status === "fulfilled")) {
-        this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO revisions VALUES('__known_threads_v1', ?)",
-          nextKnownThreadsJson,
+      if (matchedShared.length === 0 && entry.repoCanonicalKey) {
+        matchedShared = sharedScopes.filter((scope) =>
+          scope.projectRepoKeys.has(entry.repoCanonicalKey!),
         );
       }
-    } catch {
-      // Next shell upload retries automatically because __known_threads_v1 is not yet advanced.
+
+      // Only auto-publish/sync when a thread maps unambiguously to a single organization.
+      if (matchedShared.length === 1) {
+        const targetOrgId = matchedShared[0]!.orgId;
+        const bucket = threadsByOrgId.get(targetOrgId) ?? [];
+        bucket.push(entry);
+        threadsByOrgId.set(targetOrgId, bucket);
+      } else if (
+        matchedShared.length === 0 &&
+        personalScopes.length === 1 &&
+        (!repoOwner || !sharedForgeLogins.has(repoOwner))
+      ) {
+        const targetOrgId = personalScopes[0]!.orgId;
+        const bucket = threadsByOrgId.get(targetOrgId) ?? [];
+        bucket.push(entry);
+        threadsByOrgId.set(targetOrgId, bucket);
+      }
     }
+    return threadsByOrgId;
   }
 
-  private async syncCloudProjectsToOrgs(
-    environmentId: string,
-    checkouts: ReturnType<typeof syncedShellProjects>,
-  ): Promise<void> {
+  private async syncShellToOrgs(input: {
+    readonly environmentId: string;
+    readonly changedProjects: ReturnType<typeof syncedShellProjects> | null;
+    readonly newThreadsForDefaultAccess: ReadonlyArray<SyncedListedThread>;
+    readonly nextKnownThreadsJson: string | null;
+    readonly changedThreadMetadata: ReadonlyArray<SyncedListedThread> | null;
+    readonly nextThreadProjectsFingerprint: string | null;
+  }): Promise<void> {
     const machine = this.machine;
-    if (!machine || machine.environmentId !== environmentId) return;
-    const fingerprint = JSON.stringify(checkouts);
+    if (!machine || machine.environmentId !== input.environmentId) return;
     try {
       const profile = userProfileStub(this.env, machine.owner);
       const [user, orgs] = await Promise.all([profile.getProfile(), profile.listCachedOrgs()]);
       const ownerDisplayName = user?.displayName?.trim() || user?.login?.trim() || machine.owner;
+      const ownerAvatarUrl = user?.avatarUrl ?? null;
       const { allResolved, activeScopes } = await this.resolveActiveOrgProjectScopes(
-        environmentId,
+        input.environmentId,
         machine.owner,
         orgs,
       );
@@ -1097,47 +1091,101 @@ export class MachineDO extends DurableObject<AppEnv> {
           .filter((login): login is string => Boolean(login)),
       );
 
-      const results = await Promise.allSettled(
-        activeScopes.map((scope) => {
-          const scopedCheckouts = checkouts.filter((checkout) => {
-            if (scope.manualLocalProjectIds.has(checkout.localProjectId)) return true;
-            const repoOwner = repoOwnerNamespace(checkout.repoFullName, checkout.repoCanonicalKey);
-            if (!scope.isPersonal) {
-              if (repoOwner && scope.forgeLogin && repoOwner === scope.forgeLogin) return true;
+      if (input.changedProjects !== null) {
+        const fingerprint = JSON.stringify(input.changedProjects);
+        const results = await Promise.allSettled(
+          activeScopes.map((scope) => {
+            const scopedCheckouts = input.changedProjects!.filter((checkout) => {
+              if (scope.manualLocalProjectIds.has(checkout.localProjectId)) return true;
+              const repoOwner = repoOwnerNamespace(
+                checkout.repoFullName,
+                checkout.repoCanonicalKey,
+              );
+              if (!scope.isPersonal) {
+                if (repoOwner && scope.forgeLogin && repoOwner === scope.forgeLogin) return true;
+                if (
+                  checkout.repoCanonicalKey &&
+                  scope.projectRepoKeys.has(checkout.repoCanonicalKey) &&
+                  (!repoOwner ||
+                    !sharedForgeLogins.has(repoOwner) ||
+                    repoOwner === scope.forgeLogin)
+                ) {
+                  return true;
+                }
+                return false;
+              }
               if (
                 checkout.repoCanonicalKey &&
-                scope.projectRepoKeys.has(checkout.repoCanonicalKey) &&
-                (!repoOwner || !sharedForgeLogins.has(repoOwner) || repoOwner === scope.forgeLogin)
+                scope.projectRepoKeys.has(checkout.repoCanonicalKey)
               ) {
                 return true;
               }
-              return false;
+              return !repoOwner || !sharedForgeLogins.has(repoOwner);
+            });
+            if (scopedCheckouts.length === 0 && !scope.hasAnyCheckoutsForMachine) {
+              return Promise.resolve(0);
             }
-            if (checkout.repoCanonicalKey && scope.projectRepoKeys.has(checkout.repoCanonicalKey)) {
-              return true;
-            }
-            return !repoOwner || !sharedForgeLogins.has(repoOwner);
-          });
-          if (scopedCheckouts.length === 0 && !scope.hasAnyCheckoutsForMachine) {
-            return Promise.resolve(0);
-          }
-          return orgStub(this.env, scope.orgId).syncMachineCloudProjects({
-            environmentId,
-            machineLabel: machine.label,
-            ownerUserId: machine.owner,
-            ownerDisplayName,
-            checkouts: scopedCheckouts,
-          });
-        }),
-      );
-      if (results.every((result) => result.status === "fulfilled")) {
-        this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO revisions VALUES('__projects_fingerprint', ?)",
-          fingerprint,
+            return orgStub(this.env, scope.orgId).syncMachineCloudProjects({
+              environmentId: input.environmentId,
+              machineLabel: machine.label,
+              ownerUserId: machine.owner,
+              ownerDisplayName,
+              checkouts: scopedCheckouts,
+            });
+          }),
         );
+        if (results.every((result) => result.status === "fulfilled")) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO revisions VALUES('__projects_fingerprint', ?)",
+            fingerprint,
+          );
+        }
+      }
+
+      if (input.newThreadsForDefaultAccess.length > 0 && input.nextKnownThreadsJson !== null) {
+        const threadsByOrgId = this.routeThreadsByOrg(
+          input.newThreadsForDefaultAccess,
+          activeScopes,
+        );
+        const results = await Promise.allSettled(
+          [...threadsByOrgId.entries()].map(([orgId, scopedThreads]) =>
+            orgStub(this.env, orgId).ensureDefaultThreadAccess({
+              environmentId: input.environmentId,
+              ownerUserId: machine.owner,
+              ownerDisplayName,
+              ownerAvatarUrl,
+              threads: scopedThreads,
+            }),
+          ),
+        );
+        if (results.every((result) => result.status === "fulfilled")) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO revisions VALUES('__known_threads_v1', ?)",
+            input.nextKnownThreadsJson,
+          );
+        }
+      }
+
+      if (input.changedThreadMetadata !== null && input.nextThreadProjectsFingerprint !== null) {
+        const threadsByOrgId = this.routeThreadsByOrg(input.changedThreadMetadata, activeScopes);
+        const results = await Promise.allSettled(
+          [...threadsByOrgId.entries()].map(([orgId, scopedThreads]) =>
+            orgStub(this.env, orgId).syncThreadProjectMetadata({
+              environmentId: input.environmentId,
+              ownerUserId: machine.owner,
+              threads: scopedThreads,
+            }),
+          ),
+        );
+        if (results.every((result) => result.status === "fulfilled")) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO revisions VALUES('__thread_projects_fingerprint_v1', ?)",
+            input.nextThreadProjectsFingerprint,
+          );
+        }
       }
     } catch {
-      // Next shell upload retries automatically because the fingerprint is not yet persisted.
+      // Next shell upload retries automatically because unconfirmed fingerprints are not yet persisted.
     }
   }
   revisions(environmentId: string) {
@@ -1145,7 +1193,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     return Object.fromEntries(
       this.ctx.storage.sql
         .exec<{ name: string; revision: string }>(
-          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint' AND name <> '__known_threads_v1'",
+          "SELECT * FROM revisions WHERE name <> '__projects_fingerprint' AND name <> '__known_threads_v1' AND name <> '__thread_projects_fingerprint_v1'",
         )
         .toArray()
         .map((r) => [r.name, r.revision]),

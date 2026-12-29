@@ -7,6 +7,7 @@ import {
   CloudProjectsCache,
   cloudProjectsStorage,
 } from "@t3tools/client-runtime/cloud-projects-cache";
+import { isOwnSharedThread } from "@t3tools/client-runtime/shared-threads";
 import type {
   CloudMemory,
   CloudMemoryCreateInput,
@@ -312,12 +313,7 @@ function rebuildSharedThreadsSnapshot(): void {
   const visible: ThreadAccessSummary[] = [];
   for (const access of threadAccessById.values()) {
     if (!access || access.myRole === "none" || !access.environmentId) continue;
-    const isSharedWithOthers =
-      access.ownerUserId !== selfUserId ||
-      access.accessMode !== "private" ||
-      access.collaboratorUserIds.length > 0 ||
-      access.collaboratorTeamIds.length > 0;
-    if (!isSharedWithOthers) continue;
+    if (isOwnSharedThread(access, selfUserId)) continue;
     visible.push(access);
   }
   if (visible.length === 0) {

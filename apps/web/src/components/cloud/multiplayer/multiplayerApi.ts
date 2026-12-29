@@ -12,6 +12,7 @@ import type {
   CloudProjectCreateInput,
   CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
   WorkstreamStatus,
   WorkstreamTemplate,
@@ -119,6 +120,12 @@ export interface ThreadAccessSummary {
   readonly ownerAvatarUrl?: string | null;
   readonly updatedAt?: number;
   readonly linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>;
+  readonly projectId?: string | null;
+  readonly cloudProjectId?: string | null;
+  readonly projectTitle?: string | null;
+  readonly projectRepoKey?: string | null;
+  readonly projectIcon?: ProjectIconOverride | null;
+  readonly projectFaviconDataUrl?: string | null;
 }
 
 export type ThreadAccessRequestStatus = "pending" | "approved" | "declined";
@@ -639,6 +646,11 @@ export function updateThreadAccess(
     readonly accessMode?: ThreadAccessMode | undefined;
     readonly environmentId?: string | null | undefined;
     readonly title?: string | null | undefined;
+    readonly projectId?: string | null | undefined;
+    readonly projectTitle?: string | null | undefined;
+    readonly projectRepoKey?: string | null | undefined;
+    readonly projectIcon?: ProjectIconOverride | null | undefined;
+    readonly projectFaviconDataUrl?: string | null | undefined;
     readonly collaboratorUserIds?: ReadonlyArray<string> | undefined;
     readonly collaboratorTeamIds?: ReadonlyArray<string> | undefined;
     readonly addCollaboratorUserIds?: ReadonlyArray<string> | undefined;

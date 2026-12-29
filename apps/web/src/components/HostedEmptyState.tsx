@@ -1,4 +1,8 @@
 import { useAuth } from "@clerk/react";
+import {
+  createSharedThreadProjectLookup,
+  type ResolvedSharedThreadProject,
+} from "@t3tools/client-runtime/shared-threads";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
@@ -27,8 +31,10 @@ import { CloudEnvironmentConnectRows } from "./cloud/CloudEnvironmentConnectList
 import { DockyardMemberAvatar } from "./cloud/DockyardMemberAvatar";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
 import {
+  getThreadAccessSnapshot,
   startFollowingPeer,
   stopFollowingPeer,
+  useCloudProjects,
   useFollowingUserId,
   useOnlineOrgPeers,
   useOrgPickupTasks,
@@ -53,8 +59,17 @@ import { ScrollArea } from "./ui/scroll-area";
 import { SidebarInset } from "./ui/sidebar";
 import { Spinner } from "./ui/spinner";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
+import { RemoteProjectIcon } from "./ProjectFavicon";
+import { useProjects } from "~/state/entities";
+import type { Project } from "~/types";
 
-function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummary }) {
+function OrgHubSharedThreadRow({
+  thread,
+  resolvedProject,
+}: {
+  readonly thread: ThreadAccessSummary;
+  readonly resolvedProject: ResolvedSharedThreadProject<Project>;
+}) {
   const peers = useThreadPeers(thread.threadId);
   const title = thread.title?.trim() || null;
 
@@ -66,6 +81,13 @@ function OrgHubSharedThreadRow({ thread }: { readonly thread: ThreadAccessSummar
           avatarUrl={thread.ownerAvatarUrl ?? null}
           size="sm"
           tone="info"
+        />
+        <RemoteProjectIcon
+          projectIcon={resolvedProject.projectIcon}
+          faviconDataUrl={resolvedProject.projectFaviconDataUrl}
+          localProject={resolvedProject.localProject}
+          projectTitle={resolvedProject.projectTitle}
+          className="size-4 shrink-0"
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -328,12 +350,15 @@ function OrgLiveHub({
 }) {
   const onlinePeers = useOnlineOrgPeers();
   const sharedThreads = useSharedThreads();
+  const cloudProjects = useCloudProjects();
+  const localProjects = useProjects();
   const workstreams = useWorkstreams();
   const pickupTasks = useOrgPickupTasks();
   const followingUserId = useFollowingUserId();
   const [showAllThreads, setShowAllThreads] = useState(false);
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
 
+  const projectLookup = createSharedThreadProjectLookup(cloudProjects, localProjects);
   const activeWorkstreams = workstreams.filter((item) => item.status !== "archived");
   const visiblePickupTasks = pickupTasks.filter(
     (task) =>
@@ -345,7 +370,6 @@ function OrgLiveHub({
   );
   const visibleSharedThreads = showAllThreads ? sharedThreads : sharedThreads.slice(0, 6);
   const workstreamsById = new Map(workstreams.map((ws) => [ws.id, ws] as const));
-  const sharedThreadsById = new Map(sharedThreads.map((t) => [t.threadId, t] as const));
 
   return (
     <ScrollArea className="min-h-0 flex-1">
@@ -385,7 +409,9 @@ function OrgLiveHub({
                 const peerWorkstream = peer.workstreamId
                   ? workstreamsById.get(peer.workstreamId)
                   : undefined;
-                const peerThread = peer.threadId ? sharedThreadsById.get(peer.threadId) : undefined;
+                const peerThread = peer.threadId
+                  ? (getThreadAccessSnapshot(peer.threadId) ?? undefined)
+                  : undefined;
                 const locationLabel = peerWorkstream
                   ? peerWorkstream.title
                   : peerThread?.title?.trim() || null;
@@ -534,7 +560,11 @@ function OrgLiveHub({
           ) : (
             <div className="flex flex-col gap-2">
               {visibleSharedThreads.map((thread) => (
-                <OrgHubSharedThreadRow key={thread.threadId} thread={thread} />
+                <OrgHubSharedThreadRow
+                  key={thread.threadId}
+                  thread={thread}
+                  resolvedProject={projectLookup.resolve(thread)}
+                />
               ))}
             </div>
           )}

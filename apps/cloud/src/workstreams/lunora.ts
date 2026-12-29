@@ -126,6 +126,7 @@ const schema = defineSchema({
     default_branch: nullableText,
     remote_url: nullableText,
     project_icon_json: nullableText,
+    favicon_data_url: v.optional(nullableText),
     scripts_json: v.string(),
     default_thread_env_mode: nullableText,
     archived_at: nullableNumber,

@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts/cloudProjects";
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ProjectIconOverride, ProjectScript } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { stripRemoteUrlCredentials } from "../lib/multiplayer.ts";
 import { randomToken } from "../lib/crypto.ts";
 import type { WorkstreamShard } from "../workstreams/lunora.ts";
@@ -31,6 +32,7 @@ type StoredCloudProjectRow = {
   readonly default_branch: string | null;
   readonly remote_url: string | null;
   readonly project_icon_json: string | null;
+  readonly favicon_data_url: string | null;
   readonly scripts_json: string;
   readonly default_thread_env_mode: string | null;
   readonly archived_at: number | null;
@@ -144,6 +146,7 @@ function projectSelectSql(whereClause = ""): string {
     json_extract(__doc__, '$.default_branch') AS default_branch,
     json_extract(__doc__, '$.remote_url') AS remote_url,
     json_extract(__doc__, '$.project_icon_json') AS project_icon_json,
+    json_extract(__doc__, '$.favicon_data_url') AS favicon_data_url,
     json_extract(__doc__, '$.scripts_json') AS scripts_json,
     json_extract(__doc__, '$.default_thread_env_mode') AS default_thread_env_mode,
     json_extract(__doc__, '$.archived_at') AS archived_at,
@@ -234,6 +237,7 @@ export class CloudProjects {
       defaultBranch: row.default_branch ?? null,
       remoteUrl: row.remote_url ?? null,
       projectIcon: parseProjectIcon(row.project_icon_json),
+      faviconDataUrl: normalizeProjectFaviconDataUrl(row.favicon_data_url),
       scripts: parseProjectScripts(row.scripts_json),
       defaultThreadEnvMode: cleanEnvMode(row.default_thread_env_mode),
       archivedAt: row.archived_at ?? null,
@@ -429,6 +433,7 @@ export class CloudProjects {
     const defaultBranch = cleanText(input.defaultBranch, MAX_BRANCH_CHARS);
     const scripts = sanitizeScripts(input.scripts);
     const projectIconJson = input.projectIcon ? JSON.stringify(input.projectIcon) : null;
+    const faviconDataUrl = normalizeProjectFaviconDataUrl(input.faviconDataUrl);
     const envMode = cleanEnvMode(input.defaultThreadEnvMode);
 
     await this.shard.write((db) =>
@@ -444,6 +449,7 @@ export class CloudProjects {
           default_branch: defaultBranch,
           remote_url: remoteUrl,
           project_icon_json: projectIconJson,
+          favicon_data_url: faviconDataUrl,
           scripts_json: JSON.stringify(scripts),
           default_thread_env_mode: envMode,
           archived_at: null,
@@ -516,6 +522,11 @@ export class CloudProjects {
         ...(patch.projectIcon !== undefined
           ? {
               project_icon_json: patch.projectIcon ? JSON.stringify(patch.projectIcon) : null,
+            }
+          : {}),
+        ...(patch.faviconDataUrl !== undefined
+          ? {
+              favicon_data_url: normalizeProjectFaviconDataUrl(patch.faviconDataUrl),
             }
           : {}),
         ...(patch.scripts !== undefined
@@ -727,8 +738,15 @@ export class CloudProjects {
           readonly remoteUrl: string | null;
           readonly defaultBranch: string | null;
           readonly projectIconJson: string | null;
+          readonly faviconDataUrl: string | null;
           readonly scriptsJson: string;
           readonly defaultThreadEnvMode: ThreadEnvMode | null;
+        }
+      | {
+          readonly kind: "patch_project_media";
+          readonly projectId: string;
+          readonly projectIconJson?: string | null;
+          readonly faviconDataUrl?: string | null;
         }
       | {
           readonly kind: "insert_checkout";
@@ -778,9 +796,31 @@ export class CloudProjects {
         null;
       const defaultBranch = cleanText(item.defaultBranch, MAX_BRANCH_CHARS);
       const workspaceRoot = cleanText(item.workspaceRoot, 2048);
+      const itemProjectIconJson = item.projectIcon ? JSON.stringify(item.projectIcon) : null;
+      const itemFaviconDataUrl = normalizeProjectFaviconDataUrl(item.faviconDataUrl);
       const existing = existingByLocalId.get(localProjectId);
 
       if (existing && existing.binding_source === "manual") {
+        const manualProject = this.getRowSync(existing.cloud_project_id);
+        if (manualProject && manualProject.archived_at === null) {
+          const nextIconJson =
+            itemProjectIconJson !== null && itemProjectIconJson !== manualProject.project_icon_json
+              ? itemProjectIconJson
+              : undefined;
+          const nextFavicon =
+            itemFaviconDataUrl !== null && itemFaviconDataUrl !== manualProject.favicon_data_url
+              ? itemFaviconDataUrl
+              : undefined;
+          if (nextIconJson !== undefined || nextFavicon !== undefined) {
+            ops.push({
+              kind: "patch_project_media",
+              projectId: manualProject.id,
+              ...(nextIconJson !== undefined ? { projectIconJson: nextIconJson } : {}),
+              ...(nextFavicon !== undefined ? { faviconDataUrl: nextFavicon } : {}),
+            });
+            touchedProjectIds.add(manualProject.id);
+          }
+        }
         if (
           existing.machine_label !== machineLabel ||
           existing.workspace_root !== workspaceRoot ||
@@ -831,6 +871,24 @@ export class CloudProjects {
             continue;
           }
           targetProjectId = existingProject.id;
+          const nextIconJson =
+            itemProjectIconJson !== null &&
+            itemProjectIconJson !== existingProject.project_icon_json
+              ? itemProjectIconJson
+              : undefined;
+          const nextFavicon =
+            itemFaviconDataUrl !== null && itemFaviconDataUrl !== existingProject.favicon_data_url
+              ? itemFaviconDataUrl
+              : undefined;
+          if (nextIconJson !== undefined || nextFavicon !== undefined) {
+            ops.push({
+              kind: "patch_project_media",
+              projectId: existingProject.id,
+              ...(nextIconJson !== undefined ? { projectIconJson: nextIconJson } : {}),
+              ...(nextFavicon !== undefined ? { faviconDataUrl: nextFavicon } : {}),
+            });
+            touchedProjectIds.add(existingProject.id);
+          }
         } else {
           if (
             options?.canAutoCreateRepo &&
@@ -860,7 +918,8 @@ export class CloudProjects {
             repoFullName,
             remoteUrl,
             defaultBranch,
-            projectIconJson: item.projectIcon ? JSON.stringify(item.projectIcon) : null,
+            projectIconJson: itemProjectIconJson,
+            faviconDataUrl: itemFaviconDataUrl,
             scriptsJson: JSON.stringify(sanitizeScripts(item.scripts)),
             defaultThreadEnvMode: cleanEnvMode(item.defaultThreadEnvMode),
           });
@@ -950,6 +1009,7 @@ export class CloudProjects {
                 default_branch: op.defaultBranch,
                 remote_url: op.remoteUrl,
                 project_icon_json: op.projectIconJson,
+                favicon_data_url: op.faviconDataUrl,
                 scripts_json: op.scriptsJson,
                 default_thread_env_mode: op.defaultThreadEnvMode,
                 archived_at: null,
@@ -959,6 +1019,15 @@ export class CloudProjects {
               },
               { allowExplicitId: true },
             );
+            break;
+          case "patch_project_media":
+            await db.patch("cloudProjects", op.projectId, {
+              ...(op.projectIconJson !== undefined
+                ? { project_icon_json: op.projectIconJson }
+                : {}),
+              ...(op.faviconDataUrl !== undefined ? { favicon_data_url: op.faviconDataUrl } : {}),
+              updated_at: now,
+            });
             break;
           case "insert_checkout":
             await db.insert(

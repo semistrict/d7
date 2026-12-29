@@ -32,6 +32,7 @@ export interface CloudProject {
   readonly defaultBranch: string | null;
   readonly remoteUrl: string | null;
   readonly projectIcon: ProjectIconOverride | null;
+  readonly faviconDataUrl?: string | null;
   readonly scripts: ReadonlyArray<ProjectScript>;
   readonly defaultThreadEnvMode: ThreadEnvMode | null;
   readonly archivedAt: number | null;
@@ -50,6 +51,7 @@ export interface CloudProjectCreateInput {
   readonly defaultBranch?: string | null | undefined;
   readonly remoteUrl?: string | null | undefined;
   readonly projectIcon?: ProjectIconOverride | null | undefined;
+  readonly faviconDataUrl?: string | null | undefined;
   readonly scripts?: ReadonlyArray<ProjectScript> | undefined;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null | undefined;
 }
@@ -62,6 +64,7 @@ export interface CloudProjectUpdatePatch {
   readonly defaultBranch?: string | null | undefined;
   readonly remoteUrl?: string | null | undefined;
   readonly projectIcon?: ProjectIconOverride | null | undefined;
+  readonly faviconDataUrl?: string | null | undefined;
   readonly scripts?: ReadonlyArray<ProjectScript> | undefined;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null | undefined;
   readonly archived?: boolean | undefined;
@@ -86,6 +89,7 @@ export interface CloudProjectMachineCheckoutInput {
   readonly remoteUrl: string | null;
   readonly defaultBranch: string | null;
   readonly projectIcon: ProjectIconOverride | null;
+  readonly faviconDataUrl?: string | null | undefined;
   readonly scripts: ReadonlyArray<ProjectScript>;
   readonly defaultThreadEnvMode: ThreadEnvMode | null;
   readonly archived: boolean;

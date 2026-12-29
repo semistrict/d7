@@ -1,12 +1,17 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import {
+  createSharedThreadProjectLookup,
+  filterSharedThreads,
+  type ResolvedSharedThreadProject,
+} from "@t3tools/client-runtime/shared-threads";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Arr from "effect/Array";
 import { T, useGT, Var } from "gt-react";
 import {
   ChevronDownIcon,
   EyeIcon,
   FolderGit2Icon,
-  GlobeIcon,
   LayersIcon,
   LockIcon,
   PlusIcon,
@@ -24,6 +29,8 @@ import {
 } from "~/sidebarProjectGrouping";
 import { useProjects, useQuietThreadShell } from "~/state/entities";
 import { useEnvironmentMachines, usePrimaryEnvironmentId } from "~/state/environments";
+import type { Project } from "~/types";
+import { RemoteProjectIcon } from "../../ProjectFavicon";
 import { ProjectPicker } from "../../sidebar/SidebarProjectScopeMenu";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -575,10 +582,12 @@ function CreateWorkstreamDialog({
 
 function SharedThreadSidebarRow({
   thread,
+  resolvedProject,
   active,
   onSelect,
 }: {
   readonly thread: ThreadAccessSummary;
+  readonly resolvedProject: ResolvedSharedThreadProject<Project>;
   readonly active: boolean;
   readonly onSelect: () => void;
 }) {
@@ -590,12 +599,7 @@ function SharedThreadSidebarRow({
       <LockIcon aria-label={gt`Private`} className="size-3 shrink-0 text-muted-foreground/80" />
     ) : thread.myRole === "view" ? (
       <EyeIcon aria-label={gt`View only`} className="size-3 shrink-0 text-muted-foreground/80" />
-    ) : (
-      <GlobeIcon
-        aria-label={gt`Shared with organization`}
-        className="size-3 shrink-0 text-muted-foreground/80"
-      />
-    );
+    ) : null;
 
   const rowContent = (
     <>
@@ -604,6 +608,13 @@ function SharedThreadSidebarRow({
         avatarUrl={thread.ownerAvatarUrl ?? null}
         size="xs"
         tone="info"
+      />
+      <RemoteProjectIcon
+        projectIcon={resolvedProject.projectIcon}
+        faviconDataUrl={resolvedProject.projectFaviconDataUrl}
+        localProject={resolvedProject.localProject}
+        projectTitle={resolvedProject.projectTitle}
+        className="size-3.5 shrink-0"
       />
       <span className="min-w-0 flex-1 truncate">{title}</span>
       {peers.length > 0 ? (
@@ -644,6 +655,8 @@ function CollapsibleSidebarGroup({
   count,
   actions,
   scrolls = false,
+  defaultExpanded = true,
+  forceExpanded = false,
   children,
   ...props
 }: {
@@ -652,21 +665,24 @@ function CollapsibleSidebarGroup({
   readonly actions?: ReactNode;
   /** Keeps a long list from pushing the threads below it out of view. */
   readonly scrolls?: boolean;
+  readonly defaultExpanded?: boolean;
+  readonly forceExpanded?: boolean;
   readonly children: ReactNode;
 } & Omit<ComponentProps<typeof SidebarGroup>, "title" | "children">) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const isExpanded = forceExpanded || expanded;
   return (
     <SidebarGroup {...props}>
       <div className="flex items-center justify-between gap-1 px-1">
         <button
           type="button"
-          aria-expanded={expanded}
+          aria-expanded={isExpanded}
           onClick={() => setExpanded((value) => !value)}
           className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ChevronDownIcon
             aria-hidden
-            className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
+            className={cn("size-3 shrink-0 transition-transform", !isExpanded && "-rotate-90")}
           />
           <span className="truncate">{title}</span>
           {count > 0 ? (
@@ -677,7 +693,7 @@ function CollapsibleSidebarGroup({
         </button>
         {actions}
       </div>
-      {expanded ? (
+      {isExpanded ? (
         <SidebarMenu className={cn("mt-0.5", scrolls && "max-h-48 overflow-y-auto")}>
           {children}
         </SidebarMenu>
@@ -719,9 +735,11 @@ function WorkstreamsSidebarGroup({
 
 function SharedThreadsSidebarGroup({
   count = 0,
+  forceExpanded = false,
   children,
 }: {
   readonly count?: number;
+  readonly forceExpanded?: boolean;
   readonly children: ReactNode;
 }) {
   return (
@@ -729,6 +747,8 @@ function SharedThreadsSidebarGroup({
       data-shared-threads-section="true"
       title={<T>Shared Threads</T>}
       count={count}
+      defaultExpanded={false}
+      forceExpanded={forceExpanded}
     >
       {children}
     </CollapsibleSidebarGroup>
@@ -802,20 +822,65 @@ function WorkstreamsSidebarSectionConnected({ context }: { readonly context: Doc
   );
 }
 
-function SharedThreadsSidebarSectionConnected() {
+export interface SharedThreadsSidebarSectionProps {
+  readonly scopedProjectGroups?: readonly SidebarProjectSnapshot[];
+  readonly scopedProjectKeys?: ReadonlySet<string> | null;
+  readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly searchQuery?: string;
+  readonly localProjects?: readonly Project[];
+}
+
+function SharedThreadsSidebarSectionConnected({
+  context,
+  scopedProjectGroups,
+  scopedProjectKeys,
+  excludedEnvironmentIds,
+  searchQuery,
+  localProjects,
+}: SharedThreadsSidebarSectionProps & { readonly context: DockyardContext }) {
   const sharedThreads = useSharedThreads();
+  const cloudProjects = useCloudProjects();
+  const storeProjects = useProjects();
   const closeMobileSidebar = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [showAllSharedThreads, setShowAllSharedThreads] = useState(false);
 
-  const visibleSharedThreads = showAllSharedThreads ? sharedThreads : sharedThreads.slice(0, 8);
+  const resolvedLocalProjects = localProjects ?? storeProjects;
+  const projectLookup = createSharedThreadProjectLookup(cloudProjects, resolvedLocalProjects);
+  const scopedProjects = scopedProjectGroups?.flatMap((group) => group.memberProjects);
+  const filteredSharedThreads = filterSharedThreads(sharedThreads, {
+    selfUserId: context.user.userId,
+    lookup: projectLookup,
+    scopedProjects,
+    scopedProjectKeys,
+    cloudProjects,
+    excludedEnvironmentIds,
+    searchQuery,
+  });
+
+  const isSearching = (searchQuery ?? "").trim().length > 0;
+  const hasFilter =
+    isSearching ||
+    (scopedProjectKeys !== undefined && scopedProjectKeys !== null) ||
+    (scopedProjects !== undefined && scopedProjects.length > 0);
+  if (isSearching && filteredSharedThreads.length === 0) {
+    return null;
+  }
+
+  const visibleSharedThreads = showAllSharedThreads
+    ? filteredSharedThreads
+    : filteredSharedThreads.slice(0, 8);
 
   return (
-    <SharedThreadsSidebarGroup count={sharedThreads.length}>
-      {sharedThreads.length === 0 ? (
+    <SharedThreadsSidebarGroup count={filteredSharedThreads.length} forceExpanded={isSearching}>
+      {filteredSharedThreads.length === 0 ? (
         <SidebarMenuItem>
           <p className="px-2 py-1.5 text-xs text-sidebar-muted-foreground">
-            <T>Threads you and your team share appear here.</T>
+            {hasFilter ? (
+              <T>No shared threads match the current filter.</T>
+            ) : (
+              <T>Threads your team shares appear here.</T>
+            )}
           </p>
         </SidebarMenuItem>
       ) : null}
@@ -828,6 +893,7 @@ function SharedThreadsSidebarSectionConnected() {
           <SharedThreadSidebarRow
             key={thread.threadId}
             thread={thread}
+            resolvedProject={projectLookup.resolve(thread)}
             active={
               (encodedPath !== null && pathname === encodedPath) ||
               (rawPath !== null && pathname === rawPath)
@@ -836,7 +902,7 @@ function SharedThreadsSidebarSectionConnected() {
           />
         );
       })}
-      {sharedThreads.length > 8 ? (
+      {filteredSharedThreads.length > 8 ? (
         <SidebarMenuItem>
           <button
             type="button"
@@ -847,7 +913,7 @@ function SharedThreadsSidebarSectionConnected() {
               <T>Show fewer</T>
             ) : (
               <T>
-                Show all (<Var>{sharedThreads.length}</Var>)
+                Show all (<Var>{filteredSharedThreads.length}</Var>)
               </T>
             )}
           </button>
@@ -870,11 +936,11 @@ export function WorkstreamsSidebarSection() {
   );
 }
 
-export function SharedThreadsSidebarSection() {
+export function SharedThreadsSidebarSection(props: SharedThreadsSidebarSectionProps = {}) {
   const context = useDockyardContext();
   const signInOffered = useDockyardSignInOffered();
   const closeMobileSidebar = useCloseMobileSidebar();
-  if (context) return <SharedThreadsSidebarSectionConnected />;
+  if (context) return <SharedThreadsSidebarSectionConnected {...props} context={context} />;
   if (!signInOffered) return null;
   return (
     <SharedThreadsSidebarGroup>

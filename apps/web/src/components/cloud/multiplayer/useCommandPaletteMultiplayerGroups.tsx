@@ -1,15 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 import { reconcileCloudAndLocalProjects } from "@t3tools/client-runtime/cloud-projects";
+import { createSharedThreadProjectLookup } from "@t3tools/client-runtime/shared-threads";
 import { part, plural, useGT } from "gt-react";
-import {
-  BookOpenIcon,
-  CloudIcon,
-  EyeIcon,
-  LayersIcon,
-  LogInIcon,
-  MessageSquareIcon,
-} from "lucide-react";
+import { BookOpenIcon, EyeIcon, LayersIcon, LogInIcon, MessageSquareIcon } from "lucide-react";
 import { useProjects } from "~/state/entities";
+import { RemoteProjectIcon } from "../../ProjectFavicon";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
 import {
@@ -18,6 +13,7 @@ import {
   type CommandPaletteGroup,
 } from "../../CommandPalette.logic";
 import {
+  getThreadAccessSnapshot,
   startFollowingPeer,
   stopFollowingPeer,
   useCloudMemories,
@@ -94,9 +90,7 @@ export function useCommandPaletteMultiplayerGroups(input: {
   }
 
   const workstreamsById = new Map(workstreams.map((ws) => [ws.id, ws] as const));
-  const sharedThreadsById = new Map(
-    sharedThreads.map((thread) => [thread.threadId, thread] as const),
-  );
+  const projectLookup = createSharedThreadProjectLookup(cloudProjects, localProjects);
 
   const sortedWorkstreams = workstreams.toSorted(
     (left, right) => Number(left.status === "archived") - Number(right.status === "archived"),
@@ -164,7 +158,19 @@ export function useCommandPaletteMultiplayerGroups(input: {
           : thread.myRole === "view"
             ? gt`View only`
             : "";
-    const description = [thread.ownerDisplayName.trim(), roleLabel].filter(Boolean).join(" · ");
+    const resolvedProject = projectLookup.resolve(thread);
+    const description = [
+      resolvedProject.projectTitle ?? "",
+      thread.ownerDisplayName.trim(),
+      roleLabel,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const hasProjectIcon =
+      resolvedProject.projectIcon !== null ||
+      resolvedProject.projectFaviconDataUrl !== null ||
+      resolvedProject.localProject !== null ||
+      Boolean(resolvedProject.projectTitle);
 
     return [
       {
@@ -173,10 +179,23 @@ export function useCommandPaletteMultiplayerGroups(input: {
         title,
         description,
         descriptionBelow: true,
-        searchTerms: [title, thread.ownerDisplayName, "shared thread"].filter(
-          (term) => term.length > 0,
+        searchTerms: [
+          title,
+          thread.ownerDisplayName,
+          resolvedProject.projectTitle ?? "",
+          "shared thread",
+        ].filter((term) => term.length > 0),
+        icon: hasProjectIcon ? (
+          <RemoteProjectIcon
+            projectIcon={resolvedProject.projectIcon}
+            faviconDataUrl={resolvedProject.projectFaviconDataUrl}
+            localProject={resolvedProject.localProject}
+            projectTitle={resolvedProject.projectTitle}
+            className={ITEM_ICON_CLASS}
+          />
+        ) : (
+          <MessageSquareIcon className={ITEM_ICON_CLASS} />
         ),
-        icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
         run: async () => {
           await navigate({
             to: "/$environmentId/$threadId",
@@ -190,7 +209,9 @@ export function useCommandPaletteMultiplayerGroups(input: {
   const teammateItems: CommandPaletteActionItem[] = onlinePeers.map((peer) => {
     const isFollowing = followingUserId === peer.userId;
     const peerWorkstream = peer.workstreamId ? workstreamsById.get(peer.workstreamId) : undefined;
-    const peerThread = peer.threadId ? sharedThreadsById.get(peer.threadId) : undefined;
+    const peerThread = peer.threadId
+      ? (getThreadAccessSnapshot(peer.threadId) ?? undefined)
+      : undefined;
     const description = peerWorkstream
       ? peerWorkstream.title
       : peerThread?.title?.trim()
@@ -252,7 +273,15 @@ export function useCommandPaletteMultiplayerGroups(input: {
           "cloud project",
           "project",
         ].filter((term) => term.length > 0),
-        icon: <CloudIcon className={ITEM_ICON_CLASS} />,
+        icon: (
+          <RemoteProjectIcon
+            projectIcon={project.projectIcon}
+            faviconDataUrl={project.faviconDataUrl}
+            localProject={localMatches[0] ?? null}
+            projectTitle={project.title}
+            className={ITEM_ICON_CLASS}
+          />
+        ),
         run: async () => {
           const firstLocal = localMatches[0];
           await navigate({

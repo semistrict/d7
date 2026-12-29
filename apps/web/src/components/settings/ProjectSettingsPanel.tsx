@@ -350,7 +350,15 @@ function ProjectDetail({
     if (savingFaviconRef.current) return;
     savingFaviconRef.current = true;
     setIsSavingFavicon(true);
-    await updateAllMembers(input, gt`Failed to update project icon`);
+    const result = await updateAllMembers(input, gt`Failed to update project icon`);
+    if (result._tag === "Success" && linkedCloudProject && canWriteCloudProject) {
+      const sampleUpdate = typeof input === "function" ? input(group.memberProjects[0]!) : input;
+      if (sampleUpdate.projectIcon !== undefined) {
+        void updateCloudProjectOptimistic(linkedCloudProject.id, {
+          projectIcon: sampleUpdate.projectIcon,
+        });
+      }
+    }
     for (const member of group.memberProjects) {
       const update = typeof input === "function" ? input(member) : input;
       if (update.faviconPath === undefined || update.projectIcon) continue;

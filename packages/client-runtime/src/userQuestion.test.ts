@@ -22,6 +22,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   buildQuestionSubmissionAnswers,
+  filterUserQuestions,
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
@@ -196,5 +197,65 @@ describe("answered question message resolution", () => {
       custom,
     );
     expect(haveQuestionAnswersChanged([multiQuestion], baseline, changed)).toBe(true);
+  });
+
+  it("filters questions by project scope, excluded environments, and search query", () => {
+    const qD7 = {
+      environmentId: "env-a",
+      question: makeRecord({
+        id: UserQuestionId.make("q-d7"),
+        threadId: ThreadId.make("t-d7"),
+        projectId: ProjectId.make("p-d7"),
+        threadTitle: "Workstream visibility",
+        questions: [runtimeQuestion],
+      }),
+    };
+    const qRekernel = {
+      environmentId: "env-a",
+      question: makeRecord({
+        id: UserQuestionId.make("q-rekernel"),
+        threadId: ThreadId.make("t-rk"),
+        projectId: null,
+        threadTitle: "Fork mode address space",
+        questions: [multiQuestion],
+      }),
+    };
+    const qOtherEnv = {
+      environmentId: "env-b",
+      question: makeRecord({
+        id: UserQuestionId.make("q-other-env"),
+        threadId: ThreadId.make("t-other"),
+        projectId: ProjectId.make("p-d7"),
+        threadTitle: "Remote question",
+        questions: [runtimeQuestion],
+      }),
+    };
+    const entries = [qD7, qRekernel, qOtherEnv];
+    const threadProjectIdByKey = new Map([["env-a:t-rk", "p-rk"]]);
+    const projectTitleByKey = new Map([
+      ["env-a:p-d7", "d7"],
+      ["env-a:p-rk", "rekernel"],
+    ]);
+
+    expect(
+      filterUserQuestions(entries, {
+        scopedProjectKeys: new Set(["env-a:p-rk"]),
+        threadProjectIdByKey,
+      }).map((e) => e.question.id),
+    ).toEqual(["q-rekernel"]);
+
+    expect(
+      filterUserQuestions(entries, {
+        excludedEnvironmentIds: new Set(["env-b"]),
+      }).map((e) => e.question.id),
+    ).toEqual(["q-d7", "q-rekernel"]);
+
+    expect(
+      filterUserQuestions(entries, {
+        searchQuery: "rekernel surfaces",
+        threadProjectIdByKey,
+        projectTitleByKey,
+      }).map((e) => e.question.id),
+    ).toEqual(["q-rekernel"]);
   });
 });

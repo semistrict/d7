@@ -6,6 +6,8 @@ import {
 } from "@t3tools/contracts/workstreams";
 import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { orgStub, type AppEnv } from "../env.ts";
 import { formatCollaboratorPromptText, formatOrgMemberLabel } from "../lib/message-author.ts";
 import {
@@ -1727,6 +1729,59 @@ export async function handleDockyardMultiplayerRoutes(
       if (body.title !== undefined && body.title !== null && typeof body.title !== "string") {
         return json({ error: "title must be a string or null." }, 400);
       }
+      if (
+        body.projectId !== undefined &&
+        body.projectId !== null &&
+        typeof body.projectId !== "string"
+      ) {
+        return json({ error: "projectId must be a string or null." }, 400);
+      }
+      if (
+        body.projectTitle !== undefined &&
+        body.projectTitle !== null &&
+        typeof body.projectTitle !== "string"
+      ) {
+        return json({ error: "projectTitle must be a string or null." }, 400);
+      }
+      if (
+        body.projectRepoKey !== undefined &&
+        body.projectRepoKey !== null &&
+        typeof body.projectRepoKey !== "string"
+      ) {
+        return json({ error: "projectRepoKey must be a string or null." }, 400);
+      }
+      let parsedProjectIcon: ProjectIconOverride | null | undefined;
+      if (body.projectIcon !== undefined) {
+        if (body.projectIcon === null) {
+          parsedProjectIcon = null;
+        } else if (
+          typeof body.projectIcon === "object" &&
+          !Array.isArray(body.projectIcon) &&
+          "kind" in body.projectIcon &&
+          ((body.projectIcon as { kind?: unknown }).kind === "lucide" ||
+            (body.projectIcon as { kind?: unknown }).kind === "emoji" ||
+            (body.projectIcon as { kind?: unknown }).kind === "monogram")
+        ) {
+          parsedProjectIcon = body.projectIcon as ProjectIconOverride;
+        } else {
+          return json({ error: "projectIcon must be a valid project icon or null." }, 400);
+        }
+      }
+      let parsedProjectFaviconDataUrl: string | null | undefined;
+      if (body.projectFaviconDataUrl !== undefined) {
+        if (body.projectFaviconDataUrl === null) {
+          parsedProjectFaviconDataUrl = null;
+        } else {
+          const normalized = normalizeProjectFaviconDataUrl(body.projectFaviconDataUrl);
+          if (normalized === null) {
+            return json(
+              { error: "projectFaviconDataUrl must be a valid image data URL or null." },
+              400,
+            );
+          }
+          parsedProjectFaviconDataUrl = normalized;
+        }
+      }
 
       try {
         const access = await orgDo.updateThreadAccess({
@@ -1740,6 +1795,17 @@ export async function handleDockyardMultiplayerRoutes(
             ? { environmentId: body.environmentId as string | null }
             : {}),
           ...(body.title !== undefined ? { title: body.title as string | null } : {}),
+          ...(body.projectId !== undefined ? { projectId: body.projectId as string | null } : {}),
+          ...(body.projectTitle !== undefined
+            ? { projectTitle: body.projectTitle as string | null }
+            : {}),
+          ...(body.projectRepoKey !== undefined
+            ? { projectRepoKey: body.projectRepoKey as string | null }
+            : {}),
+          ...(parsedProjectIcon !== undefined ? { projectIcon: parsedProjectIcon } : {}),
+          ...(parsedProjectFaviconDataUrl !== undefined
+            ? { projectFaviconDataUrl: parsedProjectFaviconDataUrl }
+            : {}),
           ...(accessMode !== undefined ? { accessMode } : {}),
           ...parsedArrayFields,
         });

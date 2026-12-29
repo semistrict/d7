@@ -28,6 +28,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { cloudProjectRepoInfoFromIdentity } from "@t3tools/contracts/cloudProjects";
 import type {
   ComposerContextRecord,
   ResponseContextRecord,
@@ -1730,10 +1731,21 @@ export function useComposerSend(input: ComposerSendInput) {
           draftAccessModeForSend = getPendingDraftAccessMode(threadIdForSend);
           clearPendingDraftAccessMode(threadIdForSend);
           // Persist visibility before workstream linking or turn start so a Private pick is never exposed.
+          const activeProjectRepo = activeProject
+            ? cloudProjectRepoInfoFromIdentity(activeProject.repositoryIdentity)
+            : null;
           const accessResult = await updateThreadAccess(threadIdForSend, {
             environmentId,
             title,
             accessMode: draftAccessModeForSend,
+            ...(activeProject
+              ? {
+                  projectId: activeProject.id,
+                  projectTitle: activeProject.title,
+                  projectRepoKey: activeProjectRepo?.repoCanonicalKey ?? null,
+                  projectIcon: activeProject.projectIcon ?? null,
+                }
+              : {}),
           }).catch(() => null);
           if (accessResult?.ok) {
             applyThreadAccessUpdated(accessResult.data.access);

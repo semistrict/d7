@@ -759,9 +759,9 @@ describe("multiplayerLiveStore", () => {
       expect(onlinePeers[0]?.workstreamId).toBe("ws_1");
       expect(getOnlineOrgPeersSnapshot()).toBe(onlinePeers);
 
-      // Shared threads excludes private unshared owned threads & none-role threads, ordered updatedAt DESC
+      // Shared threads excludes own threads, private unshared threads & none-role threads, ordered updatedAt DESC
       const sharedThreads = getSharedThreadsSnapshot();
-      expect(sharedThreads.map((t) => t.threadId)).toEqual(["thr_shared_new", "thr_shared_old"]);
+      expect(sharedThreads.map((t) => t.threadId)).toEqual(["thr_shared_old"]);
       expect(getSharedThreadsSnapshot()).toBe(sharedThreads);
 
       // Access requests hydrated cleanly
@@ -806,7 +806,6 @@ describe("multiplayerLiveStore", () => {
       });
       expect(getSharedThreadsSnapshot().map((t) => t.threadId)).toEqual([
         "thr_bob_private",
-        "thr_shared_new",
         "thr_shared_old",
       ]);
 

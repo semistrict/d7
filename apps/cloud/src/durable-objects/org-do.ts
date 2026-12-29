@@ -16,6 +16,8 @@ import {
   type CloudProjectMachineCheckoutInput,
   type CloudProjectUpdatePatch,
 } from "@t3tools/contracts/cloudProjects";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
 import { DurableObject } from "cloudflare:workers";
@@ -625,6 +627,16 @@ export const orgMigrations: ReadonlyArray<SqlMigration> = [
     id: "019_org_machine_status_tombstone",
     statements: [`ALTER TABLE org_machine_status ADD COLUMN removed INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    id: "023_thread_access_project_metadata",
+    statements: [
+      `ALTER TABLE org_thread_access ADD COLUMN project_id TEXT`,
+      `ALTER TABLE org_thread_access ADD COLUMN project_title TEXT`,
+      `ALTER TABLE org_thread_access ADD COLUMN project_repo_key TEXT`,
+      `ALTER TABLE org_thread_access ADD COLUMN project_icon_json TEXT`,
+      `ALTER TABLE org_thread_access ADD COLUMN project_favicon_data_url TEXT`,
+    ],
+  },
   threadReportsMigration,
   workstreamWatchesMigration,
 ];
@@ -886,6 +898,11 @@ interface StoredThreadAccessRow {
   readonly collaboratorUserIds: ReadonlyArray<string>;
   readonly collaboratorTeamIds: ReadonlyArray<string>;
   readonly updatedAt: number;
+  readonly projectId: string | null;
+  readonly projectTitle: string | null;
+  readonly projectRepoKey: string | null;
+  readonly projectIcon: ProjectIconOverride | null;
+  readonly projectFaviconDataUrl: string | null;
 }
 
 type ThreadAccessRequestRow = {
@@ -7291,6 +7308,52 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return avatar && avatar.length > 0 ? avatar : null;
   }
 
+  private parseStoredProjectIcon(raw: string | null): ProjectIconOverride | null {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object" || !("kind" in parsed)) return null;
+      const kind = (parsed as { kind?: unknown }).kind;
+      if (kind === "lucide" || kind === "emoji" || kind === "monogram") {
+        return parsed as ProjectIconOverride;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  private sanitizeProjectIcon(
+    value: ProjectIconOverride | null | undefined,
+  ): ProjectIconOverride | null {
+    if (!value || typeof value !== "object") return null;
+    if (value.kind === "lucide" || value.kind === "emoji" || value.kind === "monogram") {
+      return value;
+    }
+    return null;
+  }
+
+  private buildCloudProjectLookupSync(): {
+    readonly byCheckout: ReadonlyMap<string, CloudProject>;
+    readonly byRepoKey: ReadonlyMap<string, CloudProject>;
+  } {
+    const byCheckout = new Map<string, CloudProject>();
+    const byRepoKey = new Map<string, CloudProject>();
+    const projects = this.projects.listSync(this.getOrgId(), null, { includeArchived: false });
+    for (const project of projects) {
+      for (const checkout of project.checkouts) {
+        byCheckout.set(`${checkout.environmentId}\0${checkout.localProjectId}`, project);
+      }
+      if (project.repoCanonicalKey) {
+        const normalized = normalizeCloudProjectRepoKey(project.repoCanonicalKey);
+        if (normalized && !byRepoKey.has(normalized)) {
+          byRepoKey.set(normalized, project);
+        }
+      }
+    }
+    return { byCheckout, byRepoKey };
+  }
+
   private readThreadAccessRowSync(threadId: string): StoredThreadAccessRow | null {
     const row = this.ctx.storage.sql
       .exec<{
@@ -7302,8 +7365,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         owner_avatar_url: string | null;
         access_mode: string;
         updated_at: number;
+        project_id: string | null;
+        project_title: string | null;
+        project_repo_key: string | null;
+        project_icon_json: string | null;
+        project_favicon_data_url: string | null;
       }>(
-        `SELECT thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, updated_at
+        `SELECT thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, updated_at,
+                project_id, project_title, project_repo_key, project_icon_json, project_favicon_data_url
          FROM org_thread_access
          WHERE thread_id = ?
          LIMIT 1`,
@@ -7339,6 +7408,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       collaboratorUserIds,
       collaboratorTeamIds,
       updatedAt: row.updated_at,
+      projectId: cleanOptionalId(row.project_id),
+      projectTitle: row.project_title?.trim() || null,
+      projectRepoKey: normalizeCloudProjectRepoKey(row.project_repo_key),
+      projectIcon: this.parseStoredProjectIcon(row.project_icon_json),
+      projectFaviconDataUrl: normalizeProjectFaviconDataUrl(row.project_favicon_data_url),
     };
   }
 
@@ -7520,6 +7594,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     viewerTeamIds: ReadonlySet<string>,
     viewerCanWrite: boolean,
     linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>,
+    projectLookup?: {
+      readonly byCheckout: ReadonlyMap<string, CloudProject>;
+      readonly byRepoKey: ReadonlyMap<string, CloudProject>;
+    },
   ): ThreadAccessSummary {
     const myRole = this.resolveEffectiveThreadRoleSync(record, {
       viewerUserId,
@@ -7537,6 +7615,24 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       null;
     const resolvedLinkedWorkstreams =
       linkedWorkstreams ?? this.listLinkedWorkstreamsForThreadSync(record.threadId);
+    const lookup =
+      projectLookup ??
+      (record.projectId || record.projectRepoKey ? this.buildCloudProjectLookupSync() : null);
+    const cloudProject =
+      lookup === null
+        ? null
+        : ((record.environmentId && record.projectId
+            ? (lookup.byCheckout.get(`${record.environmentId}\0${record.projectId}`) ?? null)
+            : null) ??
+          (record.projectRepoKey ? (lookup.byRepoKey.get(record.projectRepoKey) ?? null) : null));
+    const resolvedProjectRepoKey =
+      normalizeCloudProjectRepoKey(cloudProject?.repoCanonicalKey) ?? record.projectRepoKey ?? null;
+    const resolvedProjectTitle = cloudProject?.title?.trim() || record.projectTitle || null;
+    const resolvedProjectIcon = record.projectIcon ?? cloudProject?.projectIcon ?? null;
+    const resolvedProjectFaviconDataUrl =
+      record.projectFaviconDataUrl ??
+      normalizeProjectFaviconDataUrl(cloudProject?.faviconDataUrl) ??
+      null;
     return {
       threadId: record.threadId,
       environmentId: record.environmentId,
@@ -7550,6 +7646,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       myRole,
       updatedAt: record.updatedAt,
       linkedWorkstreams: resolvedLinkedWorkstreams,
+      projectId: record.projectId,
+      cloudProjectId: cloudProject?.id ?? null,
+      projectTitle: resolvedProjectTitle,
+      projectRepoKey: resolvedProjectRepoKey,
+      projectIcon: resolvedProjectIcon,
+      projectFaviconDataUrl: resolvedProjectFaviconDataUrl,
     };
   }
 
@@ -7582,6 +7684,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       )
       .toArray();
     const linkedByThread = this.listAllLinkedWorkstreamsByThreadSync();
+    const projectLookup = this.buildCloudProjectLookupSync();
     const out: ThreadAccessSummary[] = [];
     for (const row of rows) {
       const record = this.readThreadAccessRowSync(row.thread_id);
@@ -7592,6 +7695,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         viewerTeamIds,
         viewerCanWrite,
         linkedByThread.get(row.thread_id) ?? [],
+        projectLookup,
       );
       if (summary.myRole !== "none") {
         out.push(summary);
@@ -7622,6 +7726,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     options?: { readonly skipPeerBroadcast?: boolean },
   ): void {
     const linkedWorkstreams = this.listLinkedWorkstreamsForThreadSync(record.threadId);
+    const projectLookup =
+      record.projectId || record.projectRepoKey ? this.buildCloudProjectLookupSync() : undefined;
     for (const [socket, recipient] of this.liveSockets.entries()) {
       if (socket.readyState !== 1) {
         this.liveSockets.delete(socket);
@@ -7634,6 +7740,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         viewerTeamIds,
         recipient.canWrite,
         linkedWorkstreams,
+        projectLookup,
       );
       this.sendEvent(socket, { type: "threadAccess.updated", access: summary });
     }
@@ -7671,6 +7778,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly actingUserLogin?: string | null;
     readonly environmentId?: string | null;
     readonly title?: string | null;
+    readonly projectId?: string | null;
+    readonly projectTitle?: string | null;
+    readonly projectRepoKey?: string | null;
+    readonly projectIcon?: ProjectIconOverride | null;
+    readonly projectFaviconDataUrl?: string | null;
     readonly accessMode?: ThreadAccessMode;
     readonly collaboratorUserIds?: ReadonlyArray<string>;
     readonly collaboratorTeamIds?: ReadonlyArray<string>;
@@ -7734,6 +7846,29 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         : (existing?.environmentId ?? null);
     const incomingTitle = typeof input.title === "string" ? input.title.trim().slice(0, 300) : "";
     const nextTitle = incomingTitle.length > 0 ? incomingTitle : (existing?.title ?? "");
+    const nextProjectId =
+      input.projectId !== undefined
+        ? cleanOptionalId(input.projectId)
+        : (existing?.projectId ?? null);
+    const nextProjectTitle =
+      input.projectTitle !== undefined
+        ? typeof input.projectTitle === "string" && input.projectTitle.trim().length > 0
+          ? input.projectTitle.trim().slice(0, 160)
+          : null
+        : (existing?.projectTitle ?? null);
+    const nextProjectRepoKey =
+      input.projectRepoKey !== undefined
+        ? normalizeCloudProjectRepoKey(input.projectRepoKey)
+        : (existing?.projectRepoKey ?? null);
+    const nextProjectIcon =
+      input.projectIcon !== undefined
+        ? this.sanitizeProjectIcon(input.projectIcon)
+        : (existing?.projectIcon ?? null);
+    const nextProjectIconJson = nextProjectIcon ? JSON.stringify(nextProjectIcon) : null;
+    const nextProjectFaviconDataUrl =
+      input.projectFaviconDataUrl !== undefined
+        ? normalizeProjectFaviconDataUrl(input.projectFaviconDataUrl)
+        : (existing?.projectFaviconDataUrl ?? null);
     const ownerDisplayName =
       input.actingDisplayName.trim() || existing?.ownerDisplayName || ownerUserId;
     const incomingAvatar =
@@ -7805,8 +7940,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       if (!existing) {
         this.ctx.storage.sql.exec(
           `INSERT INTO org_thread_access (
-             thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at,
+             project_id, project_title, project_repo_key, project_icon_json, project_favicon_data_url
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           threadId,
           nextEnvironmentId,
           nextTitle,
@@ -7816,11 +7952,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           nextMode,
           now,
           now,
+          nextProjectId,
+          nextProjectTitle,
+          nextProjectRepoKey,
+          nextProjectIconJson,
+          nextProjectFaviconDataUrl,
         );
       } else {
         this.ctx.storage.sql.exec(
           `UPDATE org_thread_access
-           SET environment_id = ?, title = ?, owner_display_name = ?, owner_avatar_url = ?, access_mode = ?, updated_at = ?
+           SET environment_id = ?, title = ?, owner_display_name = ?, owner_avatar_url = ?, access_mode = ?, updated_at = ?,
+               project_id = ?, project_title = ?, project_repo_key = ?, project_icon_json = ?, project_favicon_data_url = ?
            WHERE thread_id = ?`,
           nextEnvironmentId,
           nextTitle,
@@ -7828,6 +7970,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           nextOwnerAvatarUrl,
           nextMode,
           now,
+          nextProjectId,
+          nextProjectTitle,
+          nextProjectRepoKey,
+          nextProjectIconJson,
+          nextProjectFaviconDataUrl,
           threadId,
         );
       }
@@ -7889,6 +8036,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly localProjectId?: string | null;
       readonly repoCanonicalKey?: string | null;
       readonly repoFullName?: string | null;
+      readonly projectId?: string | null;
+      readonly projectTitle?: string | null;
+      readonly projectRepoKey?: string | null;
+      readonly projectIcon?: ProjectIconOverride | null;
+      readonly projectFaviconDataUrl?: string | null;
     }>;
   }): Promise<number> {
     const cleanEnvironmentId = cleanOptionalId(input.environmentId);
@@ -7940,10 +8092,24 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           .toArray()[0];
         if (existing) continue;
         const cleanTitle = entry.title.trim().slice(0, 300);
+        const cleanProjectId = cleanOptionalId(entry.projectId ?? entry.localProjectId);
+        const cleanProjectTitle =
+          typeof entry.projectTitle === "string" && entry.projectTitle.trim().length > 0
+            ? entry.projectTitle.trim().slice(0, 160)
+            : null;
+        const cleanProjectRepoKey = normalizeCloudProjectRepoKey(
+          entry.projectRepoKey ?? entry.repoCanonicalKey,
+        );
+        const cleanProjectIcon = this.sanitizeProjectIcon(entry.projectIcon);
+        const cleanProjectIconJson = cleanProjectIcon ? JSON.stringify(cleanProjectIcon) : null;
+        const cleanProjectFaviconDataUrl = normalizeProjectFaviconDataUrl(
+          entry.projectFaviconDataUrl,
+        );
         this.ctx.storage.sql.exec(
           `INSERT OR IGNORE INTO org_thread_access (
-             thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             thread_id, environment_id, title, owner_user_id, owner_display_name, owner_avatar_url, access_mode, created_at, updated_at,
+             project_id, project_title, project_repo_key, project_icon_json, project_favicon_data_url
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           threadId,
           cleanEnvironmentId,
           cleanTitle,
@@ -7953,6 +8119,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           DEFAULT_THREAD_ACCESS_MODE,
           now,
           now,
+          cleanProjectId,
+          cleanProjectTitle,
+          cleanProjectRepoKey,
+          cleanProjectIconJson,
+          cleanProjectFaviconDataUrl,
         );
         insertedThreadIds.push(threadId);
       }
@@ -7965,6 +8136,108 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
     return insertedThreadIds.length;
+  }
+
+  /**
+   * Backfills and keeps project metadata (id, title, repo key, icon, favicon) in sync on
+   * already-registered org_thread_access rows without publishing pre-existing private threads.
+   */
+  async syncThreadProjectMetadata(input: {
+    readonly environmentId: string;
+    readonly ownerUserId: string;
+    readonly threads: ReadonlyArray<{
+      readonly threadId: string;
+      readonly title: string;
+      readonly localProjectId?: string | null;
+      readonly repoCanonicalKey?: string | null;
+      readonly projectId?: string | null;
+      readonly projectTitle?: string | null;
+      readonly projectRepoKey?: string | null;
+      readonly projectIcon?: ProjectIconOverride | null;
+      readonly projectFaviconDataUrl?: string | null;
+    }>;
+  }): Promise<number> {
+    const ownerUserId = input.ownerUserId.trim();
+    const cleanEnvironmentId = cleanOptionalId(input.environmentId);
+    if (!ownerUserId || input.threads.length === 0) return 0;
+    if (!this.readActiveMemberAccessSync(ownerUserId)) return 0;
+    const updatedThreadIds: string[] = [];
+
+    this.ctx.storage.transactionSync(() => {
+      for (const entry of input.threads.slice(0, 500)) {
+        const threadId = entry.threadId.trim();
+        if (!threadId) continue;
+        const existing = this.ctx.storage.sql
+          .exec<{
+            environment_id: string | null;
+            title: string;
+            project_id: string | null;
+            project_title: string | null;
+            project_repo_key: string | null;
+            project_icon_json: string | null;
+            project_favicon_data_url: string | null;
+          }>(
+            `SELECT environment_id, title, project_id, project_title, project_repo_key, project_icon_json, project_favicon_data_url
+             FROM org_thread_access
+             WHERE thread_id = ? AND owner_user_id = ?
+             LIMIT 1`,
+            threadId,
+            ownerUserId,
+          )
+          .toArray()[0];
+        if (!existing) continue;
+        const cleanTitle = entry.title.trim().slice(0, 300);
+        const nextTitle = cleanTitle.length > 0 ? cleanTitle : existing.title;
+        const nextEnvironmentId = cleanEnvironmentId ?? existing.environment_id;
+        const nextProjectId = cleanOptionalId(entry.projectId ?? entry.localProjectId);
+        const nextProjectTitle =
+          typeof entry.projectTitle === "string" && entry.projectTitle.trim().length > 0
+            ? entry.projectTitle.trim().slice(0, 160)
+            : null;
+        const nextProjectRepoKey = normalizeCloudProjectRepoKey(
+          entry.projectRepoKey ?? entry.repoCanonicalKey,
+        );
+        const cleanProjectIcon = this.sanitizeProjectIcon(entry.projectIcon);
+        const nextProjectIconJson = cleanProjectIcon ? JSON.stringify(cleanProjectIcon) : null;
+        const nextProjectFaviconDataUrl = normalizeProjectFaviconDataUrl(
+          entry.projectFaviconDataUrl,
+        );
+        if (
+          existing.environment_id === nextEnvironmentId &&
+          existing.title === nextTitle &&
+          existing.project_id === nextProjectId &&
+          existing.project_title === nextProjectTitle &&
+          existing.project_repo_key === nextProjectRepoKey &&
+          existing.project_icon_json === nextProjectIconJson &&
+          existing.project_favicon_data_url === nextProjectFaviconDataUrl
+        ) {
+          continue;
+        }
+        this.ctx.storage.sql.exec(
+          `UPDATE org_thread_access
+           SET environment_id = ?, title = ?, project_id = ?, project_title = ?, project_repo_key = ?, project_icon_json = ?, project_favicon_data_url = ?
+           WHERE thread_id = ? AND owner_user_id = ?`,
+          nextEnvironmentId,
+          nextTitle,
+          nextProjectId,
+          nextProjectTitle,
+          nextProjectRepoKey,
+          nextProjectIconJson,
+          nextProjectFaviconDataUrl,
+          threadId,
+          ownerUserId,
+        );
+        updatedThreadIds.push(threadId);
+      }
+    });
+
+    for (const threadId of updatedThreadIds) {
+      const record = this.readThreadAccessRowSync(threadId);
+      if (record) {
+        this.broadcastThreadAccessUpdated(record, { skipPeerBroadcast: true });
+      }
+    }
+    return updatedThreadIds.length;
   }
 
   private mapAccessRequestRow(orgId: string, row: ThreadAccessRequestRow): OrgThreadAccessRequest {

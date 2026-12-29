@@ -1,5 +1,6 @@
 import type { CloudMemory } from "@t3tools/contracts/cloudMemories";
 import type { CloudProject } from "@t3tools/contracts/cloudProjects";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type {
   ThreadAccessMode,
   ThreadAccessRole,
@@ -260,6 +261,12 @@ export interface ThreadAccessSummary {
   readonly myRole: ThreadAccessRole;
   readonly updatedAt?: number;
   readonly linkedWorkstreams?: ReadonlyArray<ThreadLinkedWorkstreamRef>;
+  readonly projectId?: string | null;
+  readonly cloudProjectId?: string | null;
+  readonly projectTitle?: string | null;
+  readonly projectRepoKey?: string | null;
+  readonly projectIcon?: ProjectIconOverride | null;
+  readonly projectFaviconDataUrl?: string | null;
 }
 
 export interface OrgThreadAccessRequest {

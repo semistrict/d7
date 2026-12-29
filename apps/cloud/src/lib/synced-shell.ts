@@ -4,6 +4,7 @@ import {
 } from "@t3tools/contracts/cloudProjects";
 import type { RepositoryIdentity, ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ProjectIconOverride, ProjectScript } from "@t3tools/contracts/project";
+import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 
 interface SyncedThread {
   readonly id: string;
@@ -27,6 +28,7 @@ interface SyncedProject {
   readonly workspaceRoot?: string;
   readonly repositoryIdentity?: RepositoryIdentity | null;
   readonly projectIcon?: ProjectIconOverride | null;
+  readonly faviconDataUrl?: string | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null;
   readonly archivedAt?: string | null;
@@ -89,6 +91,7 @@ export function syncedShellProjects(
       remoteUrl: repo.remoteUrl,
       defaultBranch: null,
       projectIcon: project.projectIcon ?? null,
+      faviconDataUrl: normalizeProjectFaviconDataUrl(project.faviconDataUrl),
       scripts: Array.isArray(project.scripts) ? project.scripts : [],
       defaultThreadEnvMode: project.defaultThreadEnvMode ?? null,
       archived: project.archivedAt != null,
@@ -168,6 +171,9 @@ export interface SyncedListedThread {
   readonly localProjectId: string | null;
   readonly repoCanonicalKey: string | null;
   readonly repoFullName: string | null;
+  readonly projectTitle: string | null;
+  readonly projectIcon: ProjectIconOverride | null;
+  readonly projectFaviconDataUrl: string | null;
 }
 
 /** Active top-level threads in a machine's shell (excludes subagents, side chats, workflow steps, and departed threads). */
@@ -195,9 +201,12 @@ export function syncedShellListedThreads(shell: ArrayBuffer): ReadonlyArray<Sync
     out.push({
       threadId: thread.id,
       title: thread.title?.trim() ?? "",
-      localProjectId: thread.projectId || null,
+      localProjectId: thread.projectId?.trim() || null,
       repoCanonicalKey: repo.repoCanonicalKey,
       repoFullName: repo.repoFullName,
+      projectTitle: localProject?.title?.trim() || null,
+      projectIcon: localProject?.projectIcon ?? null,
+      projectFaviconDataUrl: normalizeProjectFaviconDataUrl(localProject?.faviconDataUrl),
     });
   }
   return out;

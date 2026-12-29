@@ -116,6 +116,7 @@ export function buildOptimisticCloudProject(input: {
     defaultBranch: input.data.defaultBranch?.trim() || null,
     remoteUrl: input.data.remoteUrl?.trim() || null,
     projectIcon: input.data.projectIcon ?? null,
+    faviconDataUrl: input.data.faviconDataUrl ?? null,
     scripts: input.data.scripts ?? [],
     defaultThreadEnvMode: input.data.defaultThreadEnvMode ?? null,
     archivedAt: null,
@@ -152,6 +153,8 @@ export function applyCloudProjectPatch(
         : project.defaultBranch,
     remoteUrl: patch.remoteUrl !== undefined ? patch.remoteUrl?.trim() || null : project.remoteUrl,
     projectIcon: patch.projectIcon !== undefined ? patch.projectIcon : project.projectIcon,
+    faviconDataUrl:
+      patch.faviconDataUrl !== undefined ? patch.faviconDataUrl : (project.faviconDataUrl ?? null),
     scripts: patch.scripts !== undefined ? patch.scripts : project.scripts,
     defaultThreadEnvMode:
       patch.defaultThreadEnvMode !== undefined

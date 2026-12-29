@@ -3918,8 +3918,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
-        <SidebarQuestionsSection />
-        <SharedThreadsSidebarSection />
+        <SidebarQuestionsSection
+          scopedProjectKeys={scopedProjectKeys}
+          excludedEnvironmentIds={excludedEnvironmentIds}
+          searchQuery={threadSearchQuery}
+          threads={allThreads}
+          projectByKey={projectByKey}
+        />
+        <SharedThreadsSidebarSection
+          scopedProjectGroups={scopedProjectGroups}
+          scopedProjectKeys={scopedProjectKeys}
+          excludedEnvironmentIds={excludedEnvironmentIds}
+          searchQuery={threadSearchQuery}
+          localProjects={projects}
+        />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (
             <>
