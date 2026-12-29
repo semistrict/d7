@@ -367,7 +367,7 @@ const ThreadIdentityTool = Tool.make("t3_thread_identity", {
 
 const ThreadWatchTool = Tool.make("t3_thread_watch", {
   description:
-    "Watch threads or a group for failures, stops, completions, questions, approvals, PRs or stalls (stallAfterMinutes). Act on current results, then yield. No polling. Unwatch when done.",
+    "Watch local threads or a group on this machine for failures, stops, completions, questions, approvals, PR links/state changes (merged, closed, ready), settled/unsettled, or stalls (stallAfterMinutes). For cross-machine or cross-user threads, link them to a workstream and use `d7_watch_workstream`. Act on current results, then yield. No polling. Unwatch when done.",
   parameters: OrchestratorMcpThreadWatchInput,
   success: OrchestratorMcpThreadWatchResult,
   failure: OrchestratorMcpFailure,

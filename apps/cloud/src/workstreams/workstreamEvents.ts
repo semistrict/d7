@@ -35,6 +35,8 @@ export interface PullRequestEventChange {
   readonly pullRequest: ReportedPullRequest;
   readonly summary: string;
   readonly deliverToThread: boolean;
+  /** True for workstream-level milestones (opened, merged, closed, ready/draft) that always wake watchers even while the owning thread is open. */
+  readonly notifyWatchers: boolean;
   readonly failed: boolean;
   readonly payload: WorkstreamEventPayload;
 }
@@ -45,7 +47,8 @@ function prLabel(pr: ReportedPullRequest): string {
 
 /**
  * Compares previous and current reported PRs of a linked workstream thread and produces
- * structured unified PR events, marking which external transitions should wake the owning thread.
+ * structured unified PR events, marking which external transitions should wake the owning thread
+ * and which milestones should always wake workstream watchers.
  */
 export function diffWorkstreamPullRequests(
   previous: ReadonlyArray<ReportedPullRequest>,
@@ -65,6 +68,7 @@ export function diffWorkstreamPullRequests(
         pullRequest: pr,
         summary: `PR opened: ${prLabel(pr)}${pr.title ? ` (${pr.title})` : ""}`,
         deliverToThread: false,
+        notifyWatchers: true,
         failed: false,
         payload: {
           url: pr.url,
@@ -79,32 +83,40 @@ export function diffWorkstreamPullRequests(
     }
 
     if (prev.state !== pr.state || prev.isDraft !== pr.isDraft) {
-      const stateLabel =
-        prev.state !== pr.state
-          ? `${prev.state ?? "unknown"} → ${pr.state ?? "unknown"}`
-          : pr.isDraft
-            ? "marked draft"
-            : "ready for review";
-      const deliverToThread =
-        prev.state !== null &&
-        pr.state !== null &&
-        (prev.state !== pr.state || prev.isDraft !== pr.isDraft);
-      changes.push({
-        type: "pr.state_changed",
-        pullRequest: pr,
-        summary: `PR ${prLabel(pr)} ${stateLabel}`,
-        deliverToThread,
-        failed: pr.state === "closed",
-        payload: {
-          url: pr.url,
-          repository: pr.repository,
-          number: pr.number,
-          previousState: prev.state,
-          state: pr.state,
-          previousIsDraft: prev.isDraft,
-          isDraft: pr.isDraft,
-        },
-      });
+      // Skip initial state hydration (null -> open with unchanged draft) right after pr.opened.
+      const isInitialOpenHydration =
+        prev.state === null && pr.state === "open" && prev.isDraft === pr.isDraft;
+      if (!isInitialOpenHydration) {
+        const stateLabel =
+          prev.state !== pr.state
+            ? pr.state === "merged" || pr.state === "closed"
+              ? pr.state
+              : `${prev.state ?? "unknown"} → ${pr.state ?? "unknown"}`
+            : pr.isDraft
+              ? "marked draft"
+              : "ready for review";
+        const deliverToThread =
+          prev.state !== null &&
+          pr.state !== null &&
+          (prev.state !== pr.state || prev.isDraft !== pr.isDraft);
+        changes.push({
+          type: "pr.state_changed",
+          pullRequest: pr,
+          summary: `PR ${prLabel(pr)} ${stateLabel}`,
+          deliverToThread,
+          notifyWatchers: true,
+          failed: pr.state === "closed",
+          payload: {
+            url: pr.url,
+            repository: pr.repository,
+            number: pr.number,
+            previousState: prev.state,
+            state: pr.state,
+            previousIsDraft: prev.isDraft,
+            isDraft: pr.isDraft,
+          },
+        });
+      }
     }
 
     if (prev.checks !== pr.checks) {
@@ -115,6 +127,7 @@ export function diffWorkstreamPullRequests(
         pullRequest: pr,
         summary: `PR ${prLabel(pr)} checks: ${pr.checks ?? "unknown"}`,
         deliverToThread,
+        notifyWatchers: false,
         failed: pr.checks === "failing",
         payload: {
           url: pr.url,
@@ -133,6 +146,7 @@ export function diffWorkstreamPullRequests(
         pullRequest: pr,
         summary: `PR ${prLabel(pr)} review: ${pr.review ?? "none"}`,
         deliverToThread,
+        notifyWatchers: false,
         failed: pr.review === "changes-requested",
         payload: {
           url: pr.url,
@@ -150,6 +164,7 @@ export function diffWorkstreamPullRequests(
         pullRequest: pr,
         summary: `PR ${prLabel(pr)} renamed to "${pr.title}"`,
         deliverToThread: false,
+        notifyWatchers: false,
         failed: false,
         payload: {
           url: pr.url,

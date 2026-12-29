@@ -34,6 +34,7 @@ import { userProfileStub, type AppEnv } from "../env.ts";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
   sanitizeWorkstreamThreadDefaults,
+  sanitizeWorkstreamWatchFilter,
   WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinator,
@@ -44,6 +45,7 @@ import {
   type WorkstreamEventType,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadStatus,
+  type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
 import {
   extractRecentMessagesFromHistory,
@@ -2780,7 +2782,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     threadId: string,
     changes: ReadonlyArray<WatchChange>,
   ): Promise<void> {
-    if (changes.length === 0) return;
+    // pr.opened and pr.state_changed were already delivered to workstream watchers when recorded.
+    const fallbackChanges = changes.filter(
+      (change) => change.eventType !== "pr.opened" && change.eventType !== "pr.state_changed",
+    );
+    if (fallbackChanges.length === 0) return;
     const links = this.threadLinksSync(threadId);
     const activeWorkstreamIds = [
       ...new Set(
@@ -2798,7 +2804,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     for (const wsId of targetIds) {
       let excludedCoord: Watcher | undefined;
-      const failedChange = changes.find((c) => c.failed);
+      const failedChange = fallbackChanges.find((c) => c.failed);
       const link = links.find((l) => l.workstream_id === wsId);
       const wsRow = this.getWorkstreamRowSync(wsId);
       if (failedChange && link && wsRow && !this.isCoordinatorAliveSync(wsRow)) {
@@ -2827,7 +2833,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             environmentId: link.environment_id,
           })) ?? undefined;
       }
-      for (const change of changes) {
+      for (const change of fallbackChanges) {
         await this.watches.changed(wsId, change.topic, excludedCoord, {
           ...change,
           threadId,
@@ -4123,7 +4129,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return { workstream, threads, previousThreadId, handoff };
   }
 
-  async setWorkstreamWatch(workstream: string, who: Watcher, watching: boolean) {
+  async setWorkstreamWatch(
+    workstream: string,
+    who: Watcher,
+    watching: boolean,
+    filter?: WorkstreamWatchFilter,
+  ) {
     if (!watching) {
       await this.watches.stop(workstream, who);
       await this.env.MACHINE_DO.getByName(who.machine).recallWorkstreamNotice(
@@ -4135,13 +4146,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
     const current = this.getWorkstreamRowSync(workstream);
     if (!current || current.status === "archived") return null;
-    await this.watches.watch(workstream, who);
+    const sanitizedFilter = sanitizeWorkstreamWatchFilter(filter);
+    await this.watches.watch(workstream, who, undefined, sanitizedFilter);
     // The snapshot and subscription overlap so results that beat registration are visible now.
-    const detail = await this.getWorkstream(workstream, {
-      userId: who.owner,
-      userLogin: who.login,
-      canWrite: true,
-    });
+    const detail = await this.getWorkstream(
+      workstream,
+      {
+        userId: who.owner,
+        userLogin: who.login,
+        canWrite: true,
+      },
+      who,
+    );
     return { workstreamId: workstream, watching, ...detail };
   }
 
@@ -4168,12 +4184,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       news.status !== "archived" &&
       news.status !== "deleted" &&
       news.status !== "moved";
+    const wasClosed = previous?.status === "settled" || previous?.status === "archived";
+    const reopenedFromClosed = wasClosed && threadOpen;
     const statusChanged =
-      !news.fromWatch &&
-      (previous?.status !== news.status ||
-        (news.status === "idle" &&
-          nextFinishedAt !== null &&
-          previous?.finishedAt !== nextFinishedAt));
+      reopenedFromClosed ||
+      (!news.fromWatch &&
+        (previous?.status !== news.status ||
+          (news.status === "idle" &&
+            nextFinishedAt !== null &&
+            previous?.finishedAt !== nextFinishedAt)));
     const recapChanged =
       news.about?.recap !== undefined &&
       JSON.stringify(previous?.recap ?? null) !== JSON.stringify(nextRecap);
@@ -4186,6 +4205,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const activeLinks = links.filter(
       (link) => this.getWorkstreamRowSync(link.workstream_id)?.status !== "archived",
     );
+    const statusSeqByWorkstream = new Map<string, number>();
+    const recapSeqByWorkstream = new Map<string, number>();
     const recordedPrByWorkstream = new Map<
       string,
       Array<{
@@ -4213,22 +4234,36 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       for (const link of activeLinks) {
         const threadTitle = title || link.title || threadId;
         if (statusChanged) {
-          await this.workstreamEvents.recordInTx(db, {
+          const transition = reopenedFromClosed
+            ? previous?.status === "archived"
+              ? "unarchived"
+              : "unsettled"
+            : !threadOpen
+              ? news.status
+              : null;
+          const summary = reopenedFromClosed
+            ? `Thread "${threadTitle}" was ${transition} (now ${news.status})`
+            : !threadOpen
+              ? `Thread "${threadTitle}" was ${news.status}`
+              : `Thread "${threadTitle}" is now ${news.status}`;
+          const recordedStatus = await this.workstreamEvents.recordInTx(db, {
             workstreamId: link.workstream_id,
             type: "thread.status_changed",
-            summary: `Thread "${threadTitle}" is now ${news.status}`,
+            summary,
             actorUserId: owner,
             actorDisplayName: ownerDisplayName,
             threadId,
             payload: {
               status: news.status,
               previousStatus: previous?.status ?? null,
+              ...(transition !== null ? { transition } : {}),
               finishedAt: nextFinishedAt,
             },
           });
+          statusSeqByWorkstream.set(link.workstream_id, recordedStatus.seq);
         }
         if (recapChanged) {
-          await this.workstreamEvents.recordInTx(db, {
+          const recordedRecap = await this.workstreamEvents.recordInTx(db, {
             workstreamId: link.workstream_id,
             type: "thread.recap_updated",
             summary: `Thread "${threadTitle}" updated recap`,
@@ -4237,6 +4272,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             threadId,
             payload: { recap: nextRecap },
           });
+          recapSeqByWorkstream.set(link.workstream_id, recordedRecap.seq);
         }
         if (prChanges.length > 0) {
           const entries: Array<{
@@ -4317,7 +4353,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const prForWatchers: WatchChange[] = [];
       let autoStartPrEvent: WorkstreamEventRecord | null = null;
       for (const { change, recorded } of entries) {
-        if (directPrQueued && change.deliverToThread) continue;
+        const deliverToWatchers =
+          change.notifyWatchers || (!directPrQueued && change.deliverToThread);
+        if (!deliverToWatchers) continue;
         prForWatchers.push({
           topic: change.type,
           eventType: change.type,
@@ -4350,9 +4388,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
 
       // Suppress recap wakes for watch-originated turns to prevent ping-pong loops between watchers.
+      const statusEventSeq = statusSeqByWorkstream.get(row.workstream_id);
+      const recapEventSeq = recapSeqByWorkstream.get(row.workstream_id);
       await this.watches.report(row.workstream_id, threadId, report, previous, {
         fromWatch: news.fromWatch,
+        ...(statusEventSeq !== undefined ? { statusEventSeq } : {}),
         recapChanged: !news.fromWatch && recapChanged,
+        ...(recapEventSeq !== undefined ? { recapEventSeq } : {}),
         prEventToWatchers: prForWatchers,
         ...(startedCoordinatorWatcher ? { excludeWatcher: startedCoordinatorWatcher } : {}),
       });

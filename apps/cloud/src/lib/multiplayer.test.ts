@@ -1,5 +1,9 @@
 import { runSqlMigrations } from "../db/migrate.ts";
-import { CloudFrameJson, MachineFrameJson } from "@t3tools/contracts/dockyardProtocol";
+import {
+  CloudFrameJson,
+  DOCKYARD_THREAD_TOOLS_PATH,
+  MachineFrameJson,
+} from "@t3tools/contracts/dockyardProtocol";
 import * as Schema from "effect/Schema";
 import * as NodeSqlite from "node:sqlite";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -9,6 +13,7 @@ import { handleDockyardRoutes } from "../http/dockyard-routes.ts";
 import {
   authenticateMachineSession,
   machineAccount,
+  requestingMachineId,
   resolveOwnerMachine,
 } from "../http/machines.ts";
 import {
@@ -6496,4 +6501,429 @@ it("revokes logout sessions across all organizations and closes live WebSockets 
       orgBRecord,
     ),
   ).toBeNull();
+});
+
+it("wakes cross-user workstream watchers on PR state changes, thread settled/unsettled, enforces visibility and thread/event filters, and coalesces updates", async () => {
+  const { orgDo, orgEnv, env, alice, bob, carol } = await createTestOrgHarness();
+  await orgDo.upsertMember({ userId: bob.userId, role: bob.role, permissions: bob.permissions });
+  await orgDo.upsertMember({
+    userId: carol.userId,
+    role: carol.role,
+    permissions: carol.permissions,
+  });
+  const aliceKey = "A".repeat(43);
+  const bobKey = "B".repeat(43);
+  const carolKey = "C".repeat(43);
+  const aliceMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${aliceKey}` },
+    }),
+  ))!;
+  const bobMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${bobKey}` },
+    }),
+  ))!;
+  const carolMachineId = (await requestingMachineId(
+    new Request("https://acme.d7.example/", {
+      headers: { Authorization: `D7-Machine ${carolKey}` },
+    }),
+  ))!;
+
+  const aliceState = createDurableObjectState();
+  const bobState = createDurableObjectState();
+  const carolState = createDurableObjectState();
+  let aliceMachine!: InstanceType<typeof MachineDO>;
+  let bobMachine!: InstanceType<typeof MachineDO>;
+  let carolMachine!: InstanceType<typeof MachineDO>;
+
+  const machinesByName: Record<string, () => InstanceType<typeof MachineDO>> = {
+    [aliceMachineId]: () => aliceMachine,
+    [bobMachineId]: () => bobMachine,
+    [carolMachineId]: () => carolMachine,
+  };
+  const sharedEnv = {
+    ...env,
+    ORG_DO: { getByName: () => orgDo },
+    USER_PROFILE_DO: {
+      getByName: (userId: string) => ({
+        machineList: async () =>
+          userId === alice.userId
+            ? [{ id: aliceMachineId, linked_at: "2026-01-01T00:00:00Z" }]
+            : userId === bob.userId
+              ? [{ id: bobMachineId, linked_at: "2026-01-01T00:00:00Z" }]
+              : [{ id: carolMachineId, linked_at: "2026-01-01T00:00:00Z" }],
+        listCachedOrgs: async () => [{ orgId: "org_acme" }],
+      }),
+    },
+    MACHINE_DO: {
+      getByName: (name: string) => {
+        const getter = machinesByName[name];
+        if (!getter) throw new Error(`Unknown machine ${name}`);
+        return getter();
+      },
+    },
+  } as unknown as typeof env;
+
+  aliceMachine = new MachineDO(aliceState, sharedEnv);
+  bobMachine = new MachineDO(bobState, sharedEnv);
+  carolMachine = new MachineDO(carolState, sharedEnv);
+  aliceMachine.enroll(alice.userId);
+  bobMachine.enroll(bob.userId);
+  carolMachine.enroll(carol.userId);
+  Object.assign(orgEnv, {
+    USER_PROFILE_DO: sharedEnv.USER_PROFILE_DO,
+    MACHINE_DO: sharedEnv.MACHINE_DO,
+  });
+
+  const aliceHost = await upgradeSocket(() =>
+    aliceMachine.fetch(new Request("https://host.internal/?id=env_alice&label=AliceMac")),
+  );
+  const bobHost = await upgradeSocket(() =>
+    bobMachine.fetch(new Request("https://host.internal/?id=env_bob&label=BobMac")),
+  );
+  const carolHost = await upgradeSocket(() =>
+    carolMachine.fetch(new Request("https://host.internal/?id=env_carol&label=CarolMac")),
+  );
+  const aliceSocket = await upgradeSocket(() =>
+    aliceMachine.fetch(new Request("https://threads.internal/?id=env_alice")),
+  );
+  const bobSocket = await upgradeSocket(() =>
+    bobMachine.fetch(new Request("https://threads.internal/?id=env_bob")),
+  );
+  const carolSocket = await upgradeSocket(() =>
+    carolMachine.fetch(new Request("https://threads.internal/?id=env_carol")),
+  );
+  for (const [m, sock] of [
+    [aliceMachine, aliceSocket],
+    [bobMachine, bobSocket],
+    [carolMachine, carolSocket],
+  ] as const) {
+    m.webSocketMessage(
+      sock as unknown as WebSocket,
+      encodeMachineFrame({ type: "hello", protocol: 3 }),
+    );
+  }
+
+  const deliveriesFor = (sock: typeof bobSocket, threadId?: string) =>
+    sock.sent
+      .map((raw) => decodeCloudFrame(raw))
+      .filter(
+        (frame): frame is Extract<ReturnType<typeof decodeCloudFrame>, { type: "deliver" }> =>
+          frame.type === "deliver" &&
+          (threadId === undefined || frame.delivery.threadId === threadId),
+      );
+
+  const ackDeliveries = (machine: InstanceType<typeof MachineDO>, sock: typeof bobSocket) => {
+    for (const raw of sock.sent) {
+      const frame = decodeCloudFrame(raw);
+      if (frame.type === "deliver") {
+        machine.webSocketMessage(
+          sock as unknown as WebSocket,
+          encodeMachineFrame({
+            type: "delivered",
+            deliveryId: frame.delivery.id,
+            outcome: { type: "accepted", sequence: 1 },
+          }),
+        );
+      }
+    }
+  };
+
+  let clock = 1_700_500_000_000;
+  using _clock = vi.spyOn(Date, "now").mockImplementation(() => clock);
+
+  const ws = await orgDo.createWorkstream({
+    title: "Cross-Repo Release",
+    goal: "Track sibling PRs across repos until merged",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId, bob.userId],
+  });
+  // Alice links two threads on aliceMachineId; Bob is a participant and can see them, Carol cannot.
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "alice-pr-thread",
+    environmentId: "env_alice",
+    title: "Backend PR",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "alice-other-thread",
+    environmentId: "env_alice",
+    title: "Unrelated Thread",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+
+  // Establish initial working baseline on alice-pr-thread with no PRs yet.
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "working",
+      finishedAt: null,
+      about: { title: "Backend PR", branch: "feat/backend", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-other-thread",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: { title: "Unrelated Thread", branch: "chore/other", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+
+  // Bob subscribes via d7_watch_workstream on bobMachineId filtered to alice-pr-thread and PR/lifecycle events.
+  const callTool = async (
+    body: Record<string, unknown>,
+    viewer: typeof bob,
+    threadId: string,
+    machineKey: string,
+  ) =>
+    handleDockyardRoutes(
+      new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${machineKey}`,
+          "X-D7-Thread-Id": threadId,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+      sharedEnv,
+      { ...viewer, sessionMethod: "machine-proxy" },
+    );
+
+  // Invalid filter values are rejected with 400.
+  const badEventsRes = await callTool(
+    {
+      name: "d7_watch_workstream",
+      arguments: { workstreamId: ws.id, events: ["invalid-category"] },
+    },
+    bob,
+    "bob-coord",
+    bobKey,
+  );
+  expect(badEventsRes?.status).toBe(400);
+
+  // Valid filtered watch for Bob (cross-user, cross-machine).
+  const bobWatchRes = await callTool(
+    {
+      name: "d7_watch_workstream",
+      arguments: {
+        workstreamId: ws.id,
+        threadIds: ["alice-pr-thread"],
+        events: ["pr", "lifecycle"],
+      },
+    },
+    bob,
+    "bob-coord",
+    bobKey,
+  );
+  expect(bobWatchRes?.status).toBe(200);
+  expect(await bobWatchRes!.json()).toMatchObject({
+    watching: true,
+    watchThreadIds: ["alice-pr-thread"],
+    watchEvents: ["pr", "lifecycle"],
+  });
+
+  // Carol (not a participant) also watches the workstream — she must NEVER see Alice's private thread wakes.
+  await orgDo.setWorkstreamWatch(
+    ws.id,
+    {
+      machine: carolMachineId,
+      watcher: "carol-coord",
+      owner: carol.userId,
+      login: carol.githubLogin,
+    },
+    true,
+  );
+
+  // 1. Workstream item note & unrelated thread completion must NOT wake Bob (filtered out).
+  await orgDo.addWorkstreamItem(ws.id, {
+    kind: "note",
+    title: "Routine note",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  });
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-other-thread",
+    {
+      status: "settled",
+      finishedAt: clock,
+      about: { title: "Unrelated Thread", branch: "chore/other", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  // Routine run finish on alice-pr-thread is category "status", NOT in Bob's ["pr", "lifecycle"].
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock,
+      about: { title: "Backend PR", branch: "feat/backend", pullRequests: [] },
+    },
+    aliceMachineId,
+  );
+  clock += 20_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(0);
+
+  // 2. PR opened (draft) -> ready for review -> MERGED while alice-pr-thread is STILL OPEN!
+  const prBase = {
+    url: "https://github.com/semistrict/d7/pull/456",
+    repository: "semistrict/d7",
+    number: 456,
+    title: "Cross-repo backend",
+    state: "open" as const,
+    isDraft: true,
+    checks: "pending" as const,
+    review: null,
+  };
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 21_000,
+      about: { title: "Backend PR", branch: "feat/backend", pullRequests: [prBase] },
+    },
+    aliceMachineId,
+  );
+  // Rapidly convert draft -> ready and merge within the same 15s debounce window -> coalesced into one wake!
+  clock += 2_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 23_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 2_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 25_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+
+  const bobPrWakes = deliveriesFor(bobSocket, "bob-coord");
+  expect(bobPrWakes).toHaveLength(1);
+  expect(bobPrWakes[0]!.delivery.text).toContain("pr.opened");
+  expect(bobPrWakes[0]!.delivery.text).toContain("pr.state_changed");
+  expect(bobPrWakes[0]!.delivery.text).toContain('"prState":"merged"');
+  ackDeliveries(bobMachine, bobSocket);
+  // Carol never sees wakes for Alice's private thread.
+  const carolThreadWakes = deliveriesFor(carolSocket, "carol-coord").filter((f) =>
+    f.delivery.text.includes("alice-pr-thread"),
+  );
+  expect(carolThreadWakes).toHaveLength(0);
+
+  // 3. Thread settled -> unsettled (even with fromWatch: true!) wakes Bob with accurate topics.
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "settled",
+      finishedAt: clock - 42_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterSettle = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterSettle).toHaveLength(2);
+  expect(afterSettle[1]!.delivery.text).toContain('"topic":"settled"');
+  ackDeliveries(bobMachine, bobSocket);
+
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "idle",
+      finishedAt: clock - 59_000,
+      fromWatch: true,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  clock += 16_000;
+  await orgDo.alarm();
+  const afterUnsettle = deliveriesFor(bobSocket, "bob-coord");
+  expect(afterUnsettle).toHaveLength(3);
+  expect(afterUnsettle[2]!.delivery.text).toContain('"topic":"unsettled"');
+  ackDeliveries(bobMachine, bobSocket);
+
+  // 4. Visibility revoked during debounce window suppresses delivery at flush!
+  clock += 1_000;
+  await orgDo.recordWorkstreamThread(
+    alice.userId,
+    "alice-pr-thread",
+    {
+      status: "archived",
+      finishedAt: clock - 76_000,
+      about: {
+        title: "Backend PR",
+        branch: "feat/backend",
+        pullRequests: [{ ...prBase, isDraft: false, state: "merged" }],
+      },
+    },
+    aliceMachineId,
+  );
+  await orgDo.updateWorkstreamParticipants(ws.id, { removeUserIds: [bob.userId] });
+  clock += 16_000;
+  await orgDo.alarm();
+  expect(deliveriesFor(bobSocket, "bob-coord")).toHaveLength(3);
+
+  // 5. Unwatching cleans up the watch row cleanly.
+  const unwatchRes = await callTool(
+    { name: "d7_unwatch_workstream", arguments: { workstreamId: ws.id } },
+    bob,
+    "bob-coord",
+    bobKey,
+  );
+  expect(unwatchRes?.status).toBe(200);
+  expect(await unwatchRes!.json()).toEqual({ workstreamId: ws.id, watching: false });
+
+  aliceHost.close();
+  bobHost.close();
+  carolHost.close();
+  aliceSocket.close();
+  bobSocket.close();
+  carolSocket.close();
 });

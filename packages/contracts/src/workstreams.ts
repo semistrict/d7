@@ -8,6 +8,44 @@ export const WORKSTREAM_EVENT_MAX_WAIT_MS = 60_000;
 /** Grace period after a coordinator's machine disconnects before its lease is released for takeover. */
 export const WORKSTREAM_COORDINATOR_OFFLINE_GRACE_MS = 5 * 60 * 1000;
 
+export const WORKSTREAM_WATCH_EVENT_CATEGORIES = ["pr", "lifecycle", "status", "items"] as const;
+export type WorkstreamWatchEventCategory = (typeof WORKSTREAM_WATCH_EVENT_CATEGORIES)[number];
+export const WORKSTREAM_WATCH_MAX_FILTER_THREADS = 50;
+
+export interface WorkstreamWatchFilter {
+  readonly threadIds?: ReadonlyArray<string> | undefined;
+  readonly events?: ReadonlyArray<WorkstreamWatchEventCategory> | undefined;
+}
+
+export function isWorkstreamWatchEventCategory(
+  value: unknown,
+): value is WorkstreamWatchEventCategory {
+  return value === "pr" || value === "lifecycle" || value === "status" || value === "items";
+}
+
+export function sanitizeWorkstreamWatchFilter(raw: unknown): WorkstreamWatchFilter | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const threadIds = Array.isArray(obj.threadIds)
+    ? [
+        ...new Set(
+          obj.threadIds
+            .filter((item): item is string => typeof item === "string")
+            .map((id) => id.trim())
+            .filter(Boolean),
+        ),
+      ].slice(0, WORKSTREAM_WATCH_MAX_FILTER_THREADS)
+    : undefined;
+  const events = Array.isArray(obj.events)
+    ? [...new Set(obj.events.filter(isWorkstreamWatchEventCategory))]
+    : undefined;
+  const result: WorkstreamWatchFilter = {
+    ...(threadIds && threadIds.length > 0 ? { threadIds } : {}),
+    ...(events && events.length > 0 ? { events } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 export type WorkstreamEventType =
   | "workstream.created"
   | "workstream.updated"

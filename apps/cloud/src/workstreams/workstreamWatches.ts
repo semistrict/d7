@@ -7,7 +7,11 @@ import {
 import {
   WORKSTREAM_EVENT_DEBOUNCE_MS,
   WORKSTREAM_EVENT_MAX_WAIT_MS,
+  isWorkstreamWatchEventCategory,
+  sanitizeWorkstreamWatchFilter,
   type WorkstreamThreadReport,
+  type WorkstreamWatchEventCategory,
+  type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
 import type { WorkstreamShard, WorkstreamWatchRow as Row } from "./lunora.ts";
 import type { SqlMigration } from "../db/migrate.ts";
@@ -70,10 +74,98 @@ export const prNoticePrefix = (workstream: string) => WORKSTREAM_PR_PREFIX + wor
 const prRowId = (workstream: string, who: Watcher) =>
   `pr:${JSON.stringify([workstream, who.machine, who.watcher])}`;
 
-function resultOf(report: WorkstreamThreadReport) {
+const CLOSED_STATUSES: ReadonlySet<string> = new Set(["settled", "archived", "deleted", "moved"]);
+const LIFECYCLE_TOPICS: ReadonlySet<string> = new Set([
+  "settled",
+  "unsettled",
+  "unarchived",
+  "archived",
+  "deleted",
+  "moved",
+]);
+
+function filterThreadsOf(row: Row): ReadonlyArray<string> | null {
+  if (!row.filter_threads_json) return null;
+  try {
+    const parsed = JSON.parse(row.filter_threads_json) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const ids = parsed.filter((id): id is string => typeof id === "string" && id.length > 0);
+    return ids.length > 0 ? ids : null;
+  } catch {
+    return null;
+  }
+}
+
+function filterEventsOf(row: Row): ReadonlyArray<WorkstreamWatchEventCategory> | null {
+  if (!row.filter_events_json) return null;
+  try {
+    const parsed = JSON.parse(row.filter_events_json) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const events = parsed.filter(isWorkstreamWatchEventCategory);
+    return events.length > 0 ? events : null;
+  } catch {
+    return null;
+  }
+}
+
+function changeCategory(change: WatchChange): WorkstreamWatchEventCategory {
+  if (change.eventType?.startsWith("pr.")) return "pr";
+  if (change.eventType === "thread.linked" || change.eventType === "thread.unlinked") {
+    return "lifecycle";
+  }
+  if (change.eventType === "thread.status_changed" && LIFECYCLE_TOPICS.has(change.topic)) {
+    return "lifecycle";
+  }
+  if (change.eventType === "thread.status_changed" || change.eventType === "thread.recap_updated") {
+    return "status";
+  }
+  return "items";
+}
+
+function matchesFilter(row: Row, change: WatchChange): boolean {
+  const filterThreads = filterThreadsOf(row);
+  if (filterThreads !== null && (!change.threadId || !filterThreads.includes(change.threadId))) {
+    return false;
+  }
+  const filterEvents = filterEventsOf(row);
+  if (filterEvents !== null && !filterEvents.includes(changeCategory(change))) {
+    return false;
+  }
+  return true;
+}
+
+function threadStatusTransition(
+  report: WorkstreamThreadReport,
+  previous: WorkstreamThreadReport | null,
+  fromWatch: boolean,
+): { readonly topic: string; readonly failed?: boolean } | null {
+  const prevStatus = previous?.status ?? null;
+  const isClosed = CLOSED_STATUSES.has(report.status);
+  const wasClosed = prevStatus === "settled" || prevStatus === "archived";
+
+  // Reopening a settled or archived thread is a lifecycle transition, never suppressed by fromWatch.
+  if (wasClosed && !isClosed) {
+    return {
+      topic: prevStatus === "archived" ? "unarchived" : "unsettled",
+      ...(report.status === "failed" ? { failed: true } : {}),
+    };
+  }
+  if (isClosed) {
+    return prevStatus !== report.status ? { topic: report.status } : null;
+  }
+  if (fromWatch) return null;
   if (report.status === "working") return null;
-  if (report.status === "idle") return report.finishedAt === null ? null : "finished";
-  return report.status;
+  if (report.status === "idle") {
+    if (report.finishedAt === null) return null;
+    const changed = prevStatus !== "idle" || previous?.finishedAt !== report.finishedAt;
+    return changed ? { topic: "finished" } : null;
+  }
+  const changed = prevStatus !== report.status || previous?.finishedAt !== report.finishedAt;
+  if (!changed) return null;
+  return {
+    topic: report.status,
+    ...(report.status === "failed" ? { failed: true } : {}),
+  };
 }
 
 /**
@@ -112,19 +204,40 @@ export class WorkstreamWatches {
 
   status(workstream: string, who: Watcher) {
     const row = this.lookup(workstream, who, "watch");
-    return { watching: row?.ongoing === 1, outstandingLaunches: row ? launchesOf(row).length : 0 };
+    const threadIds = row ? filterThreadsOf(row) : null;
+    const events = row ? filterEventsOf(row) : null;
+    return {
+      watching: row?.ongoing === 1,
+      outstandingLaunches: row ? launchesOf(row).length : 0,
+      ...(threadIds !== null ? { watchThreadIds: threadIds } : {}),
+      ...(events !== null ? { watchEvents: events } : {}),
+    };
   }
 
-  async watch(workstream: string, who: Watcher, launch?: string) {
+  async watch(workstream: string, who: Watcher, launch?: string, filter?: WorkstreamWatchFilter) {
     if (launch === who.watcher) return;
+    const sanitizedFilter =
+      launch === undefined ? sanitizeWorkstreamWatchFilter(filter) : undefined;
     await this.shard.write(async (db) => {
       const row = this.lookup(workstream, who, "watch");
       const launches = new Set(row ? launchesOf(row) : []);
       if (launch !== undefined) launches.add(launch);
+      const filterFields =
+        launch === undefined
+          ? {
+              filter_threads_json: sanitizedFilter?.threadIds
+                ? JSON.stringify(sanitizedFilter.threadIds)
+                : null,
+              filter_events_json: sanitizedFilter?.events
+                ? JSON.stringify(sanitizedFilter.events)
+                : null,
+            }
+          : {};
       const fields = {
         login: who.login,
         ongoing: launch === undefined ? 1 : (row?.ongoing ?? 0),
         launches: JSON.stringify([...launches]),
+        ...filterFields,
       };
       if (row) await db.patch("workstreamWatches", row.id, fields);
       else
@@ -139,6 +252,12 @@ export class WorkstreamWatches {
           due: null,
           first_change_at: null,
           kind: "watch",
+          filter_threads_json: sanitizedFilter?.threadIds
+            ? JSON.stringify(sanitizedFilter.threadIds)
+            : null,
+          filter_events_json: sanitizedFilter?.events
+            ? JSON.stringify(sanitizedFilter.events)
+            : null,
         });
     });
   }
@@ -167,16 +286,15 @@ export class WorkstreamWatches {
       const remaining = launches.filter((id) => id !== threadId);
       const launched = remaining.length !== launches.length;
       if (row.watcher !== actor?.watcher && row.watcher !== threadId) {
-        if (launched || row.ongoing) {
+        const unlinkChange: WatchChange = {
+          topic: launched ? "Launched thread left the workstream" : "thread unlinked",
+          eventType: "thread.unlinked",
+        };
+        const ongoingMatches =
+          row.ongoing === 1 && matchesFilter(row, { ...unlinkChange, threadId });
+        if (launched || ongoingMatches) {
           // Omit threadId: the link is already deleted, so keeping threadId would fail visibility checks at flush.
-          await this.queue(
-            row,
-            {
-              topic: launched ? "Launched thread left the workstream" : "thread unlinked",
-              eventType: "thread.unlinked",
-            },
-            remaining,
-          );
+          await this.queue(row, unlinkChange, remaining);
         }
       } else if (launched) {
         if (!row.ongoing && !remaining.length && !row.delivery) await this.stop(workstream, row);
@@ -194,11 +312,13 @@ export class WorkstreamWatches {
     actor?: Watcher,
     details?: Omit<WatchChange, "topic">,
   ) {
+    const change: WatchChange = { topic, ...details };
     for (const row of this.watchRows(workstream)) {
       if (!row.ongoing || (row.machine === actor?.machine && row.watcher === actor.watcher))
         continue;
+      if (!matchesFilter(row, change)) continue;
       if (details?.threadId && !this.host.visible(row, workstream, details.threadId)) continue;
-      await this.queue(row, { topic, ...details });
+      await this.queue(row, change);
     }
   }
 
@@ -251,19 +371,18 @@ export class WorkstreamWatches {
       readonly registering?: Watcher;
       readonly excludeWatcher?: Watcher;
       readonly fromWatch?: boolean | undefined;
+      readonly statusEventSeq?: number | undefined;
       readonly recapChanged?: boolean | undefined;
+      readonly recapEventSeq?: number | undefined;
       readonly prEventToWatchers?: ReadonlyArray<WatchChange> | undefined;
     },
   ) {
     const registering = options?.registering;
     const excludeWatcher = options?.excludeWatcher;
-    const result = options?.fromWatch ? null : resultOf(report);
-    const newResult =
-      result !== null &&
-      (previous?.status !== report.status || previous.finishedAt !== report.finishedAt);
+    const transition = threadStatusTransition(report, previous, options?.fromWatch === true);
     const recapChanged = options?.recapChanged === true;
     const prEventToWatchers = options?.prEventToWatchers ?? [];
-    if (!newResult && !recapChanged && prEventToWatchers.length === 0) return;
+    if (transition === null && !recapChanged && prEventToWatchers.length === 0) return;
 
     for (const row of this.watchRows(workstream)) {
       if (row.watcher === threadId) continue;
@@ -280,38 +399,47 @@ export class WorkstreamWatches {
         continue;
       const launches = launchesOf(row);
       const launched = launches.includes(threadId);
-      if (!row.ongoing && !(launched && newResult)) continue;
+      if (!row.ongoing && !(launched && transition !== null)) continue;
       if (!this.host.visible(row, workstream, threadId)) continue;
 
       let nextLaunches = launches;
-      if (newResult && result !== null) {
-        const finished = result !== "needs-user";
+      if (transition !== null) {
+        const statusChange: WatchChange = {
+          topic: transition.topic,
+          eventType: "thread.status_changed",
+          ...(options?.statusEventSeq !== undefined ? { seq: options.statusEventSeq } : {}),
+          threadId,
+          ...(transition.failed ? { failed: true } : {}),
+        };
+        const finished =
+          transition.topic !== "needs-user" &&
+          transition.topic !== "unsettled" &&
+          transition.topic !== "unarchived";
         nextLaunches = finished ? launches.filter((id) => id !== threadId) : launches;
-        await this.queue(
-          row,
-          {
-            topic: result,
-            eventType: "thread.status_changed",
-            threadId,
-            failed: result === "failed",
-          },
-          nextLaunches,
-        );
+        if (launched || (row.ongoing === 1 && matchesFilter(row, statusChange))) {
+          await this.queue(row, statusChange, nextLaunches);
+        }
       }
 
       if (recapChanged && row.ongoing) {
-        const refreshed = this.lookup(workstream, row, "watch") ?? row;
-        await this.queue(
-          refreshed,
-          { topic: "recap updated", eventType: "thread.recap_updated", threadId },
-          nextLaunches,
-        );
+        const recapChange: WatchChange = {
+          topic: "recap updated",
+          eventType: "thread.recap_updated",
+          ...(options?.recapEventSeq !== undefined ? { seq: options.recapEventSeq } : {}),
+          threadId,
+        };
+        if (matchesFilter(row, recapChange)) {
+          const refreshed = this.lookup(workstream, row, "watch") ?? row;
+          await this.queue(refreshed, recapChange, nextLaunches);
+        }
       }
 
       if (prEventToWatchers.length > 0 && row.ongoing) {
         for (const prChange of prEventToWatchers) {
+          const scopedPrChange: WatchChange = { ...prChange, threadId };
+          if (!matchesFilter(row, scopedPrChange)) continue;
           const refreshed = this.lookup(workstream, row, "watch") ?? row;
-          await this.queue(refreshed, { ...prChange, threadId }, nextLaunches);
+          await this.queue(refreshed, scopedPrChange, nextLaunches);
         }
       }
     }
@@ -511,7 +639,7 @@ export class WorkstreamWatches {
 function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delivery {
   const waiting = launchesOf(row).length;
   const failed = changes.some(({ topic, failed: isFailed }) => topic === "failed" || isFailed);
-  // Keep thread-scoped changes opaque in queued wakes so revoked thread titles/PR URLs never leak offline.
+  // Keep thread-scoped changes free of titles/PR URLs so revoked thread metadata never leaks offline.
   const safeChanges = changes.map((change) =>
     change.threadId
       ? {
@@ -519,6 +647,10 @@ function wake(row: Row, id: string, changes: ReadonlyArray<WatchChange>): Delive
           ...(change.eventType ? { eventType: change.eventType } : {}),
           ...(change.seq !== undefined ? { seq: change.seq } : {}),
           threadId: change.threadId,
+          ...(change.prState !== undefined ? { prState: change.prState } : {}),
+          ...(change.prIsDraft !== undefined ? { prIsDraft: change.prIsDraft } : {}),
+          ...(change.prChecks !== undefined ? { prChecks: change.prChecks } : {}),
+          ...(change.prReview !== undefined ? { prReview: change.prReview } : {}),
           ...(change.failed ? { failed: true } : {}),
         }
       : {

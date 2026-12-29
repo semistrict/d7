@@ -439,7 +439,7 @@ const make = Effect.gen(function* () {
       );
       const next = needsImmediateAttention
         ? "Check the finished or blocked targets now. Watches wake you only on later changes. Unwatch when done."
-        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, or new PRs. Call t3_thread_unwatch before handing back to the user.";
+        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, PR links/state changes (merged, closed, ready), or thread settlement. Call t3_thread_unwatch before handing back to the user.";
 
       return {
         watcherThreadId: watcher.id,
