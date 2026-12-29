@@ -427,6 +427,17 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       disabled={disabledFor("promptSuggestionsEnabled")}
                       onValueChange={(value) => write({ promptSuggestionsEnabled: value })}
                     />
+                    <SettingsSwitchRow
+                      icon="questionmark.bubble"
+                      label={gt`Prompt idle agents for guidance`}
+                      subtitle={managedSubtitle(
+                        "promptIdleAgentsForGuidance",
+                        gt`When a thread stops with no open pull request, active work, or open question, prompt the agent once with an optional reminder to continue or ask a question.`,
+                      )}
+                      value={uniform("promptIdleAgentsForGuidance")}
+                      disabled={disabledFor("promptIdleAgentsForGuidance")}
+                      onValueChange={(value) => write({ promptIdleAgentsForGuidance: value })}
+                    />
                   </SettingsSection>
                 )}
                 <SettingsSection title={gt`Preview browser`}>

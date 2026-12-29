@@ -1809,6 +1809,8 @@
   "6e01051c277edcf0": "Streaming de respostas",
   "ab8c13ed56c1c28b": "Sugerir próximo prompt",
   "8c876bf61f962449": "Mostra uma próxima mensagem prevista no editor vazio após um turno, nos provedores que oferecem suporte. Tab a usa na web e no desktop, Espaço no celular. Cada uma é uma requisição extra em cache no seu plano. Threads abertas podem precisar ser reiniciadas para aplicar uma mudança.",
+  "fad0a88a925282c6": "Solicitar orientação a agentes ociosos",
+  "2742b1da9ac549d2": "Quando um tópico parar sem pull request aberto, trabalho ativo ou pergunta aberta, envie ao agente um lembrete opcional uma vez para continuar ou fazer uma pergunta.",
   "080216bcb7953282": "Navegador de pré-visualização",
   "cc274ca68179cb42": "Acesso dos agentes ao navegador",
   "f10b70ce3d236ea6": "Permite que os agentes usem o navegador de pré-visualização do app.",

@@ -1809,6 +1809,8 @@
   "6e01051c277edcf0": "Affichage progressif des réponses",
   "ab8c13ed56c1c28b": "Suggérer le prochain prompt",
   "8c876bf61f962449": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour, pour les fournisseurs qui le prennent en charge. Tab l’utilise sur le web et le bureau, Espace sur mobile. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Les fils ouverts peuvent nécessiter un redémarrage pour appliquer un changement.",
+  "fad0a88a925282c6": "Relancer les agents inactifs",
+  "2742b1da9ac549d2": "Lorsqu’un fil s’arrête sans pull request ouverte, tâche active ni question ouverte, rappeler une fois à l’agent (à titre facultatif) de continuer ou de poser une question.",
   "080216bcb7953282": "Navigateur d’aperçu",
   "cc274ca68179cb42": "Accès des agents au navigateur",
   "f10b70ce3d236ea6": "Autorise les agents à utiliser le navigateur d’aperçu intégré.",

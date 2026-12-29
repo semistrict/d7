@@ -1809,6 +1809,8 @@
   "6e01051c277edcf0": "Strumieniowanie odpowiedzi",
   "ab8c13ed56c1c28b": "Proponuj następny prompt",
   "8c876bf61f962449": "Pokazuj przewidywaną następną wiadomość w pustym composerze po turze, u dostawców, którzy to obsługują. W przeglądarce i na komputerze wpisuje ją Tab, na telefonie spacja. Każda to dodatkowe zapisane żądanie w ramach Twojego planu. Otwarte wątki mogą wymagać restartu, by uwzględnić zmianę.",
+  "fad0a88a925282c6": "Przypominaj bezczynnym agentom o dalszych krokach",
+  "2742b1da9ac549d2": "Gdy wątek zatrzyma się bez otwartego pull requesta, aktywnej pracy ani otwartego pytania, wyślij agentowi raz opcjonalne przypomnienie, aby kontynuował lub zadał pytanie.",
   "080216bcb7953282": "Przeglądarka podglądu",
   "cc274ca68179cb42": "Dostęp agenta do przeglądarki",
   "f10b70ce3d236ea6": "Pozwalaj agentom używać przeglądarki podglądu w aplikacji.",

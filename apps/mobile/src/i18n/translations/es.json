@@ -1809,6 +1809,8 @@
   "6e01051c277edcf0": "Streaming de respuestas",
   "ab8c13ed56c1c28b": "Sugerir el siguiente prompt",
   "8c876bf61f962449": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno, en los proveedores que lo admiten. Tab lo usa en la web y el escritorio, y Espacio en el móvil. Cada uno es una solicitud extra en caché de tu plan. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio.",
+  "fad0a88a925282c6": "Pedir orientación a agentes inactivos",
+  "2742b1da9ac549d2": "Cuando un hilo se detiene sin un pull request abierto, trabajo activo ni pregunta abierta, enviar al agente un recordatorio opcional una vez para continuar o hacer una pregunta.",
   "080216bcb7953282": "Navegador de vista previa",
   "cc274ca68179cb42": "Acceso de agentes al navegador",
   "f10b70ce3d236ea6": "Permite que los agentes usen el navegador de vista previa de la app.",

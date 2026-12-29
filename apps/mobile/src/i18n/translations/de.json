@@ -1837,6 +1837,8 @@
   "6e01051c277edcf0": "Antwort-Streaming",
   "ab8c13ed56c1c28b": "Nächsten Prompt vorschlagen",
   "8c876bf61f962449": "Nach einer Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen, sofern der Anbieter das unterstützt. Im Web und auf dem Desktop übernimmt Tab sie, auf Mobilgeräten die Leertaste. Jede ist eine zusätzliche gecachte Anfrage in deinem Tarif. Offene Threads übernehmen eine Änderung eventuell erst nach einem Neustart.",
+  "fad0a88a925282c6": "Inaktive Agenten um Rückfrage bitten",
+  "2742b1da9ac549d2": "Wenn ein Thread ohne offenen Pull Request, aktive Arbeit oder offene Frage stoppt, den Agenten einmalig mit einer optionalen Erinnerung auffordern, fortzufahren oder eine Frage zu stellen.",
   "080216bcb7953282": "Vorschau-Browser",
   "cc274ca68179cb42": "Browserzugriff für Agenten",
   "f10b70ce3d236ea6": "Agenten den In-App-Vorschau-Browser nutzen lassen.",

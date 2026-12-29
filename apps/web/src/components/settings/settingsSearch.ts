@@ -1198,6 +1198,15 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "prompt-idle-agents-for-guidance",
+    title: msg("Prompt idle agents for guidance"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("idle agent stop nudge question ask user question continue next steps guidance"),
+    ],
+  },
+  {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",
@@ -1894,6 +1903,10 @@ const SETTINGS_SUBSECTIONS = {
   "new-projects": {
     title: msg("New projects"),
     rows: ["add-project-starts-in", "ghq-clone-layout"],
+  },
+  "agent-guidance": {
+    title: msg("Agent guidance"),
+    rows: ["prompt-idle-agents-for-guidance"],
   },
   "usage-limits": {
     title: msg("Usage limits"),
