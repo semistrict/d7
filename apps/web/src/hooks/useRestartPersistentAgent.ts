@@ -126,7 +126,12 @@ export function useRestartPersistentAgent() {
         avatarSeed: identity.avatarSeed,
       });
       if (updated.ok) {
-        applyWorkstreamThreadsUpdated(workstream.id, updated.data.threads, updated.data.workstream);
+        applyWorkstreamThreadsUpdated(
+          workstream.id,
+          updated.data.threads,
+          updated.data.workstream,
+          updated.data.coordinatorThread,
+        );
         if (primaryHandoff === null && updated.data.handoff) {
           primaryHandoff = updated.data.handoff;
         }

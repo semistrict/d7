@@ -44,7 +44,7 @@ import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
 import { clearWorkstreamCoordinator, setWorkstreamCoordinator } from "./multiplayerApi";
-import { applyWorkstreamThreadsUpdated, applyWorkstreamUpserted } from "./multiplayerLiveStore";
+import { applyWorkstreamThreadsUpdated } from "./multiplayerLiveStore";
 import {
   resolveCoordinatorModelSelection,
   useLaunchOnTarget,
@@ -111,12 +111,14 @@ function CoordinatorStatusBadge({
 
 export function WorkstreamCoordinatorCard({
   workstream,
+  coordinatorThread,
   threads,
   currentUserId,
   canWrite,
 }: {
   readonly workstream: WorkstreamSummary;
-  readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+  readonly coordinatorThread?: WorkstreamLinkedThread | null;
+  readonly threads?: ReadonlyArray<WorkstreamLinkedThread>;
   readonly currentUserId: string | null;
   readonly canWrite: boolean;
 }) {
@@ -169,7 +171,9 @@ export function WorkstreamCoordinatorCard({
     shell?.persistentIdentity?.avatarSeed === coordinatorSeed;
   const activeThreadId = isReleased ? null : (coordinator?.threadId ?? null);
   const linked = activeThreadId
-    ? (threads.find((thread) => thread.threadId === activeThreadId) ?? null)
+    ? coordinatorThread?.threadId === activeThreadId
+      ? coordinatorThread
+      : (threads?.find((thread) => thread.threadId === activeThreadId) ?? null)
     : null;
   const status = linked?.report?.status ?? null;
   const threadGone = status === "settled" || status === "archived" || status === "deleted";
@@ -319,7 +323,12 @@ export function WorkstreamCoordinatorCard({
       return;
     }
 
-    applyWorkstreamThreadsUpdated(workstream.id, assigned.data.threads, assigned.data.workstream);
+    applyWorkstreamThreadsUpdated(
+      workstream.id,
+      assigned.data.threads,
+      assigned.data.workstream,
+      assigned.data.coordinatorThread,
+    );
 
     if (
       previousLocalShell &&
@@ -381,7 +390,12 @@ export function WorkstreamCoordinatorCard({
       });
       return;
     }
-    applyWorkstreamUpserted(result.data.workstream);
+    applyWorkstreamThreadsUpdated(
+      workstream.id,
+      result.data.threads,
+      result.data.workstream,
+      result.data.coordinatorThread ?? null,
+    );
     if (isOwner && openEnvironmentId) {
       const local = localShells.find(
         (shell) => shell.id === activeThreadId && shell.environmentId === openEnvironmentId,

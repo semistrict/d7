@@ -181,6 +181,7 @@ export interface WorkstreamDetail {
   readonly workstream: WorkstreamSummary;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+  readonly coordinatorThread?: WorkstreamLinkedThread | null;
 }
 
 export interface WorkstreamCatchUp {
@@ -388,6 +389,7 @@ export type MultiplayerLiveServerEvent =
       readonly type: "workstream.threads.updated";
       readonly workstreamId: string;
       readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+      readonly coordinatorThread?: WorkstreamLinkedThread | null;
       readonly workstream: WorkstreamSummary;
     }
   | {

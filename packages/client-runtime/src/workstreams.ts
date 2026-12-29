@@ -213,6 +213,7 @@ export interface WorkstreamDetail {
   readonly workstream: WorkstreamSummary;
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
+  readonly coordinatorThread?: WorkstreamLinkedThread | null;
 }
 
 export type LocalWorkstreamThreadShell = Pick<

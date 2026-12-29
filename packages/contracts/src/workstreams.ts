@@ -161,6 +161,7 @@ export interface WorkstreamRevision {
 }
 
 const WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX = "workstream-coordinator:";
+const WORKSTREAM_COORDINATOR_THREAD_ID_PREFIX = "d7:coordinator:";
 
 /** Stable avatar seed for a workstream's coordinator across restarts and takeovers. */
 export const workstreamCoordinatorAvatarSeed = (workstreamId: string): string =>
@@ -169,6 +170,9 @@ export const workstreamCoordinatorAvatarSeed = (workstreamId: string): string =>
 export const isWorkstreamCoordinatorAvatarSeed = (avatarSeed: string | null | undefined): boolean =>
   typeof avatarSeed === "string" &&
   avatarSeed.startsWith(WORKSTREAM_COORDINATOR_AVATAR_SEED_PREFIX);
+
+export const isWorkstreamCoordinatorThreadId = (threadId: string | null | undefined): boolean =>
+  typeof threadId === "string" && threadId.startsWith(WORKSTREAM_COORDINATOR_THREAD_ID_PREFIX);
 
 const WORKSTREAM_COORDINATOR_NAME_MAX_CHARS = 80;
 const WORKSTREAM_COORDINATOR_DESCRIPTION_MAX_CHARS = 500;
