@@ -441,6 +441,9 @@ describe("idleGuidanceCandidate", () => {
       data.thread = { ...data.thread, id: MINI_ORB_THREAD_ID };
     });
     checkNull((data) => {
+      data.thread = { ...data.thread, id: ThreadId.make("d7:coordinator:ws_1:abc12345") };
+    });
+    checkNull((data) => {
       data.thread = {
         ...data.thread,
         persistentIdentity: {

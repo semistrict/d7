@@ -43,8 +43,9 @@ export function useRestartPersistentAgent() {
     if (!identity) return false;
 
     const allWorkstreams = getWorkstreamsSnapshot();
+    const isOpenWorkstream = (status: string) => status !== "archived" && status !== "completed";
     const coordinatedWorkstreams = allWorkstreams.filter(
-      (ws) => ws.status !== "archived" && ws.coordinator?.threadId === thread.id,
+      (ws) => isOpenWorkstream(ws.status) && ws.coordinator?.threadId === thread.id,
     );
     const linkedWorkstreamIds = new Set(
       (getThreadAccessSnapshot(thread.id)?.linkedWorkstreams ?? []).map((ref) => ref.id),
@@ -55,7 +56,7 @@ export function useRestartPersistentAgent() {
         ? coordinatedWorkstreams
         : allWorkstreams.filter(
             (ws) =>
-              ws.status !== "archived" &&
+              isOpenWorkstream(ws.status) &&
               linkedWorkstreamIds.has(ws.id) &&
               (!ws.coordinator?.threadId || ws.coordinator.leaseState === "released"),
           );

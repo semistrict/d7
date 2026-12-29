@@ -686,6 +686,7 @@ export interface OrchestratorV2Shape {
     readonly expectedLatestRunId: RunId;
     readonly requestedAt: DateTime.Utc;
     readonly requestedSequence: number;
+    readonly actorThreadId?: ThreadId;
   }) => Effect.Effect<"applied" | "superseded", OrchestratorV2Error>;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -7053,27 +7054,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive": {
-          const { threadWatches: _watches, holds: _holds, ...rest } = thread;
+          const {
+            threadWatches: _watches,
+            holds: _holds,
+            lifecycleActorThreadId: _prevActor,
+            ...rest
+          } = thread;
           return {
             ...rest,
             archivedAt: now,
+            ...(command.actorThreadId !== undefined
+              ? { lifecycleActorThreadId: command.actorThreadId }
+              : {}),
             titleRegeneration: null,
             guestShare: null,
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
             updatedAt: now,
           };
         }
-        case "thread.unarchive":
-          return { ...thread, archivedAt: null, updatedAt: now };
+        case "thread.unarchive": {
+          const { lifecycleActorThreadId: _prevActor, ...rest } = thread;
+          return {
+            ...rest,
+            archivedAt: null,
+            ...(command.actorThreadId !== undefined
+              ? { lifecycleActorThreadId: command.actorThreadId }
+              : {}),
+            updatedAt: now,
+          };
+        }
         case "thread.settle": {
           const wasPinned = thread.pinnedAt != null;
           const alreadySettled =
             thread.settledOverride === "settled" && thread.settledAt !== null && !wasPinned;
-          const { threadWatches: _watches, holds: _holds, ...rest } = thread;
+          const {
+            threadWatches: _watches,
+            holds: _holds,
+            lifecycleActorThreadId: _prevActor,
+            ...rest
+          } = thread;
           return {
             ...rest,
             settledOverride: "settled",
             settledAt: alreadySettled ? thread.settledAt : (command.settledAt ?? now),
+            ...(command.actorThreadId !== undefined
+              ? { lifecycleActorThreadId: command.actorThreadId }
+              : {}),
             lastResultAt: null,
             // Settled threads refuse recovery, so an armed resume would stay hidden until un-settled.
             limitRecovery: thread.limitRecovery
@@ -7097,10 +7123,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.unsettle": {
           const alreadyPinnedActive = thread.settledOverride === "active";
+          const { lifecycleActorThreadId: _prevActor, ...rest } = thread;
           return {
-            ...thread,
+            ...rest,
             settledOverride: "active",
             settledAt: null,
+            ...(command.actorThreadId !== undefined
+              ? { lifecycleActorThreadId: command.actorThreadId }
+              : {}),
             unsettledAt: alreadyPinnedActive
               ? (thread.unsettledAt ?? null)
               : restoredUnsettledAt === undefined
@@ -10172,10 +10202,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.idleCompaction !== "beforeCacheExpires"
     ) {
       const now = yield* DateTime.now;
+      const messageActorThreadId = command.senderThreadId ?? command.linkedSender?.threadId;
+      const nextLifecycleActorThreadId =
+        projection.thread.settledOverride === "settled"
+          ? messageActorThreadId
+          : messageActorThreadId !== undefined &&
+              messageActorThreadId === projection.thread.lifecycleActorThreadId
+            ? projection.thread.lifecycleActorThreadId
+            : undefined;
+      const { lifecycleActorThreadId: _prevActor, ...threadRest } = projection.thread;
       const thread: OrchestrationV2AppThread = {
-        ...projection.thread,
+        ...threadRest,
         settledOverride: null,
         settledAt: null,
+        ...(nextLifecycleActorThreadId !== undefined
+          ? { lifecycleActorThreadId: nextLifecycleActorThreadId }
+          : {}),
         unsettledAt:
           projection.thread.settledOverride === "active"
             ? (projection.thread.unsettledAt ?? null)
@@ -23491,6 +23533,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: input.commandId,
               threadId: input.threadId,
               expectedLatestRunId: input.expectedLatestRunId,
+              ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
             });
             return "applied" as const;
           }
@@ -23506,6 +23549,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "thread.archive",
             commandId: input.commandId,
             threadId: input.threadId,
+            ...(input.actorThreadId !== undefined ? { actorThreadId: input.actorThreadId } : {}),
           });
           return "applied" as const;
         }),

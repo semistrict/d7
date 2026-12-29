@@ -226,7 +226,12 @@ function createCloud() {
           });
         }
       },
-      report(threadId: string, threadState: ThreadState, about?: ThreadAbout) {
+      report(
+        threadId: string,
+        threadState: ThreadState,
+        about?: ThreadAbout,
+        lifecycleActorThreadId?: string,
+      ) {
         sequence += 1;
         say({
           type: "report",
@@ -234,6 +239,9 @@ function createCloud() {
           sequence,
           state: threadState,
           ...(about === undefined ? {} : { about }),
+          ...(lifecycleActorThreadId === undefined
+            ? {}
+            : { lifecycleActorThreadId: ThreadId.make(lifecycleActorThreadId) }),
         });
       },
       async call(call: CloudCall): Promise<CloudCallResult> {
@@ -600,7 +608,36 @@ describe("threads in workstreams", () => {
       expect(acme.news.get("t")).toMatchObject({
         status: "idle",
         fromWatch: true,
-        finishedAt: Date.parse("2026-12-25T12:05:00Z"),
+        finishedAt: Date.parse("2026-12-25T12:05:00.000Z"),
+      }),
+    );
+
+    // Self-initiated settle and interrupt actor ids are forwarded in WorkstreamThreadNews.
+    machine.report(
+      "t",
+      {
+        type: "idle",
+        lastTurn: {
+          id: "run-3",
+          outcome: "stopped",
+          endedAt: "2026-12-25T12:06:00.000Z",
+          stoppedByThreadId: ThreadId.make("coord-1"),
+        },
+      },
+      about,
+    );
+    await vi.waitFor(() =>
+      expect(acme.news.get("t")).toMatchObject({
+        status: "idle",
+        stoppedByThreadId: "coord-1",
+      }),
+    );
+
+    machine.report("t", { type: "gone", reason: "settled" }, about, "coord-1");
+    await vi.waitFor(() =>
+      expect(acme.news.get("t")).toMatchObject({
+        status: "settled",
+        lifecycleActorThreadId: "coord-1",
       }),
     );
 

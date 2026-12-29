@@ -1186,4 +1186,111 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         assert.include(subagentErr.message, "subagent");
       }),
   );
+
+  it.effect(
+    "suppresses self-initiated settle/unsettle/archive and initial draft PR hydration while still waking other watchers",
+    () =>
+      Effect.gen(function* () {
+        const projectId = yield* ensureProject;
+        const watches = yield* ThreadWatchService.ThreadWatchService;
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const actorWatcher = yield* createThread(projectId, "tw-actor-watcher", "Coordinator");
+        const otherWatcher = yield* createThread(projectId, "tw-other-watcher", "Observer");
+        const target = yield* createThread(projectId, "tw-self-target", "Worker");
+
+        yield* watches.watch(scopeFor(actorWatcher), { threadId: target });
+        yield* watches.watch(scopeFor(otherWatcher), { threadId: target });
+        const reactor = yield* ThreadWatchReactor.ThreadWatchReactor.pipe(
+          Effect.provide(ThreadWatchReactor.layer),
+        );
+
+        // 1. Linking a draft PR and hydrating (null -> open, isDraft: true) must NOT double-wake.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make(nextId("link-draft-pr")),
+          threadId: target,
+          host: "github.com",
+          repository: "semistrict/d7",
+          number: 789,
+          url: "https://github.com/semistrict/d7/pull/789",
+          source: "agent",
+        });
+        yield* reactor.evaluateWatcher(actorWatcher);
+        yield* reactor.evaluateWatcher(otherWatcher);
+        assert.equal((yield* monitorWakesFor(actorWatcher)).length, 1);
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 1);
+
+        yield* TestClock.adjust("1 second");
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* engine.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make(nextId("hydrate-draft-pr")),
+          threadId: target,
+          host: "github.com",
+          repository: "semistrict/d7",
+          number: 789,
+          snapshot: {
+            state: "open",
+            title: "Draft feature",
+            headBranch: "feat/draft",
+            baseBranch: "main",
+            isDraft: true,
+            updatedAt: now,
+            syncedAt: now,
+          },
+          stack: null,
+        });
+        yield* reactor.evaluateWatcher(actorWatcher);
+        yield* reactor.evaluateWatcher(otherWatcher);
+        assert.equal((yield* monitorWakesFor(actorWatcher)).length, 1);
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 1);
+
+        // 2. actorWatcher settles target -> actorWatcher is NOT woken, otherWatcher IS woken.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(nextId("self-settle")),
+          threadId: target,
+          actorThreadId: actorWatcher,
+        });
+        yield* reactor.evaluateWatcher(actorWatcher);
+        yield* reactor.evaluateWatcher(otherWatcher);
+        assert.equal((yield* monitorWakesFor(actorWatcher)).length, 1);
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 2);
+        assert.include((yield* monitorWakesFor(otherWatcher))[1]!.text, "Thread was settled.");
+
+        // 3. User (no actorThreadId) unsettles target -> clears actor and wakes BOTH watchers.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(nextId("user-unsettle")),
+          threadId: target,
+          reason: "user",
+        });
+        yield* reactor.evaluateWatcher(actorWatcher);
+        yield* reactor.evaluateWatcher(otherWatcher);
+        assert.equal((yield* monitorWakesFor(actorWatcher)).length, 2);
+        assert.include((yield* monitorWakesFor(actorWatcher))[1]!.text, "Thread was unsettled");
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 3);
+
+        // 4. actorWatcher archives target -> silently drops actorWatcher's watch, wakes otherWatcher.
+        yield* TestClock.adjust("1 second");
+        yield* engine.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(nextId("self-archive")),
+          threadId: target,
+          actorThreadId: actorWatcher,
+        });
+        yield* reactor.evaluateWatcher(actorWatcher);
+        yield* reactor.evaluateWatcher(otherWatcher);
+        assert.equal((yield* monitorWakesFor(actorWatcher)).length, 2);
+        assert.deepEqual(
+          (yield* engine.getThreadRecords(actorWatcher, [])).thread.threadWatches ?? [],
+          [],
+        );
+        assert.equal((yield* monitorWakesFor(otherWatcher)).length, 4);
+        assert.include((yield* monitorWakesFor(otherWatcher))[3]!.text, "Thread was archived");
+      }),
+  );
 });

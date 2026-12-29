@@ -195,6 +195,7 @@ const eventsTool: ThreadTool = {
       await org
         .acknowledgeCoordinatorEvents(id, caller.watcher, result.latestSeq)
         .catch(() => undefined);
+      await org.acknowledgeWatchedEvents(id, caller, result.latestSeq).catch(() => undefined);
     }
     return result
       ? Response.json(result)

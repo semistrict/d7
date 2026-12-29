@@ -184,7 +184,7 @@ export function WorkstreamCoordinatorCard({
     (linked ? linked.myRole !== "none" : isOwner) &&
     (linked?.environmentId ?? coordinator?.environmentId) != null;
   const openEnvironmentId = linked?.environmentId ?? coordinator?.environmentId ?? null;
-  const isArchived = workstream.status === "archived";
+  const isClosed = workstream.status === "archived" || workstream.status === "completed";
 
   const targetEnvironmentId =
     (primaryEnvironmentId !== null && connectedEnvironmentIds.includes(primaryEnvironmentId)
@@ -232,7 +232,7 @@ export function WorkstreamCoordinatorCard({
   };
 
   const handleAssignCoordinator = async (mode: "start" | "restart" | "takeover") => {
-    if (busyAction !== null || !canWrite || isArchived) return;
+    if (busyAction !== null || !canWrite || isClosed) return;
     const target = launchTarget;
     if (!target) {
       toastManager.add({
@@ -537,7 +537,7 @@ export function WorkstreamCoordinatorCard({
         </div>
       )}
 
-      {!isArchived ? (
+      {!isClosed ? (
         <div className="flex flex-wrap items-center gap-1.5 py-3 pr-4 pl-2">
           {canWrite &&
           coordinatorModelSelection &&

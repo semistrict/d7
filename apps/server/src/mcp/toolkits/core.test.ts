@@ -782,6 +782,87 @@ it.effect(
   },
 );
 
+it.effect(
+  "t3_thread_organize propagates actorThreadId for local and peer-forwarded callers",
+  () => {
+    const otherThreadId = ThreadId.make("organize-target-thread");
+    const remoteCallerId = ThreadId.make("remote-coord-thread");
+    const fullAccessScope: McpInvocationContext.McpInvocationScope = {
+      ...scope,
+      capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+    };
+    const remoteLinkedScope: McpInvocationContext.McpInvocationScope = {
+      environmentId: scope.environmentId,
+      capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+      requestNamespace: "peer-link",
+      thread: undefined,
+      issuedAt: 0,
+      client: {
+        sessionId: "peer-session",
+        label: "Remote Mac",
+        access: "full-access",
+        linked: true,
+        senderThread: {
+          environmentId: EnvironmentId.make("env-remote"),
+          threadId: remoteCallerId,
+          title: "Remote Coordinator",
+        },
+      },
+    };
+    let threadsService!: ThreadManagement.ThreadManagementService["Service"];
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const callOrganize = (
+        args: Record<string, unknown>,
+        invocation: McpInvocationContext.McpInvocationScope = fullAccessScope,
+      ) =>
+        server
+          .callTool({ name: "t3_thread_organize", arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+
+      const settled = yield* callOrganize({ action: "settle", threadId: otherThreadId });
+      expect(settled.isError).toBe(false);
+      expect(
+        (yield* threadsService.getThreadRecords(otherThreadId, [])).thread.lifecycleActorThreadId,
+      ).toBe(scope.thread?.threadId);
+
+      const unsettled = yield* callOrganize(
+        { action: "unsettle", threadId: otherThreadId },
+        remoteLinkedScope,
+      );
+      expect(unsettled.isError).toBe(false);
+      expect(
+        (yield* threadsService.getThreadRecords(otherThreadId, [])).thread.lifecycleActorThreadId,
+      ).toBe(remoteCallerId);
+
+      const archived = yield* callOrganize({ action: "archive", threadId: otherThreadId });
+      expect(archived.isError).toBe(false);
+      expect(
+        (yield* threadsService.getThreadRecords(otherThreadId, [])).thread.lifecycleActorThreadId,
+      ).toBe(scope.thread?.threadId);
+    }).pipe(
+      Effect.provide(
+        layerThreadServer({
+          seedThreads: [
+            McpToolAccessTestkit.liveThreadShell(threadId, { runtimeMode: "full-access" }),
+            McpToolAccessTestkit.liveThreadShell(otherThreadId, {
+              runtimeMode: "auto",
+              activeRunId: null,
+            }),
+          ],
+          wrapThreads: (real) => {
+            threadsService = real;
+            return {};
+          },
+        }),
+      ),
+    );
+  },
+);
+
 it.effect("t3_thread_identity promotes, updates, validates, and clears persistent identity", () => {
   const dispatched: Array<
     Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0]

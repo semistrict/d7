@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { isMiniOrbThreadId } from "@t3tools/contracts/realtimeVoice";
 import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
+import { isWorkstreamCoordinatorThreadId } from "@t3tools/contracts/workstreams";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as DateTime from "effect/DateTime";
@@ -144,7 +145,13 @@ export function idleGuidanceCandidate(input: {
   if (thread.handoff?.state === "departing") return null;
   if (!isListedThreadLineage(thread.lineage) || isDelegatedAppThread(thread)) return null;
   if (isMiniOrbThreadId(thread.id)) return null;
-  if (thread.persistentIdentity != null || thread.workflowRun != null) return null;
+  if (
+    thread.persistentIdentity != null ||
+    thread.workflowRun != null ||
+    isWorkstreamCoordinatorThreadId(thread.id)
+  ) {
+    return null;
+  }
   if (thread.interactionMode === "plan") return null;
   if (hasOpenPullRequest(thread)) return null;
 

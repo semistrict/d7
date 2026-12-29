@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
@@ -511,26 +512,52 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     // Read first, so the state is never older than the sequence it is reported under.
     const sequence = yield* events.latestApplicationSequence;
     const thread = yield* projections.getThreadShell(threadId);
-    const { runs } =
+    const records =
       thread === null
-        ? { runs: [] }
+        ? null
         : yield* projections.getThreadRecords(threadId, ["runs"], {
             latestRunLimit: REPORT_RUN_LIMIT,
           });
+    const runs = records?.runs ?? [];
+    const lifecycleActorThreadId = records?.thread.lifecycleActorThreadId;
     const state = threadState(thread, runs);
-    if (state.type !== "idle" || state.lastTurn === null) return { sequence, state, thread };
+    if (state.type !== "idle" || state.lastTurn === null) {
+      return { sequence, state, thread, lifecycleActorThreadId };
+    }
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageRoles: ["assistant"],
       recentMessageLimit: 1,
     });
+    let stoppedByThreadId: ThreadId | undefined;
+    if (state.lastTurn.outcome === "stopped") {
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["run_interrupt_request"],
+        turnItemRunIds: [RunId.make(state.lastTurn.id)],
+      });
+      for (const item of turnItems) {
+        if (item.type === "run_interrupt_request" && item.stoppedBy !== undefined) {
+          stoppedByThreadId = item.stoppedBy.threadId;
+        }
+      }
+    }
     const text = Array.from(messages.at(-1)?.text.trim() ?? "")
       .slice(0, REPORT_TEXT_MAX_CHARS)
       .join("");
     return {
       sequence,
       thread,
+      lifecycleActorThreadId,
       state:
-        text === "" ? state : { ...state, lastTurn: { ...state.lastTurn, text } satisfies object },
+        text === "" && stoppedByThreadId === undefined
+          ? state
+          : {
+              ...state,
+              lastTurn: {
+                ...state.lastTurn,
+                ...(text === "" ? {} : { text }),
+                ...(stoppedByThreadId === undefined ? {} : { stoppedByThreadId }),
+              } satisfies object,
+            },
     };
   });
 
@@ -960,7 +987,11 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     const recapWriters = yield* KeyedLock.makeRunner<ThreadId>();
     const lastReports = new Map<
       ThreadId,
-      { readonly state: ThreadState; readonly about: ThreadAbout | undefined }
+      {
+        readonly state: ThreadState;
+        readonly about: ThreadAbout | undefined;
+        readonly lifecycleActorThreadId: ThreadId | undefined;
+      }
     >();
     /** The latest recap of each thread to describe. */
     const described = new Map<ThreadId, ThreadRecap | null>();
@@ -1068,9 +1099,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
           "reporting on a thread",
           Effect.gen(function* () {
             if (!followed.has(threadId)) return;
-            const { sequence, state, thread } = yield* readState(threadId);
+            const { sequence, state, thread, lifecycleActorThreadId } = yield* readState(threadId);
             const about = thread === null ? undefined : aboutThread(thread, state);
-            const current = { state, about };
+            const current = { state, about, lifecycleActorThreadId };
             if (!Equal.equals(lastReports.get(threadId), current)) {
               lastReports.set(threadId, current);
               yield* send({
@@ -1079,6 +1110,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
                 sequence,
                 state,
                 ...(about === undefined ? {} : { about }),
+                ...(lifecycleActorThreadId === undefined ? {} : { lifecycleActorThreadId }),
               });
             }
             if (thread !== null && about !== undefined) yield* recap(thread, state);

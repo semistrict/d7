@@ -83,9 +83,8 @@ export function diffWorkstreamPullRequests(
     }
 
     if (prev.state !== pr.state || prev.isDraft !== pr.isDraft) {
-      // Skip initial state hydration (null -> open with unchanged draft) right after pr.opened.
-      const isInitialOpenHydration =
-        prev.state === null && pr.state === "open" && prev.isDraft === pr.isDraft;
+      // Skip initial state hydration (null -> open, draft or ready) right after pr.opened.
+      const isInitialOpenHydration = prev.state === null && pr.state === "open";
       if (!isInitialOpenHydration) {
         const stateLabel =
           prev.state !== pr.state

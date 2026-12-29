@@ -174,10 +174,34 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<ThreadWatchTargetSnapshot> {
     const pendingRequestIds = yield* pendingRequestIdsFor(shell);
     const liveActivityAtIso = liveActivityByThread.get(shell.id);
+    const appThread = yield* projections
+      .findThread(shell.id)
+      .pipe(Effect.orElseSucceed(() => null));
+    let stoppedByThreadId: ThreadId | undefined;
+    if (shell.status === "interrupted" && shell.latestRunId !== null) {
+      const turnItems = yield* projections
+        .getThreadRecords(shell.id, ["turnItems"], {
+          turnItemTypes: ["run_interrupt_request"],
+          turnItemRunIds: [shell.latestRunId],
+        })
+        .pipe(
+          Effect.map((result) => result.turnItems),
+          Effect.orElseSucceed(() => []),
+        );
+      for (const item of turnItems) {
+        if (item.type === "run_interrupt_request" && item.stoppedBy !== undefined) {
+          stoppedByThreadId = item.stoppedBy.threadId;
+        }
+      }
+    }
     return snapshotFromThreadShell(shell, {
       environmentId,
       pendingRequestIds,
       ...(liveActivityAtIso === undefined ? {} : { liveActivityAtIso }),
+      ...(appThread?.lifecycleActorThreadId === undefined
+        ? {}
+        : { lifecycleActorThreadId: appThread.lifecycleActorThreadId }),
+      ...(stoppedByThreadId === undefined ? {} : { stoppedByThreadId }),
     });
   });
 
@@ -295,6 +319,7 @@ const make = Effect.gen(function* () {
         groupMembers,
         nowMs,
         environmentId,
+        watcherThreadId,
       });
       if (evaluated.changedBaseline) anyChanged = true;
       allReports.push(...evaluated.reports);
