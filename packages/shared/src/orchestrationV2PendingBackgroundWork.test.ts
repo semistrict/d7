@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ProviderThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { workstreamWatchHoldId } from "@t3tools/contracts/workstreams";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
   isThreadWatchTask,
+  isWatchedThreadOrWorkstreamTask,
   monitorHoldsWakeCompletion,
   watchedThreadDisplayTitle,
   watchedThreadIdFromTask,
+  watchedThreadsFromTask,
+  workstreamWatchHoldFromTask,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
 describe("backgroundWorkHoldsCompletion", () => {
@@ -692,6 +696,7 @@ describe("deriveRunningSubagentCount", () => {
           description: "Watching thread Fix auth",
           kind: "monitor",
           awaited: true,
+          watchedThreads: [{ threadId: "thread-a", title: "Fix auth" }],
         },
         {
           taskId: "thread-watch:group:sprint-1",
@@ -703,8 +708,12 @@ describe("deriveRunningSubagentCount", () => {
       expect(tasks.every(isThreadWatchTask)).toBe(true);
       expect(watchedThreadIdFromTask(tasks[0]!)).toBe("thread-a");
       expect(watchedThreadDisplayTitle(tasks[0]!)).toBe("Fix auth");
+      expect(watchedThreadsFromTask(tasks[0]!)).toEqual([
+        { threadId: "thread-a", title: "Fix auth" },
+      ]);
       expect(watchedThreadIdFromTask(tasks[1]!)).toBeNull();
       expect(watchedThreadDisplayTitle(tasks[1]!)).toBeNull();
+      expect(watchedThreadsFromTask(tasks[1]!)).toEqual([]);
       expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
       expect(
         monitorHoldsWakeCompletion({
@@ -712,6 +721,48 @@ describe("deriveRunningSubagentCount", () => {
           pendingBackgroundTasks: tasks,
         }),
       ).toBe(false);
+    });
+
+    it("carries watched threads on workstream and question holds and parses workstream hold ids", () => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: null,
+        providerThreads: [],
+        turnItems: [],
+        holds: [
+          {
+            id: workstreamWatchHoldId("ws_abc", "gen1"),
+            summary: "Watching 1 launched thread in Falsim SDK",
+            openedAt: "2026-12-29T20:00:00.000Z",
+            threads: [
+              {
+                threadId: "child-1" as never,
+                environmentId: "env-remote" as never,
+                title: "Export TS wire types",
+              },
+            ],
+          },
+          {
+            id: "q_123" as never,
+            summary: "Waiting for an answer from API",
+            openedAt: "2026-12-29T20:00:00.000Z",
+            threads: [{ threadId: "api-thread" as never, title: "API" }],
+          },
+        ],
+      });
+      expect(workstreamWatchHoldFromTask(tasks[0]!)).toEqual({
+        workstreamId: "ws_abc",
+        holdGen: "gen1",
+      });
+      expect(workstreamWatchHoldFromTask(tasks[1]!)).toBeNull();
+      expect(watchedThreadsFromTask(tasks[0]!)).toEqual([
+        {
+          threadId: "child-1",
+          environmentId: "env-remote",
+          title: "Export TS wire types",
+        },
+      ]);
+      expect(watchedThreadsFromTask(tasks[1]!)).toEqual([{ threadId: "api-thread", title: "API" }]);
+      expect(tasks.every(isWatchedThreadOrWorkstreamTask)).toBe(true);
     });
   });
 });

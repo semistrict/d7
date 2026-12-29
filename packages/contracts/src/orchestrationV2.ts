@@ -55,7 +55,7 @@ import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
-import { ThreadHold, ThreadHoldId } from "./threadHold.ts";
+import { ThreadHold, ThreadHoldId, ThreadHoldThread } from "./threadHold.ts";
 import { ThreadWatch } from "./threadWatch.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { McpServerName, ThreadToolOverrides } from "./agentTools.ts";
@@ -1509,7 +1509,12 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
       childThreadId: Schema.optional(ThreadId),
     }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("command") }),
-    Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("monitor") }),
+    Schema.Struct({
+      ...PendingBackgroundTaskFields,
+      kind: Schema.Literal("monitor"),
+      /** Threads this monitor or hold waits on, when known. */
+      watchedThreads: Schema.optional(Schema.Array(ThreadHoldThread)),
+    }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("background_task") }),
   ],
   (kind) => Schema.Struct({ ...PendingBackgroundTaskFields, kind }),

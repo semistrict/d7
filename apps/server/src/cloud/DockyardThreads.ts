@@ -34,7 +34,7 @@ import type {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
-import type { ThreadHold } from "@t3tools/contracts/threadHold";
+import { threadHoldsEqual, type ThreadHold } from "@t3tools/contracts/threadHold";
 import {
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
@@ -1004,13 +1004,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
     }
     for (const hold of activeDesired) {
       const existing = localWs.find((candidate) => candidate.id === hold.id);
-      if (
-        existing !== undefined &&
-        existing.summary === hold.summary &&
-        existing.openedAt === hold.openedAt &&
-        existing.expiresAt === hold.expiresAt &&
-        existing.expiredMessage === hold.expiredMessage
-      ) {
+      if (existing !== undefined && threadHoldsEqual(existing, hold)) {
         continue;
       }
       const outcome = yield* threads

@@ -22,6 +22,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import {
+  collectWatchedThreads,
   makeBackgroundWorkTurnItemsSelector,
   presentPendingBackgroundWork,
   watchedThreadStatusSummary,
@@ -43,8 +44,7 @@ import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest
 import {
   isPullRequestWatchTask,
   pullRequestWatchTaskId,
-  watchedThreadDisplayTitle,
-  watchedThreadIdFromTask,
+  watchedThreadsFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -85,6 +85,7 @@ import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import { CommandCodeText } from "./thread-work-log";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { useOpenThreadLink } from "./useOpenThreadLink";
 
 function AgentElapsed({
   environmentId,
@@ -132,10 +133,11 @@ function HotbedCommandSubtitle({
 export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<BackgroundWorkTarget>) {
   const navigation = useNavigation();
   const openLinkedRead = useOpenLinkedThreadRead();
+  const target = route.params;
+  const openThreadLink = useOpenThreadLink(target.environmentId);
   const insets = useSafeAreaInsets();
   const gt = useGT();
   const m = useMessages();
-  const target = route.params;
   const threadRef = scopeThreadRef(target.environmentId, target.threadId);
   const thread = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
   const supportsHotbed = useAtomValue(
@@ -220,20 +222,16 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     .sort((a, b) => a.priority - b.priority);
   const count = watches.length;
   const showRepository = new Set(watches.map(({ link }) => link?.repository)).size > 1;
-  const watchedThreads = items.flatMap((item) => {
-    const watchedThreadId = watchedThreadIdFromTask(item);
-    if (watchedThreadId === null) return [];
-    const pending = byTask.get(item.taskId);
-    return [
-      {
-        item,
-        watchedThreadId,
-        fallbackTitle: watchedThreadDisplayTitle(pending ?? item) ?? watchedThreadId,
-      },
-    ];
-  });
+  const watchedThreads = collectWatchedThreads(
+    pendingTasks.filter((task) => !isPullRequestWatchTask(task)),
+    target.environmentId,
+  );
   const rows = items
-    .filter((item) => !isPullRequestWatchTask(item) && watchedThreadIdFromTask(item) === null)
+    .filter((item) => {
+      if (isPullRequestWatchTask(item)) return false;
+      const pending = byTask.get(item.taskId);
+      return watchedThreadsFromTask(pending ?? item).length === 0;
+    })
     .map((item) => {
       const pending = byTask.get(item.taskId);
       const itemKey = pending?.nativeItemId ?? item.taskId;
@@ -497,23 +495,38 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   {gt`${plural({ count: watchedThreads.length }, { one: part`Watching ${{ count: watchedThreads.length }} thread`, other: part`Watching ${{ count: watchedThreads.length }} threads` })}`}
                 </Text>
               </View>
-              {watchedThreads.map(({ item, watchedThreadId, fallbackTitle }) => (
-                <WatchedThreadRow
-                  key={item.taskId}
-                  environmentId={target.environmentId}
-                  watchedThreadId={watchedThreadId}
-                  fallbackTitle={fallbackTitle}
-                  onOpen={() => {
-                    void Haptics.selectionAsync();
-                    navigation.dispatch(
-                      StackActions.replace("Thread", {
-                        environmentId: target.environmentId,
-                        threadId: watchedThreadId,
-                      }),
-                    );
-                  }}
-                />
-              ))}
+              {watchedThreads.map((entry) => {
+                const entryEnvId = entry.environmentId;
+                return (
+                  <WatchedThreadRow
+                    key={entry.key}
+                    environmentId={entryEnvId}
+                    watchedThreadId={entry.threadId}
+                    fallbackTitle={entry.fallbackTitle}
+                    onOpen={
+                      entryEnvId === null
+                        ? null
+                        : (title) => {
+                            void Haptics.selectionAsync();
+                            if (entryEnvId === target.environmentId) {
+                              navigation.dispatch(
+                                StackActions.replace("Thread", {
+                                  environmentId: entryEnvId,
+                                  threadId: entry.threadId,
+                                }),
+                              );
+                              return;
+                            }
+                            navigation.goBack();
+                            openThreadLink(
+                              { environmentId: entryEnvId, threadId: entry.threadId },
+                              title,
+                            );
+                          }
+                    }
+                  />
+                );
+              })}
             </View>
           ) : null}
           {count > 0 ? (
@@ -721,27 +734,34 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   );
 }
 
+const IDLE_THREAD_SHELL_ATOM = Atom.make<null>(null).pipe(
+  Atom.withLabel("mobile:background-work:watched-thread:empty"),
+);
+
 function WatchedThreadRow({
   environmentId,
   watchedThreadId,
   fallbackTitle,
   onOpen,
 }: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentId: EnvironmentId | null;
   readonly watchedThreadId: ThreadId;
   readonly fallbackTitle: string;
-  readonly onOpen: () => void;
+  readonly onOpen: ((title: string) => void) | null;
 }) {
   const m = useMessages();
   const shell = useAtomValue(
-    environmentThreadShells.threadShellAtom(scopeThreadRef(environmentId, watchedThreadId)),
+    environmentId !== null
+      ? environmentThreadShells.threadShellAtom(scopeThreadRef(environmentId, watchedThreadId))
+      : IDLE_THREAD_SHELL_ATOM,
   );
   const title = shell?.title?.trim() || fallbackTitle;
   const status = watchedThreadStatusSummary(shell, m);
   return (
     <Pressable
-      accessibilityRole="link"
-      onPress={onOpen}
+      disabled={onOpen === null}
+      accessibilityRole={onOpen === null ? "text" : "link"}
+      onPress={() => onOpen?.(title)}
       className="min-h-14 flex-row items-center gap-2 py-1.5 active:opacity-60"
     >
       <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">

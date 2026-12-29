@@ -588,6 +588,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     });
   };
   const onOpenRelatedThreadStable = useStableCallback(onOpenRelatedThread);
+  const onOpenWorkstreamStable = useStableCallback((workstreamId: string) => {
+    void navigate({ to: "/workstreams/$workstreamId", params: { workstreamId } });
+  });
   const childThreadInputs = useChildThreadInputs(activeThreadRef);
   const childInputNow = childInputNowItem(
     {
@@ -710,6 +713,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           stopping: isStoppingBackgroundWork,
           onStop: handleStopBackgroundWorkStable,
           onOpenThread: onOpenRelatedThreadStable,
+          onOpenWorkstream: onOpenWorkstreamStable,
         },
         messages,
       )

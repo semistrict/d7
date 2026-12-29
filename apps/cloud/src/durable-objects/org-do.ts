@@ -3125,8 +3125,33 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
   async workstreamWatchHoldsOf(owner: string, machineId: string) {
     if (this.readActiveMemberAccessSync(owner) === null) return [];
-    return this.watches.watchHoldsForMachine(owner, machineId, (workstreamId) =>
-      this.workstreamWatchMetaSync(workstreamId),
+    return this.watches.watchHoldsForMachine(
+      owner,
+      machineId,
+      (workstreamId) => this.workstreamWatchMetaSync(workstreamId),
+      (workstreamId, viewer, threadIds) => {
+        const linked = this.listWorkstreamThreadsSync(workstreamId, {
+          userId: viewer.owner,
+          userLogin: viewer.login,
+          canWrite: true,
+        });
+        const byId = new Map(linked.map((entry) => [entry.threadId, entry]));
+        const resolved: Array<{
+          readonly threadId: string;
+          readonly environmentId?: string | null | undefined;
+          readonly title?: string | null | undefined;
+        }> = [];
+        for (const threadId of threadIds) {
+          const entry = byId.get(threadId);
+          if (!entry || entry.myRole === "none") continue;
+          resolved.push({
+            threadId: entry.threadId,
+            environmentId: entry.environmentId,
+            title: entry.title,
+          });
+        }
+        return resolved;
+      },
     );
   }
 
