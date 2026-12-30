@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  HOTBED_RECENTLY_COMPLETED_WINDOW_MS,
+  createHotbedTransitionClock,
   findHotbedPreviewTab,
+  hotbedCommandDurationMs,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
   hotbedCommandProgressSummary,
   hotbedCommandStaticSubtitle,
   hotbedCommandSubtitle,
   hotbedCommandTitle,
+  isHotbedCommandActive,
+  partitionHotbedThreadCommands,
   sortHotbedThreadCommands,
 } from "./hotbedCommands.ts";
 
@@ -126,14 +131,128 @@ describe("hotbedCommands", () => {
     ).toBe("Parked · vultr-ord-b92f");
   });
 
-  it("sorts running commands before paused, parked, and queued", () => {
+  it("sorts running commands before paused, parked, queued, and completed", () => {
     const sorted = sortHotbedThreadCommands([
+      { id: "c1", state: "succeeded", endedAt: 100 },
       { id: "q1", state: "queued", queuedAt: 100 },
+      { id: "c2", state: "failed", endedAt: 400 },
       { id: "r2", state: "running", startedAt: 300 },
       { id: "p1", state: "paused", startedAt: 50 },
       { id: "r1", state: "running", startedAt: 200 },
     ]);
-    expect(sorted.map((cmd) => cmd.id)).toEqual(["r1", "r2", "p1", "q1"]);
+    expect(sorted.map((cmd) => cmd.id)).toEqual(["r1", "r2", "p1", "q1", "c2", "c1"]);
+  });
+
+  it("formats completed command subtitles with terminal state, node, and static duration", () => {
+    const succeeded = {
+      id: "done-1",
+      state: "succeeded" as const,
+      node: "ubu2",
+      startedAt: 10_000,
+      endedAt: 88_000,
+      progress: { status: "Ignored after finish", percent: 100 },
+    };
+    const failed = {
+      id: "fail-1",
+      state: "failed" as const,
+      node: "vultr-ord-b92f",
+      startedAt: 10_000,
+      endedAt: 13_400,
+      exitCode: 101,
+    };
+    const cancelled = {
+      id: "cancel-1",
+      state: "cancelled" as const,
+      queuedAt: 10_000,
+      endedAt: 10_500,
+    };
+
+    expect(isHotbedCommandActive(succeeded)).toBe(false);
+    expect(hotbedCommandDurationMs(succeeded)).toBe(78_000);
+    expect(hotbedCommandSubtitle(succeeded, 200_000)).toBe("Completed · ubu2 · 1m 18s");
+    expect(hotbedCommandSubtitle(failed, 200_000)).toBe("Failed · vultr-ord-b92f · 3.4s");
+    expect(hotbedCommandSubtitle(cancelled, 200_000)).toBe("Cancelled · 500ms");
+  });
+
+  it("keeps recently completed commands in current during the grace window and ages them into completed", () => {
+    const nowMs = 100_000;
+    const input = {
+      commands: [{ id: "live-1", state: "running" as const, startedAt: 90_000 }],
+      completedCommands: [
+        { id: "just-ok", state: "succeeded" as const, startedAt: 80_000, endedAt: 96_000 },
+        { id: "just-fail", state: "failed" as const, startedAt: 70_000, endedAt: 90_000 },
+        { id: "old-ok", state: "succeeded" as const, startedAt: 50_000, endedAt: 60_000 },
+        { id: "old-cancel", state: "cancelled" as const, startedAt: 60_000, endedAt: 75_000 },
+        { id: "no-end-ts", state: "succeeded" as const },
+      ],
+    };
+
+    const beforeExpiry = partitionHotbedThreadCommands(input, nowMs);
+    expect(beforeExpiry.current.map((c) => c.id)).toEqual(["live-1", "just-ok", "just-fail"]);
+    expect(beforeExpiry.completed.map((c) => c.id)).toEqual(["old-cancel", "old-ok", "no-end-ts"]);
+    // just-fail ended at 90_000 -> ages out at 90_000 + 15_000 = 105_000 (5_000ms from nowMs)
+    expect(beforeExpiry.nextTransitionMs).toBe(HOTBED_RECENTLY_COMPLETED_WINDOW_MS - 10_000);
+
+    const afterFirstExpiry = partitionHotbedThreadCommands(input, nowMs + 5_000);
+    expect(afterFirstExpiry.current.map((c) => c.id)).toEqual(["live-1", "just-ok"]);
+    expect(afterFirstExpiry.completed.map((c) => c.id)).toEqual([
+      "just-fail",
+      "old-cancel",
+      "old-ok",
+      "no-end-ts",
+    ]);
+    expect(afterFirstExpiry.nextTransitionMs).toBe(HOTBED_RECENTLY_COMPLETED_WINDOW_MS - 9_000);
+
+    const afterAllExpired = partitionHotbedThreadCommands(input, nowMs + 20_000);
+    expect(afterAllExpired.current.map((c) => c.id)).toEqual(["live-1"]);
+    expect(afterAllExpired.completed.map((c) => c.id)).toEqual([
+      "just-ok",
+      "just-fail",
+      "old-cancel",
+      "old-ok",
+      "no-end-ts",
+    ]);
+    expect(afterAllExpired.nextTransitionMs).toBeNull();
+  });
+
+  it("chains one-shot timers across staggered completions and cleans up on unsubscribe", () => {
+    let fakeNow = 100_000;
+    const scheduled: Array<{ readonly fn: () => void; readonly delay: number; cleared: boolean }> =
+      [];
+    const timers = {
+      setTimeout: (fn: () => void, delay: number) => {
+        const entry = { fn, delay, cleared: false };
+        scheduled.push(entry);
+        return entry as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: (handle: ReturnType<typeof setTimeout>) => {
+        (handle as unknown as { cleared: boolean }).cleared = true;
+      },
+    };
+    const clock = createHotbedTransitionClock(() => fakeNow);
+    const changes: number[] = [];
+    const commands = [
+      { id: "first", state: "succeeded" as const, endedAt: 92_000 },
+      { id: "second", state: "failed" as const, endedAt: 98_000 },
+    ];
+    const unsubscribe = clock.subscribe(
+      commands,
+      (ms) => ms,
+      () => changes.push(clock.snapshot()),
+      timers,
+    );
+
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]?.delay).toBe(7_000);
+
+    fakeNow = 107_000;
+    scheduled[0]!.fn();
+    expect(changes).toEqual([107_000]);
+    expect(scheduled).toHaveLength(2);
+    expect(scheduled[1]?.delay).toBe(6_000);
+
+    unsubscribe();
+    expect(scheduled[1]?.cleared).toBe(true);
   });
 
   it("only allows http and https external URLs", () => {

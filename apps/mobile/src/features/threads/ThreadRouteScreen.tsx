@@ -1627,7 +1627,7 @@ function ThreadRouteContent(
   ) {
     activityItems.push({
       id: "thread-hotbed-commands",
-      title: gt`Hotbed`,
+      title: gt`Hotbed Commands`,
       icon: "terminal",
       onPress: () =>
         navigation.navigate("ThreadBackgroundWork", {

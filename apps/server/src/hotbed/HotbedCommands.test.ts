@@ -121,11 +121,50 @@ function withHotbedCommands<A, E, R>(
 }
 
 describe("HotbedCommands", () => {
-  it.effect("decodes live commands and normalizes nullable fields", () => {
+  it.effect("decodes live and ended commands, merging ps history and normalizing fields", () => {
     const calls: ProcessRunner.ProcessRunInput[] = [];
     return withHotbedCommands(
       (input) => {
         calls.push(input);
+        if (input.args[0] === "ps") {
+          return Effect.succeed(
+            makeRunOutput({
+              code: 0,
+              stdout: JSON.stringify({
+                commands: [
+                  {
+                    id: "older-ok-1",
+                    workspaceId: "4sgsnkbz",
+                    node: "ubu2",
+                    description: "Unit tests",
+                    argv: "pnpm test",
+                    kind: "test",
+                    state: "succeeded",
+                    exitCode: 0,
+                    queuedAt: "1700000000000",
+                    startedAt: "1700000000500",
+                    endedAt: "1700000010500",
+                    cockpitUrl: "https://hotbed.semistrict.com/commands/older-ok-1",
+                  },
+                  {
+                    id: "just-failed-1",
+                    workspaceId: "4sgsnkbz",
+                    node: null,
+                    description: "Lint pass",
+                    argv: "pnpm lint",
+                    kind: "test",
+                    state: "failed",
+                    exitCode: 1,
+                    queuedAt: 1700000020000,
+                    startedAt: 1700000020500,
+                    endedAt: 1700000025500,
+                    cockpitUrl: "https://hotbed.semistrict.com/commands/just-failed-1",
+                  },
+                ],
+              }),
+            }),
+          );
+        }
         return Effect.succeed(
           makeRunOutput({
             code: 0,
@@ -147,6 +186,20 @@ describe("HotbedCommands", () => {
                   queuedAt: 1700000000000,
                   startedAt: 1700000001000,
                   cockpitUrl: "https://hotbed.semistrict.com/commands/intel-2h-full-ir6b",
+                },
+                {
+                  id: "just-failed-1",
+                  workspaceId: "4sgsnkbz",
+                  node: "ubu1",
+                  description: "Lint pass",
+                  argv: "pnpm lint",
+                  kind: "test",
+                  state: "failed",
+                  exitCode: 1,
+                  queuedAt: 1700000020000,
+                  startedAt: 1700000020500,
+                  endedAt: 1700000025500,
+                  cockpitUrl: "https://hotbed.semistrict.com/commands/just-failed-1",
                 },
               ],
             }),
@@ -174,18 +227,93 @@ describe("HotbedCommands", () => {
               cockpitUrl: "https://hotbed.semistrict.com/commands/intel-2h-full-ir6b",
             },
           ],
+          completedCommands: [
+            {
+              id: "just-failed-1",
+              workspaceId: "4sgsnkbz",
+              node: "ubu1",
+              description: "Lint pass",
+              argv: "pnpm lint",
+              kind: "test",
+              state: "failed",
+              exitCode: 1,
+              queuedAt: 1700000020000,
+              startedAt: 1700000020500,
+              endedAt: 1700000025500,
+              cockpitUrl: "https://hotbed.semistrict.com/commands/just-failed-1",
+            },
+            {
+              id: "older-ok-1",
+              workspaceId: "4sgsnkbz",
+              node: "ubu2",
+              description: "Unit tests",
+              argv: "pnpm test",
+              kind: "test",
+              state: "succeeded",
+              exitCode: 0,
+              queuedAt: 1700000000000,
+              startedAt: 1700000000500,
+              endedAt: 1700000010500,
+              cockpitUrl: "https://hotbed.semistrict.com/commands/older-ok-1",
+            },
+          ],
         });
-        expect(calls).toHaveLength(1);
+        expect(calls).toHaveLength(2);
         expect(calls[0]?.args.slice(0, 4)).toEqual([
           "session",
           "status",
           "--t3code-thread-id",
           "thread-1",
         ]);
+        expect(calls[1]?.args.slice(0, 6)).toEqual(["ps", "-s", "noble-hornet", "-e", "-n", "30"]);
         expect(calls[0]?.env).toEqual({ HOTBED_SESSION: "" });
       }),
     );
   });
+
+  it.effect("falls back to session status commands when hotbed ps history fails", () =>
+    withHotbedCommands(
+      (input) => {
+        if (input.args[0] === "ps") {
+          return Effect.succeed(makeRunOutput({ code: 1, stderr: "ps unavailable" }));
+        }
+        return Effect.succeed(
+          makeRunOutput({
+            code: 0,
+            stdout: JSON.stringify({
+              id: "noble-hornet",
+              cockpitUrl: null,
+              commands: [
+                {
+                  id: "just-done-1",
+                  state: "succeeded",
+                  exitCode: 0,
+                  startedAt: 1700000000000,
+                  endedAt: 1700000005000,
+                },
+              ],
+            }),
+          }),
+        );
+      },
+      Effect.gen(function* () {
+        const service = yield* HotbedCommands.HotbedCommands;
+        const result = yield* service.getThreadCommands({
+          threadId: ThreadId.make("thread-ps-err"),
+        });
+        expect(result.commands).toEqual([]);
+        expect(result.completedCommands).toEqual([
+          {
+            id: "just-done-1",
+            state: "succeeded",
+            exitCode: 0,
+            startedAt: 1700000000000,
+            endedAt: 1700000005000,
+          },
+        ]);
+      }),
+    ),
+  );
 
   it.effect("returns empty result only when thread has no Hotbed session (NOT_FOUND)", () =>
     withHotbedCommands(
@@ -238,8 +366,11 @@ describe("HotbedCommands", () => {
       const gate = yield* Deferred.make<void>();
       const started = yield* Deferred.make<void>();
       const [first, second] = yield* withHotbedCommands(
-        () =>
+        (input) =>
           Effect.gen(function* () {
+            if (input.args[0] === "ps") {
+              return makeRunOutput({ code: 0, stdout: JSON.stringify({ commands: [] }) });
+            }
             runCount += 1;
             yield* Deferred.succeed(started, undefined);
             yield* Deferred.await(gate);
@@ -390,17 +521,24 @@ describe("HotbedCommands", () => {
       ).toBeUndefined();
 
       const seenEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+      const recordSessionOrStopEnv = (input: ProcessRunner.ProcessRunInput) => {
+        if (input.args[0] !== "ps") {
+          seenEnvs.push(input.env);
+        }
+      };
       return Effect.gen(function* () {
         yield* withHotbedCommands(
           (input) => {
-            seenEnvs.push(input.env);
+            recordSessionOrStopEnv(input);
             return Effect.succeed(
               makeRunOutput({
                 code: 0,
                 stdout:
                   input.args[0] === "stop"
                     ? '"cmd-1"\n'
-                    : JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
+                    : input.args[0] === "ps"
+                      ? JSON.stringify({ commands: [] })
+                      : JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
               }),
             );
           },
@@ -414,11 +552,14 @@ describe("HotbedCommands", () => {
 
         yield* withHotbedCommands(
           (input) => {
-            seenEnvs.push(input.env);
+            recordSessionOrStopEnv(input);
             return Effect.succeed(
               makeRunOutput({
                 code: 0,
-                stdout: JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
+                stdout:
+                  input.args[0] === "ps"
+                    ? JSON.stringify({ commands: [] })
+                    : JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
               }),
             );
           },
@@ -431,11 +572,14 @@ describe("HotbedCommands", () => {
 
         yield* withHotbedCommands(
           (input) => {
-            seenEnvs.push(input.env);
+            recordSessionOrStopEnv(input);
             return Effect.succeed(
               makeRunOutput({
                 code: 0,
-                stdout: JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
+                stdout:
+                  input.args[0] === "ps"
+                    ? JSON.stringify({ commands: [] })
+                    : JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
               }),
             );
           },
@@ -448,11 +592,14 @@ describe("HotbedCommands", () => {
 
         yield* withHotbedCommands(
           (input) => {
-            seenEnvs.push(input.env);
+            recordSessionOrStopEnv(input);
             return Effect.succeed(
               makeRunOutput({
                 code: 0,
-                stdout: JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
+                stdout:
+                  input.args[0] === "ps"
+                    ? JSON.stringify({ commands: [] })
+                    : JSON.stringify({ id: "calm-owl", cockpitUrl: null, commands: [] }),
               }),
             );
           },

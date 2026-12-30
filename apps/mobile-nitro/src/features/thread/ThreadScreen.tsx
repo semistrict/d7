@@ -841,7 +841,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       ? [
           {
             id: "thread-hotbed-commands",
-            title: m(msg("Hotbed")),
+            title: m(msg("Hotbed Commands")),
             icon: "terminal",
             onPress: () => navigation.push("ThreadBackgroundWork", threadRef),
           },

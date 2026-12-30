@@ -4,13 +4,17 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  HOTBED_COMPLETED_INITIAL_COUNT,
+  HOTBED_COMPLETED_PAGE_COUNT,
+  createHotbedTransitionClock,
   findHotbedPreviewTab,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
   hotbedCommandSubtitle,
   hotbedCommandTitle,
   hotbedSessionExternalUrl,
-  sortHotbedThreadCommands,
+  isHotbedCommandActive,
+  partitionHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
   buildCloudReviewPullRequestCandidates,
@@ -38,7 +42,11 @@ import {
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CloudReviewsResult } from "@t3tools/contracts/cloudReviews";
-import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import type {
+  HotbedAnyThreadCommand,
+  HotbedCompletedThreadCommand,
+  HotbedThreadCommandsResult,
+} from "@t3tools/contracts/hotbed";
 import { MobileCloudReviewExpandableCard } from "./MobileCloudReviews";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
@@ -51,7 +59,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Haptics from "expo-haptics";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -105,6 +113,7 @@ type BackgroundWorkTarget = { readonly environmentId: EnvironmentId; readonly th
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile:background-work:hotbed:idle"));
+const EMPTY_COMPLETED_HOTBED_COMMANDS: ReadonlyArray<HotbedCompletedThreadCommand> = [];
 
 const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
   Atom.withLabel("mobile:background-work:cloud-reviews:idle"),
@@ -115,7 +124,7 @@ function HotbedCommandSubtitle({
   command,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly command: HotbedThreadCommand;
+  readonly command: HotbedAnyThreadCommand;
 }) {
   const m = useMessages();
   const live = command.state === "running" || command.state === "queued";
@@ -124,9 +133,112 @@ function HotbedCommandSubtitle({
   const subtitle = hotbedCommandSubtitle(command, nowMs, m, { includeProgressValue: false });
   if (!subtitle) return null;
   return (
-    <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+    <Text
+      className={cn(
+        "text-2xs",
+        command.state === "failed" ? "text-danger" : "text-foreground-muted",
+      )}
+      numberOfLines={1}
+    >
       {subtitle}
     </Text>
+  );
+}
+
+function HotbedCommandRow({
+  environmentId,
+  command,
+  canStop,
+  stoppingId,
+  onOpen,
+  onStop,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly command: HotbedAnyThreadCommand;
+  readonly canStop: boolean;
+  readonly stoppingId: string | null;
+  readonly onOpen: (url: string) => void;
+  readonly onStop: (command: HotbedAnyThreadCommand) => void;
+}) {
+  const gt = useGT();
+  const active = isHotbedCommandActive(command);
+  const title = hotbedCommandTitle(command);
+  const url = hotbedCommandExternalUrl(command);
+  const progressBar = active ? hotbedCommandProgressBar(command.progress) : null;
+  const symbolName = active
+    ? "terminal"
+    : command.state === "succeeded"
+      ? "checkmark.circle"
+      : command.state === "failed"
+        ? "xmark.circle"
+        : "slash.circle";
+  const tintColorClassName =
+    command.state === "running" || command.state === "succeeded"
+      ? "accent-success"
+      : command.state === "queued"
+        ? "accent-warning"
+        : command.state === "failed"
+          ? "accent-danger"
+          : "accent-foreground-muted";
+  return (
+    <View className="min-h-14 flex-row items-center gap-2 py-1.5">
+      <Pressable
+        accessibilityRole={url ? "link" : "text"}
+        disabled={!url}
+        onPress={() => {
+          if (url) onOpen(url);
+        }}
+        className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-60"
+      >
+        <SymbolView name={symbolName} size={16} tintColorClassName={tintColorClassName} />
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="font-t3-medium text-sm" numberOfLines={2}>
+            {title}
+          </Text>
+          <HotbedCommandSubtitle environmentId={environmentId} command={command} />
+          {progressBar ? (
+            <View className="mt-1 flex-row items-center gap-2">
+              <View
+                importantForAccessibility="no-hide-descendants"
+                accessibilityElementsHidden
+                className="h-1 min-w-0 flex-1 flex-row overflow-hidden rounded-full bg-subtle"
+              >
+                {progressBar.percent > 0 ? (
+                  <View
+                    className={cn(
+                      "h-full rounded-full",
+                      command.state === "running"
+                        ? "bg-adaptive-emerald-600-400"
+                        : command.state === "queued"
+                          ? "bg-amber-500"
+                          : "bg-foreground-muted",
+                    )}
+                    style={{ flex: progressBar.percent }}
+                  />
+                ) : null}
+                {progressBar.percent < 100 ? (
+                  <View style={{ flex: 100 - progressBar.percent }} />
+                ) : null}
+              </View>
+              <Text className="shrink-0 text-3xs tabular-nums text-foreground-muted">
+                {progressBar.label}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+      {canStop && active ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Stop Hotbed command ${{ id: command.id }}`}
+          disabled={stoppingId !== null}
+          onPress={() => onStop(command)}
+          className="min-h-11 min-w-11 items-center justify-center active:opacity-60"
+        >
+          <SymbolView name="stop.fill" size={14} tintColorClassName="accent-danger" />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -166,7 +278,31 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const hotbedData = supportsHotbed ? Option.getOrNull(AsyncResult.value(hotbedResult)) : null;
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
-  const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const [hotbedCompletedExpanded, setHotbedCompletedExpanded] = useState(false);
+  const [hotbedCompletedVisibleCount, setHotbedCompletedVisibleCount] = useState(
+    HOTBED_COMPLETED_INITIAL_COUNT,
+  );
+  const [hotbedClock] = useState(createHotbedTransitionClock);
+  const completedHotbedInput = hotbedData?.completedCommands ?? EMPTY_COMPLETED_HOTBED_COMMANDS;
+  const hotbedNowMs = useSyncExternalStore(
+    (listener) =>
+      hotbedClock.subscribe(
+        completedHotbedInput,
+        (localMs) => toServerClock(target.environmentId, localMs),
+        listener,
+      ),
+    hotbedClock.snapshot,
+  );
+  const { current: currentHotbedCommands, completed: completedHotbedCommands } =
+    partitionHotbedThreadCommands(hotbedData, toServerClock(target.environmentId, hotbedNowMs));
+  const hotbedCommandsCount = currentHotbedCommands.length + completedHotbedCommands.length;
+  const failedCompletedHotbedCount = completedHotbedCommands.filter(
+    (cmd) => cmd.state === "failed",
+  ).length;
+  const completedHotbedHiddenCount = Math.max(
+    0,
+    completedHotbedCommands.length - hotbedCompletedVisibleCount,
+  );
   const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
     environmentId: target.environmentId,
     input: { threadId: target.threadId },
@@ -181,7 +317,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
     environmentId: target.environmentId,
     threadId: target.threadId,
-    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommandsCount > 0,
   });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
@@ -311,7 +447,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
       void tryOpenExternalUrl(url);
     }
   };
-  const stopHotbedCommand = async (command: HotbedThreadCommand) => {
+  const stopHotbedCommand = async (command: HotbedAnyThreadCommand) => {
     if (stoppingHotbedId !== null) return;
     void Haptics.selectionAsync();
     setStoppingHotbedId(command.id);
@@ -345,7 +481,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
         >
           {presentation === null &&
-          hotbedCommands.length === 0 &&
+          hotbedCommandsCount === 0 &&
           cloudReviews.length === 0 &&
           !hotbedLoading &&
           !hotbedFailed ? (
@@ -360,7 +496,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           ) : null}
           {presentation === null &&
           hotbedFailed &&
-          hotbedCommands.length === 0 &&
+          hotbedCommandsCount === 0 &&
           cloudReviews.length === 0 ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>Could not load Hotbed commands.</T>
@@ -568,7 +704,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               )}
             </View>
           ) : null}
-          {hotbedCommands.length > 0 ? (
+          {hotbedCommandsCount > 0 ? (
             <View
               className={cn(
                 (rows.length > 0 || watchedThreads.length > 0 || count > 0) &&
@@ -577,7 +713,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
             >
               <View className="min-h-11 flex-row items-center justify-between gap-2">
                 <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
-                  {gt`Hotbed`}
+                  {gt`Hotbed Commands`}
                 </Text>
                 {hotbedData?.sessionId && hotbedSessionUrl ? (
                   <Pressable
@@ -594,84 +730,88 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   </Pressable>
                 ) : null}
               </View>
-              {hotbedCommands.map((command) => {
-                const title = hotbedCommandTitle(command);
-                const url = hotbedCommandExternalUrl(command);
-                const progressBar = hotbedCommandProgressBar(command.progress);
-                return (
-                  <View key={command.id} className="min-h-14 flex-row items-center gap-2 py-1.5">
-                    <Pressable
-                      accessibilityRole={url ? "link" : "text"}
-                      disabled={!url}
-                      onPress={() => {
-                        if (url) void openHotbedUrl(url);
-                      }}
-                      className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-60"
-                    >
-                      <SymbolView
-                        name="terminal"
-                        size={16}
-                        tintColorClassName={
-                          command.state === "running"
-                            ? "accent-success"
-                            : command.state === "queued"
-                              ? "accent-warning"
-                              : "accent-foreground-muted"
-                        }
-                      />
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <Text className="font-t3-medium text-sm" numberOfLines={2}>
-                          {title}
-                        </Text>
-                        <HotbedCommandSubtitle
-                          environmentId={target.environmentId}
-                          command={command}
-                        />
-                        {progressBar ? (
-                          <View className="mt-1 flex-row items-center gap-2">
-                            <View
-                              importantForAccessibility="no-hide-descendants"
-                              accessibilityElementsHidden
-                              className="h-1 min-w-0 flex-1 flex-row overflow-hidden rounded-full bg-subtle"
-                            >
-                              {progressBar.percent > 0 ? (
-                                <View
-                                  className={cn(
-                                    "h-full rounded-full",
-                                    command.state === "running"
-                                      ? "bg-adaptive-emerald-600-400"
-                                      : command.state === "queued"
-                                        ? "bg-amber-500"
-                                        : "bg-foreground-muted",
-                                  )}
-                                  style={{ flex: progressBar.percent }}
-                                />
-                              ) : null}
-                              {progressBar.percent < 100 ? (
-                                <View style={{ flex: 100 - progressBar.percent }} />
-                              ) : null}
-                            </View>
-                            <Text className="shrink-0 text-3xs tabular-nums text-foreground-muted">
-                              {progressBar.label}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    </Pressable>
-                    {canStopHotbed ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={gt`Stop Hotbed command ${{ id: command.id }}`}
-                        disabled={stoppingHotbedId !== null}
-                        onPress={() => void stopHotbedCommand(command)}
-                        className="min-h-11 min-w-11 items-center justify-center active:opacity-60"
-                      >
-                        <SymbolView name="stop.fill" size={14} tintColorClassName="accent-danger" />
-                      </Pressable>
+              {currentHotbedCommands.map((command) => (
+                <HotbedCommandRow
+                  key={command.id}
+                  environmentId={target.environmentId}
+                  command={command}
+                  canStop={canStopHotbed}
+                  stoppingId={stoppingHotbedId}
+                  onOpen={(url) => void openHotbedUrl(url)}
+                  onStop={(cmd) => void stopHotbedCommand(cmd)}
+                />
+              ))}
+              {completedHotbedCommands.length > 0 ? (
+                <View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: hotbedCompletedExpanded }}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setHotbedCompletedExpanded((prev) => !prev);
+                    }}
+                    className="min-h-11 flex-row items-center gap-2 py-1.5 active:opacity-60"
+                  >
+                    <SymbolView
+                      name="terminal"
+                      size={15}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                    <Text className="min-w-0 flex-1 font-t3-medium text-sm text-foreground-muted">
+                      <T>Completed</T>
+                    </Text>
+                    {failedCompletedHotbedCount > 0 ? (
+                      <Text className="text-xs text-danger">
+                        <T>
+                          <Var>{failedCompletedHotbedCount}</Var> failed
+                        </T>
+                      </Text>
                     ) : null}
-                  </View>
-                );
-              })}
+                    {hotbedCompletedExpanded ? null : (
+                      <Text className="text-xs tabular-nums text-foreground-muted">
+                        {completedHotbedCommands.length}
+                      </Text>
+                    )}
+                    <SymbolView
+                      name={hotbedCompletedExpanded ? "chevron.down" : "chevron.right"}
+                      size={12}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </Pressable>
+                  {hotbedCompletedExpanded ? (
+                    <View>
+                      {completedHotbedCommands
+                        .slice(0, hotbedCompletedVisibleCount)
+                        .map((command) => (
+                          <HotbedCommandRow
+                            key={command.id}
+                            environmentId={target.environmentId}
+                            command={command}
+                            canStop={false}
+                            stoppingId={null}
+                            onOpen={(url) => void openHotbedUrl(url)}
+                            onStop={() => {}}
+                          />
+                        ))}
+                      {completedHotbedHiddenCount > 0 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            setHotbedCompletedVisibleCount(
+                              (prev) => prev + HOTBED_COMPLETED_PAGE_COUNT,
+                            )
+                          }
+                          className="min-h-11 justify-center py-1 active:opacity-60"
+                        >
+                          <Text className="text-xs text-foreground-muted">
+                            {gt`Show ${{ count: Math.min(completedHotbedHiddenCount, HOTBED_COMPLETED_PAGE_COUNT) }} more`}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
               {hotbedFailed ? (
                 <Text className="pt-1 text-2xs text-foreground-muted">
                   <T>Could not refresh Hotbed status.</T>
@@ -685,7 +825,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                 (rows.length > 0 ||
                   watchedThreads.length > 0 ||
                   count > 0 ||
-                  hotbedCommands.length > 0) &&
+                  hotbedCommandsCount > 0) &&
                   "border-t border-border pt-1",
               )}
             >
@@ -721,7 +861,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               ))}
             </View>
           ) : null}
-          {presentation !== null && hotbedFailed && hotbedCommands.length === 0 ? (
+          {presentation !== null && hotbedFailed && hotbedCommandsCount === 0 ? (
             <View className="border-t border-border pt-2">
               <Text className="text-xs text-foreground-muted">
                 <T>Could not load Hotbed commands.</T>

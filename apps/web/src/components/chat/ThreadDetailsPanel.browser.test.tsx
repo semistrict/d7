@@ -6,6 +6,7 @@ import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/con
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
+import type { HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
 import { ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Effect from "effect/Effect";
@@ -25,6 +26,9 @@ const state = vi.hoisted(() => ({
   issues: [] as unknown[],
   configLoaded: true,
   configAtom: null as unknown,
+  hotbedEnabled: false,
+  hotbedCommandsAtom: null as unknown,
+  presentationAtom: null as unknown,
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -125,6 +129,17 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
       new Set(state.configLoaded ? [EnvironmentId.make("environment")] : []),
   };
 });
+vi.mock(import("~/state/presentation"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      presentationAtom: (() =>
+        state.presentationAtom ?? Atom.make({ connection: { phase: "connected" } })) as never,
+    },
+  };
+});
 vi.mock(import("~/state/server"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -132,6 +147,13 @@ vi.mock(import("~/state/server"), async (importOriginal) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.configAtom) as never,
+      hotbedThreadCommands: (() =>
+        state.hotbedCommandsAtom ??
+        Atom.make(AsyncResult.initial<HotbedThreadCommandsResult, never>())) as never,
+      stopHotbedCommand: {
+        ...actual.serverEnvironment.stopHotbedCommand,
+        permissionAtom: (() => Atom.make(true)) as never,
+      },
     },
   };
 });
@@ -277,7 +299,7 @@ vi.mock(import("@tanstack/react-router"), async (importOriginal) => {
   };
 });
 
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -306,8 +328,14 @@ function setup(input: {
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   workingTree?: { insertions: number; deletions: number; files?: readonly string[] };
   draftId?: DraftId;
+  hotbedCommands?: HotbedThreadCommandsResult;
 }) {
   state.configLoaded = input.configLoaded ?? true;
+  state.hotbedEnabled = input.hotbedCommands !== undefined;
+  state.hotbedCommandsAtom =
+    input.hotbedCommands !== undefined
+      ? Atom.make(AsyncResult.success(input.hotbedCommands))
+      : null;
   if (state.configAtom === null) {
     state.configAtom = Atom.make<unknown>(undefined);
   }
@@ -317,7 +345,10 @@ function setup(input: {
       ? {
           scratchWorkspaceRoot: SCRATCH_ROOT,
           environment: {
-            capabilities: { pullRequests: true },
+            capabilities: {
+              pullRequests: true,
+              ...(state.hotbedEnabled ? { hotbedCommands: true } : {}),
+            },
             platform: { os: "darwin" },
           },
           settings: {},
@@ -734,4 +765,91 @@ it("lists workstream tasks claimed by the thread as read-only links without manu
   } finally {
     document.documentElement.classList.remove("dark");
   }
+});
+
+it("shows Hotbed Commands with a grace window for recently completed commands and an expandable Completed list with Show more", async () => {
+  const now = Date.parse("2026-12-30T08:00:00.000Z");
+  using _timers = fakeTimers();
+  vi.setSystemTime(now);
+  const olderCompleted = Array.from({ length: 8 }, (_, index) => ({
+    id: `older-${index + 1}`,
+    description: `Older build ${index + 1}`,
+    state: (index === 0 ? "failed" : "succeeded") as "failed" | "succeeded",
+    exitCode: index === 0 ? 1 : 0,
+    node: "ubu2",
+    startedAt: now - 120_000 - index * 10_000,
+    endedAt: now - 100_000 - index * 10_000,
+    cockpitUrl: `https://hotbed.semistrict.com/commands/older-${index + 1}`,
+  }));
+
+  using fixture = setup({
+    workspaceRoot: "/work/plain",
+    folder: "/work/plain",
+    hotbedCommands: {
+      sessionId: "noble-swift",
+      cockpitUrl: "https://hotbed.semistrict.com/sessions/noble-swift",
+      commands: [
+        {
+          id: "live-1",
+          description: "Full go race tests",
+          state: "running",
+          node: "ubu2",
+          startedAt: now - 30_000,
+          cockpitUrl: "https://hotbed.semistrict.com/commands/live-1",
+        },
+      ],
+      completedCommands: [
+        {
+          id: "just-done",
+          description: "Verify warm-root storage",
+          state: "succeeded",
+          exitCode: 0,
+          node: "ubu2",
+          startedAt: now - 25_000,
+          endedAt: now - 2_000,
+          cockpitUrl: "https://hotbed.semistrict.com/commands/just-done",
+        },
+        ...olderCompleted,
+      ],
+    },
+  });
+
+  await using _screen = await render(<Panel fixture={fixture} />);
+
+  await expect.element(page.getByText("Hotbed Commands", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Full go race tests")).toBeVisible();
+  // Recently completed command stays visible directly in the top list without a stop button.
+  await expect.element(page.getByText("Verify warm-root storage")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Stop Hotbed command live-1" }))
+    .toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Stop Hotbed command just-done" }))
+    .not.toBeInTheDocument();
+
+  // Older completed commands are tucked behind the collapsed Completed row with count & failed badge.
+  const completedToggle = page.getByRole("button", { name: /^Completed/ });
+  await expect.element(completedToggle).toHaveAttribute("aria-expanded", "false");
+  expect(completedToggle.element().textContent).toContain("1 failed");
+  expect(completedToggle.element().textContent).toContain("8");
+  await expect.element(page.getByText("Older build 1")).not.toBeInTheDocument();
+
+  // Expanding shows the first 6 completed commands and a Show 2 more control.
+  await completedToggle.click();
+  await expect.element(completedToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText("Older build 1")).toBeVisible();
+  await expect.element(page.getByText("Older build 6")).toBeVisible();
+  await expect.element(page.getByText("Older build 7")).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "Show 2 more" }).click();
+  await expect.element(page.getByText("Older build 7")).toBeVisible();
+  await expect.element(page.getByText("Older build 8")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Show .* more/ })).not.toBeInTheDocument();
+
+  // Once the grace window expires, the recently completed command moves into the Completed list.
+  await completedToggle.click();
+  await expect.element(completedToggle).toHaveAttribute("aria-expanded", "false");
+  vi.advanceTimersByTime(14_000);
+  await expect.element(page.getByText("Verify warm-root storage")).not.toBeInTheDocument();
+  expect(completedToggle.element().textContent).toContain("9");
 });
