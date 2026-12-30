@@ -48,7 +48,11 @@ import {
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { CloudReviewsResult } from "@t3tools/contracts/cloudReviews";
-import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import type {
+  HotbedAnyThreadCommand,
+  HotbedCompletedThreadCommand,
+  HotbedThreadCommandsResult,
+} from "@t3tools/contracts/hotbed";
 import { NitroCloudReviewExpandableCard } from "./NitroCloudReviews.tsx";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
@@ -115,7 +119,7 @@ const REVIEW_LABELS = {
 } as const;
 
 const NO_TASKS: ReadonlyArray<PendingBackgroundWorkTask> = [];
-const EMPTY_HOTBED_COMMANDS: ReadonlyArray<HotbedThreadCommand> = [];
+const EMPTY_COMPLETED_HOTBED_COMMANDS: ReadonlyArray<HotbedCompletedThreadCommand> = [];
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
@@ -126,7 +130,7 @@ const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult
 
 function HotbedCommandSubtitle(props: {
   readonly environmentId: EnvironmentId;
-  readonly command: HotbedThreadCommand;
+  readonly command: HotbedAnyThreadCommand;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -148,11 +152,11 @@ function HotbedCommandSubtitle(props: {
 
 function HotbedCommandRow(props: {
   readonly environmentId: EnvironmentId;
-  readonly command: HotbedThreadCommand;
+  readonly command: HotbedAnyThreadCommand;
   readonly canStop: boolean;
   readonly stoppingId: string | null;
   readonly onOpen: (url: string) => void;
-  readonly onStop: (command: HotbedThreadCommand) => void;
+  readonly onStop: (command: HotbedAnyThreadCommand) => void;
 }) {
   const theme = useTheme();
   const { command } = props;
@@ -839,18 +843,18 @@ export function ThreadBackgroundWorkScreen() {
     HOTBED_COMPLETED_INITIAL_COUNT,
   );
   const [hotbedClock] = useState(createHotbedTransitionClock);
-  const hotbedCommands = hotbedData?.commands ?? EMPTY_HOTBED_COMMANDS;
+  const completedHotbedInput = hotbedData?.completedCommands ?? EMPTY_COMPLETED_HOTBED_COMMANDS;
   const hotbedNowMs = useSyncExternalStore(
     (listener) =>
       hotbedClock.subscribe(
-        hotbedCommands,
+        completedHotbedInput,
         (localMs) => toServerClock(environmentId, localMs),
         listener,
       ),
     hotbedClock.snapshot,
   );
   const { current: currentHotbedCommands, completed: completedHotbedCommands } =
-    partitionHotbedThreadCommands(hotbedCommands, toServerClock(environmentId, hotbedNowMs));
+    partitionHotbedThreadCommands(hotbedData, toServerClock(environmentId, hotbedNowMs));
   const hotbedCommandsCount = currentHotbedCommands.length + completedHotbedCommands.length;
   const failedCompletedHotbedCount = completedHotbedCommands.filter(
     (cmd) => cmd.state === "failed",
@@ -941,7 +945,7 @@ export function ThreadBackgroundWorkScreen() {
     ],
   );
   const stopHotbedCommand = useCallback(
-    async (command: HotbedThreadCommand) => {
+    async (command: HotbedAnyThreadCommand) => {
       if (stoppingHotbedId !== null) return;
       setStoppingHotbedId(command.id);
       const result = await runAtomCommand(

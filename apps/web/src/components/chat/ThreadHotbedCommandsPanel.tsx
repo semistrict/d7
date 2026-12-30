@@ -22,8 +22,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  HotbedActiveCommandState,
-  HotbedThreadCommand,
+  HotbedAnyThreadCommand,
+  HotbedCommandState,
+  HotbedCompletedThreadCommand,
   HotbedThreadCommandsResult,
 } from "@t3tools/contracts/hotbed";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
@@ -69,13 +70,13 @@ import {
 } from "./threadDetailsPanelStyles";
 
 const HOTBED_PAGE_COUNT = 4;
-const EMPTY_HOTBED_COMMANDS: ReadonlyArray<HotbedThreadCommand> = [];
+const EMPTY_COMPLETED_HOTBED_COMMANDS: ReadonlyArray<HotbedCompletedThreadCommand> = [];
 
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("thread-details:hotbed:idle"));
 
-const ACTIVE_STATE_DOT_CLASS: Record<HotbedActiveCommandState, string> = {
+const ACTIVE_STATE_DOT_CLASS: Record<HotbedCommandState, string> = {
   running: "bg-emerald-500",
   queued: "bg-amber-500",
   paused: "bg-muted-foreground/60",
@@ -92,7 +93,7 @@ function HotbedCommandElapsed({
   command,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly command: HotbedThreadCommand;
+  readonly command: HotbedAnyThreadCommand;
 }) {
   const m = useMessages();
   const live = command.state === "running" || command.state === "queued";
@@ -112,7 +113,7 @@ function HotbedCommandElapsed({
   );
 }
 
-function HotbedCommandStatusIcon({ command }: { readonly command: HotbedThreadCommand }) {
+function HotbedCommandStatusIcon({ command }: { readonly command: HotbedAnyThreadCommand }) {
   if (isHotbedCommandActive(command)) {
     return (
       <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
@@ -147,13 +148,13 @@ function HotbedCommandRow({
   onStop,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly command: HotbedThreadCommand;
+  readonly command: HotbedAnyThreadCommand;
   readonly overflow?: boolean;
   readonly canStop: boolean;
   readonly stoppingId: string | null;
   readonly onOpenHotbedUrl: (url: string, event: MouseEvent<HTMLElement>) => void;
   readonly onOpenExternalUrl: (url: string) => void;
-  readonly onStop: (command: HotbedThreadCommand) => void;
+  readonly onStop: (command: HotbedAnyThreadCommand) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -370,11 +371,11 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
   const completedListRef = useRef<HTMLUListElement>(null);
 
   const data = connected ? Option.getOrNull(AsyncResult.value(result)) : null;
-  const commands = data?.commands ?? EMPTY_HOTBED_COMMANDS;
+  const completedCommands = data?.completedCommands ?? EMPTY_COMPLETED_HOTBED_COMMANDS;
   const nowMs = useSyncExternalStore(
     (listener) =>
       hotbedClock.subscribe(
-        commands,
+        completedCommands,
         (localMs) => toServerClock(props.environmentId, localMs),
         listener,
         view,
@@ -382,12 +383,12 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
     hotbedClock.snapshot,
   );
   const { current, completed } = partitionHotbedThreadCommands(
-    commands,
+    data,
     toServerClock(props.environmentId, nowMs),
   );
 
   if (!connected) return null;
-  if (data === null || data.commands.length === 0) return null;
+  if (data === null || current.length + completed.length === 0) return null;
   const refreshFailed = result._tag === "Failure";
 
   const sessionUrl = hotbedSessionExternalUrl(data.cockpitUrl);
@@ -406,7 +407,7 @@ function ThreadHotbedCommandsList(props: ThreadHotbedCommandsPanelProps) {
     );
   };
 
-  const stop = async (command: HotbedThreadCommand) => {
+  const stop = async (command: HotbedAnyThreadCommand) => {
     if (stoppingId !== null) return;
     setStoppingId(command.id);
     const outcome = await stopCommand({

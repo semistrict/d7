@@ -176,22 +176,24 @@ describe("hotbedCommands", () => {
 
   it("keeps recently completed commands in current during the grace window and ages them into completed", () => {
     const nowMs = 100_000;
-    const commands = [
-      { id: "live-1", state: "running" as const, startedAt: 90_000 },
-      { id: "just-ok", state: "succeeded" as const, startedAt: 80_000, endedAt: 96_000 },
-      { id: "just-fail", state: "failed" as const, startedAt: 70_000, endedAt: 90_000 },
-      { id: "old-ok", state: "succeeded" as const, startedAt: 50_000, endedAt: 60_000 },
-      { id: "old-cancel", state: "cancelled" as const, startedAt: 60_000, endedAt: 75_000 },
-      { id: "no-end-ts", state: "succeeded" as const },
-    ];
+    const input = {
+      commands: [{ id: "live-1", state: "running" as const, startedAt: 90_000 }],
+      completedCommands: [
+        { id: "just-ok", state: "succeeded" as const, startedAt: 80_000, endedAt: 96_000 },
+        { id: "just-fail", state: "failed" as const, startedAt: 70_000, endedAt: 90_000 },
+        { id: "old-ok", state: "succeeded" as const, startedAt: 50_000, endedAt: 60_000 },
+        { id: "old-cancel", state: "cancelled" as const, startedAt: 60_000, endedAt: 75_000 },
+        { id: "no-end-ts", state: "succeeded" as const },
+      ],
+    };
 
-    const beforeExpiry = partitionHotbedThreadCommands(commands, nowMs);
+    const beforeExpiry = partitionHotbedThreadCommands(input, nowMs);
     expect(beforeExpiry.current.map((c) => c.id)).toEqual(["live-1", "just-ok", "just-fail"]);
     expect(beforeExpiry.completed.map((c) => c.id)).toEqual(["old-cancel", "old-ok", "no-end-ts"]);
     // just-fail ended at 90_000 -> ages out at 90_000 + 15_000 = 105_000 (5_000ms from nowMs)
     expect(beforeExpiry.nextTransitionMs).toBe(HOTBED_RECENTLY_COMPLETED_WINDOW_MS - 10_000);
 
-    const afterFirstExpiry = partitionHotbedThreadCommands(commands, nowMs + 5_000);
+    const afterFirstExpiry = partitionHotbedThreadCommands(input, nowMs + 5_000);
     expect(afterFirstExpiry.current.map((c) => c.id)).toEqual(["live-1", "just-ok"]);
     expect(afterFirstExpiry.completed.map((c) => c.id)).toEqual([
       "just-fail",
@@ -201,7 +203,7 @@ describe("hotbedCommands", () => {
     ]);
     expect(afterFirstExpiry.nextTransitionMs).toBe(HOTBED_RECENTLY_COMPLETED_WINDOW_MS - 9_000);
 
-    const afterAllExpired = partitionHotbedThreadCommands(commands, nowMs + 20_000);
+    const afterAllExpired = partitionHotbedThreadCommands(input, nowMs + 20_000);
     expect(afterAllExpired.current.map((c) => c.id)).toEqual(["live-1"]);
     expect(afterAllExpired.completed.map((c) => c.id)).toEqual([
       "just-ok",

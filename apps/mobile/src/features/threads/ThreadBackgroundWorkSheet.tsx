@@ -42,7 +42,11 @@ import {
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CloudReviewsResult } from "@t3tools/contracts/cloudReviews";
-import type { HotbedThreadCommand, HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
+import type {
+  HotbedAnyThreadCommand,
+  HotbedCompletedThreadCommand,
+  HotbedThreadCommandsResult,
+} from "@t3tools/contracts/hotbed";
 import { MobileCloudReviewExpandableCard } from "./MobileCloudReviews";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
@@ -109,7 +113,7 @@ type BackgroundWorkTarget = { readonly environmentId: EnvironmentId; readonly th
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile:background-work:hotbed:idle"));
-const EMPTY_HOTBED_COMMANDS: ReadonlyArray<HotbedThreadCommand> = [];
+const EMPTY_COMPLETED_HOTBED_COMMANDS: ReadonlyArray<HotbedCompletedThreadCommand> = [];
 
 const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
   Atom.withLabel("mobile:background-work:cloud-reviews:idle"),
@@ -120,7 +124,7 @@ function HotbedCommandSubtitle({
   command,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly command: HotbedThreadCommand;
+  readonly command: HotbedAnyThreadCommand;
 }) {
   const m = useMessages();
   const live = command.state === "running" || command.state === "queued";
@@ -150,11 +154,11 @@ function HotbedCommandRow({
   onStop,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly command: HotbedThreadCommand;
+  readonly command: HotbedAnyThreadCommand;
   readonly canStop: boolean;
   readonly stoppingId: string | null;
   readonly onOpen: (url: string) => void;
-  readonly onStop: (command: HotbedThreadCommand) => void;
+  readonly onStop: (command: HotbedAnyThreadCommand) => void;
 }) {
   const gt = useGT();
   const active = isHotbedCommandActive(command);
@@ -279,18 +283,18 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     HOTBED_COMPLETED_INITIAL_COUNT,
   );
   const [hotbedClock] = useState(createHotbedTransitionClock);
-  const hotbedCommands = hotbedData?.commands ?? EMPTY_HOTBED_COMMANDS;
+  const completedHotbedInput = hotbedData?.completedCommands ?? EMPTY_COMPLETED_HOTBED_COMMANDS;
   const hotbedNowMs = useSyncExternalStore(
     (listener) =>
       hotbedClock.subscribe(
-        hotbedCommands,
+        completedHotbedInput,
         (localMs) => toServerClock(target.environmentId, localMs),
         listener,
       ),
     hotbedClock.snapshot,
   );
   const { current: currentHotbedCommands, completed: completedHotbedCommands } =
-    partitionHotbedThreadCommands(hotbedCommands, toServerClock(target.environmentId, hotbedNowMs));
+    partitionHotbedThreadCommands(hotbedData, toServerClock(target.environmentId, hotbedNowMs));
   const hotbedCommandsCount = currentHotbedCommands.length + completedHotbedCommands.length;
   const failedCompletedHotbedCount = completedHotbedCommands.filter(
     (cmd) => cmd.state === "failed",
@@ -443,7 +447,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
       void tryOpenExternalUrl(url);
     }
   };
-  const stopHotbedCommand = async (command: HotbedThreadCommand) => {
+  const stopHotbedCommand = async (command: HotbedAnyThreadCommand) => {
     if (stoppingHotbedId !== null) return;
     void Haptics.selectionAsync();
     setStoppingHotbedId(command.id);

@@ -1,8 +1,11 @@
 import type {
-  HotbedActiveCommandState,
+  HotbedAnyCommandState,
+  HotbedAnyThreadCommand,
   HotbedCommandProgress,
   HotbedCommandState,
+  HotbedCompletedThreadCommand,
   HotbedThreadCommand,
+  HotbedThreadCommandsResult,
 } from "@t3tools/contracts/hotbed";
 import {
   formatDuration,
@@ -19,7 +22,7 @@ export const HOTBED_COMPLETED_PAGE_COUNT = 12;
 
 const MAX_CLOCK_SKEW_MS = 60_000;
 
-const ACTIVE_STATE_PRIORITY: Record<HotbedActiveCommandState, number> = {
+const ACTIVE_STATE_PRIORITY: Record<HotbedCommandState, number> = {
   running: 0,
   paused: 1,
   parked: 2,
@@ -27,8 +30,8 @@ const ACTIVE_STATE_PRIORITY: Record<HotbedActiveCommandState, number> = {
 };
 
 export function isHotbedCommandActive(
-  command: Pick<HotbedThreadCommand, "state">,
-): command is Pick<HotbedThreadCommand, "state"> & { readonly state: HotbedActiveCommandState } {
+  command: HotbedAnyThreadCommand,
+): command is HotbedThreadCommand {
   return (
     command.state === "running" ||
     command.state === "queued" ||
@@ -37,16 +40,17 @@ export function isHotbedCommandActive(
   );
 }
 
-function isHotbedCommandCompleted(command: Pick<HotbedThreadCommand, "state">): boolean {
+function isHotbedCommandCompleted(
+  command: HotbedAnyThreadCommand,
+): command is HotbedCompletedThreadCommand {
   return !isHotbedCommandActive(command);
 }
 
 function isHotbedCommandRecentlyCompleted(
-  command: Pick<HotbedThreadCommand, "state" | "endedAt">,
+  command: Pick<HotbedCompletedThreadCommand, "endedAt">,
   nowMs: number | null,
   windowMs: number = HOTBED_RECENTLY_COMPLETED_WINDOW_MS,
 ): boolean {
-  if (!isHotbedCommandCompleted(command)) return false;
   if (nowMs === null || !Number.isFinite(nowMs) || nowMs <= 0) return false;
   if (command.endedAt === undefined || !Number.isFinite(command.endedAt) || command.endedAt <= 0) {
     return false;
@@ -65,7 +69,7 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
   }
 }
 
-export function hotbedCommandTitle(command: HotbedThreadCommand): string {
+export function hotbedCommandTitle(command: HotbedAnyThreadCommand): string {
   const description = command.description?.trim();
   if (description) return description;
   const firstLine = command.argv
@@ -76,7 +80,10 @@ export function hotbedCommandTitle(command: HotbedThreadCommand): string {
   return command.id;
 }
 
-export function hotbedCommandStateLabel(state: HotbedCommandState, resolve: M = mSource): string {
+export function hotbedCommandStateLabel(
+  state: HotbedAnyCommandState,
+  resolve: M = mSource,
+): string {
   switch (state) {
     case "running":
       return resolve(msg({ context: "Hotbed command state" })`Running`);
@@ -142,7 +149,7 @@ export function hotbedCommandProgressSummary(
 }
 
 export function hotbedCommandElapsedMs(
-  command: HotbedThreadCommand,
+  command: HotbedAnyThreadCommand,
   nowMs: number | null,
 ): number | null {
   // Paused/parked payloads do not carry a pause timestamp, so wall-clock elapsed would be misleading.
@@ -154,7 +161,7 @@ export function hotbedCommandElapsedMs(
   return Math.max(0, nowMs - since);
 }
 
-export function hotbedCommandDurationMs(command: HotbedThreadCommand): number | null {
+export function hotbedCommandDurationMs(command: HotbedAnyThreadCommand): number | null {
   if (!isHotbedCommandCompleted(command)) return null;
   if (command.endedAt === undefined || !Number.isFinite(command.endedAt) || command.endedAt <= 0) {
     return null;
@@ -165,7 +172,7 @@ export function hotbedCommandDurationMs(command: HotbedThreadCommand): number | 
 }
 
 export function hotbedCommandStaticSubtitle(
-  command: HotbedThreadCommand,
+  command: HotbedAnyThreadCommand,
   resolve: M = mSource,
   options?: { readonly includeProgressValue?: boolean },
 ): string {
@@ -193,7 +200,7 @@ export function hotbedCommandStaticSubtitle(
 }
 
 export function hotbedCommandSubtitle(
-  command: HotbedThreadCommand,
+  command: HotbedAnyThreadCommand,
   nowMs: number | null,
   resolve: M = mSource,
   options?: { readonly includeProgressValue?: boolean },
@@ -210,10 +217,7 @@ export function hotbedCommandSubtitle(
   return parts.join(" · ");
 }
 
-function compareActiveCommands(
-  left: HotbedThreadCommand & { readonly state: HotbedActiveCommandState },
-  right: HotbedThreadCommand & { readonly state: HotbedActiveCommandState },
-): number {
+function compareActiveCommands(left: HotbedThreadCommand, right: HotbedThreadCommand): number {
   const stateDiff = ACTIVE_STATE_PRIORITY[left.state] - ACTIVE_STATE_PRIORITY[right.state];
   if (stateDiff !== 0) return stateDiff;
   const leftAt = left.startedAt ?? left.queuedAt ?? Number.MAX_SAFE_INTEGER;
@@ -222,7 +226,10 @@ function compareActiveCommands(
   return left.id.localeCompare(right.id);
 }
 
-function compareCompletedCommands(left: HotbedThreadCommand, right: HotbedThreadCommand): number {
+function compareCompletedCommands(
+  left: HotbedCompletedThreadCommand,
+  right: HotbedCompletedThreadCommand,
+): number {
   const leftAt = left.endedAt ?? left.startedAt ?? left.queuedAt ?? 0;
   const rightAt = right.endedAt ?? right.startedAt ?? right.queuedAt ?? 0;
   if (rightAt !== leftAt) return rightAt - leftAt;
@@ -231,27 +238,25 @@ function compareCompletedCommands(left: HotbedThreadCommand, right: HotbedThread
 
 export interface PartitionedHotbedThreadCommands {
   /** Active commands plus commands that finished within the recent grace window. */
-  readonly current: ReadonlyArray<HotbedThreadCommand>;
+  readonly current: ReadonlyArray<HotbedAnyThreadCommand>;
   /** Older completed commands shown inside the collapsible Completed section, newest first. */
-  readonly completed: ReadonlyArray<HotbedThreadCommand>;
+  readonly completed: ReadonlyArray<HotbedCompletedThreadCommand>;
   /** Milliseconds until the next recently-completed command ages into `completed`, or null. */
   readonly nextTransitionMs: number | null;
 }
 
 export function partitionHotbedThreadCommands(
-  commands: ReadonlyArray<HotbedThreadCommand>,
+  input: Pick<HotbedThreadCommandsResult, "commands" | "completedCommands"> | null | undefined,
   nowMs: number | null,
   windowMs: number = HOTBED_RECENTLY_COMPLETED_WINDOW_MS,
 ): PartitionedHotbedThreadCommands {
-  const active: Array<HotbedThreadCommand & { readonly state: HotbedActiveCommandState }> = [];
-  const recentlyCompleted: HotbedThreadCommand[] = [];
-  const completed: HotbedThreadCommand[] = [];
+  const active = [...(input?.commands ?? [])];
+  const recentlyCompleted: HotbedCompletedThreadCommand[] = [];
+  const completed: HotbedCompletedThreadCommand[] = [];
   let nextTransitionMs: number | null = null;
 
-  for (const command of commands) {
-    if (isHotbedCommandActive(command)) {
-      active.push(command);
-    } else if (isHotbedCommandRecentlyCompleted(command, nowMs, windowMs)) {
+  for (const command of input?.completedCommands ?? []) {
+    if (isHotbedCommandRecentlyCompleted(command, nowMs, windowMs)) {
       recentlyCompleted.push(command);
       if (nowMs !== null && command.endedAt !== undefined) {
         const remaining = Math.max(1, Math.ceil(command.endedAt + windowMs - nowMs));
@@ -283,7 +288,7 @@ export interface HotbedTransitionTimers<Handle = ReturnType<typeof setTimeout>> 
 export interface HotbedTransitionClock {
   readonly snapshot: () => number;
   readonly subscribe: <Handle = ReturnType<typeof setTimeout>>(
-    commands: ReadonlyArray<HotbedThreadCommand>,
+    completedCommands: ReadonlyArray<HotbedCompletedThreadCommand>,
     toServerNow: (localMs: number) => number,
     onChange: () => void,
     timers?: HotbedTransitionTimers<Handle>,
@@ -292,7 +297,7 @@ export interface HotbedTransitionClock {
 
 /**
  * External-store clock that wakes subscribers only when a recently completed Hotbed command
- * ages past the grace window (or when incoming commands make the previous snapshot stale).
+ * ages past the grace window (or when incoming completed commands make the previous snapshot stale).
  */
 export function createHotbedTransitionClock(
   now: () => number = () => deadlineAfter(0),
@@ -301,7 +306,7 @@ export function createHotbedTransitionClock(
   return {
     snapshot: () => snapshotMs,
     subscribe: <Handle = ReturnType<typeof setTimeout>>(
-      commands: ReadonlyArray<HotbedThreadCommand>,
+      completedCommands: ReadonlyArray<HotbedCompletedThreadCommand>,
       toServerNow: (localMs: number) => number,
       onChange: () => void,
       timers?: HotbedTransitionTimers<Handle>,
@@ -312,7 +317,7 @@ export function createHotbedTransitionClock(
       const currentNow = now();
       const liveServerNow = toServerNow(currentNow);
       const staleServerNow = toServerNow(snapshotMs);
-      const stale = commands.some(
+      const stale = completedCommands.some(
         (cmd) =>
           isHotbedCommandRecentlyCompleted(cmd, liveServerNow) !==
           isHotbedCommandRecentlyCompleted(cmd, staleServerNow),
@@ -323,7 +328,10 @@ export function createHotbedTransitionClock(
       }
       const arm = () => {
         if (disposed) return;
-        const { nextTransitionMs } = partitionHotbedThreadCommands(commands, toServerNow(now()));
+        const { nextTransitionMs } = partitionHotbedThreadCommands(
+          { commands: [], completedCommands },
+          toServerNow(now()),
+        );
         if (nextTransitionMs === null) return;
         timer = resolvedTimers.setTimeout(() => {
           timer = null;
@@ -346,11 +354,11 @@ export function createHotbedTransitionClock(
 }
 
 export function sortHotbedThreadCommands(
-  commands: ReadonlyArray<HotbedThreadCommand>,
-): ReadonlyArray<HotbedThreadCommand> {
+  commands: ReadonlyArray<HotbedAnyThreadCommand>,
+): ReadonlyArray<HotbedAnyThreadCommand> {
   if (commands.length <= 1) return commands;
-  const active: Array<HotbedThreadCommand & { readonly state: HotbedActiveCommandState }> = [];
-  const completed: HotbedThreadCommand[] = [];
+  const active: HotbedThreadCommand[] = [];
+  const completed: HotbedCompletedThreadCommand[] = [];
   for (const command of commands) {
     if (isHotbedCommandActive(command)) {
       active.push(command);
@@ -363,7 +371,7 @@ export function sortHotbedThreadCommands(
   return [...active, ...completed];
 }
 
-export function hotbedCommandExternalUrl(command: HotbedThreadCommand): string | null {
+export function hotbedCommandExternalUrl(command: HotbedAnyThreadCommand): string | null {
   return safeHttpUrl(command.cockpitUrl) ?? safeHttpUrl(command.url);
 }
 

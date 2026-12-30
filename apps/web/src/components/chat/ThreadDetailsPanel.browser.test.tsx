@@ -797,6 +797,8 @@ it("shows Hotbed Commands with a grace window for recently completed commands an
           startedAt: now - 30_000,
           cockpitUrl: "https://hotbed.semistrict.com/commands/live-1",
         },
+      ],
+      completedCommands: [
         {
           id: "just-done",
           description: "Verify warm-root storage",

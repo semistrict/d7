@@ -1,7 +1,9 @@
 import {
+  HotbedAnyCommandState,
   HotbedCommandError,
-  HotbedCommandState,
+  type HotbedAnyThreadCommand,
   type HotbedCommandProgress,
+  type HotbedCompletedThreadCommand,
   type HotbedStopCommandInput,
   type HotbedThreadCommand,
   type HotbedThreadCommandsInput,
@@ -61,7 +63,7 @@ const RawCommand = Schema.Struct({
   description: Schema.optionalKey(Schema.NullOr(Schema.String)),
   argv: Schema.optionalKey(Schema.NullOr(Schema.String)),
   kind: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  state: HotbedCommandState,
+  state: HotbedAnyCommandState,
   exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   url: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -156,11 +158,11 @@ function normalizeTimestamp(value: number | string | null | undefined): number |
   return undefined;
 }
 
-function isCompletedState(state: HotbedCommandState): boolean {
-  return state === "succeeded" || state === "failed" || state === "cancelled";
+function isCompletedCommand(cmd: HotbedAnyThreadCommand): cmd is HotbedCompletedThreadCommand {
+  return cmd.state === "succeeded" || cmd.state === "failed" || cmd.state === "cancelled";
 }
 
-function normalizeCommand(raw: typeof RawCommand.Type): HotbedThreadCommand | null {
+function normalizeCommand(raw: typeof RawCommand.Type): HotbedAnyThreadCommand | null {
   const id = nonEmpty(raw.id);
   if (!id) return null;
   const workspaceId = nonEmpty(raw.workspaceId);
@@ -168,39 +170,51 @@ function normalizeCommand(raw: typeof RawCommand.Type): HotbedThreadCommand | nu
   const description = nonEmpty(raw.description);
   const argv = nonEmpty(raw.argv);
   const kind = nonEmpty(raw.kind);
-  const exitCode =
-    typeof raw.exitCode === "number" && Number.isFinite(raw.exitCode) ? raw.exitCode : undefined;
   const url = nonEmpty(raw.url);
   const reason = nonEmpty(raw.reason);
   const progress = normalizeProgress(raw.progress);
   const queuedAt = normalizeTimestamp(raw.queuedAt);
   const startedAt = normalizeTimestamp(raw.startedAt);
-  const endedAt = normalizeTimestamp(raw.endedAt);
   const cockpitUrl = nonEmpty(raw.cockpitUrl);
-  return {
+  const base = {
     id,
-    state: raw.state,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(node !== undefined ? { node } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(argv !== undefined ? { argv } : {}),
     ...(kind !== undefined ? { kind } : {}),
-    ...(exitCode !== undefined ? { exitCode } : {}),
     ...(url !== undefined ? { url } : {}),
     ...(reason !== undefined ? { reason } : {}),
     ...(progress !== undefined ? { progress } : {}),
     ...(queuedAt !== undefined ? { queuedAt } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
-    ...(endedAt !== undefined ? { endedAt } : {}),
     ...(cockpitUrl !== undefined ? { cockpitUrl } : {}),
+  };
+  if (raw.state === "succeeded" || raw.state === "failed" || raw.state === "cancelled") {
+    const exitCode =
+      typeof raw.exitCode === "number" && Number.isFinite(raw.exitCode) ? raw.exitCode : undefined;
+    const endedAt = normalizeTimestamp(raw.endedAt);
+    return {
+      ...base,
+      state: raw.state,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(endedAt !== undefined ? { endedAt } : {}),
+    };
+  }
+  return {
+    ...base,
+    state: raw.state,
   };
 }
 
 function mergeSessionAndHistoryCommands(
-  sessionCommands: ReadonlyArray<HotbedThreadCommand>,
-  historyCommands: ReadonlyArray<HotbedThreadCommand>,
-): ReadonlyArray<HotbedThreadCommand> {
-  const byId = new Map<string, HotbedThreadCommand>();
+  sessionCommands: ReadonlyArray<HotbedAnyThreadCommand>,
+  historyCommands: ReadonlyArray<HotbedCompletedThreadCommand>,
+): {
+  readonly commands: ReadonlyArray<HotbedThreadCommand>;
+  readonly completedCommands: ReadonlyArray<HotbedCompletedThreadCommand>;
+} {
+  const byId = new Map<string, HotbedAnyThreadCommand>();
   for (const cmd of sessionCommands) {
     byId.set(cmd.id, cmd);
   }
@@ -212,13 +226,13 @@ function mergeSessionAndHistoryCommands(
     }
     // Terminal states are absorbing: if ps -e already saw completion while a parallel session status
     // call still reported active, take the terminal state while preserving any richer metadata.
-    if (!isCompletedState(existing.state) && isCompletedState(hist.state)) {
+    if (!isCompletedCommand(existing)) {
       byId.set(hist.id, {
         ...existing,
         ...hist,
         ...(hist.node === undefined && existing.node !== undefined ? { node: existing.node } : {}),
       });
-    } else if (isCompletedState(existing.state)) {
+    } else {
       byId.set(hist.id, {
         ...hist,
         ...existing,
@@ -227,9 +241,9 @@ function mergeSessionAndHistoryCommands(
     }
   }
   const active: HotbedThreadCommand[] = [];
-  const completed: HotbedThreadCommand[] = [];
+  const completed: HotbedCompletedThreadCommand[] = [];
   for (const cmd of byId.values()) {
-    if (isCompletedState(cmd.state)) {
+    if (isCompletedCommand(cmd)) {
       completed.push(cmd);
     } else {
       active.push(cmd);
@@ -241,7 +255,10 @@ function mergeSessionAndHistoryCommands(
     if (rightAt !== leftAt) return rightAt - leftAt;
     return left.id.localeCompare(right.id);
   });
-  return [...active, ...completed.slice(0, HOTBED_ENDED_HISTORY_LIMIT)];
+  return {
+    commands: active,
+    completedCommands: completed.slice(0, HOTBED_ENDED_HISTORY_LIMIT),
+  };
 }
 
 function mapRunnerError(
@@ -339,14 +356,21 @@ const make = Effect.gen(function* () {
   const readSessionStatus = Effect.fn("HotbedCommands.readSessionStatus")(function* (
     threadId: ThreadId,
     env: NodeJS.ProcessEnv,
-  ): Effect.fn.Return<HotbedThreadCommandsResult, HotbedCommandError> {
+  ): Effect.fn.Return<
+    {
+      readonly sessionId: string | null;
+      readonly cockpitUrl: string | null;
+      readonly commands: ReadonlyArray<HotbedAnyThreadCommand>;
+    },
+    HotbedCommandError
+  > {
     if (!command) return EMPTY_RESULT;
     const result = yield* runner
       .run({
         command,
         args: ["session", "status", "--t3code-thread-id", threadId, "--jq", SESSION_STATUS_JQ],
         env,
-        timeout: "6 seconds",
+        timeout: "5 seconds",
         maxOutputBytes: 64 * 1024,
       })
       .pipe(Effect.catch((error) => mapRunnerError("session status", error)));
@@ -366,14 +390,14 @@ const make = Effect.gen(function* () {
     const cockpitUrl = nonEmpty(decoded.value.cockpitUrl) ?? null;
     const commands = (decoded.value.commands ?? [])
       .map(normalizeCommand)
-      .filter((entry): entry is HotbedThreadCommand => entry !== null);
+      .filter((entry): entry is HotbedAnyThreadCommand => entry !== null);
     return { sessionId, cockpitUrl, commands };
   });
 
   const readSessionHistory = Effect.fn("HotbedCommands.readSessionHistory")(function* (
     sessionId: string,
     env: NodeJS.ProcessEnv,
-  ): Effect.fn.Return<ReadonlyArray<HotbedThreadCommand>> {
+  ): Effect.fn.Return<ReadonlyArray<HotbedCompletedThreadCommand>> {
     if (!command) return [];
     const result = yield* runner
       .run({
@@ -389,7 +413,8 @@ const make = Effect.gen(function* () {
           PS_HISTORY_JQ,
         ],
         env,
-        timeout: "6 seconds",
+        // Keep status + history under the client's 8s RPC timeout even on a cold first poll.
+        timeout: "2500 millis",
         maxOutputBytes: 64 * 1024,
       })
       .pipe(
@@ -406,7 +431,10 @@ const make = Effect.gen(function* () {
     if (decoded._tag === "None") return [];
     return (decoded.value.commands ?? [])
       .map(normalizeCommand)
-      .filter((entry): entry is HotbedThreadCommand => entry !== null);
+      .filter(
+        (entry): entry is HotbedCompletedThreadCommand =>
+          entry !== null && isCompletedCommand(entry),
+      );
   });
 
   const readThreadCommands = Effect.fn("HotbedCommands.readThreadCommands")(function* (
@@ -415,29 +443,38 @@ const make = Effect.gen(function* () {
     if (!command) return EMPTY_RESULT;
     const env = yield* commandEnv;
     const cachedSessionId = lastSessionByThread.get(threadId);
+    let status: {
+      readonly sessionId: string | null;
+      readonly cockpitUrl: string | null;
+      readonly commands: ReadonlyArray<HotbedAnyThreadCommand>;
+    };
+    let history: ReadonlyArray<HotbedCompletedThreadCommand>;
     if (cachedSessionId !== undefined) {
-      const [status, prefetchedHistory] = yield* Effect.all(
+      const [nextStatus, prefetchedHistory] = yield* Effect.all(
         [readSessionStatus(threadId, env), readSessionHistory(cachedSessionId, env)],
         { concurrency: 2 },
       );
+      status = nextStatus;
       rememberThreadSession(threadId, status.sessionId);
-      if (status.sessionId === null) return status;
-      const history =
+      if (status.sessionId === null) return EMPTY_RESULT;
+      history =
         status.sessionId === cachedSessionId
           ? prefetchedHistory
           : yield* readSessionHistory(status.sessionId, env);
-      return {
-        ...status,
-        commands: mergeSessionAndHistoryCommands(status.commands, history),
-      };
+    } else {
+      status = yield* readSessionStatus(threadId, env);
+      rememberThreadSession(threadId, status.sessionId);
+      if (status.sessionId === null) return EMPTY_RESULT;
+      history = yield* readSessionHistory(status.sessionId, env);
     }
-    const status = yield* readSessionStatus(threadId, env);
-    rememberThreadSession(threadId, status.sessionId);
-    if (status.sessionId === null) return status;
-    const history = yield* readSessionHistory(status.sessionId, env);
+    const merged = mergeSessionAndHistoryCommands(status.commands, history);
     return {
-      ...status,
-      commands: mergeSessionAndHistoryCommands(status.commands, history),
+      sessionId: status.sessionId,
+      cockpitUrl: status.cockpitUrl,
+      commands: merged.commands,
+      ...(merged.completedCommands.length > 0
+        ? { completedCommands: merged.completedCommands }
+        : {}),
     };
   });
 

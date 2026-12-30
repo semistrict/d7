@@ -226,6 +226,8 @@ describe("HotbedCommands", () => {
               startedAt: 1700000001000,
               cockpitUrl: "https://hotbed.semistrict.com/commands/intel-2h-full-ir6b",
             },
+          ],
+          completedCommands: [
             {
               id: "just-failed-1",
               workspaceId: "4sgsnkbz",
@@ -299,7 +301,8 @@ describe("HotbedCommands", () => {
         const result = yield* service.getThreadCommands({
           threadId: ThreadId.make("thread-ps-err"),
         });
-        expect(result.commands).toEqual([
+        expect(result.commands).toEqual([]);
+        expect(result.completedCommands).toEqual([
           {
             id: "just-done-1",
             state: "succeeded",
