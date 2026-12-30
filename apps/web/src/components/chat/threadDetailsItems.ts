@@ -23,7 +23,7 @@ export const THREAD_DETAILS_ITEMS = [
   },
   {
     id: "hotbed",
-    label: msg({ context: "thread details item: running Hotbed commands" })`Hotbed`,
+    label: msg({ context: "thread details item: Hotbed commands" })`Hotbed Commands`,
     defaultVisible: true,
   },
   {
@@ -123,7 +123,7 @@ export const THREAD_DETAILS_BLOCKS = [
   {
     id: "hotbed",
     group: null,
-    label: msg({ context: "thread details item: running Hotbed commands" })`Hotbed`,
+    label: msg({ context: "thread details item: Hotbed commands" })`Hotbed Commands`,
   },
   {
     id: "reviews",

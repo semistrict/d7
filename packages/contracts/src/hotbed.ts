@@ -2,7 +2,18 @@ import * as Schema from "effect/Schema";
 
 import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const HotbedCommandState = Schema.Literals(["queued", "running", "parked", "paused"]);
+export const HotbedActiveCommandState = Schema.Literals(["queued", "running", "parked", "paused"]);
+export type HotbedActiveCommandState = typeof HotbedActiveCommandState.Type;
+
+export const HotbedCommandState = Schema.Literals([
+  "queued",
+  "running",
+  "parked",
+  "paused",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
 export type HotbedCommandState = typeof HotbedCommandState.Type;
 
 export const HotbedCommandProgress = Schema.Struct({
@@ -23,11 +34,13 @@ export const HotbedThreadCommand = Schema.Struct({
   argv: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.String),
   state: HotbedCommandState,
+  exitCode: Schema.optionalKey(Schema.Number),
   url: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
   progress: Schema.optionalKey(HotbedCommandProgress),
   queuedAt: Schema.optionalKey(Schema.Number),
   startedAt: Schema.optionalKey(Schema.Number),
+  endedAt: Schema.optionalKey(Schema.Number),
   cockpitUrl: Schema.optionalKey(Schema.String),
 });
 export type HotbedThreadCommand = typeof HotbedThreadCommand.Type;

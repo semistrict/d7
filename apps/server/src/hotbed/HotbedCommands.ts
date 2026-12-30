@@ -32,10 +32,18 @@ const MAX_ERROR_DETAIL_CHARS = 200;
 const HOTBED_TOKEN_HIT_TTL_MS = 60_000;
 const HOTBED_TOKEN_MISS_TTL_MS = 15_000;
 const HOTBED_TOKEN_JQ = "{controller,token}";
+const HOTBED_ENDED_HISTORY_LIMIT = 30;
+const MAX_CACHED_THREAD_SESSIONS = 256;
 
-// Project live commands and bound argv so large inline scripts never blow past maxOutputBytes.
+// Project live + recently ended commands and bound argv so large inline scripts never blow past maxOutputBytes.
 const SESSION_STATUS_JQ =
-  '{id,cockpitUrl,commands:[(.commands // [])[] | select(.state == "running" or .state == "queued" or .state == "paused" or .state == "parked") | {id,workspaceId,node,description,argv:((.argv // "")[0:240]),kind,state,url,reason,progress,queuedAt,startedAt,cockpitUrl}]}';
+  '{id,cockpitUrl,commands:[(.commands // [])[] | select(.state == "running" or .state == "queued" or .state == "paused" or .state == "parked" or .state == "succeeded" or .state == "failed" or .state == "cancelled") | {id,workspaceId,node,description,argv:((.argv // "")[0:240]),kind,state,exitCode,url,reason,progress,queuedAt,startedAt,endedAt,cockpitUrl}]}';
+
+// `hotbed session status` only keeps just-ended commands briefly; `hotbed ps -e` supplies recent ended history.
+const PS_HISTORY_JQ =
+  '{commands:[(.commands // [])[] | {id,workspaceId,node:(.placement.hostname // null),description,argv:((.argv // "")[0:240]),kind,state:((.state // "") | sub("^COMMAND_STATE_";"") | ascii_downcase | if . == "canceled" then "cancelled" else . end),exitCode,url,reason,queuedAt:(if .queuedAt == null then null else (.queuedAt | tonumber?) end),startedAt:(if .startedAt == null then null else (.startedAt | tonumber?) end),endedAt:(if .endedAt == null then null else (.endedAt | tonumber?) end),cockpitUrl} | select(.state == "succeeded" or .state == "failed" or .state == "cancelled")]}';
+
+const RawTimestamp = Schema.NullOr(Schema.Union([Schema.Number, Schema.String]));
 
 const RawProgress = Schema.Struct({
   status: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -54,17 +62,23 @@ const RawCommand = Schema.Struct({
   argv: Schema.optionalKey(Schema.NullOr(Schema.String)),
   kind: Schema.optionalKey(Schema.NullOr(Schema.String)),
   state: HotbedCommandState,
+  exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   url: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
   progress: Schema.optionalKey(Schema.NullOr(RawProgress)),
-  queuedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-  startedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  queuedAt: Schema.optionalKey(RawTimestamp),
+  startedAt: Schema.optionalKey(RawTimestamp),
+  endedAt: Schema.optionalKey(RawTimestamp),
   cockpitUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 const RawSessionStatus = Schema.Struct({
   id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   cockpitUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  commands: Schema.optionalKey(Schema.NullOr(Schema.Array(RawCommand))),
+});
+
+const RawPsHistory = Schema.Struct({
   commands: Schema.optionalKey(Schema.NullOr(Schema.Array(RawCommand))),
 });
 
@@ -79,6 +93,7 @@ const RawCliError = Schema.Struct({
 });
 
 const decodeSessionStatus = Schema.decodeUnknownOption(Schema.fromJsonString(RawSessionStatus));
+const decodePsHistory = Schema.decodeUnknownOption(Schema.fromJsonString(RawPsHistory));
 const decodeCliError = Schema.decodeUnknownOption(Schema.fromJsonString(RawCliError));
 
 function nonEmpty(value: string | null | undefined): string | undefined {
@@ -130,6 +145,21 @@ function normalizeProgress(
   };
 }
 
+function normalizeTimestamp(value: number | string | null | undefined): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value === "string") {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function isCompletedState(state: HotbedCommandState): boolean {
+  return state === "succeeded" || state === "failed" || state === "cancelled";
+}
+
 function normalizeCommand(raw: typeof RawCommand.Type): HotbedThreadCommand | null {
   const id = nonEmpty(raw.id);
   if (!id) return null;
@@ -138,17 +168,14 @@ function normalizeCommand(raw: typeof RawCommand.Type): HotbedThreadCommand | nu
   const description = nonEmpty(raw.description);
   const argv = nonEmpty(raw.argv);
   const kind = nonEmpty(raw.kind);
+  const exitCode =
+    typeof raw.exitCode === "number" && Number.isFinite(raw.exitCode) ? raw.exitCode : undefined;
   const url = nonEmpty(raw.url);
   const reason = nonEmpty(raw.reason);
   const progress = normalizeProgress(raw.progress);
-  const queuedAt =
-    typeof raw.queuedAt === "number" && Number.isFinite(raw.queuedAt) && raw.queuedAt > 0
-      ? raw.queuedAt
-      : undefined;
-  const startedAt =
-    typeof raw.startedAt === "number" && Number.isFinite(raw.startedAt) && raw.startedAt > 0
-      ? raw.startedAt
-      : undefined;
+  const queuedAt = normalizeTimestamp(raw.queuedAt);
+  const startedAt = normalizeTimestamp(raw.startedAt);
+  const endedAt = normalizeTimestamp(raw.endedAt);
   const cockpitUrl = nonEmpty(raw.cockpitUrl);
   return {
     id,
@@ -158,13 +185,63 @@ function normalizeCommand(raw: typeof RawCommand.Type): HotbedThreadCommand | nu
     ...(description !== undefined ? { description } : {}),
     ...(argv !== undefined ? { argv } : {}),
     ...(kind !== undefined ? { kind } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
     ...(url !== undefined ? { url } : {}),
     ...(reason !== undefined ? { reason } : {}),
     ...(progress !== undefined ? { progress } : {}),
     ...(queuedAt !== undefined ? { queuedAt } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(endedAt !== undefined ? { endedAt } : {}),
     ...(cockpitUrl !== undefined ? { cockpitUrl } : {}),
   };
+}
+
+function mergeSessionAndHistoryCommands(
+  sessionCommands: ReadonlyArray<HotbedThreadCommand>,
+  historyCommands: ReadonlyArray<HotbedThreadCommand>,
+): ReadonlyArray<HotbedThreadCommand> {
+  const byId = new Map<string, HotbedThreadCommand>();
+  for (const cmd of sessionCommands) {
+    byId.set(cmd.id, cmd);
+  }
+  for (const hist of historyCommands) {
+    const existing = byId.get(hist.id);
+    if (existing === undefined) {
+      byId.set(hist.id, hist);
+      continue;
+    }
+    // Terminal states are absorbing: if ps -e already saw completion while a parallel session status
+    // call still reported active, take the terminal state while preserving any richer metadata.
+    if (!isCompletedState(existing.state) && isCompletedState(hist.state)) {
+      byId.set(hist.id, {
+        ...existing,
+        ...hist,
+        ...(hist.node === undefined && existing.node !== undefined ? { node: existing.node } : {}),
+      });
+    } else if (isCompletedState(existing.state)) {
+      byId.set(hist.id, {
+        ...hist,
+        ...existing,
+        ...(existing.node === undefined && hist.node !== undefined ? { node: hist.node } : {}),
+      });
+    }
+  }
+  const active: HotbedThreadCommand[] = [];
+  const completed: HotbedThreadCommand[] = [];
+  for (const cmd of byId.values()) {
+    if (isCompletedState(cmd.state)) {
+      completed.push(cmd);
+    } else {
+      active.push(cmd);
+    }
+  }
+  completed.sort((left, right) => {
+    const leftAt = left.endedAt ?? left.startedAt ?? left.queuedAt ?? 0;
+    const rightAt = right.endedAt ?? right.startedAt ?? right.queuedAt ?? 0;
+    if (rightAt !== leftAt) return rightAt - leftAt;
+    return left.id.localeCompare(right.id);
+  });
+  return [...active, ...completed.slice(0, HOTBED_ENDED_HISTORY_LIMIT)];
 }
 
 function mapRunnerError(
@@ -233,11 +310,22 @@ const make = Effect.gen(function* () {
     ThreadId,
     Deferred.Deferred<HotbedThreadCommandsResult, HotbedCommandError>
   >();
+  const lastSessionByThread = new Map<ThreadId, string>();
   let cachedAuth: {
     readonly value: HotbedControllerAuth | null;
     readonly expiresAt: number;
   } | null = null;
   let authInFlight: Deferred.Deferred<HotbedControllerAuth | null> | null = null;
+
+  const rememberThreadSession = (threadId: ThreadId, sessionId: string | null) => {
+    lastSessionByThread.delete(threadId);
+    if (sessionId === null) return;
+    if (lastSessionByThread.size >= MAX_CACHED_THREAD_SESSIONS) {
+      const oldest = lastSessionByThread.keys().next().value;
+      if (oldest !== undefined) lastSessionByThread.delete(oldest);
+    }
+    lastSessionByThread.set(threadId, sessionId);
+  };
 
   const commandEnv = Effect.gen(function* () {
     const controller = yield* resolveController();
@@ -248,11 +336,11 @@ const make = Effect.gen(function* () {
     return env;
   });
 
-  const readThreadCommands = Effect.fn("HotbedCommands.readThreadCommands")(function* (
+  const readSessionStatus = Effect.fn("HotbedCommands.readSessionStatus")(function* (
     threadId: ThreadId,
+    env: NodeJS.ProcessEnv,
   ): Effect.fn.Return<HotbedThreadCommandsResult, HotbedCommandError> {
     if (!command) return EMPTY_RESULT;
-    const env = yield* commandEnv;
     const result = yield* runner
       .run({
         command,
@@ -280,6 +368,77 @@ const make = Effect.gen(function* () {
       .map(normalizeCommand)
       .filter((entry): entry is HotbedThreadCommand => entry !== null);
     return { sessionId, cockpitUrl, commands };
+  });
+
+  const readSessionHistory = Effect.fn("HotbedCommands.readSessionHistory")(function* (
+    sessionId: string,
+    env: NodeJS.ProcessEnv,
+  ): Effect.fn.Return<ReadonlyArray<HotbedThreadCommand>> {
+    if (!command) return [];
+    const result = yield* runner
+      .run({
+        command,
+        args: [
+          "ps",
+          "-s",
+          sessionId,
+          "-e",
+          "-n",
+          String(HOTBED_ENDED_HISTORY_LIMIT),
+          "--jq",
+          PS_HISTORY_JQ,
+        ],
+        env,
+        timeout: "6 seconds",
+        maxOutputBytes: 64 * 1024,
+      })
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Hotbed ps history failed", {
+            sessionId,
+            errorTag: error._tag,
+            errorMessage: error.message,
+          }).pipe(Effect.as(null)),
+        ),
+      );
+    if (result === null || result.code !== 0) return [];
+    const decoded = decodePsHistory(result.stdout.trim());
+    if (decoded._tag === "None") return [];
+    return (decoded.value.commands ?? [])
+      .map(normalizeCommand)
+      .filter((entry): entry is HotbedThreadCommand => entry !== null);
+  });
+
+  const readThreadCommands = Effect.fn("HotbedCommands.readThreadCommands")(function* (
+    threadId: ThreadId,
+  ): Effect.fn.Return<HotbedThreadCommandsResult, HotbedCommandError> {
+    if (!command) return EMPTY_RESULT;
+    const env = yield* commandEnv;
+    const cachedSessionId = lastSessionByThread.get(threadId);
+    if (cachedSessionId !== undefined) {
+      const [status, prefetchedHistory] = yield* Effect.all(
+        [readSessionStatus(threadId, env), readSessionHistory(cachedSessionId, env)],
+        { concurrency: 2 },
+      );
+      rememberThreadSession(threadId, status.sessionId);
+      if (status.sessionId === null) return status;
+      const history =
+        status.sessionId === cachedSessionId
+          ? prefetchedHistory
+          : yield* readSessionHistory(status.sessionId, env);
+      return {
+        ...status,
+        commands: mergeSessionAndHistoryCommands(status.commands, history),
+      };
+    }
+    const status = yield* readSessionStatus(threadId, env);
+    rememberThreadSession(threadId, status.sessionId);
+    if (status.sessionId === null) return status;
+    const history = yield* readSessionHistory(status.sessionId, env);
+    return {
+      ...status,
+      commands: mergeSessionAndHistoryCommands(status.commands, history),
+    };
   });
 
   const getThreadCommands = Effect.fn("HotbedCommands.getThreadCommands")(function* (

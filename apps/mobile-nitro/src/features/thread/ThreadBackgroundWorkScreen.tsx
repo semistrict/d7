@@ -2,13 +2,17 @@ import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  HOTBED_COMPLETED_INITIAL_COUNT,
+  HOTBED_COMPLETED_PAGE_COUNT,
+  createHotbedTransitionClock,
   findHotbedPreviewTab,
   hotbedCommandExternalUrl,
   hotbedCommandProgressBar,
   hotbedCommandSubtitle,
   hotbedCommandTitle,
   hotbedSessionExternalUrl,
-  sortHotbedThreadCommands,
+  isHotbedCommandActive,
+  partitionHotbedThreadCommands,
 } from "@t3tools/client-runtime/hotbed-commands";
 import {
   buildCloudReviewPullRequestCandidates,
@@ -62,7 +66,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, part, plural } from "gt-i18n";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -111,6 +115,7 @@ const REVIEW_LABELS = {
 } as const;
 
 const NO_TASKS: ReadonlyArray<PendingBackgroundWorkTask> = [];
+const EMPTY_HOTBED_COMMANDS: ReadonlyArray<HotbedThreadCommand> = [];
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile-nitro:background-work:hotbed:idle"));
@@ -131,9 +136,126 @@ function HotbedCommandSubtitle(props: {
   const subtitle = hotbedCommandSubtitle(props.command, nowMs, m, { includeProgressValue: false });
   if (!subtitle) return null;
   return (
-    <Text fontSize={12} color={theme.muted} numberOfLines={1}>
+    <Text
+      fontSize={12}
+      color={props.command.state === "failed" ? theme.danger : theme.muted}
+      numberOfLines={1}
+    >
       {subtitle}
     </Text>
+  );
+}
+
+function HotbedCommandRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly command: HotbedThreadCommand;
+  readonly canStop: boolean;
+  readonly stoppingId: string | null;
+  readonly onOpen: (url: string) => void;
+  readonly onStop: (command: HotbedThreadCommand) => void;
+}) {
+  const theme = useTheme();
+  const { command } = props;
+  const active = isHotbedCommandActive(command);
+  const title = hotbedCommandTitle(command);
+  const url = hotbedCommandExternalUrl(command);
+  const progressBar = active ? hotbedCommandProgressBar(command.progress) : null;
+  const iconName = active
+    ? "terminal"
+    : command.state === "succeeded"
+      ? "checkmark.circle"
+      : command.state === "failed"
+        ? "xmark.circle"
+        : "slash.circle";
+  const iconColor =
+    command.state === "running" || command.state === "succeeded"
+      ? theme.done
+      : command.state === "queued"
+        ? theme.warning
+        : command.state === "failed"
+          ? theme.danger
+          : theme.muted;
+  return (
+    <View
+      layout={{
+        minHeight: 52,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 6,
+      }}
+    >
+      <Pressable
+        disabled={url === null}
+        onPress={() => {
+          if (url) props.onOpen(url);
+        }}
+        layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
+      >
+        <Icon name={iconName} size={16} color={iconColor} />
+        <View layout={{ flex: 1, gap: 2 }}>
+          <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
+            {title}
+          </Text>
+          <HotbedCommandSubtitle environmentId={props.environmentId} command={command} />
+          {progressBar ? (
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                marginTop: 2,
+              }}
+            >
+              <View
+                layout={{
+                  flex: 1,
+                  height: 4,
+                  overflow: "hidden",
+                  flexDirection: "row",
+                }}
+                style={{ background: theme.subtle, cornerRadius: 2 }}
+              >
+                {progressBar.percent > 0 ? (
+                  <View
+                    layout={{ flex: progressBar.percent }}
+                    style={{
+                      background:
+                        command.state === "running"
+                          ? theme.done
+                          : command.state === "queued"
+                            ? theme.warning
+                            : theme.muted,
+                      cornerRadius: 2,
+                    }}
+                  />
+                ) : null}
+                {progressBar.percent < 100 ? (
+                  <View layout={{ flex: 100 - progressBar.percent }} />
+                ) : null}
+              </View>
+              <Text fontSize={11} color={theme.muted}>
+                {progressBar.label}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+      {props.canStop && active ? (
+        <Pressable
+          disabled={props.stoppingId !== null}
+          onPress={() => props.onStop(command)}
+          layout={{
+            minHeight: 40,
+            minWidth: 40,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <Icon name="stop.fill" size={14} color={theme.danger} />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 const COLLAPSED_WATCHES = 3;
@@ -712,7 +834,31 @@ export function ThreadBackgroundWorkScreen() {
   const hotbedData = supportsHotbed ? Option.getOrNull(AsyncResult.value(hotbedResult)) : null;
   const hotbedLoading = supportsHotbed && hotbedResult._tag === "Initial";
   const hotbedFailed = supportsHotbed && hotbedResult._tag === "Failure";
-  const hotbedCommands = hotbedData ? sortHotbedThreadCommands(hotbedData.commands) : [];
+  const [hotbedCompletedExpanded, setHotbedCompletedExpanded] = useState(false);
+  const [hotbedCompletedVisibleCount, setHotbedCompletedVisibleCount] = useState(
+    HOTBED_COMPLETED_INITIAL_COUNT,
+  );
+  const [hotbedClock] = useState(createHotbedTransitionClock);
+  const hotbedCommands = hotbedData?.commands ?? EMPTY_HOTBED_COMMANDS;
+  const hotbedNowMs = useSyncExternalStore(
+    (listener) =>
+      hotbedClock.subscribe(
+        hotbedCommands,
+        (localMs) => toServerClock(environmentId, localMs),
+        listener,
+      ),
+    hotbedClock.snapshot,
+  );
+  const { current: currentHotbedCommands, completed: completedHotbedCommands } =
+    partitionHotbedThreadCommands(hotbedCommands, toServerClock(environmentId, hotbedNowMs));
+  const hotbedCommandsCount = currentHotbedCommands.length + completedHotbedCommands.length;
+  const failedCompletedHotbedCount = completedHotbedCommands.filter(
+    (cmd) => cmd.state === "failed",
+  ).length;
+  const completedHotbedHiddenCount = Math.max(
+    0,
+    completedHotbedCommands.length - hotbedCompletedVisibleCount,
+  );
   const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
     environmentId,
     input: { threadId: threadRef.threadId },
@@ -735,7 +881,7 @@ export function ThreadBackgroundWorkScreen() {
   const { tabs: serverBrowserTabs } = useThreadServerBrowserTabs({
     environmentId,
     threadId: threadRef.threadId,
-    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommands.length > 0,
+    enabled: serverBrowserEnabled && canOpenPreview && hotbedCommandsCount > 0,
   });
   const hotbedSessionUrl = hotbedSessionExternalUrl(hotbedData?.cockpitUrl);
   const canStopHotbed = useAtomValue(
@@ -828,7 +974,7 @@ export function ThreadBackgroundWorkScreen() {
     return {
       empty:
         items === undefined &&
-        hotbedCommands.length === 0 &&
+        hotbedCommandsCount === 0 &&
         cloudReviews.length === 0 &&
         !hotbedLoading &&
         !hotbedFailed,
@@ -843,7 +989,7 @@ export function ThreadBackgroundWorkScreen() {
     };
   }, [
     environmentId,
-    hotbedCommands.length,
+    hotbedCommandsCount,
     cloudReviews.length,
     hotbedFailed,
     hotbedLoading,
@@ -919,7 +1065,7 @@ export function ThreadBackgroundWorkScreen() {
         ) : null}
         {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
         hotbedFailed &&
-        hotbedCommands.length === 0 &&
+        hotbedCommandsCount === 0 &&
         cloudReviews.length === 0 ? (
           <Text
             key="hotbed-error"
@@ -1020,7 +1166,7 @@ export function ThreadBackgroundWorkScreen() {
             onOpen={openPullRequest}
           />
         ) : null}
-        {hotbedCommands.length > 0 ? (
+        {hotbedCommandsCount > 0 ? (
           <View
             key="hotbed"
             layout={{
@@ -1042,7 +1188,7 @@ export function ThreadBackgroundWorkScreen() {
                 gap: 8,
               }}
             >
-              <SectionTitle text={m(msg("Hotbed"))} />
+              <SectionTitle text={m(msg("Hotbed Commands"))} />
               {hotbedData?.sessionId && hotbedSessionUrl ? (
                 <Pressable
                   onPress={() => void openHotbedUrl(hotbedSessionUrl)}
@@ -1060,109 +1206,90 @@ export function ThreadBackgroundWorkScreen() {
                 </Pressable>
               ) : null}
             </View>
-            {hotbedCommands.map((command) => {
-              const title = hotbedCommandTitle(command);
-              const url = hotbedCommandExternalUrl(command);
-              const progressBar = hotbedCommandProgressBar(command.progress);
-              return (
-                <View
-                  key={command.id}
+            {currentHotbedCommands.map((command) => (
+              <HotbedCommandRow
+                key={command.id}
+                environmentId={environmentId}
+                command={command}
+                canStop={canStopHotbed}
+                stoppingId={stoppingHotbedId}
+                onOpen={(url) => void openHotbedUrl(url)}
+                onStop={(cmd) => void stopHotbedCommand(cmd)}
+              />
+            ))}
+            {completedHotbedCommands.length > 0 ? (
+              <View>
+                <Pressable
+                  onPress={() => setHotbedCompletedExpanded((prev) => !prev)}
                   layout={{
-                    minHeight: 52,
+                    minHeight: 44,
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 8,
                     paddingVertical: 6,
                   }}
                 >
-                  <Pressable
-                    disabled={url === null}
-                    onPress={() => {
-                      if (url) void openHotbedUrl(url);
-                    }}
-                    layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
+                  <Icon name="terminal" size={15} color={theme.muted} />
+                  <Text
+                    fontSize={14}
+                    fontWeight="medium"
+                    color={theme.muted}
+                    numberOfLines={1}
+                    layout={{ flex: 1 }}
                   >
-                    <Icon
-                      name="terminal"
-                      size={16}
-                      color={
-                        command.state === "running"
-                          ? theme.done
-                          : command.state === "queued"
-                            ? theme.warning
-                            : theme.muted
-                      }
-                    />
-                    <View layout={{ flex: 1, gap: 2 }}>
-                      <Text
-                        fontSize={14}
-                        fontWeight="medium"
-                        color={theme.foreground}
-                        numberOfLines={2}
-                      >
-                        {title}
-                      </Text>
-                      <HotbedCommandSubtitle environmentId={environmentId} command={command} />
-                      {progressBar ? (
-                        <View
-                          layout={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 8,
-                            marginTop: 2,
-                          }}
-                        >
-                          <View
-                            layout={{
-                              flex: 1,
-                              height: 4,
-                              overflow: "hidden",
-                              flexDirection: "row",
-                            }}
-                            style={{ background: theme.subtle, cornerRadius: 2 }}
-                          >
-                            {progressBar.percent > 0 ? (
-                              <View
-                                layout={{ flex: progressBar.percent }}
-                                style={{
-                                  background:
-                                    command.state === "running"
-                                      ? theme.done
-                                      : command.state === "queued"
-                                        ? theme.warning
-                                        : theme.muted,
-                                  cornerRadius: 2,
-                                }}
-                              />
-                            ) : null}
-                            {progressBar.percent < 100 ? (
-                              <View layout={{ flex: 100 - progressBar.percent }} />
-                            ) : null}
-                          </View>
-                          <Text fontSize={11} color={theme.muted}>
-                            {progressBar.label}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                  </Pressable>
-                  {canStopHotbed ? (
-                    <Pressable
-                      disabled={stoppingHotbedId !== null}
-                      onPress={() => void stopHotbedCommand(command)}
-                      layout={{
-                        minHeight: 40,
-                        minWidth: 40,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <Icon name="stop.fill" size={14} color={theme.danger} />
-                    </Pressable>
+                    {m(msg("Completed"))}
+                  </Text>
+                  {failedCompletedHotbedCount > 0 ? (
+                    <Text fontSize={12} color={theme.danger}>
+                      {m(msg`${{ count: failedCompletedHotbedCount }} failed`)}
+                    </Text>
                   ) : null}
-                </View>
-              );
-            })}
+                  {hotbedCompletedExpanded ? null : (
+                    <Text fontSize={12} color={theme.muted}>
+                      {String(completedHotbedCommands.length)}
+                    </Text>
+                  )}
+                  <Icon
+                    name={hotbedCompletedExpanded ? "chevron.down" : "chevron.right"}
+                    size={12}
+                    color={theme.muted}
+                  />
+                </Pressable>
+                {hotbedCompletedExpanded ? (
+                  <View>
+                    {completedHotbedCommands
+                      .slice(0, hotbedCompletedVisibleCount)
+                      .map((command) => (
+                        <HotbedCommandRow
+                          key={command.id}
+                          environmentId={environmentId}
+                          command={command}
+                          canStop={false}
+                          stoppingId={null}
+                          onOpen={(url) => void openHotbedUrl(url)}
+                          onStop={() => {}}
+                        />
+                      ))}
+                    {completedHotbedHiddenCount > 0 ? (
+                      <Pressable
+                        onPress={() =>
+                          setHotbedCompletedVisibleCount(
+                            (prev) => prev + HOTBED_COMPLETED_PAGE_COUNT,
+                          )
+                        }
+                        layout={{ minHeight: 44, justifyContent: "center" }}
+                      >
+                        <Text fontSize={12} color={theme.muted}>
+                          {m(
+                            msg`Show ${{ count: Math.min(completedHotbedHiddenCount, HOTBED_COMPLETED_PAGE_COUNT) }} more`,
+                          )}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
             {hotbedFailed ? (
               <Text fontSize={12} color={theme.muted} layout={{ paddingTop: 4 }}>
                 {m(msg("Could not refresh Hotbed status."))}
@@ -1180,7 +1307,7 @@ export function ThreadBackgroundWorkScreen() {
                   work.length +
                   watchedThreads.length +
                   watches.length +
-                  hotbedCommands.length >
+                  hotbedCommandsCount >
                 0
                   ? 12
                   : 4,
@@ -1191,7 +1318,7 @@ export function ThreadBackgroundWorkScreen() {
               work.length +
               watchedThreads.length +
               watches.length +
-              hotbedCommands.length >
+              hotbedCommandsCount >
             0 ? (
               <View layout={{ height: 1 }} style={{ background: theme.border }} />
             ) : null}
@@ -1230,7 +1357,7 @@ export function ThreadBackgroundWorkScreen() {
         ) : null}
         {agents.length + work.length + watches.length > 0 &&
         hotbedFailed &&
-        hotbedCommands.length === 0 ? (
+        hotbedCommandsCount === 0 ? (
           <View key="hotbed-inline-error" layout={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}>
             <View layout={{ height: 1 }} style={{ background: theme.border }} />
             <Text fontSize={12} color={theme.muted}>
