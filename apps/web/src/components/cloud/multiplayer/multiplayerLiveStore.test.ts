@@ -1774,4 +1774,114 @@ describe("multiplayerLiveStore", () => {
     ]);
     expect(saver.hasPendingOrInFlight("ws_1")).toBe(false);
   });
+
+  it("reconciles remaining task check counts and cached mentions when items move across workstreams", async () => {
+    const wsSource = makeWorkstream("ws_src", "Source Stream");
+    const wsDest = makeWorkstream("ws_dest", "Dest Stream");
+    const ctx = makeContext("org_acme", "acme");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/dockyard/context")) {
+          return Response.json(ctx);
+        }
+        return Response.json({ workstreams: [] });
+      }),
+    );
+
+    const mentionListener = vi.fn();
+    const unsubMention = subscribeMentionCreated(mentionListener);
+    await refreshDockyardContextNow();
+    const unsubStore = subscribeMultiplayerLiveStore(() => {});
+    try {
+      const ws = MockWebSocket.instances.at(-1)!;
+      ws.emitOpen();
+      ws.emitEvent({
+        type: "snapshot",
+        workstreams: [
+          { ...wsSource, checkCount: 1, failingCheckCount: 1, passingCheckCount: 0 },
+          { ...wsDest, checkCount: 0, failingCheckCount: 0, passingCheckCount: 0 },
+        ],
+        peers: [],
+        threadAccess: [],
+        mentions: [
+          {
+            id: "m_1",
+            orgId: "org_acme",
+            recipientUserId: "usr_alice",
+            actorUserId: "usr_bob",
+            actorDisplayName: "Bob",
+            actorAvatarUrl: null,
+            targetKind: "workstream",
+            threadId: null,
+            environmentId: null,
+            workstreamId: "ws_src",
+            workstreamItemId: "item_task_moved",
+            targetTitle: "Source Stream",
+            snippet: "Ping @alice",
+            matchedHandle: "@alice",
+            readAt: null,
+            createdAt: 1000,
+          },
+        ],
+        unreadMentionCount: 1,
+        pickupTasks: [
+          {
+            workstreamId: "ws_src",
+            workstreamTitle: "Source Stream",
+            workstreamTeamSlug: null,
+            failingCheckCount: 1,
+            totalCheckCount: 1,
+            passingCheckCount: 0,
+            item: {
+              id: "item_task_stay",
+              workstreamId: "ws_src",
+              kind: "task",
+              title: "Stays in source",
+              body: "",
+              status: "todo",
+              author: { userId: "usr_alice", displayName: "Alice" },
+            },
+          },
+        ],
+        pendingTaskSuggestions: [],
+      });
+
+      // Moving the failing check out of ws_src updates check counts on remaining tasks in ws_src.
+      ws.emitEvent({
+        type: "workstream.item.deleted",
+        workstreamId: "ws_src",
+        itemId: "item_check_1",
+        workstream: { ...wsSource, checkCount: 0, failingCheckCount: 0, passingCheckCount: 0 },
+      });
+      const stayingTask = getOrgPickupTasksSnapshot().find((t) => t.item.id === "item_task_stay");
+      expect(stayingTask?.failingCheckCount).toBe(0);
+      expect(stayingTask?.totalCheckCount).toBe(0);
+
+      // Moving item_task_moved into ws_dest updates cached mention target without firing a new alert.
+      ws.emitEvent({
+        type: "workstream.item.upserted",
+        workstreamId: "ws_dest",
+        item: {
+          id: "item_task_moved",
+          workstreamId: "ws_dest",
+          kind: "task",
+          title: "Moved task",
+          body: "",
+          status: "todo",
+          author: { userId: "usr_alice", displayName: "Alice" },
+        },
+        workstream: wsDest,
+      });
+      const updatedMention = getMentionsSnapshot().find((m) => m.id === "m_1");
+      expect(updatedMention?.workstreamId).toBe("ws_dest");
+      expect(updatedMention?.targetTitle).toBe("Dest Stream");
+      expect(mentionListener).not.toHaveBeenCalled();
+    } finally {
+      unsubStore();
+      unsubMention();
+    }
+  });
 });

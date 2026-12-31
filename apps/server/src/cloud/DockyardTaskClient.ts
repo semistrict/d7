@@ -291,9 +291,18 @@ const threadPath = (
   threadId: string,
   resource: "access" | "workstream-context",
   workstreamId?: string,
+  extraParams?: Readonly<Record<string, string>>,
 ) => {
   const base = `/api/dockyard/threads/${encodeURIComponent(threadId)}/${resource}`;
-  return workstreamId ? `${base}?workstreamId=${encodeURIComponent(workstreamId)}` : base;
+  const params = new URLSearchParams();
+  if (workstreamId) params.set("workstreamId", workstreamId);
+  if (extraParams) {
+    for (const [key, value] of Object.entries(extraParams)) {
+      params.set(key, value);
+    }
+  }
+  const search = params.toString();
+  return search ? `${base}?${search}` : base;
 };
 
 export function sanitizeGitRemoteUrl(rawUrl: string | null | undefined): string | null {
@@ -1267,7 +1276,7 @@ const make = Effect.gen(function* () {
       function* (threadId, options) {
         const response = yield* requestJson(
           "GET",
-          threadPath(threadId, "workstream-context", options?.workstreamId),
+          threadPath(threadId, "workstream-context", options?.workstreamId, { allLinks: "1" }),
         );
         return Option.match(decodeThreadWorkstreams(response), {
           onNone: () => [],

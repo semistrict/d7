@@ -1115,6 +1115,7 @@ describe("CloudMachineDO", () => {
 
     // 1. Workstream extension registers all d7_* tools (including coordinator checkpoint & events) with role enforcement.
     const createdItems: Array<string> = [];
+    const unlinkedWorkstreams: Array<string> = [];
     const orgMock = {
       getActiveMemberAccess: async () => ({
         role: "admin",
@@ -1147,7 +1148,16 @@ describe("CloudMachineDO", () => {
         sourceWorkstream: { id: "ws_1" },
         destinationWorkstream: { id: input.destinationWorkstreamId },
       }),
-      unlinkWorkstreamThread: async () => ({ threads: [], workstream: { id: "ws_1" } }),
+      linkWorkstreamThread: async (wsId: string) =>
+        wsId === "ws_missing" ? null : { threads: [], workstream: { id: wsId } },
+      listThreadWorkstreamLinks: async () => [
+        { workstreamId: "ws_old_1", title: "Old 1", status: "active" },
+        { workstreamId: "ws_old_2", title: "Old 2", status: "active" },
+      ],
+      unlinkWorkstreamThread: async (wsId: string) => {
+        unlinkedWorkstreams.push(wsId);
+        return { threads: [], workstream: { id: wsId } };
+      },
       suggestTask: async (input: { title: string }) => ({
         item: { id: "item_sug", title: input.title },
         workstream: { id: "ws_1" },
@@ -1263,6 +1273,23 @@ describe("CloudMachineDO", () => {
         { id: "item_2", workstreamId: "ws_2" },
       ],
     });
+
+    const linkTool = wsExt.tools!.find((t) => t.name === "d7_link_workstream_thread")!;
+    const missingLinkRes = await linkTool.execute(
+      { workstreamId: "ws_missing", threadIds: ["thr_active"], move: true } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(missingLinkRes.isError).toBe(true);
+    expect(unlinkedWorkstreams).toEqual([]);
+
+    const moveThreadRes = await linkTool.execute(
+      { workstreamId: "ws_2", threadIds: ["thr_active"], move: true } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(moveThreadRes.isError).toBeUndefined();
+    expect(unlinkedWorkstreams).toEqual(["ws_old_1", "ws_old_2"]);
 
     // 2. Cron helper computes exact next UTC minute.
     const nextCron = computeNextCronRunAt("30 9 * * *", Date.UTC(2026, 0, 1, 9, 0, 0));

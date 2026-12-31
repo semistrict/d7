@@ -2147,6 +2147,10 @@ export async function handleDockyardMultiplayerRoutes(
     if (existingAccess && existingAccess.myRole === "none") {
       return json({ error: "Thread not found." }, 404);
     }
+    if (url.searchParams.get("allLinks") === "1") {
+      const workstreams = await orgDo.listThreadWorkstreamLinks(threadId);
+      return json({ workstreams }, 200);
+    }
     const environmentId =
       request.headers.get("X-D7-Environment-Id")?.trim() ||
       url.searchParams.get("environmentId")?.trim() ||

@@ -10853,7 +10853,8 @@ it("atomically moves tasks, checks, and notes between workstreams with dependenc
   expect(pairMoved.movedItems[1]?.schedule?.dependsOnTaskId).toBe(prereqTask.item.id);
   expect(pairMoved.movedItems[1]?.schedule?.state).toBe("waiting");
 
-  // 5. Explicit onDependencyConflict: "clear" detaches cross-workstream dependencies cleanly.
+  // 5. Explicit onDependencyConflict: "clear" detaches cross-workstream dependencies cleanly,
+  // normalizes triggerKind so subsequent partial schedule PATCHes succeed, and enforces pending ownership.
   const clearMoveRes = await postMove(destWs.id, {
     destinationWorkstreamId: sourceWs.id,
     itemIds: [prereqTask.item.id],
@@ -10870,4 +10871,132 @@ it("atomically moves tasks, checks, and notes between workstreams with dependenc
   );
   expect(remainingDependent?.schedule?.dependsOnTaskId).toBeNull();
   expect(remainingDependent?.schedule?.state).toBe("none");
+  expect(remainingDependent?.schedule?.triggerKind).toBe("immediate");
+
+  // Partial schedule update on the detached dependent succeeds (triggerKind is no longer after_task).
+  const patchDetachedRes = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/workstreams/${destWs.id}/items/${dependentTask.item.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schedule: { gateMode: "warn_on_failing_checks" } }),
+      },
+    ),
+    env,
+    alice,
+  );
+  expect(patchDetachedRes?.status).toBe(200);
+
+  // 6. Pending suggestion dependent in source blocks non-owner moves without leaking its ID,
+  // and refreshes privately when cleared by its owner.
+  const pendingDependent = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Alice private dependent",
+    prompt: "Private follow-up.",
+    autoFileAfterMs: 30_000,
+    schedule: { triggerKind: "after_task", dependsOnTaskId: prereqTask.item.id },
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const bobClearRes = await postMove(
+    sourceWs.id,
+    {
+      destinationWorkstreamId: destWs.id,
+      itemIds: [prereqTask.item.id],
+      onDependencyConflict: "clear",
+    },
+    { ...bob, isAdmin: false },
+  );
+  expect(bobClearRes?.status).toBe(403);
+  expect(((await bobClearRes!.json()) as { error: string }).error).not.toContain(
+    pendingDependent.item.id,
+  );
+
+  const liveCountBeforeOwnerClear = live.sent.length;
+  const aliceClearPendingRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [prereqTask.item.id],
+    onDependencyConflict: "clear",
+  });
+  expect(aliceClearPendingRes?.status).toBe(200);
+  expect(
+    live.sent
+      .slice(liveCountBeforeOwnerClear)
+      .some((e) => e.type === "task.suggested" && e.task.item.id === pendingDependent.item.id),
+  ).toBe(true);
+
+  // 7. Moving a pending prerequisite with clear emits task.updated on source for remaining filed dependents without leaking private details.
+  const filedDepOnPending = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Filed waiting on pending",
+    prompt: "Wait for pending.",
+    schedule: { triggerKind: "after_task", dependsOnTaskId: pendingSuggestion.item.id },
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const sourceEventsBeforePendingMove = orgDo.listWorkstreamEvents(sourceWs.id, aliceViewer)!.events
+    .length;
+  const movePendingPrereqRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [pendingSuggestion.item.id],
+    onDependencyConflict: "clear",
+  });
+  expect(movePendingPrereqRes?.status).toBe(200);
+  const newSourceEvents = orgDo
+    .listWorkstreamEvents(sourceWs.id, aliceViewer)!
+    .events.slice(sourceEventsBeforePendingMove);
+  expect(
+    newSourceEvents.some(
+      (e) =>
+        e.type === "task.updated" &&
+        e.itemId === filedDepOnPending.item.id &&
+        !e.summary.includes(pendingSuggestion.item.id),
+    ),
+  ).toBe(true);
+
+  // 8. Full thread link enumeration returns >10 non-archived links without the context projection cap.
+  const multiLinkThreadId = "thr_many_links";
+  const createdLinkWsIds: Array<string> = [];
+  for (let idx = 0; idx < 11; idx += 1) {
+    const extraWs = await orgDo.createWorkstream({
+      title: `Link WS ${idx}`,
+      createdByUserId: alice.userId,
+      participantUserIds: [alice.userId],
+    });
+    createdLinkWsIds.push(extraWs.id);
+    await orgDo.linkWorkstreamThread(
+      extraWs.id,
+      {
+        threadId: multiLinkThreadId,
+        environmentId: "env_alice",
+        title: "Many links thread",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      },
+      aliceViewer,
+    );
+  }
+  await orgDo.linkWorkstreamThread(
+    archivedWs.id,
+    {
+      threadId: multiLinkThreadId,
+      environmentId: "env_alice",
+      title: "Many links thread",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    },
+    aliceViewer,
+  );
+  const allLinksRes = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/threads/${multiLinkThreadId}/workstream-context?allLinks=1`,
+    ),
+    env,
+    alice,
+  );
+  expect(allLinksRes?.status).toBe(200);
+  const allLinksBody = (await allLinksRes!.json()) as {
+    workstreams: ReadonlyArray<{ workstreamId: string }>;
+  };
+  expect(allLinksBody.workstreams.map((w) => w.workstreamId)).toEqual(createdLinkWsIds);
+  expect(allLinksBody.workstreams.map((w) => w.workstreamId)).not.toContain(archivedWs.id);
 });

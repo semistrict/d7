@@ -2106,6 +2106,66 @@ export function applyCloudMemoryUpserted(memory: CloudMemory): void {
   notifyListeners();
 }
 
+function syncWorkstreamMetaOnTasks(
+  list: ReadonlyArray<OrgPickupableTask>,
+  workstream: WorkstreamSummary,
+): ReadonlyArray<OrgPickupableTask> {
+  let changed = false;
+  const next = list.map((entry) => {
+    if (entry.workstreamId !== workstream.id) return entry;
+    const nextTitle = workstream.title;
+    const nextTeamSlug = workstream.teamSlug;
+    const nextFailing = workstream.failingCheckCount ?? entry.failingCheckCount;
+    const nextTotal = workstream.checkCount ?? entry.totalCheckCount;
+    const nextPassing = workstream.passingCheckCount ?? entry.passingCheckCount;
+    if (
+      entry.workstreamTitle === nextTitle &&
+      entry.workstreamTeamSlug === nextTeamSlug &&
+      entry.failingCheckCount === nextFailing &&
+      entry.totalCheckCount === nextTotal &&
+      entry.passingCheckCount === nextPassing
+    ) {
+      return entry;
+    }
+    changed = true;
+    return {
+      ...entry,
+      workstreamTitle: nextTitle,
+      workstreamTeamSlug: nextTeamSlug,
+      failingCheckCount: nextFailing,
+      totalCheckCount: nextTotal,
+      passingCheckCount: nextPassing,
+    };
+  });
+  return changed ? next : list;
+}
+
+function reconcileMentionWorkstreamForItem(
+  workstreamId: string,
+  itemId: string,
+  workstreamTitle: string,
+): void {
+  let changed = false;
+  const next = mentions.map((mention) => {
+    if (
+      mention.targetKind !== "workstream" ||
+      mention.workstreamItemId !== itemId ||
+      (mention.workstreamId === workstreamId && mention.targetTitle === workstreamTitle)
+    ) {
+      return mention;
+    }
+    changed = true;
+    return {
+      ...mention,
+      workstreamId,
+      targetTitle: workstreamTitle,
+    };
+  });
+  if (changed) {
+    mentions = next;
+  }
+}
+
 export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
   const previous = workstreamCache.list.find((entry) => entry.id === workstream.id);
   const wasClosed = previous !== undefined && isClosedWorkstreamStatus(previous.status);
@@ -2141,38 +2201,8 @@ export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
       rebuildTaskIndexes();
     }
   } else {
-    const syncMeta = (list: ReadonlyArray<OrgPickupableTask>) => {
-      let changed = false;
-      const next = list.map((entry) => {
-        if (entry.workstreamId !== workstream.id) return entry;
-        const nextTitle = workstream.title;
-        const nextTeamSlug = workstream.teamSlug;
-        const nextFailing = workstream.failingCheckCount ?? entry.failingCheckCount;
-        const nextTotal = workstream.checkCount ?? entry.totalCheckCount;
-        const nextPassing = workstream.passingCheckCount ?? entry.passingCheckCount;
-        if (
-          entry.workstreamTitle === nextTitle &&
-          entry.workstreamTeamSlug === nextTeamSlug &&
-          entry.failingCheckCount === nextFailing &&
-          entry.totalCheckCount === nextTotal &&
-          entry.passingCheckCount === nextPassing
-        ) {
-          return entry;
-        }
-        changed = true;
-        return {
-          ...entry,
-          workstreamTitle: nextTitle,
-          workstreamTeamSlug: nextTeamSlug,
-          failingCheckCount: nextFailing,
-          totalCheckCount: nextTotal,
-          passingCheckCount: nextPassing,
-        };
-      });
-      return changed ? next : list;
-    };
-    const nextPickup = syncMeta(pickupTasks);
-    const nextPending = syncMeta(pendingTaskSuggestions);
+    const nextPickup = syncWorkstreamMetaOnTasks(pickupTasks, workstream);
+    const nextPending = syncWorkstreamMetaOnTasks(pendingTaskSuggestions, workstream);
     if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
       pickupTasks = nextPickup;
       pendingTaskSuggestions = nextPending;
@@ -2264,19 +2294,15 @@ export function applyWorkstreamItemUpserted(
     }
     rebuildTaskIndexes();
   } else if (item.kind === "check") {
-    const nextPickup = pickupTasks.map((entry) =>
-      entry.workstreamId === workstreamId
-        ? {
-            ...entry,
-            failingCheckCount: workstream.failingCheckCount ?? entry.failingCheckCount,
-            totalCheckCount: workstream.checkCount ?? entry.totalCheckCount,
-            passingCheckCount: workstream.passingCheckCount ?? entry.passingCheckCount,
-          }
-        : entry,
-    );
-    pickupTasks = nextPickup;
-    rebuildTaskIndexes();
+    const nextPickup = syncWorkstreamMetaOnTasks(pickupTasks, workstream);
+    const nextPending = syncWorkstreamMetaOnTasks(pendingTaskSuggestions, workstream);
+    if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
+      pickupTasks = nextPickup;
+      pendingTaskSuggestions = nextPending;
+      rebuildTaskIndexes();
+    }
   }
+  reconcileMentionWorkstreamForItem(workstreamId, item.id, workstream.title);
   notifyListeners();
 }
 
@@ -2286,8 +2312,14 @@ export function applyWorkstreamItemDeleted(
   workstream: WorkstreamSummary,
 ): void {
   workstreamCache.item(workstreamId, itemId, null, workstream);
-  const nextPickup = removeOrgTaskFromList(pickupTasks, workstreamId, itemId);
-  const nextPending = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, itemId);
+  const nextPickup = syncWorkstreamMetaOnTasks(
+    removeOrgTaskFromList(pickupTasks, workstreamId, itemId),
+    workstream,
+  );
+  const nextPending = syncWorkstreamMetaOnTasks(
+    removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, itemId),
+    workstream,
+  );
   if (nextPickup !== pickupTasks || nextPending !== pendingTaskSuggestions) {
     pickupTasks = nextPickup;
     pendingTaskSuggestions = nextPending;

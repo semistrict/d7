@@ -674,13 +674,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
             args.threadIds && args.threadIds.length > 0 ? args.threadIds : [caller.threadId];
           let last: unknown = null;
           for (const id of ids) {
-            const others =
-              args.move === true && typeof caller.org.getThreadWorkstreamContext === "function"
-                ? (await caller.org.getThreadWorkstreamContext(id, caller.viewer))
-                    .map((ws) => ws.workstreamId)
-                    .filter((wsId) => wsId !== args.workstreamId)
-                : [];
-            last = await caller.org.linkWorkstreamThread(
+            const linked = await caller.org.linkWorkstreamThread(
               args.workstreamId,
               {
                 threadId: id,
@@ -691,8 +685,23 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
               caller.viewer,
               caller.watcher,
             );
-            for (const otherId of others) {
-              await caller.org.unlinkWorkstreamThread(otherId, id, caller.viewer, caller.watcher);
+            if (!linked) {
+              throw new Error(`Workstream ${args.workstreamId} not found.`);
+            }
+            last = linked;
+            if (args.move === true) {
+              const existingLinks =
+                typeof caller.org.listThreadWorkstreamLinks === "function"
+                  ? await caller.org.listThreadWorkstreamLinks(id)
+                  : typeof caller.org.getThreadWorkstreamContext === "function"
+                    ? await caller.org.getThreadWorkstreamContext(id, caller.viewer)
+                    : [];
+              const others = existingLinks
+                .map((ws) => ws.workstreamId)
+                .filter((wsId) => wsId !== args.workstreamId);
+              for (const otherId of others) {
+                await caller.org.unlinkWorkstreamThread(otherId, id, caller.viewer, caller.watcher);
+              }
             }
           }
           return last ?? { linked: ids };
