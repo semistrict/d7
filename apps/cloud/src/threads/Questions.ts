@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts/threadHold";
 
 import type { SqlMigration } from "../db/migrate.ts";
+import { randomToken } from "../lib/crypto.ts";
 import type { MachineLink } from "./MachineLink.ts";
 import {
   nextStep,
@@ -264,7 +265,7 @@ export class Questions {
       return refused("A thread cannot ask itself.");
     }
     const now = Date.now();
-    const id = crypto.randomUUID();
+    const id = `tq_${randomToken(12)}`;
     const deadline = now + call.waitHours * 3_600_000;
     const given = call.to.title?.trim() || null;
     this.sql.exec(

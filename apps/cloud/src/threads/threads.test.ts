@@ -349,6 +349,7 @@ describe("questions between threads", () => {
 
     const asked = await a.call(askB(b.environmentId));
     const id = questionIdOf(asked);
+    expect(id).toMatch(/^tq_[A-Za-z0-9_-]{16}$/);
     expect(asked).toMatchObject({ hold: { summary: "Waiting for an answer from API" } });
 
     await cloud.pass(3 * HOUR);

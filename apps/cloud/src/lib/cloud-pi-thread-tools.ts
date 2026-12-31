@@ -16,9 +16,11 @@ import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas"
 import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
+import { deriveStableUserQuestionId } from "@t3tools/shared/questionAnswers";
 import * as Effect from "effect/Effect";
 import { userProfileStub, type AppEnv } from "../env.ts";
 import { isCloudMachineId, machineStub } from "../http/machines.ts";
+import { randomToken } from "./crypto.ts";
 import { resolveCloudWorkstreamOrgCaller } from "./cloud-pi-workstream-tools.ts";
 import type { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
 import {
@@ -1403,7 +1405,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
           const fromThreadId =
             host.getActiveThreadId(conversationId) ?? `cloud-thread-${info.environmentId}`;
           const targetEnvId = args.environmentId?.trim() || info.environmentId;
-          const questionId = `tq-${crypto.randomUUID().slice(0, 12)}`;
+          const questionId = `tq_${randomToken(12)}`;
           const now = Date.now();
 
           if (targetEnvId !== info.environmentId) {
@@ -1680,8 +1682,8 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
         async (conversationId) => {
           const threadId = host.getActiveThreadId(conversationId) ?? "cloud-thread";
           const questionId = api?.callId
-            ? `uq-${api.callId}`
-            : `uq-${crypto.randomUUID().slice(0, 12)}`;
+            ? deriveStableUserQuestionId(`${threadId}:${api.callId}`)
+            : `uq_${randomToken(12)}`;
           const existing = host.sql
             .exec(
               "SELECT status, answers_json FROM d7_cloud_do_user_questions WHERE question_id = ?",
@@ -1772,7 +1774,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
         async (conversationId) => {
           const threadId = host.getActiveThreadId(conversationId) ?? "cloud-thread";
           const now = Date.now();
-          const questionId = args.questionId?.trim() || `uq-${crypto.randomUUID().slice(0, 12)}`;
+          const questionId = args.questionId?.trim() || `uq_${randomToken(12)}`;
           const existing = host.sql
             .exec(
               "SELECT question_id FROM d7_cloud_do_user_questions WHERE question_id = ?",

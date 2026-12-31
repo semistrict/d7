@@ -12,7 +12,7 @@ import {
 } from "./dockyardReferences.ts";
 
 describe("parseDockyardEntityId", () => {
-  it("parses standalone workstream, workstream-item, and memory ids", () => {
+  it("parses standalone workstream, workstream-item, memory, review, and question ids", () => {
     expect(parseDockyardEntityId("ws_TJ9t4WBwAv8m5De4")).toEqual({
       kind: "workstream",
       id: "ws_TJ9t4WBwAv8m5De4",
@@ -24,6 +24,14 @@ describe("parseDockyardEntityId", () => {
     expect(parseDockyardEntityId("mem_Xy98Za76Bc54De32")).toEqual({
       kind: "memory",
       id: "mem_Xy98Za76Bc54De32",
+    });
+    expect(parseDockyardEntityId("rev_7sOS5e29C85MJYxn")).toEqual({
+      kind: "review",
+      id: "rev_7sOS5e29C85MJYxn",
+    });
+    expect(parseDockyardEntityId("uq_9kLmNoPqRsTuVwXy")).toEqual({
+      kind: "question",
+      id: "uq_9kLmNoPqRsTuVwXy",
     });
   });
 
@@ -38,7 +46,8 @@ describe("parseDockyardEntityId", () => {
 describe("collectInlineDockyardReferences", () => {
   it("matches bare ids surrounded by prose and punctuation while skipping composite ids and paths", () => {
     const text =
-      "Subscribed to ws_TJ9t4WBwAv8m5De4, completed wsi_Task1234567890 (see mem_Note1234567890). " +
+      "Subscribed to ws_TJ9t4WBwAv8m5De4, completed wsi_Task1234567890 (see mem_Note1234567890), " +
+      "reviewed rev_7sOS5e29C85MJYxn and answered uq_9kLmNoPqRsTuVwXy. " +
       "Ignore d7:coordinator:ws_TJ9t4WBwAv8m5De4:abc, foo_ws_TJ9t4WBwAv8m5De4, /workstreams/ws_TJ9t4WBwAv8m5De4, " +
       "ws_TJ9t4WBwAv8m5De4.ts, and src\\ws_TJ9t4WBwAv8m5De4\\a.";
 
@@ -49,6 +58,8 @@ describe("collectInlineDockyardReferences", () => {
       { kind: "workstream", id: "ws_TJ9t4WBwAv8m5De4", rawText: "ws_TJ9t4WBwAv8m5De4" },
       { kind: "workstream-item", id: "wsi_Task1234567890", rawText: "wsi_Task1234567890" },
       { kind: "memory", id: "mem_Note1234567890", rawText: "mem_Note1234567890" },
+      { kind: "review", id: "rev_7sOS5e29C85MJYxn", rawText: "rev_7sOS5e29C85MJYxn" },
+      { kind: "question", id: "uq_9kLmNoPqRsTuVwXy", rawText: "uq_9kLmNoPqRsTuVwXy" },
     ]);
   });
 

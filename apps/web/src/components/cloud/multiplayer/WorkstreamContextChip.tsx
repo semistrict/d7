@@ -1,7 +1,16 @@
 import {
+  cloudFindingDecisionLabel,
+  cloudReviewCommitRange,
+  cloudReviewCountsSummary,
+  cloudReviewStateLabel,
+  cloudReviewTriageSummary,
+  sortCloudFindings,
+} from "@t3tools/client-runtime/cloud-reviews";
+import {
   formatWorkstreamMarkdownLink,
   type DockyardEntityReference,
 } from "@t3tools/client-runtime/dockyard-references";
+import { formatUserQuestionSelectionSummary } from "@t3tools/client-runtime/user-question";
 import {
   deriveWorkstreamHoverSummary,
   type WorkstreamHoverCoordinatorSummary,
@@ -9,8 +18,9 @@ import {
   type WorkstreamSummary,
 } from "@t3tools/client-runtime/workstreams";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import { Link } from "@tanstack/react-router";
-import { part, plural, T, useGT, Var } from "gt-react";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   BookOpenIcon,
   BotIcon,
@@ -19,16 +29,19 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotIcon,
+  CircleHelpIcon,
   ClockIcon,
   EyeIcon,
   FolderGit2Icon,
   HandIcon,
   ListChecksIcon,
   MessagesSquareIcon,
+  PanelRightOpenIcon,
+  ShieldCheckIcon,
   StickyNoteIcon,
   UsersIcon,
 } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 
 import { isDockyardCloud } from "~/cloud/publicConfig";
 import { configuredHostedAppUrl } from "~/hostedPairing";
@@ -41,6 +54,7 @@ import { cn } from "~/lib/utils";
 import { useQuietThreadShells } from "~/state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { readPreparedConnection } from "~/state/session";
+import { useUserQuestionById } from "~/state/userQuestions";
 import { textDirection } from "~/textDirection";
 import { ContextChip, ContextChipLabel } from "../../ContextChip";
 import { ContextChipPopover } from "../../contextChipParts";
@@ -48,11 +62,15 @@ import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
 import { useLocalDockyardLinkState } from "../../settings/DockyardMachines";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../../ThreadHoverCard";
 import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
+import { PopoverClose } from "../../ui/popover";
 import { Tooltip, TooltipTrigger } from "../../ui/tooltip";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import {
+  loadCloudReviews,
   loadWorkstreamDetail,
   useCloudMemoryById,
+  useCloudReviewById,
   useWorkstreamById,
   useWorkstreamDetail,
   useWorkstreamItemById,
@@ -60,6 +78,18 @@ import {
   useWorkstreamPeers,
   type ResolvedWorkstreamItem,
 } from "./multiplayerLiveStore";
+
+const LazyCloudReviewDetailDialog = lazy(() =>
+  import("../../chat/CloudReviewDetailDialog").then((mod) => ({
+    default: mod.CloudReviewDetailDialog,
+  })),
+);
+
+const LazyUserQuestionDetailDialog = lazy(() =>
+  import("../../chat/UserQuestionDetailDialog").then((mod) => ({
+    default: mod.UserQuestionDetailDialog,
+  })),
+);
 import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 
@@ -833,6 +863,287 @@ function CloudMemoryContextChip(props: {
   );
 }
 
+function inlineQuestionStatusLabel(
+  status: UserQuestionRecord["status"],
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (status) {
+    case "pending":
+      return gt`Waiting`;
+    case "awaiting_user":
+      return gt`Needs answer`;
+    case "unanswered":
+      return gt`Unanswered`;
+    case "assumed":
+      return gt`Assumed`;
+    case "accepted":
+      return gt`Accepted`;
+    case "answered":
+      return gt`Answered`;
+    case "dismissed":
+      return gt`Dismissed`;
+  }
+}
+
+function inlineQuestionStatusVariant(
+  status: UserQuestionRecord["status"],
+): "warning" | "info" | "success" | "secondary" {
+  switch (status) {
+    case "pending":
+    case "awaiting_user":
+    case "unanswered":
+      return "warning";
+    case "assumed":
+      return "info";
+    case "accepted":
+    case "answered":
+      return "success";
+    case "dismissed":
+      return "secondary";
+  }
+}
+
+function CloudReviewContextChip(props: {
+  readonly reviewId: string;
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly copyMarkdown?: string | undefined;
+  readonly fallback?: ReactNode;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const effectiveEnvironmentId = props.environmentId ?? primaryEnvironmentId;
+  const review = useCloudReviewById(props.reviewId);
+  const [detailOpen, setDetailOpen] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates cloud reviews once when an inline review id chip renders before the list is loaded
+  useEffect(() => {
+    if (review !== null || getDockyardContextSnapshot() === null) return;
+    void loadCloudReviews();
+  }, [review]);
+
+  if (!review) {
+    return <>{props.fallback ?? null}</>;
+  }
+
+  const label = review.title.trim() || review.id;
+  const countsSummary = cloudReviewCountsSummary(review, m);
+  const triageSummary = cloudReviewTriageSummary(review, m);
+  const commitRange = cloudReviewCommitRange(review);
+  const topFindings = sortCloudFindings(review.findings).slice(0, 3);
+  const stateVariant: "info" | "warning" | "success" | "error" | "secondary" =
+    review.state === "closed"
+      ? "success"
+      : review.state === "failed"
+        ? "error"
+        : review.state === "in_progress"
+          ? "info"
+          : review.state === "cancelled"
+            ? "secondary"
+            : "warning";
+
+  return (
+    <>
+      <ContextChipPopover
+        kind="review"
+        icon={<ShieldCheckIcon />}
+        label={label}
+        accessibleLabel={gt`Review ${{ title: label }}`}
+        copyMarkdown={props.copyMarkdown ?? review.id}
+      >
+        <div className="space-y-2 p-2 text-sm" data-cloud-review-popover={review.id}>
+          <div className="flex items-start justify-between gap-2">
+            <p className="min-w-0 font-medium text-foreground" dir={textDirection(label)}>
+              {label}
+            </p>
+            <Badge variant={stateVariant} size="sm" className="shrink-0">
+              {cloudReviewStateLabel(review.state, m)}
+            </Badge>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+            <span>{countsSummary}</span>
+            {triageSummary ? (
+              <>
+                <span>·</span>
+                <span>{triageSummary}</span>
+              </>
+            ) : null}
+            {review.model ? (
+              <>
+                <span>·</span>
+                <span dir="ltr">{review.model}</span>
+              </>
+            ) : null}
+            {commitRange ? (
+              <>
+                <span>·</span>
+                <span dir="ltr" className="font-mono">
+                  {commitRange}
+                </span>
+              </>
+            ) : null}
+          </div>
+          {review.summary?.trim() ? (
+            <p
+              dir={textDirection(review.summary)}
+              className="line-clamp-3 whitespace-pre-wrap wrap-break-word text-xs leading-relaxed text-foreground/90"
+            >
+              {review.summary}
+            </p>
+          ) : null}
+          {topFindings.length > 0 ? (
+            <ul className="m-0 flex list-none flex-col gap-1 border-t border-border/50 pt-1.5 p-0 text-xs">
+              {topFindings.map((finding) => (
+                <li key={finding.id} className="flex items-baseline justify-between gap-2">
+                  <span className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                      F{finding.id}
+                    </span>
+                    <span
+                      className="min-w-0 truncate text-foreground/90"
+                      dir={textDirection(finding.title)}
+                    >
+                      {finding.title}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-2xs text-muted-foreground">
+                    {cloudFindingDecisionLabel(finding.decision, m)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
+            <span dir="ltr" className="truncate font-mono text-2xs text-muted-foreground">
+              {review.id}
+            </span>
+            {effectiveEnvironmentId ? (
+              <PopoverClose
+                render={<Button variant="outline" size="xs" />}
+                onClick={() => setDetailOpen(true)}
+              >
+                <T>Open review</T>
+                <PanelRightOpenIcon aria-hidden className="size-3" />
+              </PopoverClose>
+            ) : null}
+          </div>
+        </div>
+      </ContextChipPopover>
+      {detailOpen && effectiveEnvironmentId ? (
+        <Suspense fallback={null}>
+          <LazyCloudReviewDetailDialog
+            environmentId={effectiveEnvironmentId}
+            review={review}
+            open={detailOpen}
+            onOpenChange={setDetailOpen}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
+
+function UserQuestionContextChip(props: {
+  readonly questionId: string;
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly copyMarkdown?: string | undefined;
+  readonly fallback?: ReactNode;
+}) {
+  const gt = useGT();
+  const scoped = useUserQuestionById(props.questionId, props.environmentId);
+  const [detailOpen, setDetailOpen] = useState(false);
+
+  if (!scoped) {
+    return <>{props.fallback ?? null}</>;
+  }
+
+  const record = scoped.question;
+  const firstQuestion = record.questions[0];
+  const label = firstQuestion?.header.trim() || firstQuestion?.question.trim() || record.id;
+  const promptText = firstQuestion?.question.trim() ?? "";
+  const selectionRecord = record.answer?.answers ?? record.assumption?.selections ?? null;
+  const selectionSummary =
+    selectionRecord && firstQuestion
+      ? formatUserQuestionSelectionSummary(selectionRecord[firstQuestion.id])
+      : "";
+
+  return (
+    <>
+      <ContextChipPopover
+        kind="question"
+        icon={<CircleHelpIcon />}
+        label={label}
+        accessibleLabel={gt`Question ${{ label }}`}
+        copyMarkdown={props.copyMarkdown ?? record.id}
+      >
+        <div className="space-y-2 p-2 text-sm" data-user-question-popover={record.id}>
+          <div className="flex items-start justify-between gap-2">
+            <p className="min-w-0 font-medium text-foreground" dir={textDirection(label)}>
+              {label}
+            </p>
+            <Badge
+              variant={inlineQuestionStatusVariant(record.status)}
+              size="sm"
+              className="shrink-0"
+            >
+              {inlineQuestionStatusLabel(record.status, gt)}
+            </Badge>
+          </div>
+          {promptText && promptText !== label ? (
+            <p
+              dir={textDirection(promptText)}
+              className="line-clamp-3 whitespace-pre-wrap wrap-break-word text-xs text-muted-foreground"
+            >
+              {promptText}
+            </p>
+          ) : null}
+          {selectionSummary ? (
+            <p
+              dir={textDirection(selectionSummary)}
+              className="line-clamp-2 whitespace-pre-wrap wrap-break-word text-xs leading-relaxed text-foreground/90"
+            >
+              {selectionSummary}
+            </p>
+          ) : null}
+          {record.assumption?.reasoning && record.status === "assumed" ? (
+            <p
+              dir={textDirection(record.assumption.reasoning)}
+              className="line-clamp-2 whitespace-pre-wrap wrap-break-word text-2xs text-muted-foreground"
+            >
+              {record.assumption.reasoning}
+            </p>
+          ) : null}
+          <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
+            <span dir="ltr" className="truncate font-mono text-2xs text-muted-foreground">
+              {record.id}
+            </span>
+            <PopoverClose
+              render={<Button variant="outline" size="xs" />}
+              onClick={() => setDetailOpen(true)}
+            >
+              <T>Open question</T>
+              <PanelRightOpenIcon aria-hidden className="size-3" />
+            </PopoverClose>
+          </div>
+        </div>
+      </ContextChipPopover>
+      {detailOpen ? (
+        <Suspense fallback={null}>
+          <LazyUserQuestionDetailDialog
+            target={{
+              kind: "record",
+              environmentId: scoped.environmentId,
+              question: record,
+              showThreadLink: true,
+            }}
+            onClose={() => setDetailOpen(false)}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
+
 export function DockyardInlineEntityChip(props: {
   readonly reference: DockyardEntityReference;
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -862,6 +1173,24 @@ export function DockyardInlineEntityChip(props: {
       return (
         <CloudMemoryContextChip
           memoryId={props.reference.id}
+          copyMarkdown={props.copyMarkdown}
+          fallback={props.fallback}
+        />
+      );
+    case "review":
+      return (
+        <CloudReviewContextChip
+          reviewId={props.reference.id}
+          environmentId={props.environmentId}
+          copyMarkdown={props.copyMarkdown}
+          fallback={props.fallback}
+        />
+      );
+    case "question":
+      return (
+        <UserQuestionContextChip
+          questionId={props.reference.id}
+          environmentId={props.environmentId}
           copyMarkdown={props.copyMarkdown}
           fallback={props.fallback}
         />

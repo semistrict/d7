@@ -64,6 +64,38 @@ export function useAllUserQuestions(): ReadonlyArray<ScopedUserQuestion> {
   return useAtomValue(allUserQuestionsAtom);
 }
 
+const userQuestionByIdAtom = Atom.family((key: string) =>
+  Atom.make((get): ScopedUserQuestion | null => {
+    const separator = key.indexOf("\0");
+    if (separator === -1) return null;
+    const preferredEnvironmentId = key.slice(0, separator);
+    const questionId = key.slice(separator + 1);
+    const all = get(allUserQuestionsAtom);
+    let fallback: ScopedUserQuestion | null = null;
+    for (const entry of all) {
+      if (entry.question.id !== questionId) continue;
+      if (!preferredEnvironmentId || entry.environmentId === preferredEnvironmentId) {
+        return entry;
+      }
+      fallback ??= entry;
+    }
+    return fallback;
+  }),
+);
+
+const NO_SCOPED_QUESTION_ATOM = Atom.make<ScopedUserQuestion | null>(null);
+
+export function useUserQuestionById(
+  questionId: string | null,
+  preferredEnvironmentId?: EnvironmentId | null,
+): ScopedUserQuestion | null {
+  return useAtomValue(
+    questionId === null
+      ? NO_SCOPED_QUESTION_ATOM
+      : userQuestionByIdAtom(`${preferredEnvironmentId ?? ""}\0${questionId}`),
+  );
+}
+
 const EMPTY_THREAD_QUESTIONS_ATOM =
   Atom.make<ReadonlyArray<UserQuestionRecord>>(EMPTY_USER_QUESTIONS);
 

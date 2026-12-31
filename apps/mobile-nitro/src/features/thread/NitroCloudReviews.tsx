@@ -310,7 +310,7 @@ function NitroCloudFindingRow(props: {
           numberOfLines={2}
           layout={{ flex: 1 }}
         >
-          {`#${props.finding.id} ${props.finding.title}`}
+          {`F${props.finding.id} ${props.finding.title}`}
         </Text>
         <Text fontSize={11} color={theme.muted}>
           {cloudFindingDecisionLabel(props.finding.decision, m)}
@@ -728,14 +728,13 @@ export function NitroCloudReviewExpandableCard(props: {
               color={theme.foreground}
               numberOfLines={props.compact ? 1 : 2}
             >
-              {props.compact
-                ? `#${activeReview.number} · ${countsSummary}`
-                : `#${activeReview.number} ${activeReview.title}`}
+              {props.compact ? `${activeReview.title} · ${countsSummary}` : activeReview.title}
             </Text>
             <Text fontSize={11} color={theme.muted} numberOfLines={1}>
               {props.compact
-                ? (triageSummary ?? activeReview.title)
+                ? [triageSummary, activeReview.id].filter(Boolean).join(" · ")
                 : [
+                    activeReview.id,
                     cloudReviewStateLabel(activeReview.state, m),
                     countsSummary,
                     triageSummary,

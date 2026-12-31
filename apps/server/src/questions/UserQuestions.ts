@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   buildUserQuestionFollowUpMessageId,
+  deriveStableUserQuestionId,
   formatUserQuestionFollowUpMessage,
 } from "@t3tools/shared/questionAnswers";
 import {
@@ -260,6 +261,11 @@ const make = Effect.gen(function* () {
   const updates = yield* PubSub.unbounded<UserQuestionsStreamEvent>();
   const activeDeadlines = new Map<UserQuestionId, string>();
   const nextUuid = () => random.uuidV4().pipe(Effect.orDie);
+  const nextUserQuestionId = () =>
+    random.randomBytes(12).pipe(
+      Effect.map((bytes) => UserQuestionId.make(`uq_${Buffer.from(bytes).toString("base64url")}`)),
+      Effect.orDie,
+    );
   const rowToRecord = (row: typeof StoredRow.Type) =>
     toRecord(row, activeDeadlines.get(row.id) ?? null);
 
@@ -600,8 +606,9 @@ const make = Effect.gen(function* () {
       let lastObservedActivityAt = yield* clientActivity.lastActivityAt;
 
       const stableKey = `${stablePart(input.threadId)}:${stablePart(input.runId)}:${stablePart(input.requestKey)}`;
-      const questionId = UserQuestionId.make(`uq:${stableKey}`);
       const requestId = RuntimeRequestId.make(`req:user-question:${stableKey}`);
+      const existingByRequest = yield* loadByRequestId(requestId);
+      const questionId = existingByRequest?.id ?? deriveStableUserQuestionId(stableKey);
       const turnItemId = TurnItemId.make(`turn-item:user-question:${stableKey}`);
       const initialInactiveAt = DateTime.makeUnsafe(deadlineMs);
 
@@ -904,7 +911,7 @@ const make = Effect.gen(function* () {
         return yield* new UserQuestionError({ reason: "invalid_answers" });
       }
       questions = normalizeAskQuestions(input.questions);
-      questionId = UserQuestionId.make(`uq:${stablePart(input.threadId)}:${yield* nextUuid()}`);
+      questionId = yield* nextUserQuestionId();
     }
 
     const normalizedSelections = normalizeAnswerRecord(questions, input.selections);

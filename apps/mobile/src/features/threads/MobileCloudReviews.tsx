@@ -288,7 +288,7 @@ function MobileCloudFindingRow({
     <View className="gap-1 border-t border-border/40 pt-1.5">
       <View className="flex-row items-baseline justify-between gap-2">
         <Text className="min-w-0 flex-1 font-t3-medium text-xs" numberOfLines={2}>
-          #{finding.id} {finding.title}
+          F{finding.id} {finding.title}
         </Text>
         <Text className="shrink-0 text-3xs text-foreground-muted">
           {cloudFindingDecisionLabel(finding.decision, m)}
@@ -637,14 +637,13 @@ export function MobileCloudReviewExpandableCard({
           />
           <View className="min-w-0 flex-1 gap-0.5">
             <Text className="font-t3-medium text-xs" numberOfLines={compact ? 1 : 2}>
-              {compact
-                ? `#${activeReview.number} · ${countsSummary}`
-                : `#${activeReview.number} ${activeReview.title}`}
+              {compact ? `${activeReview.title} · ${countsSummary}` : activeReview.title}
             </Text>
             <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
               {compact
-                ? (triageSummary ?? activeReview.title)
+                ? [triageSummary, activeReview.id].filter(Boolean).join(" · ")
                 : [
+                    activeReview.id,
                     cloudReviewStateLabel(activeReview.state, m),
                     countsSummary,
                     triageSummary,

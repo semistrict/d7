@@ -137,7 +137,7 @@ function FindingDetailCard({
           />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-2xs font-mono text-muted-foreground">#{finding.id}</span>
+              <span className="text-2xs font-mono text-muted-foreground">F{finding.id}</span>
               <span
                 className="text-sm font-medium text-foreground"
                 dir={textDirection(finding.title)}
@@ -294,7 +294,7 @@ function FindingDetailCard({
         <div className="mt-2 flex flex-col gap-1.5">
           <Textarea
             size="sm"
-            placeholder={gt`Leave a comment on finding #${{ id: finding.id }}…`}
+            placeholder={gt`Leave a comment on finding F${{ id: finding.id }}…`}
             value={replyDraft}
             onChange={(event) => setReplyDraft(event.target.value)}
             rows={2}
@@ -582,9 +582,6 @@ export function CloudReviewDetailDialog({
           <DialogTitle>
             <span className="flex flex-wrap items-center gap-2">
               <ShieldCheckIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span className="font-mono text-sm text-muted-foreground">
-                #{activeReview.number}
-              </span>
               <span className="min-w-0 flex-1" dir={textDirection(activeReview.title)}>
                 {activeReview.title}
               </span>
@@ -592,6 +589,10 @@ export function CloudReviewDetailDialog({
           </DialogTitle>
           <DialogDescription>
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span dir="ltr" className="font-mono">
+                {activeReview.id}
+              </span>
+              <span>·</span>
               <span>{cloudReviewStateLabel(activeReview.state, m)}</span>
               <span>·</span>
               <span>{cloudReviewCountsSummary(activeReview, m)}</span>
@@ -793,7 +794,7 @@ export function CloudReviewDetailDialog({
                             {entry.findingId ? (
                               <span className="font-mono">
                                 <T>
-                                  Finding #<Var>{entry.findingId}</Var>
+                                  Finding F<Var>{entry.findingId}</Var>
                                 </T>
                               </span>
                             ) : null}

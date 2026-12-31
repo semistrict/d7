@@ -2034,7 +2034,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     if (!userId) {
       return new Response("Unauthorized", { status: 401 });
     }
-    const sessionId = request.headers.get("X-D7-Session-Id")?.trim() || `ws_${randomToken(8)}`;
+    const sessionId = request.headers.get("X-D7-Session-Id")?.trim() || `wss_${randomToken(12)}`;
     const revokedRow = this.ctx.storage.sql
       .exec<{ session_id: string }>(
         "SELECT session_id FROM revoked_sessions WHERE session_id = ? LIMIT 1",
@@ -12571,7 +12571,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         )
         .join(", ");
       const bodyParts = [
-        `Deferred from D7 Review #${review.number} (${review.title}), finding #${finding.id} (${finding.severity}).`,
+        `Deferred from D7 Review ${review.id} (${review.title}), finding F${finding.id} (${finding.severity}).`,
         finding.summary ? `\n${finding.summary}` : "",
         finding.failureScenario ? `\nFailure scenario: ${finding.failureScenario}` : "",
         locText ? `\nLocations: ${locText}` : "",
@@ -12580,7 +12580,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       try {
         const created = await this.addWorkstreamItem(workstreamId, {
           kind: "task",
-          title: `[Review #${review.number}] ${finding.title}`,
+          title: `[Review] ${finding.title}`,
           body: bodyParts.join("\n"),
           status: "todo",
           priority: finding.severity === "important" ? "high" : "medium",
@@ -13011,14 +13011,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           : mutation.quickAction === "fix_if_verified"
             ? "Fix if verified"
             : "Won't fix";
-      const ids = result.updatedFindings.map((f) => `#${f.id} (${f.title})`).join(", ");
+      const ids = result.updatedFindings.map((f) => `F${f.id} (${f.title})`).join(", ");
       const who = actor.displayName ?? "User";
       this.notifyOwningThreadOfReviewFeedback(
         filed.review,
         actor,
         access.role,
-        `D7 review #${filed.review.number}`,
-        `[D7 Review #${filed.review.number}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7_review_show (reviewId: "${filed.review.id}").`,
+        `D7 review ${filed.review.id}`,
+        `[D7 Review ${filed.review.id}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7_review_show (reviewId: "${filed.review.id}").`,
         `${filed.review.id}:triage:${Date.now()}`,
         viewer?.userLogin,
       );
@@ -13083,7 +13083,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
     const who = actor.displayName ?? "User";
     const loc = input.findingId
-      ? ` on finding #${input.findingId}`
+      ? ` on finding F${input.findingId}`
       : input.path
         ? ` on ${input.path}${input.line ? `:${input.line}` : ""}`
         : "";
@@ -13091,8 +13091,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       result.review,
       actor,
       access.role,
-      `D7 review #${result.review.number}`,
-      `[D7 Review #${result.review.number}] ${who} commented${loc}:\n${result.response.body}`,
+      `D7 review ${result.review.id}`,
+      `[D7 Review ${result.review.id}] ${who} commented${loc}:\n${result.response.body}`,
       `${result.review.id}:resp:${result.response.id}`,
       viewer?.userLogin,
     );
@@ -13123,10 +13123,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.broadcastCloudReviewUpserted(this.toCloudReviewSummary(result.review));
     const who = actor.displayName ?? "User";
     const lines = [
-      `[D7 Review #${result.review.number}] ${who} submitted review (${input.verdict}):`,
+      `[D7 Review ${result.review.id}] ${who} submitted review (${input.verdict}):`,
       ...result.addedResponses.map((r) => {
         const prefix = r.findingId
-          ? `Finding #${r.findingId}: `
+          ? `Finding F${r.findingId}: `
           : r.path
             ? `${r.path}${r.line ? `:${r.line}` : ""}: `
             : "";
@@ -13137,7 +13137,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       result.review,
       actor,
       access.role,
-      `D7 review #${result.review.number}`,
+      `D7 review ${result.review.id}`,
       lines.join("\n"),
       `${result.review.id}:submit:${result.addedResponses[result.addedResponses.length - 1]?.id ?? Date.now()}`,
       viewer?.userLogin,

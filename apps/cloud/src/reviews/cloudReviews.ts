@@ -899,13 +899,7 @@ export class CloudReviews {
       cleanStr(input.implementerThreadId ?? requestedThreadId, 256) ?? null;
     const environmentId = cleanStr(input.environmentId, 256) ?? null;
     const workstreamId = cleanStr(input.workstreamId, 256) ?? null;
-    const events = appendEvent(
-      [],
-      "requested",
-      `Requested review #${number}: ${title}`,
-      actor,
-      now,
-    );
+    const events = appendEvent([], "requested", `Requested review ${id}: ${title}`, actor, now);
 
     await this.shard.write(async (db) => {
       await db.insert(
@@ -1002,7 +996,7 @@ export class CloudReviews {
     const nextEvents = appendEvent(
       events,
       "reviewer_started",
-      `Reviewer #${nextId}${model ? ` (${model})` : ""} started`,
+      `Reviewer ${nextId}${model ? ` (${model})` : ""} started`,
       { ...actor, ...(model ? { model } : {}) },
       now,
     );
@@ -1114,7 +1108,7 @@ export class CloudReviews {
     for (const raw of input.findings) {
       const title =
         cleanStr(raw.title ?? raw.short_summary, MAX_FINDING_TITLE_CHARS) ??
-        `Finding #${nextFindingId}`;
+        `Finding ${nextFindingId}`;
       const summary = cleanStr(raw.summary, MAX_FINDING_SUMMARY_CHARS);
       const failureScenario = cleanStr(
         raw.failureScenario ?? raw.failure_scenario,
@@ -1635,7 +1629,7 @@ export class CloudReviews {
 
     const nextResponses = [...responses, response];
     const targetLabel = findingId
-      ? ` on finding #${findingId}`
+      ? ` on finding F${findingId}`
       : path
         ? ` on ${path}${line ? `:${line}` : ""}`
         : stepIndex
