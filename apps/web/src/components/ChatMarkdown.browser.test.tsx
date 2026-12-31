@@ -16,6 +16,7 @@ import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import {
   applyCloudMemoryUpserted,
+  applyCloudReviewUpserted,
   applyWorkstreamItemUpserted,
   applyWorkstreamUpserted,
   resetMultiplayerLiveStoreForTests,
@@ -2211,13 +2212,42 @@ describe("Dockyard entity chips", () => {
       createdAt: 1,
       updatedAt: 1,
     });
+    applyCloudReviewUpserted({
+      id: "rev_7sOS5e29C85MJYxn",
+      number: 28,
+      orgId: "",
+      title: "Standardize review and question IDs",
+      state: "done",
+      summary: "Verified rev_... and uq_... prefixes across cloud and server.",
+      model: "claude-opus-5-5",
+      base: "1111111abcdef",
+      head: "2222222abcdef",
+      counts: {
+        important: 1,
+        preExisting: 0,
+        nits: 0,
+        open: 1,
+        accepted: 0,
+        responses: 0,
+      },
+      reviewers: [],
+      findings: [
+        {
+          id: 1,
+          title: "Ensure legacy numeric lookup stays supported",
+          severity: "important",
+          decision: "open",
+          locations: [{ path: "apps/cloud/src/reviews/cloudReviews.ts", startLine: 576 }],
+        },
+      ],
+    });
 
     await using screen = await renderText(
       [
         "Subscribed to `ws_TJ9t4WBwAv8m5De4` and bare ws_TJ9t4WBwAv8m5De4.",
         `Same-origin ${window.location.origin}/workstreams/ws_TJ9t4WBwAv8m5De4 and hosted https://semistrict.d7.semistrict.com/workstreams/ws_TJ9t4WBwAv8m5De4.`,
         "Items `wsi_Task1234567890` and [Uncached task](/workstreams/ws_TJ9t4WBwAv8m5De4?item=wsi_Uncached123456).",
-        "Cross-org https://other.d7.semistrict.com/workstreams/ws_Unknown12345678, memory `mem_Note1234567890`, and keep `ws_client_pool` as code.",
+        "Cross-org https://other.d7.semistrict.com/workstreams/ws_Unknown12345678, memory `mem_Note1234567890`, review `rev_7sOS5e29C85MJYxn`, and keep `ws_client_pool` and `uq_Unknown12345678` as code.",
       ].join("\n\n"),
     );
 
@@ -2265,6 +2295,10 @@ describe("Dockyard entity chips", () => {
       (element) => element.textContent === "ws_client_pool",
     );
     expect(unknownCode).toBeDefined();
+    const unknownQuestionCode = [...screen.container.querySelectorAll("code")].find(
+      (element) => element.textContent === "uq_Unknown12345678",
+    );
+    expect(unknownQuestionCode).toBeDefined();
 
     const memoryButton = screen.getByRole("button", {
       name: "Memory falsim-hotbed-builds. Show details",
@@ -2276,6 +2310,19 @@ describe("Dockyard entity chips", () => {
     await expect
       .element(page.getByText("macOS cannot cross-compile the custom Linux 7.4 kernel."))
       .toBeVisible();
+
+    const reviewButton = screen.getByRole("button", {
+      name: "Review Standardize review and question IDs. Show details",
+    });
+    await userEvent.click(reviewButton);
+    await expect
+      .element(page.getByText("Verified rev_... and uq_... prefixes across cloud and server."))
+      .toBeVisible();
+    await expect
+      .element(page.getByText("Ensure legacy numeric lookup stays supported"))
+      .toBeVisible();
+    await expect.element(page.getByText("rev_7sOS5e29C85MJYxn")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("#28");
   });
 
   it("keeps Dockyard references inert when extensions.inert is enabled", async () => {

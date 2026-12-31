@@ -199,6 +199,7 @@ it.effect(
         assert.strictEqual(result.status, "user_inactive");
         const listedBefore = yield* questions.list({ threadId: ThreadId.make("thread-1") });
         assert.strictEqual(listedBefore.questions.length, 1);
+        assert.match(result.questionId, /^uq_[A-Za-z0-9_-]{16}$/);
         assert.strictEqual(listedBefore.questions[0]?.status, "unanswered");
 
         // After 3min inactivity, the live request defers to message mode until assumed or answered.

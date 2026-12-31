@@ -3,7 +3,12 @@ import { excludeOverlappingRanges } from "@t3tools/shared/composerInlineTokens";
 import { UNFINISHED_DRIVE_PATH } from "@t3tools/shared/markdownLinks";
 import { parseUrl } from "@t3tools/shared/url";
 
-export type DockyardEntityKind = "workstream" | "workstream-item" | "memory";
+export type DockyardEntityKind =
+  | "workstream"
+  | "workstream-item"
+  | "memory"
+  | "review"
+  | "question";
 
 export interface DockyardEntityReference {
   readonly kind: DockyardEntityKind;
@@ -21,11 +26,11 @@ export interface WorkstreamLink {
   readonly itemId?: string | undefined;
 }
 
-const ENTITY_ID_RE = /^(ws|wsi|mem)_[A-Za-z0-9_-]{4,64}$/;
+const ENTITY_ID_RE = /^(ws|wsi|mem|rev|uq)_[A-Za-z0-9_-]{4,64}$/;
 const WORKSTREAM_ID_RE = /^ws_[A-Za-z0-9_-]{4,64}$/;
 const WORKSTREAM_ITEM_ID_RE = /^wsi_[A-Za-z0-9_-]{4,64}$/;
 const INLINE_ENTITY_RE =
-  /\b(ws|wsi|mem)_[A-Za-z0-9_-]{4,64}(?=$|[^A-Za-z0-9_/\\.-]|\.(?![A-Za-z0-9_-]))/g;
+  /\b(ws|wsi|mem|rev|uq)_[A-Za-z0-9_-]{4,64}(?=$|[^A-Za-z0-9_/\\.-]|\.(?![A-Za-z0-9_-]))/g;
 const DISALLOWED_PRECEDING_CHAR_RE = /[A-Za-z0-9_/:.\\-]/;
 
 function kindFromPrefix(prefix: string): DockyardEntityKind {
@@ -34,12 +39,26 @@ function kindFromPrefix(prefix: string): DockyardEntityKind {
       return "workstream";
     case "wsi":
       return "workstream-item";
+    case "rev":
+      return "review";
+    case "uq":
+      return "question";
     default:
       return "memory";
   }
 }
 
-/** Parses a standalone Dockyard entity id such as an inline code span (`ws_…`, `wsi_…`, `mem_…`). */
+function hasEntityPrefixCandidate(text: string): boolean {
+  return (
+    text.includes("ws_") ||
+    text.includes("wsi_") ||
+    text.includes("mem_") ||
+    text.includes("rev_") ||
+    text.includes("uq_")
+  );
+}
+
+/** Parses a standalone Dockyard entity id such as an inline code span (`ws_…`, `wsi_…`, `mem_…`, `rev_…`, `uq_…`). */
 export function parseDockyardEntityId(raw: string): DockyardEntityReference | null {
   const trimmed = raw.trim();
   const match = ENTITY_ID_RE.exec(trimmed);
@@ -52,17 +71,17 @@ export function parseDockyardEntityId(raw: string): DockyardEntityReference | nu
 
 /** Fast check used before splitting text nodes for inline Dockyard entity chips. */
 export function hasInlineDockyardReferenceCandidate(text: string): boolean {
-  if (!text.includes("ws_") && !text.includes("wsi_") && !text.includes("mem_")) {
+  if (!hasEntityPrefixCandidate(text)) {
     return false;
   }
   return collectInlineDockyardReferences(text).length > 0;
 }
 
-/** Finds bare `ws_…`, `wsi_…`, and `mem_…` tokens in prose, skipping paths and composite ids like `d7:coordinator:ws_…`. */
+/** Finds bare `ws_…`, `wsi_…`, `mem_…`, `rev_…`, and `uq_…` tokens in prose, skipping paths and composite ids like `d7:coordinator:ws_…`. */
 export function collectInlineDockyardReferences(
   text: string,
 ): ReadonlyArray<InlineDockyardReferenceMatch> {
-  if (!text.includes("ws_") && !text.includes("wsi_") && !text.includes("mem_")) {
+  if (!hasEntityPrefixCandidate(text)) {
     return [];
   }
   const matches: InlineDockyardReferenceMatch[] = [];
