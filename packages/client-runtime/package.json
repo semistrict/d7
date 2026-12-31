@@ -59,6 +59,7 @@
     "./environment-form": "./src/environmentForm.ts",
     "./environment-matrix": "./src/environmentMatrix.ts",
     "./workstreams": "./src/workstreams.ts",
+    "./cloud-preferences": "./src/cloudPreferences.ts",
     "./workstream-cache": "./src/workstreamCache.ts",
     "./dockyard-references": "./src/dockyardReferences.ts",
     "./cloud-projects": "./src/cloudProjects.ts",

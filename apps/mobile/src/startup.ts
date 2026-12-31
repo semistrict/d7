@@ -10,7 +10,7 @@ import {
   type FoundationHotModule,
 } from "./lib/foundation-fast-refresh";
 import { appAtomRegistry } from "./state/atom-registry";
-import { mobilePreferencesAtom } from "./state/preferences";
+import { mobilePreferencesAtom, startMobilePreferenceSync } from "./state/preferences";
 import { shellCachesReadAtom } from "./state/shell";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
@@ -85,6 +85,7 @@ const startupDisposers = [
   appAtomRegistry.mount(shellCachesReadAtom),
   appAtomRegistry.mount(mobilePreferencesAtom),
   startRememberedThreadPreopen(),
+  startMobilePreferenceSync(),
 ];
 
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {

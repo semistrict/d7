@@ -1,4 +1,5 @@
-import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
+import { mobilePreferenceAccount } from "@t3tools/client-runtime/cloud-preferences";
+import { createRuntimeCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -118,11 +119,36 @@ export function createMobilePreferencesState(
     execute: save,
   });
 
-  return { preferencesAtom, save, savePreferences } as const;
+  const refresh = createRuntimeCommand(runtime, {
+    label: "mobile:preferences:refresh",
+    execute: Effect.fn("MobilePreferencesState.refresh")(function* (
+      _: void,
+      registry: AtomRegistry.AtomRegistry,
+    ) {
+      const store = yield* MobilePreferences.MobilePreferencesStore;
+      const saved = yield* store.load;
+      registry.set(confirmedPreferencesAtom, saved);
+    }),
+  });
+
+  return { preferencesAtom, save, savePreferences, refresh } as const;
 }
 
 const mobilePreferencesRuntime = Atom.runtime(Runtime.layer);
 const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRuntime);
+
+export function startMobilePreferenceSync() {
+  if (!mobilePreferenceAccount) return () => {};
+  const refresh = () => {
+    void runAtomCommand(appAtomRegistry, mobilePreferencesState.refresh, undefined);
+  };
+  window.addEventListener("online", refresh);
+  window.addEventListener("focus", refresh);
+  return () => {
+    window.removeEventListener("online", refresh);
+    window.removeEventListener("focus", refresh);
+  };
+}
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;

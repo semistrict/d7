@@ -1,3 +1,4 @@
+import { mobilePreferenceStorageKey } from "@t3tools/client-runtime/cloud-preferences";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -21,7 +22,7 @@ export {
   type StoredPreferencesJson,
 };
 
-const PREFERENCES_STORAGE_KEY = "t3mobile:preferences:v2";
+const PREFERENCES_STORAGE_KEY = mobilePreferenceStorageKey;
 const CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
 
 const StoredPreferencesJsonCodec = Schema.fromJsonString(

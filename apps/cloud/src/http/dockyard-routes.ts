@@ -1,5 +1,5 @@
 import { DOCKYARD_THREAD_TOOLS_PATH } from "@t3tools/contracts/dockyardProtocol";
-import { ClientSettingsPatch } from "@t3tools/contracts/settings";
+import { CloudPreferences } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import type { DockyardTeam, OrgMemberRecord } from "../durable-objects/org-do.ts";
 import {
@@ -29,7 +29,11 @@ import { handleDockyardMultiplayerRoutes } from "./dockyard-multiplayer-routes.t
 import { handleFlamingoRoutes } from "./flamingo-routes.ts";
 import { handleOrbRoutes } from "./orb-routes.ts";
 
-const decodePatch = Schema.decodeOption(Schema.fromJsonString(ClientSettingsPatch));
+const decodePatch = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({ ...CloudPreferences.fields, seed: Schema.optionalKey(CloudPreferences) }),
+  ),
+);
 const ORG_DIRECTORY_STALE_MS = 5 * 60 * 1000;
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
@@ -196,8 +200,12 @@ export async function handleDockyardRoutes(
     if (body.length > 512_000) return new Response(null, { status: 413 });
     const patch = decodePatch(body);
     if (patch._tag === "None") return new Response(null, { status: 400 });
-    const preferences = await userProfileStub(env, session.userId).clientPreferences(patch.value);
-    return Response.json(preferences, { headers: { "Cache-Control": "private, no-store" } });
+    const { seed, ...changes } = patch.value;
+    const preferences = await userProfileStub(env, session.userId).clientPreferences(changes, seed);
+    const visible = Object.fromEntries(
+      Object.entries(preferences).filter(([key]) => Object.hasOwn(CloudPreferences.fields, key)),
+    );
+    return Response.json(visible, { headers: { "Cache-Control": "private, no-store" } });
   }
 
   // GET /api/dockyard/context — unified Forge + Org + Members + Teams context

@@ -1,3 +1,5 @@
+import type { CloudPreferences } from "@t3tools/contracts/settings";
+import { accountPreferences, migrateAccountPreferences } from "../db/accountPreferences.ts";
 import * as DateTime from "effect/DateTime";
 import { DurableObject } from "cloudflare:workers";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
@@ -196,6 +198,7 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, MIGRATIONS);
+      migrateAccountPreferences(this.ctx.storage);
     });
   }
 
@@ -230,25 +233,8 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     this.ctx.storage.sql.exec("DELETE FROM machines WHERE id = ?", id);
   }
 
-  clientPreferences(patch: Record<string, unknown>) {
-    const sql = this.ctx.storage.sql;
-    return this.ctx.storage.transactionSync(() => {
-      for (const [key, value] of Object.entries(patch)) {
-        sql.exec(
-          "INSERT OR REPLACE INTO client_preferences VALUES (?, ?)",
-          key,
-          JSON.stringify(value),
-        );
-      }
-      return Object.fromEntries(
-        sql
-          .exec<{ name: string; value_json: string }>(
-            "SELECT name, value_json FROM client_preferences",
-          )
-          .toArray()
-          .map((row) => [row.name, JSON.parse(row.value_json) as unknown]),
-      );
-    });
+  clientPreferences(patch: Record<string, unknown>, seed: CloudPreferences = {}) {
+    return accountPreferences(this.ctx.storage, patch, seed);
   }
 
   getProfile(): {
