@@ -21,7 +21,7 @@ import { useTerminalLabelsByThreadKey } from "~/state/terminalSessions";
 import { resolveSidebarRowAccessibility, setFileDragActive } from "../Sidebar.logic";
 import { usePendingKeyOwners } from "../chat/pendingKeys";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
-import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import type { ProjectFaviconProject } from "../ProjectFavicon";
 import {
   composerDraftHasUserContent,
   DraftId,
@@ -35,6 +35,7 @@ import {
   JUMP_HINT_SLOT_CLASS_NAME,
   JumpHintBadge,
   sidebarCardHeightRem,
+  SidebarProjectIcon,
 } from "./SidebarThreadRow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { resolveSidebarRowLines, type SidebarRowLayout } from "./sidebarRowLayout";
@@ -124,6 +125,7 @@ export function draftTerminalLabel(
 
 const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   draftId: DraftId;
+  threadId: ThreadId;
   composer: ComposerThreadDraftState | null;
   fallbackLabel: string | null;
   project: ProjectFaviconProject | null;
@@ -243,10 +245,10 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
           <div className="flex h-5 min-w-0 items-center gap-1.5">
             <SquarePenIcon aria-hidden className={draftPenClassName} />
             {props.project ? (
-              <ProjectFavicon
+              <SidebarProjectIcon
+                threadId={props.threadId}
                 project={props.project}
                 fallbackProjects={props.projectIconFallbacks}
-                className="size-4 shrink-0"
               />
             ) : null}
             <span
@@ -408,6 +410,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
           <SidebarDraftRow
             key={draftId}
             draftId={draftId}
+            threadId={session.threadId}
             composer={composer}
             fallbackLabel={
               draftTerminalLabel(session, props.terminalLabels) ??
