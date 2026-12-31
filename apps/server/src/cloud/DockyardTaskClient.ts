@@ -22,6 +22,7 @@ import {
   formatWorkstreamCoordinatorName,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamItemMoveDependencyMode,
   type WorkstreamPersistentAgentInput,
   type WorkstreamTaskPriority,
 } from "@t3tools/contracts/workstreams";
@@ -169,6 +170,12 @@ export interface DockyardReorderWorkstreamTasksPayload {
   readonly position?: "top" | "bottom" | undefined;
 }
 
+export interface DockyardMoveWorkstreamItemsPayload {
+  readonly destinationWorkstreamId: string;
+  readonly itemIds: ReadonlyArray<string>;
+  readonly onDependencyConflict?: WorkstreamItemMoveDependencyMode | undefined;
+}
+
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
 export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
 export type WorkstreamItemKind = "task" | "check" | "note";
@@ -284,9 +291,18 @@ const threadPath = (
   threadId: string,
   resource: "access" | "workstream-context",
   workstreamId?: string,
+  extraParams?: Readonly<Record<string, string>>,
 ) => {
   const base = `/api/dockyard/threads/${encodeURIComponent(threadId)}/${resource}`;
-  return workstreamId ? `${base}?workstreamId=${encodeURIComponent(workstreamId)}` : base;
+  const params = new URLSearchParams();
+  if (workstreamId) params.set("workstreamId", workstreamId);
+  if (extraParams) {
+    for (const [key, value] of Object.entries(extraParams)) {
+      params.set(key, value);
+    }
+  }
+  const search = params.toString();
+  return search ? `${base}?${search}` : base;
 };
 
 export function sanitizeGitRemoteUrl(rawUrl: string | null | undefined): string | null {
@@ -565,6 +581,10 @@ export class DockyardTaskClient extends Context.Service<
     readonly reorderWorkstreamTasks: (
       workstreamId: string,
       payload: DockyardReorderWorkstreamTasksPayload,
+    ) => DockyardReply;
+    readonly moveWorkstreamItems: (
+      sourceWorkstreamId: string,
+      payload: DockyardMoveWorkstreamItemsPayload,
     ) => DockyardReply;
     readonly runTaskAction: (
       workstreamId: string,
@@ -1218,6 +1238,15 @@ const make = Effect.gen(function* () {
         );
       },
     ),
+    moveWorkstreamItems: Effect.fn("DockyardTaskClient.moveWorkstreamItems")(
+      function* (sourceWorkstreamId, payload) {
+        return yield* requestJson(
+          "POST",
+          workstreamPath(sourceWorkstreamId, "items", "move"),
+          payload,
+        );
+      },
+    ),
     runTaskAction: Effect.fn("DockyardTaskClient.runTaskAction")(
       function* (workstreamId, itemId, action, payload) {
         return yield* requestJson(
@@ -1247,7 +1276,7 @@ const make = Effect.gen(function* () {
       function* (threadId, options) {
         const response = yield* requestJson(
           "GET",
-          threadPath(threadId, "workstream-context", options?.workstreamId),
+          threadPath(threadId, "workstream-context", options?.workstreamId, { allLinks: "1" }),
         );
         return Option.match(decodeThreadWorkstreams(response), {
           onNone: () => [],

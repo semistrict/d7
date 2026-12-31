@@ -328,7 +328,7 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(9_000);
+  expect(totalBytes).toBeLessThan(9_500);
 });
 
 it.effect(
@@ -1471,4 +1471,73 @@ it.effect(
         coordinatorModelSelection: null,
       });
     }),
+);
+
+it.effect("forwards d7_move_workstream_items and rejects moving within the same workstream", () =>
+  Effect.gen(function* () {
+    const http = makeMockHttpClient(() => ({
+      status: 200,
+      body: {
+        movedItems: [{ id: "wsi_1", workstreamId: "ws_dest" }],
+        clearedDependencyItemIds: [],
+        sourceWorkstream: { id: "ws_src" },
+        destinationWorkstream: { id: "ws_dest" },
+      },
+    }));
+    const codexInstanceId = ProviderInstanceId.make("codex");
+    const threadShell = makeThreadShell({
+      providerInstanceId: codexInstanceId,
+      modelSelection: {
+        instanceId: codexInstanceId,
+        model: "gpt-6.3-astra",
+      },
+    });
+    const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+    const layer = makeHandlerTestLayer({
+      credentials: makeCredentials(),
+      httpLayer: http.layer,
+      threadShell,
+      gitLayer,
+      scope: {
+        thread: {
+          threadId: TEST_THREAD_ID,
+          providerSessionId: "provider-session-1",
+          providerInstanceId: codexInstanceId,
+        },
+      },
+    });
+
+    const [moved, sameWsErr] = yield* Effect.gen(function* () {
+      const ok = yield* callTool("d7_move_workstream_items", {
+        sourceWorkstreamId: "ws_src",
+        destinationWorkstreamId: "ws_dest",
+        itemIds: ["wsi_1", "wsi_2"],
+        onDependencyConflict: "clear",
+      });
+      const err = yield* callTool("d7_move_workstream_items", {
+        sourceWorkstreamId: "ws_src",
+        destinationWorkstreamId: "ws_src",
+        itemIds: ["wsi_1"],
+      });
+      return [ok, err] as const;
+    }).pipe(Effect.provide(layer));
+
+    expect(moved).toMatchObject({
+      movedItems: [{ id: "wsi_1", workstreamId: "ws_dest" }],
+    });
+    expect(sameWsErr).toMatchObject({
+      code: "invalid_request",
+      message: "Source and destination workstreams must be different.",
+    });
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]?.method).toBe("POST");
+    expect(new URL(http.requests[0]!.url).pathname).toBe(
+      "/api/dockyard/workstreams/ws_src/items/move",
+    );
+    expect(http.requests[0]?.body).toEqual({
+      destinationWorkstreamId: "ws_dest",
+      itemIds: ["wsi_1", "wsi_2"],
+      onDependencyConflict: "clear",
+    });
+  }),
 );
