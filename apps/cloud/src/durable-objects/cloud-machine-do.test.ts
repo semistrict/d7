@@ -1115,6 +1115,7 @@ describe("CloudMachineDO", () => {
 
     // 1. Workstream extension registers all d7_* tools (including coordinator checkpoint & events) with role enforcement.
     const createdItems: Array<string> = [];
+    const suggestedTitles: Array<string> = [];
     const orgMock = {
       getActiveMemberAccess: async () => ({
         role: "admin",
@@ -1135,11 +1136,14 @@ describe("CloudMachineDO", () => {
       },
       deleteWorkstreamItem: async () => ({ itemId: "item_1", workstream: { id: "ws_1" } }),
       unlinkWorkstreamThread: async () => ({ threads: [], workstream: { id: "ws_1" } }),
-      suggestTask: async (input: { title: string }) => ({
-        item: { id: "item_sug", title: input.title },
-        workstream: { id: "ws_1" },
-        task: { id: "item_sug" },
-      }),
+      suggestTask: async (input: { title: string }) => {
+        suggestedTitles.push(input.title);
+        return {
+          item: { id: "item_sug", title: input.title },
+          workstream: { id: "ws_1" },
+          task: { id: "item_sug" },
+        };
+      },
       listOrgTasks: async () => ({ tasks: [], pendingSuggestions: [] }),
       listMembers: async () => [{ userId: "usr_alice", githubLogin: "alice" }],
       listTeams: async () => [{ teamId: "team_1", slug: "core" }],
@@ -1216,6 +1220,16 @@ describe("CloudMachineDO", () => {
     const firstOutputText = (res: {
       readonly output?: ReadonlyArray<{ readonly text?: string }>;
     }) => res.output?.[0]?.text ?? "";
+
+    const suggestTool = wsExt.tools!.find((t) => t.name === "d7_suggest_task")!;
+    const blankSuggestRes = await suggestTool.execute(
+      { workstreamId: "   ", title: "Should fail", prompt: "Do not call OrgDO" } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(blankSuggestRes.isError).toBe(true);
+    expect(firstOutputText(blankSuggestRes as never)).toContain("workstreamId is required");
+    expect(suggestedTitles).toEqual([]);
 
     const rolloutTool = wsExt.tools!.find((t) => t.name === "d7_schedule_rollout")!;
     const rolloutRes = await rolloutTool.execute(

@@ -692,11 +692,17 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
         "d7_suggest_task",
         args,
         async (conversationId) => {
+          const workstreamId = args.workstreamId.trim();
+          if (!workstreamId) {
+            throw new Error(
+              'workstreamId is required. Call d7_list_workstreams to find an appropriate existing workstream for the project, or create a project-specific workstream with d7_create_workstream (never a generic "Team Backlog"), then retry with its workstreamId.',
+            );
+          }
           const caller = await resolveOrgCaller(host, conversationId);
           requireWrite(caller);
           const schedule = toSchedulePatch(args.schedule);
           const created = await caller.org.suggestTask({
-            workstreamId: args.workstreamId,
+            workstreamId,
             title: args.title,
             ...(args.summary !== undefined ? { body: args.summary } : {}),
             ...(args.projectRepos !== undefined ? { projectRepos: args.projectRepos } : {}),
