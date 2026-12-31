@@ -1408,6 +1408,7 @@ export interface SharedThreadsSidebarSectionProps {
   readonly scopedProjectGroups?: readonly SidebarProjectSnapshot[];
   readonly scopedProjectKeys?: ReadonlySet<string> | null;
   readonly scopedThreadIds?: ReadonlySet<string> | null | undefined;
+  readonly excludedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly searchQuery?: string;
   readonly localProjects?: readonly Project[];
@@ -1418,6 +1419,7 @@ function SharedThreadsSidebarSectionConnected({
   scopedProjectGroups,
   scopedProjectKeys,
   scopedThreadIds,
+  excludedThreadIds,
   excludedEnvironmentIds,
   searchQuery,
   localProjects,
@@ -1430,9 +1432,13 @@ function SharedThreadsSidebarSectionConnected({
   const [showAllSharedThreads, setShowAllSharedThreads] = useState(false);
 
   const sharedThreads =
-    scopedThreadIds == null
+    scopedThreadIds == null && excludedThreadIds == null
       ? allSharedThreads
-      : allSharedThreads.filter((thread) => scopedThreadIds.has(thread.threadId));
+      : allSharedThreads.filter(
+          (thread) =>
+            (scopedThreadIds == null || scopedThreadIds.has(thread.threadId)) &&
+            (excludedThreadIds == null || !excludedThreadIds.has(thread.threadId)),
+        );
   const resolvedLocalProjects = localProjects ?? storeProjects;
   const projectLookup = createSharedThreadProjectLookup(cloudProjects, resolvedLocalProjects);
   const scopedProjects = scopedProjectGroups?.flatMap((group) => group.memberProjects);

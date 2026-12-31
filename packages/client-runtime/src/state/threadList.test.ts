@@ -123,6 +123,17 @@ describe("partitionThreadList", () => {
     expect(partition.activeThreads.map((thread) => thread.id)).toEqual(["thr-2"]);
   });
 
+  it("excludes threads in excludedThreadIds when provided", () => {
+    const partition = partitionThreadList({
+      threads: [shell("thr-1", null), shell("thr-2", null), shell("thr-3", null)],
+      now: "2026-04-10T12:00:00.000Z",
+      excludedThreadIds: new Set(["thr-2"]),
+    });
+
+    expect(partition.visibleThreads.map((thread) => thread.id)).toEqual(["thr-1", "thr-3"]);
+    expect(partition.activeThreads.map((thread) => thread.id)).toEqual(["thr-1", "thr-3"]);
+  });
+
   it("lists idle workstream coordinators in Settled while keeping working, attention-needing, pinned, and non-coordinator agents visible", () => {
     const now = "2026-04-10T12:00:00.000Z";
     const threads = [

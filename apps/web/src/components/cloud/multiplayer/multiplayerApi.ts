@@ -231,6 +231,7 @@ export type MultiplayerLiveServerEvent =
   | {
       readonly type: "snapshot";
       readonly workstreams: ReadonlyArray<WorkstreamSummary>;
+      readonly workstreamThreadIds?: Readonly<Record<string, ReadonlyArray<string>>>;
       readonly projects?: ReadonlyArray<CloudProject>;
       readonly memories?: ReadonlyArray<CloudMemory>;
       readonly reviews?: ReadonlyArray<CloudReview>;

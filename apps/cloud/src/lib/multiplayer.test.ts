@@ -5752,7 +5752,7 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
       { id: wsArchived.id, title: "Archived Stream" },
     ]);
 
-    // Fresh WS snapshot includes linkedWorkstreams
+    // Fresh WS snapshot includes linkedWorkstreams and viewer-visible workstreamThreadIds
     const bobSocket2 = await connectLiveSocket({
       userId: bob.userId,
       login: bob.githubLogin,
@@ -5768,6 +5768,38 @@ describe("Wave G: MachineDO host disconnect, OrgDO linkedWorkstreams, and machin
         { id: wsAlpha.id, title: "Alpha Launch" },
         { id: wsArchived.id, title: "Archived Stream" },
       ]);
+      expect(snapshot.workstreamThreadIds?.[wsAlpha.id]).toContain("thr_shared");
+    }
+
+    // Unshared private workstream thread appears in owner's snapshot workstreamThreadIds, not non-participants'
+    await orgDo.linkWorkstreamThread(wsAlpha.id, {
+      threadId: "thr_alice_unshared",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    const aliceSocket2 = await connectLiveSocket({
+      userId: alice.userId,
+      login: alice.githubLogin,
+      displayName: alice.displayName,
+    });
+    const carolSocket2 = await connectLiveSocket({
+      userId: carol.userId,
+      login: carol.githubLogin,
+      displayName: carol.displayName,
+    });
+    const aliceSnapshot = aliceSocket2.sent[0];
+    expect(aliceSnapshot?.type).toBe("snapshot");
+    if (aliceSnapshot?.type === "snapshot") {
+      expect(aliceSnapshot.workstreamThreadIds?.[wsAlpha.id]).toEqual(
+        expect.arrayContaining(["thr_shared", "thr_alice_unshared"]),
+      );
+    }
+    const carolSnapshot = carolSocket2.sent[0];
+    expect(carolSnapshot?.type).toBe("snapshot");
+    if (carolSnapshot?.type === "snapshot") {
+      expect(carolSnapshot.workstreamThreadIds?.[wsAlpha.id] ?? []).not.toContain(
+        "thr_alice_unshared",
+      );
     }
 
     // Live broadcast on linkWorkstreamThread updated Bob's socket

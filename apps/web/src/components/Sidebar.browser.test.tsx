@@ -13,6 +13,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import { NO_WORKSTREAM_SCOPE_ID } from "@t3tools/client-runtime/workstreams";
 import * as shelfHooks from "../state/olderSettledShelf";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -57,6 +58,7 @@ import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
 import {
+  applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
   resetMultiplayerLiveStoreForTests,
 } from "./cloud/multiplayer/multiplayerLiveStore";
@@ -395,6 +397,93 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
 
   await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+});
+
+it("filters to threads without a workstream from the sidebar scope menu", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+
+  const web = project("web");
+  const api = project("api");
+  const coordinatorThread = threadShell(web.id, 0);
+  const linkedThread = threadShell(web.id, 1);
+  const unlinkedThread = threadShell(api.id, 2);
+  applyWorkstreamThreadsUpdated(
+    "ws_alpha",
+    [
+      {
+        threadId: linkedThread.id,
+        environmentId: linkedThread.environmentId,
+        title: linkedThread.title,
+        branch: null,
+      },
+    ],
+    {
+      id: "ws_alpha",
+      title: "Alpha launch",
+      goal: "Ship alpha",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      coordinator: {
+        threadId: coordinatorThread.id,
+        environmentId: coordinatorThread.environmentId,
+        ownerUserId: "u1",
+        ownerDisplayName: "Ramon",
+        ownerAvatarUrl: null,
+        avatarSeed: "ws-alpha-avatar",
+        assignedAt: 1,
+        leaseState: "active",
+        leaseExpiresAt: null,
+      },
+    },
+  );
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    coordinatorThread,
+    linkedThread,
+    unlinkedThread,
+  ]);
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 2").first()).toBeInTheDocument();
+
+  await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: "No workstream" })).toBeVisible();
+  await page.getByRole("option", { name: "No workstream" }).click();
+
+  const pill = screen.getByTestId("sidebar-workstream-scope-pill");
+  await expect.element(pill).toBeVisible();
+  await expect.element(pill.getByText("No workstream")).toBeVisible();
+  await expect.element(screen.getByText("Thread 2").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 0")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe(NO_WORKSTREAM_SCOPE_ID);
+
+  // Re-clicking "No workstream" in the menu clears the filter.
+  await screen.getByRole("combobox", { name: "No workstream", exact: true }).click();
+  await page.getByRole("option", { name: "No workstream" }).click();
+
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+
+  // Searching in the scope menu finds "No workstream" and clicking the pill clears it.
+  await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
+  await page.getByPlaceholder("Search workstreams and projects...").fill("no work");
+  await expect.element(page.getByRole("option", { name: "No workstream" })).toBeVisible();
+  await page.getByRole("option", { name: "No workstream" }).click();
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
+  await screen.getByTestId("sidebar-workstream-scope-pill").click();
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
 });
 

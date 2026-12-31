@@ -110,6 +110,7 @@ const EMPTY_WORKSTREAM_DETAIL_STATE: WorkstreamDetailState = {
   error: null,
 };
 const EMPTY_WORKSTREAM_DETAILS_MAP: ReadonlyMap<string, WorkstreamDetailState> = new Map();
+const EMPTY_WORKSTREAM_THREAD_IDS_MAP: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 
 const PRESENCE_COALESCE_MS = 150;
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -167,6 +168,10 @@ let peersByThreadId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
 let typingPeersByThreadId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
 let followingPeerSnapshot: OrgPresencePeer | null = null;
 let threadAccessById = new Map<string, ThreadAccessSummary | null>();
+let workstreamThreadIdsByWorkstream: ReadonlyMap<
+  string,
+  ReadonlySet<string>
+> = EMPTY_WORKSTREAM_THREAD_IDS_MAP;
 let sharedThreadsSnapshot: ReadonlyArray<ThreadAccessSummary> = EMPTY_SHARED_THREADS;
 const threadAccessInFlight = new Set<string>();
 let followingUserId: string | null = null;
@@ -746,6 +751,7 @@ function clearCachedData(): void {
   mergedInto.clear();
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
+  workstreamThreadIdsByWorkstream = EMPTY_WORKSTREAM_THREAD_IDS_MAP;
   threadAccessInFlight.clear();
   followingUserId = null;
   mentions = EMPTY_MENTIONS;
@@ -813,6 +819,16 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
         nextAccess.set(access.threadId, access);
       }
       threadAccessById = nextAccess;
+      if (event.workstreamThreadIds !== undefined) {
+        const nextThreadIds = new Map<string, ReadonlySet<string>>();
+        for (const [workstreamId, threadIds] of Object.entries(event.workstreamThreadIds)) {
+          if (threadIds.length > 0) {
+            nextThreadIds.set(workstreamId, new Set(threadIds));
+          }
+        }
+        workstreamThreadIdsByWorkstream =
+          nextThreadIds.size === 0 ? EMPTY_WORKSTREAM_THREAD_IDS_MAP : nextThreadIds;
+      }
       if (event.mentions !== undefined) {
         mentions = event.mentions;
         mentionsHydrated = true;
@@ -2223,6 +2239,12 @@ export function applyWorkstreamUpserted(workstream: WorkstreamSummary): void {
 
 export function applyWorkstreamDeleted(workstreamId: string): void {
   workstreamCache.remove(workstreamId);
+  if (workstreamThreadIdsByWorkstream.has(workstreamId)) {
+    const nextByWorkstream = new Map(workstreamThreadIdsByWorkstream);
+    nextByWorkstream.delete(workstreamId);
+    workstreamThreadIdsByWorkstream =
+      nextByWorkstream.size === 0 ? EMPTY_WORKSTREAM_THREAD_IDS_MAP : nextByWorkstream;
+  }
   const filteredPickup = pickupTasks.filter((entry) => entry.workstreamId !== workstreamId);
   const filteredPending = pendingTaskSuggestions.filter(
     (entry) => entry.workstreamId !== workstreamId,
@@ -2385,11 +2407,24 @@ export function applyWorkstreamThreadsUpdated(
     threads,
     ...(coordinatorThread !== undefined ? { coordinatorThread } : {}),
   }));
-  const linkedThreadIds = new Set(threads.map((thread) => thread.threadId));
+  const linkedThreadIds = new Set(
+    threads.filter((thread) => thread.myRole !== "none").map((thread) => thread.threadId),
+  );
+  if (coordinatorThread && coordinatorThread.myRole !== "none") {
+    linkedThreadIds.add(coordinatorThread.threadId);
+  }
   const coordinator = workstream.coordinator ?? null;
   if (coordinator?.threadId && coordinator.leaseState !== "released") {
     linkedThreadIds.add(coordinator.threadId);
   }
+  const nextByWorkstream = new Map(workstreamThreadIdsByWorkstream);
+  if (linkedThreadIds.size > 0) {
+    nextByWorkstream.set(workstreamId, linkedThreadIds);
+  } else {
+    nextByWorkstream.delete(workstreamId);
+  }
+  workstreamThreadIdsByWorkstream =
+    nextByWorkstream.size === 0 ? EMPTY_WORKSTREAM_THREAD_IDS_MAP : nextByWorkstream;
   let accessChanged = false;
   const nextAccess = new Map(threadAccessById);
   for (const [threadId, access] of threadAccessById) {
@@ -2452,7 +2487,25 @@ function shownWorkstreams() {
 }
 
 export function applyThreadAccessUpdated(access: ThreadAccessSummary): void {
-  if (access.myRole === "none") workstreamCache.revoke(access.threadId);
+  if (access.myRole === "none") {
+    workstreamCache.revoke(access.threadId);
+    let linksChanged = false;
+    const nextByWorkstream = new Map<string, ReadonlySet<string>>();
+    for (const [workstreamId, threadIds] of workstreamThreadIdsByWorkstream) {
+      if (!threadIds.has(access.threadId)) {
+        nextByWorkstream.set(workstreamId, threadIds);
+        continue;
+      }
+      linksChanged = true;
+      const pruned = new Set(threadIds);
+      pruned.delete(access.threadId);
+      if (pruned.size > 0) nextByWorkstream.set(workstreamId, pruned);
+    }
+    if (linksChanged) {
+      workstreamThreadIdsByWorkstream =
+        nextByWorkstream.size === 0 ? EMPTY_WORKSTREAM_THREAD_IDS_MAP : nextByWorkstream;
+    }
+  }
   const nextAccess = new Map(threadAccessById);
   nextAccess.set(access.threadId, access);
   threadAccessById = nextAccess;
@@ -2497,10 +2550,10 @@ export function useOnlineOrgPeers(): ReadonlyArray<OrgPresencePeer> {
   );
 }
 
-export function useWorkstreams(): ReadonlyArray<WorkstreamSummary> {
+export function useWorkstreams(enabled = true): ReadonlyArray<WorkstreamSummary> {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
-    getWorkstreamsSnapshot,
+    () => (enabled ? getWorkstreamsSnapshot() : EMPTY_WORKSTREAMS),
     () => EMPTY_WORKSTREAMS,
   );
 }
@@ -2546,11 +2599,21 @@ export function useWorkstreamDetail(workstreamId: string | null): WorkstreamDeta
   );
 }
 
-export function useWorkstreamDetails(): ReadonlyMap<string, WorkstreamDetailState> {
+export function useWorkstreamDetails(enabled = true): ReadonlyMap<string, WorkstreamDetailState> {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
-    getWorkstreamDetailsSnapshot,
+    () => (enabled ? getWorkstreamDetailsSnapshot() : EMPTY_WORKSTREAM_DETAILS_MAP),
     () => EMPTY_WORKSTREAM_DETAILS_MAP,
+  );
+}
+
+export function useWorkstreamThreadIdsByWorkstream(
+  enabled = true,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? workstreamThreadIdsByWorkstream : EMPTY_WORKSTREAM_THREAD_IDS_MAP),
+    () => EMPTY_WORKSTREAM_THREAD_IDS_MAP,
   );
 }
 

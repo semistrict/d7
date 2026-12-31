@@ -78,7 +78,12 @@ import {
   threadRuntimeCanArchive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import { resolveWorkstreamThreadIds } from "@t3tools/client-runtime/workstreams";
+import {
+  isNoWorkstreamScopeId,
+  NO_WORKSTREAM_SCOPE_ID,
+  resolveAllWorkstreamThreadIds,
+  resolveWorkstreamThreadIds,
+} from "@t3tools/client-runtime/workstreams";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import {
   parseScopedThreadKey,
@@ -88,7 +93,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { ChevronDownIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, CircleSlashIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -287,8 +292,11 @@ import {
   useThreadAccessById,
   useWorkstreamById,
   useWorkstreamDetail,
+  useWorkstreamDetails,
   useWorkstreamMergedInto,
+  useWorkstreams,
   useWorkstreamsHydrated,
+  useWorkstreamThreadIdsByWorkstream,
 } from "./cloud/multiplayer/multiplayerLiveStore";
 import {
   joinableGroups,
@@ -485,6 +493,7 @@ interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly scopedThreadIds: ReadonlySet<string> | null;
+  readonly excludedThreadIds: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
@@ -587,6 +596,7 @@ function useSidebarThreads(input: {
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly workstreamScopeId: string | null;
   readonly scopedThreadIds: ReadonlySet<string> | null;
+  readonly excludedThreadIds: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
@@ -605,6 +615,7 @@ function useSidebarThreads(input: {
     scopedProjectKeys,
     workstreamScopeId,
     scopedThreadIds,
+    excludedThreadIds,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
@@ -693,6 +704,7 @@ function useSidebarThreads(input: {
     threads,
     scopedProjectKeys,
     scopedThreadIds,
+    excludedThreadIds,
     delegatedUnderParent,
     serverConfigs,
     connectedEnvironmentIds,
@@ -889,6 +901,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     threads,
     scopedProjectKeys,
     scopedThreadIds,
+    excludedThreadIds,
     delegatedUnderParent,
     serverConfigs,
     optimisticDrop,
@@ -904,6 +917,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     now: preciseNow,
     scopedProjectKeys,
     scopedThreadIds,
+    excludedThreadIds,
     delegatedUnderParent,
     workingShelfEnabled,
     sortActiveBySend,
@@ -1303,15 +1317,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const workstreamLookupId =
     dockyardContext === null ? null : (pendingWorkstreamRouteId ?? persistedWorkstreamScopeId);
-  const mergedWorkstreamScopeId = useWorkstreamMergedInto(workstreamLookupId);
-  const resolvedWorkstreamLookupId = mergedWorkstreamScopeId ?? workstreamLookupId;
+  const rawIsNoWorkstreamScope = isNoWorkstreamScopeId(workstreamLookupId);
+  const specificWorkstreamLookupId = rawIsNoWorkstreamScope ? null : workstreamLookupId;
+  const mergedWorkstreamScopeId = useWorkstreamMergedInto(specificWorkstreamLookupId);
+  const resolvedWorkstreamLookupId = mergedWorkstreamScopeId ?? specificWorkstreamLookupId;
   const workstreamSummary = useWorkstreamById(resolvedWorkstreamLookupId);
   const workstreamsHydrated = useWorkstreamsHydrated();
   const workstreamDetailState = useWorkstreamDetail(resolvedWorkstreamLookupId);
-  const threadAccessById = useThreadAccessById(
-    resolvedWorkstreamLookupId !== null && workstreamDetailState.detail === null,
+  const allWorkstreamsForNoScope = useWorkstreams(rawIsNoWorkstreamScope);
+  const allWorkstreamDetailsForNoScope = useWorkstreamDetails(rawIsNoWorkstreamScope);
+  const workstreamThreadIdsByWorkstream = useWorkstreamThreadIdsByWorkstream(
+    rawIsNoWorkstreamScope ||
+      (resolvedWorkstreamLookupId !== null && workstreamDetailState.detail === null),
   );
-  const pendingDraftWorkstreams = usePendingDraftWorkstreams(resolvedWorkstreamLookupId !== null);
+  const threadAccessById = useThreadAccessById(
+    rawIsNoWorkstreamScope ||
+      (resolvedWorkstreamLookupId !== null && workstreamDetailState.detail === null),
+  );
+  const pendingDraftWorkstreams = usePendingDraftWorkstreams(
+    rawIsNoWorkstreamScope || resolvedWorkstreamLookupId !== null,
+  );
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
@@ -1465,11 +1490,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ? null
           : `page:${routeUtilityPathname}`);
 
-  const rawWorkstreamScopeId = workstreamLookupId;
+  const rawWorkstreamScopeId = specificWorkstreamLookupId;
   const candidateWorkstreamScopeId =
     rawWorkstreamScopeId === null
       ? null
-      : rawWorkstreamScopeId === workstreamLookupId
+      : rawWorkstreamScopeId === specificWorkstreamLookupId
         ? resolvedWorkstreamLookupId
         : rawWorkstreamScopeId;
   const missingWorkstreamScope =
@@ -1483,10 +1508,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           workstreamId: preRevealWorkstreamScope.id,
           workstream: preRevealWorkstreamScope,
           detail: workstreamDetailState.detail,
+          linkedThreadIds: workstreamThreadIdsByWorkstream.get(preRevealWorkstreamScope.id) ?? null,
           threadAccessList:
             workstreamDetailState.detail === null ? threadAccessById.values() : null,
           pendingDraftWorkstreams,
         });
+  const preRevealExcludedWorkstreamThreadIds = !rawIsNoWorkstreamScope
+    ? null
+    : resolveAllWorkstreamThreadIds({
+        workstreams: allWorkstreamsForNoScope,
+        workstreamThreadIdsByWorkstream,
+        workstreamDetails: allWorkstreamDetailsForNoScope,
+        threadAccessList: threadAccessById.values(),
+        pendingDraftWorkstreams,
+      });
 
   // History, the palette and links can open a thread the scope hides or the list
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
@@ -1498,11 +1533,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeKeyInPlace,
     isSearching: !showThreadList,
     scopedProjectKeys:
-      preRevealWorkstreamScope !== null ? null : chosenProjectScope.scopedProjectKeys,
+      preRevealWorkstreamScope !== null || rawIsNoWorkstreamScope
+        ? null
+        : chosenProjectScope.scopedProjectKeys,
     scopedThreadIds:
       preRevealWorkstreamScope !== null && workstreamDetailState.detail !== null
         ? preRevealWorkstreamThreadIds
         : null,
+    excludedThreadIds: rawIsNoWorkstreamScope ? preRevealExcludedWorkstreamThreadIds : null,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
@@ -1511,9 +1549,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : undefined,
   });
   const activeWorkstreamScope = hiddenByWorkstreamScope ? null : preRevealWorkstreamScope;
-  const activeWorkstreamScopeId = activeWorkstreamScope?.id ?? null;
+  const isNoWorkstreamScope = !hiddenByWorkstreamScope && rawIsNoWorkstreamScope;
+  const hasAnyWorkstreamScope = activeWorkstreamScope !== null || isNoWorkstreamScope;
+  const activeWorkstreamScopeId = isNoWorkstreamScope
+    ? NO_WORKSTREAM_SCOPE_ID
+    : (activeWorkstreamScope?.id ?? null);
   const scopedWorkstreamThreadIds =
     activeWorkstreamScope === null ? null : preRevealWorkstreamThreadIds;
+  const excludedWorkstreamThreadIds = isNoWorkstreamScope
+    ? preRevealExcludedWorkstreamThreadIds
+    : null;
   const workstreamDetailLoading =
     activeWorkstreamScope !== null &&
     workstreamDetailState.detail === null &&
@@ -1542,9 +1587,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   } = widenedProjectScopeKeys === null
     ? chosenProjectScope
     : resolveProjectScope(widenedProjectScopeKeys);
-  const effectiveProjectScopeKeys = activeWorkstreamScope !== null ? [] : projectScopeKeys;
-  const effectiveScopedProjectGroups = activeWorkstreamScope !== null ? [] : scopedProjectGroups;
-  const effectiveScopedProjectKeys = activeWorkstreamScope !== null ? null : scopedProjectKeys;
+  const effectiveProjectScopeKeys = hasAnyWorkstreamScope ? [] : projectScopeKeys;
+  const effectiveScopedProjectGroups = hasAnyWorkstreamScope ? [] : scopedProjectGroups;
+  const effectiveScopedProjectKeys = hasAnyWorkstreamScope ? null : scopedProjectKeys;
   const projectScopeKey = JSON.stringify([
     activeWorkstreamScopeId,
     effectiveProjectScopeKeys,
@@ -1577,7 +1622,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settings: projectGroupingSettings,
               }) !== key,
           )
-        : activeWorkstreamScope !== null
+        : hasAnyWorkstreamScope
           ? [key]
           : [...persistedProjectScopeKeys, key],
     ),
@@ -1814,8 +1859,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   } = useSidebarThreads({
     projectScopeKey,
     scopedProjectKeys: effectiveScopedProjectKeys,
-    workstreamScopeId: activeWorkstreamScopeId,
+    workstreamScopeId: activeWorkstreamScope?.id ?? null,
     scopedThreadIds: scopedWorkstreamThreadIds,
+    excludedThreadIds: excludedWorkstreamThreadIds,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
@@ -1832,7 +1878,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : effectiveScopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
-      activeWorkstreamScope === null &&
+      !hasAnyWorkstreamScope &&
       (effectiveScopedProjectGroups.length > 0 || (group.pinned && !group.archived)),
   });
 
@@ -2000,6 +2046,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draftTerminalLabels,
     excludedEnvironmentIds,
     scopedWorkstreamThreadIds,
+    excludedWorkstreamThreadIds,
   );
   // Draft rows sit above the threads, so jumps and traversal reach them first.
   // Search hides them, so they drop out while it is open.
@@ -2849,7 +2896,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       workingThreads.length +
       snoozedThreads.length ===
       0 &&
-    (settledCount === 0 || (activeWorkstreamScope === null && scopedProjectGroups.length > 0));
+    (settledCount === 0 ||
+      (activeWorkstreamScope === null && (isNoWorkstreamScope || scopedProjectGroups.length > 0)));
   const showEmptyState = useComposerDraftStore(
     (store) =>
       canShowEmptyState &&
@@ -2860,6 +2908,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           (effectiveScopedProjectKeys === null ||
             effectiveScopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
           (scopedWorkstreamThreadIds === null || scopedWorkstreamThreadIds.has(session.threadId)) &&
+          (excludedWorkstreamThreadIds === null ||
+            !excludedWorkstreamThreadIds.has(session.threadId)) &&
           (draftTerminalLabel(session, draftTerminalLabels) !== null ||
             composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
       ),
@@ -4227,9 +4277,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }}
           >
             <SidebarThreadHeader
-              hasProjects={
-                projects.length > 0 || excludedIds.length > 0 || activeWorkstreamScope !== null
-              }
+              hasProjects={projects.length > 0 || excludedIds.length > 0 || hasAnyWorkstreamScope}
               projectScope={
                 <SidebarProjectScopeMenu
                   triggerRef={projectScopeTriggerRef}
@@ -4242,6 +4290,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   scopeGroups={scopeGroups}
                   scopedProjectGroups={effectiveScopedProjectGroups}
                   activeWorkstreamScope={activeWorkstreamScope}
+                  isNoWorkstreamScope={isNoWorkstreamScope}
                   onSetWorkstreamScopeId={setWorkstreamScopeId}
                   projectScopeKeys={effectiveProjectScopeKeys}
                   showProjectEnvironments={showProjectEnvironments}
@@ -4267,7 +4316,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchHighlight={searchHighlight}
               onClearSearch={clearThreadSearch}
             />
-            {activeWorkstreamScope !== null && !showEmptyState ? (
+            {(activeWorkstreamScope !== null || isNoWorkstreamScope) && !showEmptyState ? (
               <div className="mt-1 flex px-2">
                 <SharedTooltipTrigger
                   label={<T>Clear workstream filter</T>}
@@ -4289,14 +4338,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Clear workstream filter</T>
                   </span>
                   <ListFilterIcon aria-hidden />
-                  <WorkstreamAvatar
-                    workstream={activeWorkstreamScope}
-                    size={14}
-                    className="size-3.5"
-                  />
-                  <span className="truncate" dir="auto">
-                    {activeWorkstreamScope.title}
-                  </span>
+                  {activeWorkstreamScope !== null ? (
+                    <>
+                      <WorkstreamAvatar
+                        workstream={activeWorkstreamScope}
+                        size={14}
+                        className="size-3.5"
+                      />
+                      <span className="truncate" dir="auto">
+                        {activeWorkstreamScope.title}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <CircleSlashIcon aria-hidden className="size-3.5" />
+                      <span className="truncate">
+                        <T>No workstream</T>
+                      </span>
+                    </>
+                  )}
                   <XIcon aria-hidden />
                 </SharedTooltipTrigger>
               </div>
@@ -4342,6 +4402,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         <SidebarQuestionsSection
           scopedProjectKeys={effectiveScopedProjectKeys}
           scopedThreadIds={scopedWorkstreamThreadIds}
+          excludedThreadIds={excludedWorkstreamThreadIds}
           excludedEnvironmentIds={excludedEnvironmentIds}
           searchQuery={threadSearchQuery}
           threads={allThreads}
@@ -4351,6 +4412,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           scopedProjectGroups={effectiveScopedProjectGroups}
           scopedProjectKeys={effectiveScopedProjectKeys}
           scopedThreadIds={scopedWorkstreamThreadIds}
+          excludedThreadIds={excludedWorkstreamThreadIds}
           excludedEnvironmentIds={excludedEnvironmentIds}
           searchQuery={threadSearchQuery}
           localProjects={projects}
@@ -4449,6 +4511,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   >
                     <PlusIcon className="-mx-0.5 size-3" />
                     <T>Add project</T>
+                  </button>
+                </>
+              ) : isNoWorkstreamScope ? (
+                <>
+                  <span>
+                    {settledCount > 0 ? (
+                      <T>No active threads without a workstream</T>
+                    ) : (
+                      <T>No threads without a workstream</T>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearWorkstreamScope}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                  >
+                    <T>Show all threads</T>
                   </button>
                 </>
               ) : activeWorkstreamScope !== null ? (

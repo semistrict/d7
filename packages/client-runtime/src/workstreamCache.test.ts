@@ -18,6 +18,7 @@ import {
   partitionWorkstreamTasks,
   planRelativeTaskDragReorder,
   planRelativeTaskMenuMove,
+  resolveAllWorkstreamThreadIds,
   resolveWorkstreamCoordinatorAvatarSeed,
   resolveWorkstreamThreadIds,
   type LocalWorkstreamThreadShell,
@@ -650,6 +651,81 @@ it("resolves workstream thread ids from detail, coordinator, pending drafts, and
       coordinator: { avatarSeed: "custom-seed" },
     }),
   ).toBe("custom-seed");
+});
+
+it("resolves all workstream thread ids across snapshot links, loaded details, coordinators, access, and pending drafts", () => {
+  const fromSnapshot = resolveWorkstreamThreadIds({
+    workstreamId: "ws_1",
+    detail: null,
+    linkedThreadIds: new Set(["thr_private_linked"]),
+  });
+  expect([...fromSnapshot]).toEqual(["thr_private_linked"]);
+
+  const allLinked = resolveAllWorkstreamThreadIds({
+    workstreams: [
+      {
+        id: "ws_1",
+        coordinator: {
+          avatarSeed: "seed-1",
+          threadId: "thr_coord_active",
+          environmentId: "env_1",
+          ownerUserId: "u1",
+          ownerDisplayName: "Alice",
+          ownerAvatarUrl: null,
+          assignedAt: 1,
+          leaseState: "active",
+        },
+      },
+      {
+        id: "ws_2",
+        coordinator: {
+          avatarSeed: "seed-2",
+          threadId: "thr_coord_released",
+          environmentId: "env_1",
+          ownerUserId: "u1",
+          ownerDisplayName: "Alice",
+          ownerAvatarUrl: null,
+          assignedAt: 1,
+          leaseState: "released",
+        },
+      },
+    ],
+    workstreamDetails: new Map([
+      [
+        "ws_1",
+        {
+          detail: {
+            threads: [
+              {
+                threadId: "thr_loaded_detail",
+                environmentId: "env_1",
+                title: "Loaded",
+                branch: null,
+              },
+            ],
+          },
+        },
+      ],
+    ]),
+    workstreamThreadIdsByWorkstream: new Map([
+      // ws_1 has a loaded detail, so stale snapshot links for ws_1 are ignored in favor of detail.threads.
+      ["ws_1", new Set(["thr_stale_snapshot"])],
+      ["ws_2", new Set(["thr_unloaded_private"])],
+    ]),
+    threadAccessList: [
+      { threadId: "thr_access_linked", linkedWorkstreams: [{ id: "ws_3" }] },
+      { threadId: "thr_access_unlinked", linkedWorkstreams: [] },
+    ],
+    pendingDraftWorkstreams: new Map([["draft_ws", { id: "ws_2" }]]),
+  });
+
+  expect([...allLinked].sort()).toEqual([
+    "draft_ws",
+    "thr_access_linked",
+    "thr_coord_active",
+    "thr_loaded_detail",
+    "thr_unloaded_private",
+  ]);
 });
 
 it("filters workstream tasks by search, priority, and status and orders active tasks by priority", () => {
