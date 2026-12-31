@@ -6,5 +6,14 @@ declare module "virtual:pi-rpc" {
     global: object,
     fetch: typeof globalThis.fetch,
     console: object,
-  ): void;
+  ): Pick<
+    typeof import("@earendil-works/pi-coding-agent"),
+    | "main"
+    | "createAgentSession"
+    | "SessionManager"
+    | "SettingsManager"
+    | "DefaultResourceLoader"
+    | "ModelRuntime"
+  > &
+    Pick<typeof import("@earendil-works/pi-ai"), "createAssistantMessageEventStream">;
 }

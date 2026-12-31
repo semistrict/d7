@@ -1,4 +1,4 @@
-import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
+import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 
 import { userProfileStub, type AppEnv } from "../env.ts";
@@ -893,12 +893,12 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
       ),
   });
 
-  return defineExtension({
+  return {
     name: prefix ? `d7-cloud-github-workspace-${prefix}` : "d7-cloud-github-workspace",
     sections: prefix
       ? []
       : [
-          section("cloud-workspace", () => {
+          () => {
             const active = host.getWorkspaceContext();
             if (active) {
               return [
@@ -911,8 +911,8 @@ export function createCloudPiGithubWorkspaceExtension(host: CloudPiGithubWorkspa
               "You are running in Dockyard 7 Cloud (no Linux shell guest is attached to this deployment yet).",
               'Use `ls`, `read`, `find`, and `grep` to inspect files in the current thread\'s cloned GitHub repository (or pass `repository: "owner/repo"` to inspect another repository). Never use `preview_open` with `file:///` to browse files.',
             ].join("\n");
-          }),
+          },
         ],
     tools: [lsTool, readTool, findTool, grepTool],
-  });
+  };
 }

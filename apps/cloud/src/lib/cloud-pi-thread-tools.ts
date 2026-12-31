@@ -1,4 +1,4 @@
-import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
+import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import {
   arr,
   bool,
@@ -2278,7 +2278,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       ),
   });
 
-  return defineExtension({
+  return {
     name: "d7-cloud-threads",
     tools: [
       environmentLinks,
@@ -2302,11 +2302,8 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       runScheduledTaskNow,
     ],
     sections: [
-      section(
-        "dockyard-threads",
-        () =>
-          "You have full D7 thread orchestration tools (`t3_environment_links`, `t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_thread_launch`, `t3_thread_ask`, `t3_thread_answer`, `t3_thread_organize`, `t3_thread_identity`), interactive question tools (`ask_user_question`, `record_question_assumption`, `keep_question_open`), subagent delegation (`delegate_task`, `task_status`, `task_cancel`), and DO-alarm cron schedules (`schedule_task`, `list_scheduled_tasks`, `delete_scheduled_task`, `run_scheduled_task_now`).",
-      ),
+      () =>
+        "You have full D7 thread orchestration tools (`t3_environment_links`, `t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_thread_launch`, `t3_thread_ask`, `t3_thread_answer`, `t3_thread_organize`, `t3_thread_identity`), interactive question tools (`ask_user_question`, `record_question_assumption`, `keep_question_open`), subagent delegation (`delegate_task`, `task_status`, `task_cancel`), and DO-alarm cron schedules (`schedule_task`, `list_scheduled_tasks`, `delete_scheduled_task`, `run_scheduled_task_now`).",
     ],
-  });
+  };
 }

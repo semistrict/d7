@@ -5,8 +5,9 @@ import * as NodeModule from "node:module";
 import * as NodeStream from "node:stream";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { start } from "virtual:pi-rpc";
-import type { PiProcess } from "@t3tools/contracts/cloudPiProcess";
+import type { PiProcess, PiTurn } from "@t3tools/contracts/cloudPiProcess";
 
+import { runTurn } from "./turn.ts";
 import { printOutput } from "./print-output.ts";
 
 const loadBuiltin = NodeModule.createRequire(import.meta.url);
@@ -16,7 +17,7 @@ const agentDir = "/tmp/agent";
 
 // Only the CLI's configuration lives on workerd's request-local filesystem.
 // Give Pi just the bash tool so all workspace I/O goes through the guest.
-function configurePi() {
+function configurePi(turn?: PiTurn) {
   NodeFS.mkdirSync("/tmp/pi", { recursive: true });
   NodeFS.writeFileSync(
     "/tmp/pi/package.json",
@@ -31,11 +32,20 @@ function configurePi() {
     agentDir + "/models.json",
     JSON.stringify({
       providers: {
-        cloudflare: {
+        [turn ? "d7" : "cloudflare"]: {
           baseUrl: endpoint,
           api: "openai-completions",
           apiKey: "binding",
-          models: [{ id: model, name: "DeepSeek V4.1 Flash" }],
+          models: turn
+            ? [
+                {
+                  id: turn.model.id,
+                  name: turn.model.id,
+                  contextWindow: turn.model.contextWindow,
+                  maxTokens: turn.model.maxTokens,
+                },
+              ]
+            : [{ id: model, name: "DeepSeek V4.1 Flash" }],
         },
       },
     }),
@@ -113,8 +123,8 @@ async function feedInput(io: PiProcess, stdin: NodeStream.PassThrough) {
 }
 
 export default class PiWorker extends WorkerEntrypoint<{ AI: Ai }> {
-  async run(io: PiProcess) {
-    configurePi();
+  async run(io: PiProcess, turn?: PiTurn) {
+    configurePi(turn);
     const lifetime = new AbortController();
     const exit = Promise.withResolvers<number>();
     const stdin = new NodeStream.PassThrough();
@@ -213,7 +223,18 @@ export default class PiWorker extends WorkerEntrypoint<{ AI: Ai }> {
       },
     );
     try {
-      start(load, proc, globals, globals, request, console);
+      const pi = start(load, proc, globals, globals, request, console);
+      if (turn) {
+        const managed = runTurn(pi, io, turn, lifetime.signal).catch(async (error: unknown) => {
+          await io.write(
+            new TextEncoder().encode(error instanceof Error ? error.message : String(error)),
+            true,
+          );
+          return 1;
+        });
+        return await Promise.race([managed, io.closed().then(() => 130)]);
+      }
+      void pi.main(["--mode", "rpc", ...proc.argv.slice(2)]).catch(exit.reject);
       void feedInput(io, stdin).catch(exit.reject);
       const flushed = exit.promise.then(async (status) => {
         await Promise.all(

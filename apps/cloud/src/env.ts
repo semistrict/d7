@@ -7,6 +7,7 @@ import type { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import type { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 
 export interface LinuxVmDoExecOptions {
+  readonly piRunId?: string;
   readonly cwd?: string;
   readonly env?: Record<string, string>;
   readonly timeout?: number;
@@ -58,6 +59,10 @@ export interface LinuxVmDoStatus {
 }
 
 export interface LinuxVmDoStub {
+  runPi(
+    cwd: string,
+    turn: import("@t3tools/contracts/cloudPiProcess").PiTurn,
+  ): Promise<LinuxVmDoExecResult>;
   exec(
     cmd: string,
     args?: ReadonlyArray<string>,

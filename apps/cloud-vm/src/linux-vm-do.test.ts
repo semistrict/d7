@@ -214,6 +214,7 @@ describe("Linux Pi processes", () => {
       },
       () => ({
         spawn: async (_file, _args, { signal }) => ({
+          pid: 44,
           stdin: new WritableStream({ close: () => started.resolve(signal) }),
           stdout: new ReadableStream({ start: (stream) => stream.close() }),
           stderr: new ReadableStream({ start: (stream) => stream.close() }),

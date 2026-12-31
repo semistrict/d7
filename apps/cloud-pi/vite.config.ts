@@ -16,7 +16,11 @@ export default defineConfig({
         // Each guest process needs fresh module state (Pi captures stdio at import).
         // Link the published entrypoint at build time, with no runtime source evaluation.
         const bundle = await build({
-          entryPoints: ["@earendil-works/pi-coding-agent/rpc-entry"],
+          stdin: {
+            contents:
+              'export { main, createAgentSession, SessionManager, SettingsManager, DefaultResourceLoader, ModelRuntime } from "@earendil-works/pi-coding-agent"; export {createAssistantMessageEventStream} from "@earendil-works/pi-ai"',
+            resolveDir: process.cwd(),
+          },
           platform: "node",
           target: "esnext",
           format: "cjs",
@@ -29,6 +33,7 @@ export default defineConfig({
         return `export function start(require, process, globalThis, global, fetch, console) {
           const module = { exports: {} }, exports = module.exports;
           ${code}
+          return module.exports;
         }`;
       },
     },

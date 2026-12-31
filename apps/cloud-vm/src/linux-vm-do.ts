@@ -29,7 +29,7 @@ import {
   encodeGitHubRefPath,
   generateRandomCladefsCellId,
 } from "./cell-id.ts";
-import type { PiService } from "@t3tools/contracts/cloudPiProcess";
+import type { PiService, PiTurn } from "@t3tools/contracts/cloudPiProcess";
 import { createPiCommand } from "./pi-command.ts";
 import { streamExtractTarArchive } from "./tar.ts";
 
@@ -42,6 +42,7 @@ export interface LinuxVmEnv {
 }
 
 export interface LinuxVmExecOptions {
+  readonly piRunId?: string;
   readonly cwd?: string;
   readonly env?: Record<string, string>;
   readonly timeout?: number;
@@ -201,6 +202,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   #booted: BootedVmHandle | null = null;
   #flushInFlight: Promise<void> | null = null;
   #flushAgain = false;
+  readonly #piSignals = new Map<string, AbortSignal>();
+  readonly #piTurns = new Map<number, PiTurn>();
 
   #ensureMetaTable(): void {
     this.ctx.storage.sql.exec(`
@@ -323,7 +326,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     }
 
     const vm: WorkerLinuxVmInstance = new WorkerLinuxVm({
-      commands: { pi: createPiCommand(this.env.PI, () => vm) },
+      commands: { pi: createPiCommand(this.env.PI, () => vm, this.#piTurns) },
       kernel: KERNEL_MODULE,
       staticPrograms: STATIC_PROGRAMS,
       disks: [dataDisk, toolsDisk],
@@ -408,13 +411,55 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     this.ctx.waitUntil(runLoop);
   }
 
+  async runPi(cwd: string, turn: PiTurn): Promise<LinuxVmExecResult> {
+    const { vm } = await this.#ensureVm();
+    const controller = new AbortController();
+    void turn.cancelled().then(
+      () => controller.abort(),
+      () => controller.abort(),
+    );
+    const child = await vm.spawn("/run/kw/bin/pi", ["--mode", "d7"], {
+      cwd,
+      signal: controller.signal,
+    });
+    const kill = () => child.kill("SIGKILL");
+    controller.signal.addEventListener("abort", kill, { once: true });
+    this.#piTurns.set(child.pid, turn);
+    this.#piSignals.set(turn.runId, controller.signal);
+    try {
+      if (controller.signal.aborted) kill();
+      const [end, stdout, stderr] = await Promise.all([
+        child.ended,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.stdin.close(),
+      ]);
+      return {
+        stdout,
+        stderr,
+        exitCode: end.type === "exit" ? end.code : null,
+        signal: end.type === "signal" ? end.signal : null,
+      };
+    } finally {
+      controller.signal.removeEventListener("abort", kill);
+      controller.abort();
+      if (this.#piSignals.get(turn.runId) === controller.signal) this.#piSignals.delete(turn.runId);
+      this.#piTurns.delete(child.pid);
+      await child.close();
+      this.#scheduleBackgroundFlush();
+    }
+  }
+
   async exec(
     cmd: string,
     args: ReadonlyArray<string> = [],
     opts?: LinuxVmExecOptions,
   ): Promise<LinuxVmExecResult> {
     const handle = await this.#ensureVm();
+    const signal = opts?.piRunId ? this.#piSignals.get(opts.piRunId) : undefined;
+    if (opts?.piRunId && !signal) throw new Error("Pi process exited");
     const res = await handle.vm.exec(cmd, args, {
+      ...(signal ? { signal } : {}),
       ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
       ...(opts?.env !== undefined ? { env: opts.env } : {}),
       ...(opts?.timeout !== undefined ? { timeout: opts.timeout } : {}),

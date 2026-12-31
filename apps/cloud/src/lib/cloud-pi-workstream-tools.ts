@@ -1,4 +1,4 @@
-import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
+import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import {
   arr,
   bool,
@@ -1374,7 +1374,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       ),
   });
 
-  return defineExtension({
+  return {
     name: "d7-cloud-workstreams",
     tools: [
       listWorkstreams,
@@ -1406,13 +1406,12 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       updateProject,
     ],
     sections: [
-      section("dockyard-workstreams", () =>
+      () =>
         [
           "You are running inside Dockyard Cloud (a Cloudflare Durable Object with a persistent Linux 7.4 + CladeFS environment), independently of the user's desktop app.",
           "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_watch_workstream`, `d7_unwatch_workstream`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
           "When acting as a workstream coordinator, call `d7_watch_workstream`, `d7_list_workstream_events`, and `d7_save_coordinator_state` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
         ].join("\n"),
-      ),
     ],
-  });
+  };
 }

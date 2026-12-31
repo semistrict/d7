@@ -14,6 +14,7 @@ import {
   type DpopPublicJwk,
 } from "@t3tools/shared/dpop";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import type { PiTurn } from "@t3tools/contracts/cloudPiProcess";
 import type { AppEnv } from "../env.ts";
 import {
   buildCloudPiServerProvider,
@@ -1225,9 +1226,8 @@ describe("CloudMachineDO", () => {
           { title: "Stage 10%", prompt: "Roll out 10%" },
           { title: "Stage 100%", prompt: "Roll out 100%", delayHoursAfterPrevious: 24 },
         ],
-      } as never,
-      {} as never,
-      {} as never,
+      },
+      { conversationId: "test", callId: "test" },
     );
     expect(rolloutRes.isError).toBeUndefined();
     expect(createdItems).toEqual(["Stage 10%", "Stage 100%"]);
@@ -1287,16 +1287,14 @@ describe("CloudMachineDO", () => {
 
     const schedTool = threadExt.tools!.find((t) => t.name === "schedule_task")!;
     const badCronRes = await schedTool.execute(
-      { title: "Monthly check", prompt: "Run monthly", cronExpression: "0 0 1 * *" } as never,
-      {} as never,
-      {} as never,
+      { title: "Monthly check", prompt: "Run monthly", cronExpression: "0 0 1 * *" },
+      { conversationId: "test", callId: "test" },
     );
     expect(badCronRes.isError).toBe(true);
 
     const schedRes = await schedTool.execute(
-      { title: "Five min check", prompt: "Run check", cronExpression: "*/5 * * * *" } as never,
-      {} as never,
-      {} as never,
+      { title: "Five min check", prompt: "Run check", cronExpression: "*/5 * * * *" },
+      { conversationId: "test", callId: "test" },
     );
     expect(schedRes.isError).toBeUndefined();
     expect(alarms.length).toBe(1);
@@ -1307,14 +1305,12 @@ describe("CloudMachineDO", () => {
       scheduledTaskId: string;
     };
     await schedTool.execute(
-      { scheduledTaskId: schedCreated.scheduledTaskId, enabled: false } as never,
-      {} as never,
-      {} as never,
+      { scheduledTaskId: schedCreated.scheduledTaskId, enabled: false },
+      { conversationId: "test", callId: "test" },
     );
     const reEnabledRes = await schedTool.execute(
-      { scheduledTaskId: schedCreated.scheduledTaskId, enabled: true } as never,
-      {} as never,
-      {} as never,
+      { scheduledTaskId: schedCreated.scheduledTaskId, enabled: true },
+      { conversationId: "test", callId: "test" },
     );
     const reEnabled = JSON.parse(firstOutputText(reEnabledRes as never)) as {
       nextRunAt: string | null;
@@ -1367,9 +1363,8 @@ describe("CloudMachineDO", () => {
             ],
           },
         ],
-      } as never,
-      {} as never,
-      {} as never,
+      },
+      { conversationId: "test", callId: "test" },
     );
     const askPayload = JSON.parse(firstOutputText(askRes as never)) as {
       questionId: string;
@@ -1382,9 +1377,8 @@ describe("CloudMachineDO", () => {
         questionId: askPayload.questionId,
         selections: { Deploy: "Yes" },
         reasoning: "Proceeding with default.",
-      } as never,
-      {} as never,
-      {} as never,
+      },
+      { conversationId: "test", callId: "test" },
     );
     expect(assumeRes.isError).toBeUndefined();
 
@@ -1410,9 +1404,11 @@ describe("CloudMachineDO", () => {
     });
     const prListTool = forgeExt.tools!.find((t) => t.name === "pull_request_list")!;
     const prRes = await prListTool.execute(
-      { repository: "semistrict/d7" } as never,
-      {} as never,
-      {} as never,
+      { repository: "semistrict/d7" },
+      {
+        conversationId: "test",
+        callId: "test",
+      },
     );
     expect(prRes.isError).toBeUndefined();
     expect(forgeCalls[0]).toContain("/repos/semistrict/d7/pulls");
@@ -1437,7 +1433,13 @@ describe("CloudMachineDO", () => {
     });
     const giteaRes = await giteaForgeExt
       .tools!.find((t) => t.name === "pull_request_list")!
-      .execute({ repository: "semistrict/d7" } as never, {} as never, {} as never);
+      .execute(
+        { repository: "semistrict/d7" },
+        {
+          conversationId: "test",
+          callId: "test",
+        },
+      );
     expect(giteaRes.isError).toBe(true);
     expect(firstOutputText(giteaRes as never)).toContain("only support GitHub credentials");
 
@@ -1464,9 +1466,8 @@ describe("CloudMachineDO", () => {
     });
     const editTool = linuxExt.tools!.find((t) => t.name === "edit")!;
     const editRes = await editTool.execute(
-      { path: "a.ts", oldText: "FOO", newText: "$&_BAR" } as never,
-      {} as never,
-      {} as never,
+      { path: "a.ts", oldText: "FOO", newText: "$&_BAR" },
+      { conversationId: "test", callId: "test" },
     );
     expect(editRes.isError).toBeUndefined();
     expect(writtenFile).toBe("const x = $&_BAR;\n");
@@ -1528,9 +1529,11 @@ describe("CloudMachineDO", () => {
     });
     const openTool = browserExt.tools!.find((t) => t.name === "preview_open")!;
     const openRes = await openTool.execute(
-      { url: "https://example.com" } as never,
-      {} as never,
-      {} as never,
+      { url: "https://example.com" },
+      {
+        conversationId: "test",
+        callId: "test",
+      },
     );
     expect(openRes.isError).toBeUndefined();
     expect(cdpCalls.some((c) => c.method === "Target.createTarget")).toBe(true);
@@ -1540,11 +1543,17 @@ describe("CloudMachineDO", () => {
     ).toBe(true);
 
     const snapTool = browserExt.tools!.find((t) => t.name === "preview_snapshot")!;
-    const snapRes = await snapTool.execute({} as never, {} as never, {} as never);
+    const snapRes = await snapTool.execute({}, { conversationId: "test", callId: "test" });
     expect(firstOutputText(snapRes as never)).toContain("Example Domain");
 
     const shotTool = browserExt.tools!.find((t) => t.name === "preview_screenshot")!;
-    const shotRes = (await shotTool.execute({} as never, {} as never, {} as never)) as {
+    const shotRes = (await shotTool.execute(
+      {},
+      {
+        conversationId: "test",
+        callId: "test",
+      },
+    )) as {
       output: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
     };
     expect(shotRes.output[0]?.text).toContain("image/png");
@@ -1555,19 +1564,29 @@ describe("CloudMachineDO", () => {
     });
 
     const closeTool = browserExt.tools!.find((t) => t.name === "preview_close")!;
-    const closeRes = await closeTool.execute({} as never, {} as never, {} as never);
+    const closeRes = await closeTool.execute(
+      {},
+      {
+        conversationId: "test",
+        callId: "test",
+      },
+    );
     expect(firstOutputText(closeRes as never)).toContain('"closed": true');
 
     // Concurrent conversations keep isolated browser tabs.
     const tabARes = await openTool.execute(
-      { url: "https://a.example" } as never,
-      { conversationId: "conv-a" } as never,
-      {} as never,
+      { url: "https://a.example" },
+      {
+        conversationId: "conv-a",
+        callId: "test",
+      },
     );
     const tabBRes = await openTool.execute(
-      { url: "https://b.example" } as never,
-      { conversationId: "conv-b" } as never,
-      {} as never,
+      { url: "https://b.example" },
+      {
+        conversationId: "conv-b",
+        callId: "test",
+      },
     );
     const tabA = JSON.parse(firstOutputText(tabARes as never)) as { tabId: string };
     const tabB = JSON.parse(firstOutputText(tabBRes as never)) as { tabId: string };
@@ -1576,9 +1595,11 @@ describe("CloudMachineDO", () => {
     const statusA = JSON.parse(
       firstOutputText(
         (await statusTool.execute(
-          {} as never,
-          { conversationId: "conv-a" } as never,
-          {} as never,
+          {},
+          {
+            conversationId: "conv-a",
+            callId: "test",
+          },
         )) as never,
       ),
     ) as { tabId: string; tabs: Array<{ tabId: string }> };
@@ -2275,7 +2296,10 @@ describe("CloudMachineDO", () => {
       });
       const runExtTool = async (name: string, args: Record<string, unknown>) => {
         const tool = ext.tools!.find((t) => t.name === name)!;
-        const out = (await tool.execute(args as never, {} as never, {} as never)) as {
+        const out = (await tool.execute(args, {
+          conversationId: "test",
+          callId: "test",
+        })) as {
           output: Array<{ text?: string }>;
           isError?: boolean;
         };
@@ -2319,15 +2343,26 @@ describe("CloudMachineDO", () => {
     }
   });
 
-  it("delegates exec, file I/O, GitHub materialization, and revoke cleanup to bound LINUX_VM_DO", async () => {
+  it("routes regular chat, tool replay, workspace files and revoke through the bound Linux VM", async () => {
     registerCloudMachineVmFactory(null);
     const ctx = createDurableObjectState();
     const writtenFiles = new Map<string, string>();
     const materializedCalls: Array<{ owner: string; repo: string; destinationPath: string }> = [];
     let destroyedCount = 0;
 
+    const turns: PiTurn[] = [];
+    const shellCalls: string[] = [];
     const fakeStub = {
+      async runPi(_cwd: string, turn: PiTurn) {
+        turns.push(turn);
+        if (turn.prompt === "second") {
+          await turn.execute("same-call", "bash", { command: "pwd" });
+          await turn.execute("same-call", "bash", { command: "pwd" });
+        }
+        return { stdout: "Linux Pi reply", stderr: "", exitCode: 0, signal: null };
+      },
       async exec(cmd: string, args: ReadonlyArray<string> = []) {
+        if (cmd === "/bin/bash" && args[1] === "pwd") shellCalls.push(args[1]);
         return {
           stdout: `linux-vm-do:${cmd} ${args.join(" ")}`,
           stderr: "",
@@ -2395,6 +2430,7 @@ describe("CloudMachineDO", () => {
 
     try {
       const env = makeTestEnv({
+        AI: { run: vi.fn() } as unknown as Ai,
         LINUX_VM_DO: {
           idFromName: (name: string) => ({ toString: () => `vm:${name}` }) as DurableObjectId,
           get: () => fakeStub,
@@ -2472,6 +2508,45 @@ describe("CloudMachineDO", () => {
           | { _tag: string; value?: unknown }
           | undefined;
       };
+
+      const dispatch = ORCHESTRATION_V2_WS_METHODS.dispatchCommand;
+      await rpcCall("project", dispatch, {
+        type: "project.create",
+        commandId: "project",
+        projectId: "proj-linux",
+        title: "Cloud",
+        workspaceRoot: "/home/agent/workspace/d7",
+      });
+      const launched = await rpcCall("launch", ORCHESTRATION_V2_WS_METHODS.launchThread, {
+        commandId: "launch",
+        projectId: "proj-linux",
+        title: "Linux chat",
+      });
+      if (!launched) throw new Error("Thread launch returned no receipt");
+      const { threadId } = launched.value as { threadId: string };
+      for (const text of ["first", "second"]) {
+        expect(
+          await rpcCall(text, dispatch, {
+            type: "message.dispatch",
+            threadId,
+            commandId: text,
+            text,
+          }),
+        ).toMatchObject({ _tag: "Success" });
+        await ctx.background();
+      }
+      expect(shellCalls).toEqual(["pwd"]);
+      expect(turns.map((t) => t.prompt)).toEqual(["first", "second"]);
+      expect(turns[0]?.tools.map((t) => t.name)).toEqual(
+        expect.arrayContaining(["bash", "d7_list_tasks", "t3_thread_read", "preview_open"]),
+      );
+      expect(JSON.parse(turns[1]!.history)).toMatchObject([
+        { role: "user", content: "first" },
+        { role: "assistant", content: [{ text: "Linux Pi reply" }] },
+      ]);
+      await expect(turns[0]!.execute("late", "bash", { command: "pwd" })).rejects.toThrow(
+        "interrupted",
+      );
 
       const writeRes = await rpcCall("w1", WS_METHODS.projectsWriteFile, {
         cwd: "/home/agent/workspace/d7",

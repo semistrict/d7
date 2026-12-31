@@ -129,6 +129,7 @@ declare module "virtual:d7-cloud-vm-guest" {
   }
 
   export interface WorkerVmExecOptions {
+    readonly signal?: AbortSignal;
     readonly cwd?: string;
     readonly env?: Record<string, string>;
     readonly timeout?: number;
@@ -155,6 +156,7 @@ declare module "virtual:d7-cloud-vm-guest" {
       args: string[],
       opts: { cwd: string; signal: AbortSignal },
     ): Promise<{
+      readonly pid: number;
       stdin: WritableStream<Uint8Array | string>;
       stdout: ReadableStream<Uint8Array>;
       stderr: ReadableStream<Uint8Array>;

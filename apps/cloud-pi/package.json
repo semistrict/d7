@@ -12,6 +12,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.6",
     "@cloudflare/workers-types": "catalog:",
+    "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@t3tools/contracts": "workspace:*",
     "@types/node": "catalog:",
