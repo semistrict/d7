@@ -40,11 +40,8 @@ export function installTouchContextMenus(doc: Document) {
     const anchor = selection.anchorNode;
     const anchorElement = isElementOfAnyWindow(anchor) ? anchor : (anchor?.parentElement ?? null);
     if (!anchorElement || anchorElement.closest(EDITABLE_SELECTOR)) return;
-    const sidebar = target.closest('[data-sidebar="sidebar"]');
     if (
-      target.contains(anchorElement) ||
-      anchorElement.contains(target) ||
-      (sidebar !== null && sidebar.contains(anchorElement)) ||
+      selection.containsNode(target, true) ||
       anchorElement.closest(NON_SELECTABLE_SURFACE_SELECTOR) !== null
     ) {
       selection.removeAllRanges();
