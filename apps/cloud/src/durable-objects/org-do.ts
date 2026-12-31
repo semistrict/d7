@@ -8795,6 +8795,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     schedulePatch?: WorkstreamTaskSchedulePatch | null,
     source?: Watcher,
     origin?: WorkstreamEventOrigin,
+    options?: { readonly autoFile?: boolean },
   ): Promise<
     | {
         readonly ok: true;
@@ -8802,7 +8803,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         readonly workstream: WorkstreamSummary;
         readonly task: OrgPickupableTask;
       }
-    | { readonly ok: false; readonly status: 400 | 403 | 404; readonly error: string }
+    | { readonly ok: false; readonly status: 400 | 403 | 404 | 409; readonly error: string }
   > {
     const row = this.getWorkstreamItemRowSync(wsId, itemId);
     if (!row || row.kind !== "task") {
@@ -8819,6 +8820,22 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const now = Date.now();
     const wasPending = row.filing_state === "pending";
+    if (options?.autoFile === true && wasPending) {
+      if (row.auto_file_at == null) {
+        return {
+          ok: false,
+          status: 409,
+          error: "Task suggestion auto-file is currently paused.",
+        };
+      }
+      if (row.auto_file_at > now) {
+        return {
+          ok: false,
+          status: 409,
+          error: "Task suggestion is not due to auto-file yet.",
+        };
+      }
+    }
     const existingSchedule = this.parseScheduleRowSync(row);
     let nextSchedule: WorkstreamTaskSchedule | null;
     try {
