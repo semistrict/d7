@@ -115,9 +115,14 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const { environments } = useEnvironments();
   const logicalEnvironments = useLogicalProjectEnvironments(project, false);
   const availableTargets = useAddProjectTargets(project, logicalEnvironments);
-  const targets = request.onReady
-    ? availableTargets.filter((target) => target.environmentId === request.targetEnvironmentId)
-    : availableTargets;
+  // A machine leaves the live list once the clone gives it the project, so keep what was submitted.
+  const [submittedTargets, setSubmittedTargets] = useState<typeof availableTargets | null>(null);
+  const submitting = submittedTargets !== null;
+  const targets =
+    submittedTargets ??
+    (request.onReady
+      ? availableTargets.filter((target) => target.environmentId === request.targetEnvironmentId)
+      : availableTargets);
   const [targetId, setTargetId] = useState(request.targetEnvironmentId);
   const defaultTarget =
     targets.toSorted(
@@ -188,7 +193,6 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     0,
   );
 
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // The project or every target can vanish while the dialog is open. Submitting
@@ -253,8 +257,11 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       setError(m(projectPathWhitespaceMessage));
       return;
     }
-    setSubmitting(true);
+    setSubmittedTargets(targets);
     setError(null);
+    // The defaults follow live machine and file lists, so a retry could pick others.
+    setTargetId(target.environmentId);
+    setSelected(selectedFiles);
     const requestedId = newProjectId();
     // The clone list can arrive before the start reply.
     const releaseToastHold = holdProjectCloneToasts(
@@ -291,7 +298,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       }
     } catch (cause) {
       setError(thrownErrorMessage(cause, m) ?? gt`Could not start the clone.`);
-      setSubmitting(false);
+      setSubmittedTargets(null);
     }
     releaseToastHold();
   };
@@ -392,6 +399,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               <div className="flex min-w-0 flex-col gap-1">
                 {targets.length > 1 ? (
                   <Select
+                    disabled={submitting}
                     value={target?.environmentId ?? null}
                     onValueChange={(value) => {
                       if (!value) return;
@@ -440,6 +448,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               <Label>{isCloudTarget ? <T>Repository</T> : <T>Clone over</T>}</Label>
               {!isCloudTarget && sshUrl && httpsUrl ? (
                 <ToggleGroup
+                  disabled={submitting}
                   aria-label={gt`Clone protocol`}
                   value={protocol ? [protocol] : []}
                   onValueChange={(next) => {
@@ -471,6 +480,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 id={`${id}-path`}
                 dir="ltr"
                 value={destinationPath}
+                readOnly={submitting}
                 onChange={(event) => {
                   setPathOverride(resolvePastedPath(destinationPath, event.target.value));
                   setError(null);
@@ -492,7 +502,13 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                         {gt`${{ selected: selectedFiles.size }} of ${{ total: allIgnoredFiles.data?.files.length ?? 0 }}`}
                         {selectedBytes > 0 ? ` · ${formatBytes(selectedBytes)}` : ""}
                       </span>
-                      <Button type="button" variant="ghost" size="xs" onClick={toggleShownFiles}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={submitting}
+                        onClick={toggleShownFiles}
+                      >
                         {allCopyableSelected
                           ? gt({ context: "select no files" })`None`
                           : gt({ context: "select all files" })`All`}
@@ -550,7 +566,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                         key={file.path}
                         file={file}
                         checked={selectedFiles.has(file.path)}
-                        disabled={atSelectionLimit && !selectedFiles.has(file.path)}
+                        disabled={submitting || (atSelectionLimit && !selectedFiles.has(file.path))}
                         onCheckedChange={(checked) => toggleFile(file, checked)}
                       />
                     ))}

@@ -1,6 +1,8 @@
 import {
   IsoDateTime,
   MessageId,
+  NodeId,
+  RunAttemptId,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -15,6 +17,7 @@ import {
   OrchestrationV2ContextTransfer,
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2ThreadForkSourcePoint,
+  OrchestrationV2RunStatus,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -50,6 +53,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 import * as ThreadQuestions from "../../../cloud/ThreadQuestions.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -130,7 +134,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued turns (`queuedRunId`) and dormant `on_next_turn` messages (`messageId`). Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay on queued turns. cancel. reorder: before `beforeRunId` (or `beforeMessageId` for `on_next_turn`), or null for end. promote_to_steer: steer with a queued turn now. Writes fail after it leaves the queue.",
+    "Queued turns (queuedRunId) and dormant on_next_turn messages (messageId). Default: this thread. list: send order (cursor, limit). read: 16,000 chars max. edit: text only. cancel. reorder: beforeRunId or beforeMessageId (null for last). promote_to_steer: steer now. Only if asked to interrupt for a skill, pass list's targetRunId and restartForSkillAttemptId.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -147,11 +151,17 @@ const QueueTool = Tool.make("t3_queue", {
     beforeRunId: Schema.optional(Schema.NullOr(RunId)).annotateKey({ advertiseNull: true }),
     beforeMessageId: Schema.optional(Schema.NullOr(MessageId)).annotateKey({ advertiseNull: true }),
     targetRunId: Schema.optional(RunId),
+    restartForSkillAttemptId: Schema.optional(RunAttemptId),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Union([
-    Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
+    Schema.Struct({
+      items: Schema.Array(queueEntry),
+      nextCursor: Schema.NullOr(NonNegativeInt),
+      targetRunId: Schema.optional(RunId),
+      restartForSkillAttemptId: Schema.optional(RunAttemptId),
+    }),
     queueEntry,
     OrchestrationV2DispatchCommandResult,
     Schema.Struct({ delivery: Schema.Literal("steered") }),
@@ -172,6 +182,7 @@ const question = Schema.Struct({
   ),
   multiSelect: Schema.optional(Schema.Boolean),
   minSelections: Schema.optional(PositiveInt),
+  maxSelections: Schema.optional(PositiveInt),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
@@ -190,8 +201,21 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   success: Schema.Union([
     Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
     Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
-    OrchestrationV2DispatchCommandResult,
+    Schema.Struct({
+      ...OrchestrationV2DispatchCommandResult.fields,
+      /** For a linked caller: the run the answer started or queued, unless a running turn took it. */
+      started: Schema.optional(
+        Schema.Struct({
+          runId: RunId,
+          status: OrchestrationV2RunStatus,
+          message: Schema.String,
+        }),
+      ),
+      /** The follow-up task recorded here for that run. */
+      taskId: Schema.optional(NodeId),
+    }),
   ]),
+  dependencies: [...commandTool.dependencies, RemoteDelegation.RemoteDelegation],
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
@@ -245,7 +269,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
   description:
-    "Search active non-subagent threads by title, branch, PR, project, then messages. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
+    "Search active non-subagent threads by title, branch, PR, project, then messages. `projectId` default: yours; all outside a thread. `limit`: 1-50. Not exhaustive.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,

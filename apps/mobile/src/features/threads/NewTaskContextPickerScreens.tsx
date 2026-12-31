@@ -376,10 +376,13 @@ export function NewTaskBranchPickerRouteScreen() {
       project={flow.selectedProject}
       branches={filterNewTaskBranches(branchState.refs, branchQuery)}
       selectedBranchName={
-        flow.selectedBranchName ??
-        flow.availableBranches.find((branch) => branch.current)?.name ??
-        flow.availableBranches.find((branch) => branch.isDefault)?.name ??
-        null
+        // The thread starts from the pull request, not a branch; null would mark the current one.
+        flow.workspaceMode === "worktree" && flow.pullRequestReference
+          ? ""
+          : (flow.selectedBranchName ??
+            flow.availableBranches.find((branch) => branch.current)?.name ??
+            flow.availableBranches.find((branch) => branch.isDefault)?.name ??
+            null)
       }
       query={branchQuery}
       onQueryChange={setBranchQuery}
@@ -632,6 +635,10 @@ export function BranchPickerScreen(props: {
             <View className="items-center py-4">
               <AppActivityIndicator />
             </View>
+          ) : props.error ? (
+            <Text className="px-4 py-4 text-center text-sm text-foreground-muted">
+              {props.error}
+            </Text>
           ) : null
         }
         onEndReached={props.hasMore ? props.onLoadMore : undefined}

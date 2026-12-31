@@ -65,12 +65,15 @@ describe("togglePendingUserInputOptionSelection", () => {
       result: [" first\t", "second"],
     });
 
+    const limited = { ...question, maxSelections: 1 };
+    expect(buildPendingUserInputAnswers([limited], { result: bothSelected })).toBeNull();
+
     const secondSelected = togglePendingUserInputOptionSelection(
       question,
       bothSelected,
       " first\t",
     );
-    expect(buildPendingUserInputAnswers([question], { result: secondSelected })).toEqual({
+    expect(buildPendingUserInputAnswers([limited], { result: secondSelected })).toEqual({
       result: ["second"],
     });
   });
@@ -179,6 +182,9 @@ describe("buildPendingUserInputAnswers", () => {
     ]);
 
     const toggledSecond = togglePendingUserInputOptionSelection(extrasQuestion, withCustom, "CI");
+    const limited = { ...extrasQuestion, maxSelections: 1 };
+    expect(resolvePendingUserInputAnswer(limited, withCustom)).toEqual(["Lint", "Also typecheck"]);
+    expect(resolvePendingUserInputAnswer(limited, { ...checked, customAnswer: "CI" })).toBeNull();
     expect(toggledSecond.customAnswer).toBe("Also typecheck");
     expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "Lint")).toBe(true);
     expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "CI")).toBe(true);
