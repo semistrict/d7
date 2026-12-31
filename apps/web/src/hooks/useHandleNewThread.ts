@@ -60,6 +60,10 @@ import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import {
+  clearPendingDraftAccessMode,
+  clearPendingDraftWorkstream,
+} from "../components/cloud/multiplayer/multiplayerLiveStore";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
 export const lastUsedProjectKeySchema = Schema.NullOr(Schema.String);
@@ -308,6 +312,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       : null;
     if (emptyStoredDraftThread) {
       return (async () => {
+        clearPendingDraftWorkstream(emptyStoredDraftThread.threadId);
+        clearPendingDraftAccessMode(emptyStoredDraftThread.threadId);
         const isDraftAlreadyOpen =
           currentRouteTarget?.kind === "draft" &&
           currentRouteTarget.draftId === emptyStoredDraftThread.draftId;
@@ -395,6 +401,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       latestActiveDraftThread.promotedTo == null &&
       !hasContent(currentRouteTarget.draftId)
     ) {
+      clearPendingDraftWorkstream(latestActiveDraftThread.threadId);
+      clearPendingDraftAccessMode(latestActiveDraftThread.threadId);
       if (
         hasBranchOption ||
         hasWorktreePathOption ||

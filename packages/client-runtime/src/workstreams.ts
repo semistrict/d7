@@ -37,6 +37,7 @@ import {
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamCoordinatorModelOption,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamItemMoveDependencyMode,
   type WorkstreamPersistentAgent,
   type WorkstreamPersistentAgentInput,
   type WorkstreamRevision,
@@ -85,6 +86,7 @@ export {
   type WorkstreamCoordinatorLeaseState,
   type WorkstreamCoordinatorModelOption,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamItemMoveDependencyMode,
   type WorkstreamPersistentAgent,
   type WorkstreamPersistentAgentInput,
   type WorkstreamTaskPriority,
@@ -271,6 +273,19 @@ export interface WorkstreamDetail {
   readonly items: ReadonlyArray<WorkstreamItemRecord>;
   readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
   readonly coordinatorThread?: WorkstreamLinkedThread | null;
+}
+
+export interface MoveWorkstreamItemsInput {
+  readonly destinationWorkstreamId: string;
+  readonly itemIds: ReadonlyArray<string>;
+  readonly onDependencyConflict?: WorkstreamItemMoveDependencyMode | undefined;
+}
+
+export interface MoveWorkstreamItemsResult {
+  readonly movedItems: ReadonlyArray<WorkstreamItemRecord>;
+  readonly clearedDependencyItemIds: ReadonlyArray<string>;
+  readonly sourceWorkstream: WorkstreamSummary;
+  readonly destinationWorkstream: WorkstreamSummary;
 }
 
 export type LocalWorkstreamThreadShell = Pick<

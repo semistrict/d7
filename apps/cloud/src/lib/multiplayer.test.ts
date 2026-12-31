@@ -10518,3 +10518,485 @@ it("supports force-ordered task reordering, freeform and key:value tags, project
     ((await quoteSearchRes!.json()) as { tasks: ReadonlyArray<OrgPickupableTask> }).tasks,
   ).toHaveLength(0);
 });
+
+it("atomically moves tasks, checks, and notes between workstreams with dependency, permission, and event checks", async () => {
+  const { orgDo, env, db, alice, bob, connectLiveSocket } = await createTestOrgHarness();
+  const aliceViewer = { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true };
+
+  const sourceWs = await orgDo.createWorkstream({
+    title: "Source Stream",
+    goal: "Original home",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId, bob.userId],
+  });
+  const destWs = await orgDo.createWorkstream({
+    title: "Destination Stream",
+    goal: "New home",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId, bob.userId],
+  });
+  const archivedWs = await orgDo.createWorkstream({
+    title: "Archived Stream",
+    goal: "Frozen",
+    createdByUserId: alice.userId,
+    participantUserIds: [alice.userId],
+  });
+  await orgDo.updateWorkstream(archivedWs.id, { status: "archived" });
+
+  const postMove = (fromWsId: string, body: Record<string, unknown>, actingSession = alice) =>
+    handleDockyardMultiplayerRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/workstreams/${fromWsId}/items/move`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      env,
+      actingSession,
+    );
+
+  // Create a rich task, a failing check, a note, and a chained task pair in sourceWs.
+  const createdTask = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Migrate auth tokens",
+    body: "Preserve provenance and claim when moving @bob",
+    status: "in_progress",
+    priority: "urgent",
+    tags: ["auth", "severity:high"],
+    projectRepos: ["semistrict/d7"],
+    prompt: "Run the token migration safely.",
+    provenance: {
+      filedByKind: "agent",
+      relevantPaths: ["apps/cloud/src/durable-objects/org-do.ts"],
+      checkouts: [],
+    },
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  await orgDo.claimWorkstreamTask(
+    sourceWs.id,
+    createdTask.item.id,
+    { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+    { linkedThreadId: "thr_claim_1", linkedEnvironmentId: "env_alice" },
+  );
+  await orgDo.recordMentions({
+    actorUserId: alice.userId,
+    actorDisplayName: alice.displayName,
+    actorAvatarUrl: null,
+    actorLogin: alice.githubLogin,
+    actorCanWrite: true,
+    targetKind: "workstream",
+    workstreamId: sourceWs.id,
+    workstreamItemId: createdTask.item.id,
+    targetTitle: sourceWs.title,
+    text: "Ping @bob on this task",
+  });
+
+  const createdCheck = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "check",
+    title: "Migration dry-run passes",
+    body: "Verify staging dry-run",
+    status: "failing",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const createdNote = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "note",
+    title: "Token rotation runbook",
+    body: "Always rotate secondary keys first.",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const prereqTask = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Stage 1: Canary",
+    prompt: "Roll out canary.",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const dependentTask = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Stage 2: Full rollout",
+    prompt: "Roll out 100%.",
+    schedule: { triggerKind: "after_task", dependsOnTaskId: prereqTask.item.id, delayMs: 60_000 },
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const pendingSuggestion = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Pending suggestion",
+    prompt: "Follow up later.",
+    autoFileAfterMs: 30_000,
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+
+  // Force-order destination workstream with one existing task so we verify append sortOrder behavior.
+  const existingDestTask = (await orgDo.addWorkstreamItem(destWs.id, {
+    kind: "task",
+    title: "Existing dest task",
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  await orgDo.reorderWorkstreamTasks(destWs.id, { taskIds: [existingDestTask.item.id] });
+
+  // 1. Permission and validation rejections.
+  const readOnlySession = { ...bob, role: "member" as const, permissions: ["threads:read"] };
+  const forbiddenRes = await postMove(
+    sourceWs.id,
+    { destinationWorkstreamId: destWs.id, itemIds: [createdTask.item.id] },
+    readOnlySession,
+  );
+  expect(forbiddenRes?.status).toBe(403);
+
+  const sameWsRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: sourceWs.id,
+    itemIds: [createdTask.item.id],
+  });
+  expect(sameWsRes?.status).toBe(400);
+
+  const missingDestRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: "ws_other_org_or_missing",
+    itemIds: [createdTask.item.id],
+  });
+  expect(missingDestRes?.status).toBe(404);
+
+  const archivedDestRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: archivedWs.id,
+    itemIds: [createdTask.item.id],
+  });
+  expect(archivedDestRes?.status).toBe(400);
+
+  // Non-controlling non-admin cannot move someone else's pending suggestion.
+  const pendingForbiddenRes = await postMove(
+    sourceWs.id,
+    { destinationWorkstreamId: destWs.id, itemIds: [pendingSuggestion.item.id] },
+    { ...bob, isAdmin: false },
+  );
+  expect(pendingForbiddenRes?.status).toBe(403);
+
+  // Missing item in a batch fails atomically without moving the valid item.
+  const missingItemRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [createdTask.item.id, "wsi_nonexistent"],
+  });
+  expect(missingItemRes?.status).toBe(404);
+  expect(
+    (await orgDo.getWorkstream(sourceWs.id, aliceViewer))?.items.some(
+      (i) => i.id === createdTask.item.id,
+    ),
+  ).toBe(true);
+
+  // 2. Dependency conflicts are rejected by default in both directions.
+  const rejectDependentRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [dependentTask.item.id],
+  });
+  expect(rejectDependentRes?.status).toBe(400);
+  expect(((await rejectDependentRes!.json()) as { error: string }).error).toContain(
+    prereqTask.item.id,
+  );
+
+  const rejectPrereqRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [prereqTask.item.id],
+  });
+  expect(rejectPrereqRes?.status).toBe(400);
+  expect(((await rejectPrereqRes!.json()) as { error: string }).error).toContain(
+    dependentTask.item.id,
+  );
+
+  // 3. Batch move of task + check + note preserves all fields, updates counts/revisions/mentions, and emits events to both workstreams.
+  const sourceBefore = (await orgDo.getWorkstream(sourceWs.id, aliceViewer))!.workstream;
+  const destBefore = (await orgDo.getWorkstream(destWs.id, aliceViewer))!.workstream;
+  const live = await connectLiveSocket({
+    userId: alice.userId,
+    login: alice.githubLogin,
+    displayName: alice.displayName,
+  });
+
+  const batchMoveRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [createdTask.item.id, createdCheck.item.id, createdNote.item.id],
+  });
+  expect(batchMoveRes?.status).toBe(200);
+  const batchMoved = (await batchMoveRes!.json()) as {
+    movedItems: ReadonlyArray<WorkstreamItemRecord>;
+    clearedDependencyItemIds: ReadonlyArray<string>;
+    sourceWorkstream: {
+      taskCount: number;
+      checkCount: number;
+      noteCount: number;
+      syncRevision?: number;
+    };
+    destinationWorkstream: {
+      taskCount: number;
+      checkCount: number;
+      failingCheckCount: number;
+      noteCount: number;
+      syncRevision?: number;
+    };
+  };
+  expect(batchMoved.clearedDependencyItemIds).toEqual([]);
+  expect(batchMoved.movedItems.map((i) => i.id)).toEqual([
+    createdTask.item.id,
+    createdCheck.item.id,
+    createdNote.item.id,
+  ]);
+  const movedTask = batchMoved.movedItems[0]!;
+  expect(movedTask).toMatchObject({
+    id: createdTask.item.id,
+    workstreamId: destWs.id,
+    kind: "task",
+    title: "Migrate auth tokens",
+    body: "Preserve provenance and claim when moving @bob",
+    status: "in_progress",
+    priority: "urgent",
+    sortOrder: 1,
+    tags: ["auth", "severity:high"],
+    projectRepos: ["semistrict/d7"],
+    prompt: "Run the token migration safely.",
+    filingState: "filed",
+    createdAt: createdTask.item.createdAt,
+    author: { userId: alice.userId, displayName: alice.displayName },
+    claim: {
+      userId: alice.userId,
+      linkedThreadId: "thr_claim_1",
+      linkedEnvironmentId: "env_alice",
+    },
+    provenance: {
+      filedByKind: "agent",
+      relevantPaths: ["apps/cloud/src/durable-objects/org-do.ts"],
+    },
+  });
+  expect(batchMoved.movedItems[1]).toMatchObject({
+    id: createdCheck.item.id,
+    workstreamId: destWs.id,
+    kind: "check",
+    status: "failing",
+  });
+  expect(batchMoved.movedItems[2]).toMatchObject({
+    id: createdNote.item.id,
+    workstreamId: destWs.id,
+    kind: "note",
+    title: "Token rotation runbook",
+  });
+
+  // Counts and sync revisions updated on both workstreams.
+  expect(batchMoved.sourceWorkstream.taskCount).toBe(2);
+  expect(batchMoved.sourceWorkstream.checkCount).toBe(0);
+  expect(batchMoved.sourceWorkstream.noteCount).toBe(0);
+  expect((batchMoved.sourceWorkstream.syncRevision ?? 0) > (sourceBefore.syncRevision ?? 0)).toBe(
+    true,
+  );
+  expect(batchMoved.destinationWorkstream.taskCount).toBe(2);
+  expect(batchMoved.destinationWorkstream.checkCount).toBe(1);
+  expect(batchMoved.destinationWorkstream.failingCheckCount).toBe(1);
+  expect(batchMoved.destinationWorkstream.noteCount).toBe(1);
+  expect(
+    (batchMoved.destinationWorkstream.syncRevision ?? 0) > (destBefore.syncRevision ?? 0),
+  ).toBe(true);
+
+  // Mention record followed the moved item to destination workstream.
+  const mentionRow = db
+    .prepare("SELECT workstream_id, target_title FROM org_mentions WHERE workstream_item_id = ?")
+    .get(createdTask.item.id) as { workstream_id: string; target_title: string } | undefined;
+  expect(mentionRow).toEqual({ workstream_id: destWs.id, target_title: destWs.title });
+
+  // Events emitted to BOTH source and destination workstream event logs.
+  const sourceEvents = orgDo.listWorkstreamEvents(sourceWs.id, aliceViewer)!.events;
+  const destEvents = orgDo.listWorkstreamEvents(destWs.id, aliceViewer)!.events;
+  expect(sourceEvents.map((e) => e.type)).toEqual(
+    expect.arrayContaining(["task.moved_out", "check.moved_out", "note.moved_out"]),
+  );
+  expect(destEvents.map((e) => e.type)).toEqual(
+    expect.arrayContaining(["task.moved_in", "check.moved_in", "note.moved_in"]),
+  );
+
+  // Live WS broadcasts remove from source and upsert in destination.
+  expect(
+    live.sent.some(
+      (e) =>
+        e.type === "workstream.item.deleted" &&
+        e.workstreamId === sourceWs.id &&
+        e.itemId === createdTask.item.id,
+    ),
+  ).toBe(true);
+  expect(
+    live.sent.some(
+      (e) =>
+        e.type === "workstream.item.upserted" &&
+        e.workstreamId === destWs.id &&
+        e.item.id === createdTask.item.id,
+    ),
+  ).toBe(true);
+  expect(
+    live.sent.some(
+      (e) =>
+        e.type === "task.deleted" &&
+        e.workstreamId === sourceWs.id &&
+        e.itemId === createdTask.item.id,
+    ),
+  ).toBe(true);
+  expect(
+    live.sent.some(
+      (e) =>
+        e.type === "task.updated" &&
+        e.task.workstreamId === destWs.id &&
+        e.task.item.id === createdTask.item.id,
+    ),
+  ).toBe(true);
+
+  // 4. Moving prerequisite + dependent together in the same batch preserves dependsOnTaskId intact.
+  const pairMoveRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [prereqTask.item.id, dependentTask.item.id],
+  });
+  expect(pairMoveRes?.status).toBe(200);
+  const pairMoved = (await pairMoveRes!.json()) as {
+    movedItems: ReadonlyArray<WorkstreamItemRecord>;
+    clearedDependencyItemIds: ReadonlyArray<string>;
+  };
+  expect(pairMoved.clearedDependencyItemIds).toEqual([]);
+  expect(pairMoved.movedItems[1]?.schedule?.dependsOnTaskId).toBe(prereqTask.item.id);
+  expect(pairMoved.movedItems[1]?.schedule?.state).toBe("waiting");
+
+  // 5. Explicit onDependencyConflict: "clear" detaches cross-workstream dependencies cleanly,
+  // normalizes triggerKind so subsequent partial schedule PATCHes succeed, and enforces pending ownership.
+  const clearMoveRes = await postMove(destWs.id, {
+    destinationWorkstreamId: sourceWs.id,
+    itemIds: [prereqTask.item.id],
+    onDependencyConflict: "clear",
+  });
+  expect(clearMoveRes?.status).toBe(200);
+  const clearMoved = (await clearMoveRes!.json()) as {
+    movedItems: ReadonlyArray<WorkstreamItemRecord>;
+    clearedDependencyItemIds: ReadonlyArray<string>;
+  };
+  expect(clearMoved.clearedDependencyItemIds).toEqual([dependentTask.item.id]);
+  const remainingDependent = (await orgDo.getWorkstream(destWs.id, aliceViewer))!.items.find(
+    (item) => item.id === dependentTask.item.id,
+  );
+  expect(remainingDependent?.schedule?.dependsOnTaskId).toBeNull();
+  expect(remainingDependent?.schedule?.state).toBe("none");
+  expect(remainingDependent?.schedule?.triggerKind).toBe("immediate");
+
+  // Partial schedule update on the detached dependent succeeds (triggerKind is no longer after_task).
+  const patchDetachedRes = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/workstreams/${destWs.id}/items/${dependentTask.item.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schedule: { gateMode: "warn_on_failing_checks" } }),
+      },
+    ),
+    env,
+    alice,
+  );
+  expect(patchDetachedRes?.status).toBe(200);
+
+  // 6. Pending suggestion dependent in source blocks non-owner moves without leaking its ID,
+  // and refreshes privately when cleared by its owner.
+  const pendingDependent = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Alice private dependent",
+    prompt: "Private follow-up.",
+    autoFileAfterMs: 30_000,
+    schedule: { triggerKind: "after_task", dependsOnTaskId: prereqTask.item.id },
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const bobClearRes = await postMove(
+    sourceWs.id,
+    {
+      destinationWorkstreamId: destWs.id,
+      itemIds: [prereqTask.item.id],
+      onDependencyConflict: "clear",
+    },
+    { ...bob, isAdmin: false },
+  );
+  expect(bobClearRes?.status).toBe(403);
+  expect(((await bobClearRes!.json()) as { error: string }).error).not.toContain(
+    pendingDependent.item.id,
+  );
+
+  const liveCountBeforeOwnerClear = live.sent.length;
+  const aliceClearPendingRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [prereqTask.item.id],
+    onDependencyConflict: "clear",
+  });
+  expect(aliceClearPendingRes?.status).toBe(200);
+  expect(
+    live.sent
+      .slice(liveCountBeforeOwnerClear)
+      .some((e) => e.type === "task.suggested" && e.task.item.id === pendingDependent.item.id),
+  ).toBe(true);
+
+  // 7. Moving a pending prerequisite with clear emits task.updated on source for remaining filed dependents without leaking private details.
+  const filedDepOnPending = (await orgDo.addWorkstreamItem(sourceWs.id, {
+    kind: "task",
+    title: "Filed waiting on pending",
+    prompt: "Wait for pending.",
+    schedule: { triggerKind: "after_task", dependsOnTaskId: pendingSuggestion.item.id },
+    author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+  }))!;
+  const sourceEventsBeforePendingMove = orgDo.listWorkstreamEvents(sourceWs.id, aliceViewer)!.events
+    .length;
+  const movePendingPrereqRes = await postMove(sourceWs.id, {
+    destinationWorkstreamId: destWs.id,
+    itemIds: [pendingSuggestion.item.id],
+    onDependencyConflict: "clear",
+  });
+  expect(movePendingPrereqRes?.status).toBe(200);
+  const newSourceEvents = orgDo
+    .listWorkstreamEvents(sourceWs.id, aliceViewer)!
+    .events.slice(sourceEventsBeforePendingMove);
+  expect(
+    newSourceEvents.some(
+      (e) =>
+        e.type === "task.updated" &&
+        e.itemId === filedDepOnPending.item.id &&
+        !e.summary.includes(pendingSuggestion.item.id),
+    ),
+  ).toBe(true);
+
+  // 8. Full thread link enumeration returns >10 non-archived links without the context projection cap.
+  const multiLinkThreadId = "thr_many_links";
+  const createdLinkWsIds: Array<string> = [];
+  for (let idx = 0; idx < 11; idx += 1) {
+    const extraWs = await orgDo.createWorkstream({
+      title: `Link WS ${idx}`,
+      createdByUserId: alice.userId,
+      participantUserIds: [alice.userId],
+    });
+    createdLinkWsIds.push(extraWs.id);
+    await orgDo.linkWorkstreamThread(
+      extraWs.id,
+      {
+        threadId: multiLinkThreadId,
+        environmentId: "env_alice",
+        title: "Many links thread",
+        ownerUserId: alice.userId,
+        ownerDisplayName: alice.displayName,
+      },
+      aliceViewer,
+    );
+  }
+  await orgDo.linkWorkstreamThread(
+    archivedWs.id,
+    {
+      threadId: multiLinkThreadId,
+      environmentId: "env_alice",
+      title: "Many links thread",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    },
+    aliceViewer,
+  );
+  const allLinksRes = await handleDockyardMultiplayerRoutes(
+    new Request(
+      `https://acme.d7.example/api/dockyard/threads/${multiLinkThreadId}/workstream-context?allLinks=1`,
+    ),
+    env,
+    alice,
+  );
+  expect(allLinksRes?.status).toBe(200);
+  const allLinksBody = (await allLinksRes!.json()) as {
+    workstreams: ReadonlyArray<{ workstreamId: string }>;
+  };
+  expect(allLinksBody.workstreams.map((w) => w.workstreamId)).toEqual(createdLinkWsIds);
+  expect(allLinksBody.workstreams.map((w) => w.workstreamId)).not.toContain(archivedWs.id);
+});

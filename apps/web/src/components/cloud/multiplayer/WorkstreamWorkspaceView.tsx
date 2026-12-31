@@ -4314,7 +4314,6 @@ export function WorkstreamWorkspaceView({
                                       workstreamGoal: workstream.goal,
                                       workstreamProjectRepos: workstream.projectRepos,
                                       workstreamThreadDefaults: workstream.threadDefaults,
-                                      stayInWorkstream: true,
                                     })
                                   }
                                   onUninvitedMentions={(candidates) =>
@@ -4381,7 +4380,6 @@ export function WorkstreamWorkspaceView({
                                                 workstreamGoal: workstream.goal,
                                                 workstreamProjectRepos: workstream.projectRepos,
                                                 workstreamThreadDefaults: workstream.threadDefaults,
-                                                stayInWorkstream: true,
                                               })
                                             }
                                             onUninvitedMentions={(candidates) =>
@@ -4463,7 +4461,6 @@ export function WorkstreamWorkspaceView({
                                               workstreamGoal: workstream.goal,
                                               workstreamProjectRepos: workstream.projectRepos,
                                               workstreamThreadDefaults: workstream.threadDefaults,
-                                              stayInWorkstream: true,
                                             })
                                           }
                                           onUninvitedMentions={(candidates) =>
