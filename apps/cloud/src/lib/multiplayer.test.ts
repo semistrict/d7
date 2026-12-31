@@ -681,6 +681,49 @@ describe("authenticateMachineSession", () => {
     );
     expect(explicitProjectOverridesHeader?.orgId).toBe("gh_user_349160");
 
+    // 2d. Explicit arguments.sourceWorkstreamId in thread-tools (e.g. d7_move_workstream_items)
+    // routes to the source workstream's org both with and without X-D7-Thread-Id.
+    const moveItemsTool = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "X-D7-Thread-Id": "thr_langchain_repo",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "d7_move_workstream_items",
+          arguments: {
+            sourceWorkstreamId: "ws_personal_l1",
+            destinationWorkstreamId: "ws_personal_l2",
+            itemIds: ["wsi_1"],
+          },
+        }),
+      }),
+      env,
+    );
+    expect(moveItemsTool?.orgId).toBe("gh_user_349160");
+
+    const threadlessMoveTool = await authenticateMachineSession(
+      new Request("https://d7.example/api/dockyard/thread-tools", {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "d7_move_workstream_items",
+          arguments: {
+            sourceWorkstreamId: "ws_personal_l1",
+            destinationWorkstreamId: "ws_personal_l2",
+            itemIds: ["wsi_1"],
+          },
+        }),
+      }),
+      env,
+    );
+    expect(threadlessMoveTool?.orgId).toBe("gh_user_349160");
+
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.
     const scopedMoveLookup = await authenticateMachineSession(
@@ -11116,4 +11159,177 @@ it("atomically moves tasks, checks, and notes between workstreams with dependenc
   };
   expect(allLinksBody.workstreams.map((w) => w.workstreamId)).toEqual(createdLinkWsIds);
   expect(allLinksBody.workstreams.map((w) => w.workstreamId)).not.toContain(archivedWs.id);
+
+  // 9. Cloud thread-tools catalog exposes d7_move_workstream_items and d7_reorder_workstream_tasks
+  // dynamically so existing desktop installs get them without upgrading.
+  const proxySession = { ...alice, sessionMethod: "machine-proxy" as const };
+  const threadToolHeaders = {
+    "Content-Type": "application/json",
+    Authorization: `D7-Machine ${VALID_MACHINE_KEY}`,
+    "X-D7-Thread-Id": "thr_cloud_catalog_caller",
+    "X-D7-Environment-Id": "env_alice",
+  };
+  const catalogRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "GET",
+      headers: threadToolHeaders,
+    }),
+    env,
+    proxySession,
+  );
+  expect(catalogRes?.status).toBe(200);
+  const catalogBody = (await catalogRes!.json()) as {
+    tools: ReadonlyArray<{ name: string }>;
+  };
+  expect(catalogBody.tools.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining(["d7_move_workstream_items", "d7_reorder_workstream_tasks"]),
+  );
+
+  // Moving a task via POST /api/dockyard/thread-tools works end-to-end and rejects unknown keys.
+  const badKeyRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "POST",
+      headers: threadToolHeaders,
+      body: JSON.stringify({
+        name: "d7_move_workstream_items",
+        arguments: {
+          sourceWorkstreamId: destWs.id,
+          destinationWorkstreamId: sourceWs.id,
+          itemIds: [prereqTask.item.id],
+          bogus: true,
+        },
+      }),
+    }),
+    env,
+    proxySession,
+  );
+  expect(badKeyRes?.status).toBe(400);
+
+  const cloudMoveRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "POST",
+      headers: threadToolHeaders,
+      body: JSON.stringify({
+        name: "d7_move_workstream_items",
+        arguments: {
+          sourceWorkstreamId: destWs.id,
+          destinationWorkstreamId: sourceWs.id,
+          itemIds: [prereqTask.item.id],
+        },
+      }),
+    }),
+    env,
+    proxySession,
+  );
+  expect(cloudMoveRes?.status).toBe(200);
+  const cloudMoved = (await cloudMoveRes!.json()) as {
+    movedItems: ReadonlyArray<WorkstreamItemRecord>;
+  };
+  expect(cloudMoved.movedItems[0]).toMatchObject({
+    id: prereqTask.item.id,
+    workstreamId: sourceWs.id,
+  });
+
+  // Reject blank/whitespace reorder anchors rather than silently falling back to top placement.
+  const blankAnchorRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "POST",
+      headers: threadToolHeaders,
+      body: JSON.stringify({
+        name: "d7_reorder_workstream_tasks",
+        arguments: {
+          workstreamId: sourceWs.id,
+          taskIds: [prereqTask.item.id],
+          afterTaskId: "   ",
+        },
+      }),
+    }),
+    env,
+    proxySession,
+  );
+  expect(blankAnchorRes?.status).toBe(400);
+  const sourceOrderBefore = (await orgDo.getWorkstream(sourceWs.id, aliceViewer))!.items
+    .filter((i) => i.kind === "task" && i.filingState === "filed" && i.status !== "done")
+    .map((i) => ({ id: i.id, sortOrder: i.sortOrder }));
+  expect(sourceOrderBefore.find((entry) => entry.id === prereqTask.item.id)?.sortOrder).toBeNull();
+
+  const cloudReorderRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "POST",
+      headers: threadToolHeaders,
+      body: JSON.stringify({
+        name: "d7_reorder_workstream_tasks",
+        arguments: {
+          workstreamId: sourceWs.id,
+          taskIds: [prereqTask.item.id],
+        },
+      }),
+    }),
+    env,
+    proxySession,
+  );
+  expect(cloudReorderRes?.status).toBe(200);
+  expect(((await cloudReorderRes!.json()) as { taskIds: ReadonlyArray<string> }).taskIds[0]).toBe(
+    prereqTask.item.id,
+  );
+
+  // Threadless callers (voice without an open thread, write-capable outside MCP clients)
+  // get non-thread-bound org tools and cannot invoke thread-bound tools.
+  const threadlessHeaders = {
+    "Content-Type": "application/json",
+    Authorization: `D7-Machine ${VALID_MACHINE_KEY}`,
+    "X-D7-Environment-Id": "env_alice",
+  };
+  const orgCatalogRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "GET",
+      headers: threadlessHeaders,
+    }),
+    env,
+    proxySession,
+  );
+  expect(orgCatalogRes?.status).toBe(200);
+  const orgCatalogNames = (
+    (await orgCatalogRes!.json()) as { tools: ReadonlyArray<{ name: string }> }
+  ).tools.map((t) => t.name);
+  expect(orgCatalogNames).toEqual(
+    expect.arrayContaining(["d7_move_workstream_items", "d7_reorder_workstream_tasks"]),
+  );
+  expect(orgCatalogNames).not.toContain("d7_watch_workstream");
+
+  const threadlessWatchRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "POST",
+      headers: threadlessHeaders,
+      body: JSON.stringify({
+        name: "d7_watch_workstream",
+        arguments: { workstreamId: sourceWs.id },
+      }),
+    }),
+    env,
+    proxySession,
+  );
+  expect(threadlessWatchRes?.status).toBe(400);
+
+  const threadlessMoveRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+      method: "POST",
+      headers: threadlessHeaders,
+      body: JSON.stringify({
+        name: "d7_move_workstream_items",
+        arguments: {
+          sourceWorkstreamId: sourceWs.id,
+          destinationWorkstreamId: destWs.id,
+          itemIds: [prereqTask.item.id],
+        },
+      }),
+    }),
+    env,
+    proxySession,
+  );
+  expect(threadlessMoveRes?.status).toBe(200);
+  expect(
+    ((await threadlessMoveRes!.json()) as { movedItems: ReadonlyArray<WorkstreamItemRecord> })
+      .movedItems[0],
+  ).toMatchObject({ id: prereqTask.item.id, workstreamId: destWs.id });
 });

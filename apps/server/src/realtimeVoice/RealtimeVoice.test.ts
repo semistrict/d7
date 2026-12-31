@@ -978,9 +978,9 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
           reorders.push({ workstreamId, payload });
           return {};
         }),
-      moveWorkstreamItems: (sourceWorkstreamId: string, payload: unknown) =>
+      callThreadTool: (name: string, payload: unknown) =>
         Effect.sync(() => {
-          moves.push({ sourceWorkstreamId, payload });
+          moves.push({ name, payload });
           return {};
         }),
     } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
@@ -1020,6 +1020,7 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
     );
     expect(reorders).toEqual([{ workstreamId: "ws_1", payload: { taskIds: ["wsi_2", "wsi_1"] } }]);
 
+    // Cloud-only move works both without an open thread (draft/non-thread page) and with one.
     yield* runWorkstreamTool(
       client,
       "d7_move_workstream_items",
@@ -1031,11 +1032,39 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
       },
       {},
     );
+    yield* runWorkstreamTool(
+      client,
+      "d7_move_workstream_items",
+      {
+        sourceWorkstreamId: "ws_2",
+        destinationWorkstreamId: "ws_1",
+        itemIds: ["wsi_1"],
+      },
+      { threadId: ThreadId.make("thr_voice_1") },
+    );
     expect(moves).toEqual([
       {
-        sourceWorkstreamId: "ws_1",
-        payload: { destinationWorkstreamId: "ws_2", itemIds: ["wsi_1", "wsi_2"] },
+        name: "d7_move_workstream_items",
+        payload: {
+          sourceWorkstreamId: "ws_1",
+          destinationWorkstreamId: "ws_2",
+          itemIds: ["wsi_1", "wsi_2"],
+        },
+      },
+      {
+        name: "d7_move_workstream_items",
+        payload: {
+          sourceWorkstreamId: "ws_2",
+          destinationWorkstreamId: "ws_1",
+          itemIds: ["wsi_1"],
+        },
       },
     ]);
+
+    // Thread-bound cloud tools still require an open thread.
+    const watchWithoutThread = yield* Effect.flip(
+      runWorkstreamTool(client, "d7_watch_workstream", { workstreamId: "ws_1" }, {}),
+    );
+    expect(watchWithoutThread.code).toBe("invalid_request");
   }),
 );

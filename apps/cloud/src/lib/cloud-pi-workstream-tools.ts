@@ -298,7 +298,17 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
     name: string,
     args: Readonly<Record<string, unknown>>,
   ) => {
-    const res = await callThreadTool(caller.org, caller.watcher, { name, arguments: args });
+    const res = await callThreadTool(
+      caller.org,
+      caller.watcher,
+      { name, arguments: args },
+      {
+        environmentId: caller.environmentId,
+        displayName: caller.displayName,
+        avatarUrl: caller.avatarUrl,
+        isAdmin: caller.isAdmin,
+      },
+    );
     const data = (await res.json().catch(() => null)) as unknown;
     if (!res.ok) {
       throw new Error(
@@ -624,30 +634,45 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
         async (conversationId) => {
           const caller = await resolveOrgCaller(host, conversationId);
           requireWrite(caller);
-          const moved = await caller.org.moveWorkstreamItems(
-            args.sourceWorkstreamId,
-            {
-              destinationWorkstreamId: args.destinationWorkstreamId,
-              itemIds: args.itemIds,
-              ...(args.onDependencyConflict !== undefined
-                ? { onDependencyConflict: args.onDependencyConflict }
-                : {}),
-            },
-            {
-              userId: caller.owner,
-              displayName: caller.displayName,
-              avatarUrl: caller.avatarUrl,
-              isAdmin: caller.isAdmin,
-            },
-            caller.watcher,
-          );
-          if (!moved.ok) throw new Error(moved.error);
-          return {
-            movedItems: moved.movedItems,
-            clearedDependencyItemIds: moved.clearedDependencyItemIds,
-            sourceWorkstream: moved.sourceWorkstream,
-            destinationWorkstream: moved.destinationWorkstream,
-          };
+          return invokeCatalogTool(caller, "d7_move_workstream_items", {
+            sourceWorkstreamId: args.sourceWorkstreamId,
+            destinationWorkstreamId: args.destinationWorkstreamId,
+            itemIds: args.itemIds,
+            ...(args.onDependencyConflict !== undefined
+              ? { onDependencyConflict: args.onDependencyConflict }
+              : {}),
+          });
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
+  });
+
+  const reorderWorkstreamTasks = defineTool({
+    name: "d7_reorder_workstream_tasks",
+    description:
+      "Force-order open tasks in a Dockyard 7 workstream. Pass taskIds in top-to-bottom rank order, optionally with beforeTaskId, afterTaskId, or position ('top' or 'bottom').",
+    replay: "unsafe",
+    parameters: obj({
+      workstreamId: str({ description: "Workstream ID." }),
+      taskIds: arr(str(), { description: "Open task IDs in desired top-to-bottom order." }),
+      beforeTaskId: opt(str({ description: "Place taskIds immediately before this task ID." })),
+      afterTaskId: opt(str({ description: "Place taskIds immediately after this task ID." })),
+      position: opt(union([lit("top"), lit("bottom")], { description: "'top' or 'bottom'." })),
+    }),
+    execute: (args, api) =>
+      runTool(
+        "d7_reorder_workstream_tasks",
+        args,
+        async (conversationId) => {
+          const caller = await resolveOrgCaller(host, conversationId);
+          requireWrite(caller);
+          return invokeCatalogTool(caller, "d7_reorder_workstream_tasks", {
+            workstreamId: args.workstreamId,
+            taskIds: args.taskIds,
+            ...(args.beforeTaskId !== undefined ? { beforeTaskId: args.beforeTaskId } : {}),
+            ...(args.afterTaskId !== undefined ? { afterTaskId: args.afterTaskId } : {}),
+            ...(args.position !== undefined ? { position: args.position } : {}),
+          });
         },
         { conversationId: api?.conversationId, mutating: true },
       ),
@@ -1470,6 +1495,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       addWorkstreamItem,
       updateWorkstreamItem,
       moveWorkstreamItems,
+      reorderWorkstreamTasks,
       deleteWorkstreamItem,
       linkWorkstreamThread,
       unlinkWorkstreamThread,
@@ -1495,7 +1521,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       section("dockyard-workstreams", () =>
         [
           "You are running inside Dockyard Cloud (a Cloudflare Durable Object with a persistent Linux 7.4 + CladeFS environment), independently of the user's desktop app.",
-          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_move_workstream_items`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_watch_workstream`, `d7_unwatch_workstream`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
+          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_move_workstream_items`, `d7_reorder_workstream_tasks`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_watch_workstream`, `d7_unwatch_workstream`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
           "When acting as a workstream coordinator, call `d7_watch_workstream`, `d7_list_workstream_events`, and `d7_save_coordinator_state` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
         ].join("\n"),
       ),

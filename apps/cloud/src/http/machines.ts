@@ -479,7 +479,8 @@ async function extractMachineThreadScopeHints(
     url.pathname === "/api/dockyard/reviews" ||
     url.pathname.startsWith("/api/dockyard/reviews/") ||
     /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
-  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute) {
+  const isThreadToolsRoute = url.pathname === DOCKYARD_THREAD_TOOLS_PATH;
+  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute && !isThreadToolsRoute) {
     return null;
   }
 
@@ -539,15 +540,29 @@ async function extractMachineThreadScopeHints(
       } else if (url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
         const args = body.arguments;
         if (args && typeof args === "object") {
-          const wsId = (args as { workstreamId?: unknown }).workstreamId;
-          if (!requestedWorkstreamId && typeof wsId === "string" && wsId.trim()) {
-            requestedWorkstreamId = wsId.trim();
+          const record = args as {
+            workstreamId?: unknown;
+            sourceWorkstreamId?: unknown;
+            intoWorkstreamId?: unknown;
+            repo?: unknown;
+            localProjectId?: unknown;
+          };
+          const wsId =
+            typeof record.workstreamId === "string" && record.workstreamId.trim()
+              ? record.workstreamId.trim()
+              : typeof record.sourceWorkstreamId === "string" && record.sourceWorkstreamId.trim()
+                ? record.sourceWorkstreamId.trim()
+                : typeof record.intoWorkstreamId === "string" && record.intoWorkstreamId.trim()
+                  ? record.intoWorkstreamId.trim()
+                  : "";
+          if (!requestedWorkstreamId && wsId) {
+            requestedWorkstreamId = wsId;
           }
-          const repoArg = (args as { repo?: unknown }).repo;
+          const repoArg = record.repo;
           if (!fallbackRepoHint && typeof repoArg === "string" && repoArg.trim()) {
             fallbackRepoHint = repoArg.trim();
           }
-          const localProjectArg = (args as { localProjectId?: unknown }).localProjectId;
+          const localProjectArg = record.localProjectId;
           if (!localProjectId && typeof localProjectArg === "string" && localProjectArg.trim()) {
             localProjectId = localProjectArg.trim();
           }

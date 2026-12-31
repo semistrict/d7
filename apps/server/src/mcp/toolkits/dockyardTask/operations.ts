@@ -291,14 +291,6 @@ export const makeWorkstreamOperations = (
     d7_reorder_workstream_tasks: ({ workstreamId, ...payload }) =>
       client.reorderWorkstreamTasks(workstreamId, payload),
 
-    d7_move_workstream_items: ({ sourceWorkstreamId, destinationWorkstreamId, ...payload }) =>
-      sourceWorkstreamId === destinationWorkstreamId
-        ? Effect.fail(invalidRequest("Source and destination workstreams must be different."))
-        : client.moveWorkstreamItems(sourceWorkstreamId, {
-            destinationWorkstreamId,
-            ...payload,
-          }),
-
     d7_link_workstream_thread: Effect.fnUntraced(function* ({ workstreamId, threadIds, move }) {
       const { done, failed } = yield* forEachThread(yield* callingThreadOr(threadIds), (threadId) =>
         WorkstreamLinks.linkThread(client, { workstreamId, threadId, move }),

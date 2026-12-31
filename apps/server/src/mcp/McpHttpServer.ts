@@ -1740,21 +1740,27 @@ const layerTerminalToolkit = servedToolkitRegistration(
 
 const SUBAGENT_CLOUD_TOOL_PREFIX = "d7_review_";
 
-const cloudThread = Effect.gen(function* () {
+const cloudCaller = Effect.gen(function* () {
   const scope = Option.getOrUndefined(
     yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
   );
-  return scope?.dockyardLinked && scope.capabilities.has("orchestration") && scope.thread
-    ? { thread: scope.thread, isSubagent: scope.thread.subagent === true }
+  if (!scope?.dockyardLinked) return undefined;
+  if (scope.thread) {
+    return scope.capabilities.has("orchestration")
+      ? { threadId: scope.thread.threadId, isSubagent: scope.thread.subagent === true }
+      : undefined;
+  }
+  return scope.client && scope.client.access !== "read-only"
+    ? { threadId: undefined, isSubagent: false }
     : undefined;
 });
 
 const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
 ) {
-  const caller = yield* cloudThread;
+  const caller = yield* cloudCaller;
   if (!caller) return [];
-  const tools = yield* client.listThreadTools(caller.thread.threadId);
+  const tools = yield* client.listThreadTools(caller.threadId);
   return tools.filter(
     ({ name }) =>
       !Object.hasOwn(DockyardTaskToolkit.tools, name) &&
@@ -1779,7 +1785,7 @@ const registerCloudTools = Effect.gen(function* () {
       ),
     ),
     call: Effect.fn("McpHttpServer.callCloudTool")(function* (name, payload) {
-      const caller = yield* cloudThread;
+      const caller = yield* cloudCaller;
       if (!caller) return yield* new Cause.NoSuchElementError();
       const tool = (yield* list).find((candidate) => candidate.name === name);
       if (!tool) return yield* new Cause.NoSuchElementError();
@@ -1791,7 +1797,7 @@ const registerCloudTools = Effect.gen(function* () {
           : rawArgs;
       return yield* McpToolAccess.checkCloudThreadTool.pipe(
         Effect.andThen(client.callThreadTool(name, args)),
-        Effect.provideService(CallingThread, caller.thread.threadId),
+        Effect.provideService(CallingThread, caller.threadId),
         Effect.match({
           onSuccess: (result) =>
             new McpSchema.CallToolResult({

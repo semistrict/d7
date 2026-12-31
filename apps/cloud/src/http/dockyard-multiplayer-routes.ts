@@ -21,7 +21,7 @@ import {
   DOCKYARD_THREAD_TOOLS_PATH,
   DOCKYARD_WATCH_HOLD_HEADER,
 } from "@t3tools/contracts/dockyardProtocol";
-import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+import { callThreadTool, orgToolCatalog, threadToolCatalog } from "../workstreams/threadTools.ts";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { orgStub, type AppEnv } from "../env.ts";
@@ -222,11 +222,9 @@ export async function handleDockyardMultiplayerRoutes(
 
   const watcher = request.headers.get("X-D7-Thread-Id")?.trim();
   const machine =
-    watcher && watcher.length <= 256 && session.sessionMethod === "machine-proxy"
-      ? await requestingMachineId(request)
-      : null;
+    session.sessionMethod === "machine-proxy" ? await requestingMachineId(request) : null;
   const source =
-    machine && watcher
+    machine && watcher && watcher.length <= 256
       ? { machine, watcher, owner: session.userId, login: session.githubLogin }
       : undefined;
   const triggeringEnvironmentId = request.headers.get("X-D7-Environment-Id")?.trim() || null;
@@ -236,18 +234,22 @@ export async function handleDockyardMultiplayerRoutes(
     avatarUrl: session.avatarUrl,
     login: session.githubLogin,
     environmentId: triggeringEnvironmentId,
-    machineId: source?.machine ?? null,
+    machineId: source?.machine ?? machine ?? null,
   };
 
   if (pathname === DOCKYARD_THREAD_TOOLS_PATH) {
-    if (!source || !canWrite)
-      return json({ error: "A thread on a linked machine with write access is required." }, 403);
-    if (method === "GET") return json({ tools: threadToolCatalog });
+    if (!machine || !canWrite)
+      return json({ error: "A linked machine with write access is required." }, 403);
+    if (method === "GET") return json({ tools: source ? threadToolCatalog : orgToolCatalog });
     if (method === "POST")
       return callThreadTool(orgDo, source, await readOptionalJsonObject(request), {
+        userId: session.userId,
+        login: session.githubLogin,
+        machineId: machine,
         environmentId: triggeringEnvironmentId,
         displayName,
         avatarUrl: session.avatarUrl,
+        isAdmin: session.isAdmin,
       });
     return json({ error: "Method not allowed." }, 405);
   }

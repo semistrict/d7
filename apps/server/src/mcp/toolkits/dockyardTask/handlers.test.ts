@@ -328,7 +328,34 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(9_500);
+  expect(totalBytes).toBeLessThan(9_000);
+});
+
+it("freezes static DockyardTaskToolkit so new cloud-only d7_* tools go in apps/cloud/src/workstreams/threadTools.ts", () => {
+  // Adding a tool to DockyardTaskToolkit bakes it into the desktop/CLI binary and hides it from
+  // existing installs until they upgrade. Add new cloud-only d7_* tools to apps/cloud/src/workstreams/threadTools.ts
+  // instead so every linked thread gets them immediately via /api/dockyard/thread-tools.
+  expect(Object.keys(DockyardTaskToolkit.tools).toSorted()).toEqual([
+    "d7_add_workstream_item",
+    "d7_catch_up",
+    "d7_create_workstream",
+    "d7_delete_workstream",
+    "d7_delete_workstream_item",
+    "d7_get_workstream",
+    "d7_link_workstream_thread",
+    "d7_list_members",
+    "d7_list_tasks",
+    "d7_list_workstreams",
+    "d7_merge_workstreams",
+    "d7_reorder_workstream_tasks",
+    "d7_schedule_rollout",
+    "d7_suggest_task",
+    "d7_task_action",
+    "d7_unlink_workstream_thread",
+    "d7_update_workstream",
+    "d7_update_workstream_item",
+    "d7_update_workstream_participants",
+  ]);
 });
 
 it.effect(
@@ -1474,71 +1501,175 @@ it.effect(
     }),
 );
 
-it.effect("forwards d7_move_workstream_items and rejects moving within the same workstream", () =>
-  Effect.gen(function* () {
-    const http = makeMockHttpClient(() => ({
-      status: 200,
-      body: {
-        movedItems: [{ id: "wsi_1", workstreamId: "ws_dest" }],
-        clearedDependencyItemIds: [],
-        sourceWorkstream: { id: "ws_src" },
-        destinationWorkstream: { id: "ws_dest" },
-      },
-    }));
-    const codexInstanceId = ProviderInstanceId.make("codex");
-    const threadShell = makeThreadShell({
-      providerInstanceId: codexInstanceId,
-      modelSelection: {
-        instanceId: codexInstanceId,
-        model: "gpt-6.3-astra",
-      },
-    });
-    const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
-    const layer = makeHandlerTestLayer({
-      credentials: makeCredentials(),
-      httpLayer: http.layer,
-      threadShell,
-      gitLayer,
-      scope: {
-        thread: {
-          threadId: TEST_THREAD_ID,
-          providerSessionId: "provider-session-1",
-          providerInstanceId: codexInstanceId,
-        },
-      },
-    });
+it.effect(
+  "exposes cloud org tools to write-capable outside MCP clients without a thread and hides them from read-only clients",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const dockyardLinkLayer = Layer.succeed(
+          DockyardLink.DockyardLink,
+          DockyardLink.DockyardLink.of({
+            command: () => Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
+            credentials: Effect.succeed(makeCredentials()),
+            prepareBrowserLogin: Effect.succeed(null),
+            completeBrowserLogin: () =>
+              Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
+          }),
+        );
+        const envLayer = Layer.succeed(
+          ServerEnvironment.ServerEnvironment,
+          ServerEnvironment.ServerEnvironment.of({
+            getEnvironmentId: Effect.succeed(TEST_ENV_ID),
+            getDescriptor: Effect.succeed(makeDescriptor()),
+          }),
+        );
+        const registryContext = yield* Layer.build(
+          McpSessionRegistry.layer.pipe(Layer.provide(envLayer), Layer.provide(NodeCrypto.layer)),
+        );
+        const http = makeMockHttpClient((request) => {
+          if (request.url !== "https://d7.example.test/api/dockyard/thread-tools")
+            return { status: 404, body: {} };
+          if (request.method === "GET") {
+            return {
+              status: 200,
+              body: {
+                tools: [
+                  {
+                    name: "d7_move_workstream_items",
+                    description: "Move items",
+                    inputSchema: {
+                      type: "object",
+                      properties: {
+                        sourceWorkstreamId: { type: "string" },
+                        destinationWorkstreamId: { type: "string" },
+                        itemIds: { type: "array", items: { type: "string" } },
+                      },
+                      required: ["sourceWorkstreamId", "destinationWorkstreamId", "itemIds"],
+                    },
+                  },
+                ],
+              },
+            };
+          }
+          return { status: 200, body: { movedItems: [{ id: "wsi_1", workstreamId: "ws_2" }] } };
+        });
+        const clientAuthLayer = Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+          authenticate: (request) => {
+            const auth = request.headers.authorization;
+            if (auth === "Bearer outside-rw") {
+              return Effect.succeed({
+                environmentId: TEST_ENV_ID,
+                requestNamespace: "client:outside-rw",
+                thread: undefined,
+                client: {
+                  sessionId: "sess-rw",
+                  label: "External RW",
+                  access: "full-access" as const,
+                },
+                capabilities: new Set(["orchestration" as const]),
+                issuedAt: DateTime.toEpochMillis(EPOCH),
+                dockyardLinked: true,
+              });
+            }
+            if (auth === "Bearer outside-ro") {
+              return Effect.succeed({
+                environmentId: TEST_ENV_ID,
+                requestNamespace: "client:outside-ro",
+                thread: undefined,
+                client: {
+                  sessionId: "sess-ro",
+                  label: "External RO",
+                  access: "read-only" as const,
+                },
+                capabilities: new Set(["orchestration" as const]),
+                issuedAt: DateTime.toEpochMillis(EPOCH),
+                dockyardLinked: true,
+              });
+            }
+            return Effect.undefined;
+          },
+        });
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.layerDockyardTaskToolkit,
+        ).pipe(
+          Layer.provide(dockyardLinkLayer),
+          Layer.provide(http.layer),
+          Layer.provide(NodePath.layer),
+          Layer.provide(envLayer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(clientAuthLayer),
+          Layer.provide(Layer.succeedContext(registryContext)),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const rpc = (token: string, method: string, params: object = {}) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            };
+            const init = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method: "initialize",
+                  params: {
+                    protocolVersion: "2025-06-18",
+                    capabilities: {},
+                    clientInfo: { name: "ext", version: "1.0.0" },
+                  },
+                }),
+                "application/json",
+              ),
+            });
+            const response = yield* httpClient.post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": init.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            });
+            const text = yield* response.text;
+            const messages = text.startsWith("data:")
+              ? text
+                  .split("\n")
+                  .filter((line) => line.startsWith("data:"))
+                  .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
+              : [JSON.parse(text) as { readonly id?: number }];
+            return messages.find((message) => message.id === 2) as {
+              readonly result?: {
+                readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                readonly structuredContent?: unknown;
+              };
+            };
+          });
 
-    const [moved, sameWsErr] = yield* Effect.gen(function* () {
-      const ok = yield* callTool("d7_move_workstream_items", {
-        sourceWorkstreamId: "ws_src",
-        destinationWorkstreamId: "ws_dest",
-        itemIds: ["wsi_1", "wsi_2"],
-        onDependencyConflict: "clear",
-      });
-      const err = yield* callTool("d7_move_workstream_items", {
-        sourceWorkstreamId: "ws_src",
-        destinationWorkstreamId: "ws_src",
-        itemIds: ["wsi_1"],
-      });
-      return [ok, err] as const;
-    }).pipe(Effect.provide(layer));
+        const rwTools = (yield* rpc("outside-rw", "tools/list")).result?.tools?.map((t) => t.name);
+        expect(rwTools).toContain("d7_move_workstream_items");
+        const callRes = yield* rpc("outside-rw", "tools/call", {
+          name: "d7_move_workstream_items",
+          arguments: {
+            sourceWorkstreamId: "ws_1",
+            destinationWorkstreamId: "ws_2",
+            itemIds: ["wsi_1"],
+          },
+        });
+        expect(callRes.result?.structuredContent).toEqual({
+          movedItems: [{ id: "wsi_1", workstreamId: "ws_2" }],
+        });
+        expect(http.requests.at(-1)?.headers["x-d7-thread-id"]).toBeUndefined();
 
-    expect(moved).toMatchObject({
-      movedItems: [{ id: "wsi_1", workstreamId: "ws_dest" }],
-    });
-    expect(sameWsErr).toMatchObject({
-      code: "invalid_request",
-      message: "Source and destination workstreams must be different.",
-    });
-    expect(http.requests).toHaveLength(1);
-    expect(http.requests[0]?.method).toBe("POST");
-    expect(new URL(http.requests[0]!.url).pathname).toBe(
-      "/api/dockyard/workstreams/ws_src/items/move",
-    );
-    expect(http.requests[0]?.body).toEqual({
-      destinationWorkstreamId: "ws_dest",
-      itemIds: ["wsi_1", "wsi_2"],
-      onDependencyConflict: "clear",
-    });
-  }),
+        const roTools = (yield* rpc("outside-ro", "tools/list")).result?.tools?.map((t) => t.name);
+        expect(roTools).not.toContain("d7_move_workstream_items");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

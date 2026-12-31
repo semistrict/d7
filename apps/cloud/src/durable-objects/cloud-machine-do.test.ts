@@ -1149,6 +1149,13 @@ describe("CloudMachineDO", () => {
         sourceWorkstream: { id: "ws_1" },
         destinationWorkstream: { id: input.destinationWorkstreamId },
       }),
+      reorderWorkstreamTasks: async (wsId: string, input: { taskIds: ReadonlyArray<string> }) => ({
+        ok: true,
+        workstream: { id: wsId },
+        taskIds: input.taskIds,
+        itemOrders: input.taskIds.map((id, sortOrder) => ({ id, sortOrder })),
+        updatedAt: 1,
+      }),
       linkWorkstreamThread: async (wsId: string) =>
         wsId === "ws_missing" ? null : { threads: [], workstream: { id: wsId } },
       listThreadWorkstreamLinks: async () => [
@@ -1220,6 +1227,7 @@ describe("CloudMachineDO", () => {
       "d7_create_workstream",
       "d7_delete_workstream",
       "d7_move_workstream_items",
+      "d7_reorder_workstream_tasks",
       "d7_delete_workstream_item",
       "d7_unlink_workstream_thread",
       "d7_suggest_task",
@@ -1286,6 +1294,20 @@ describe("CloudMachineDO", () => {
         { id: "item_1", workstreamId: "ws_2" },
         { id: "item_2", workstreamId: "ws_2" },
       ],
+    });
+
+    const reorderTool = wsExt.tools!.find((t) => t.name === "d7_reorder_workstream_tasks")!;
+    const reorderRes = await reorderTool.execute(
+      {
+        workstreamId: "ws_1",
+        taskIds: ["item_2", "item_1"],
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(reorderRes.isError).toBeUndefined();
+    expect(JSON.parse(firstOutputText(reorderRes as never))).toMatchObject({
+      taskIds: ["item_2", "item_1"],
     });
 
     const linkTool = wsExt.tools!.find((t) => t.name === "d7_link_workstream_thread")!;
