@@ -75,6 +75,7 @@ import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 
 interface NotificationState extends ThreadNotificationObservation {
+  readonly completionOutsideScope: boolean;
   readonly raw: OrchestrationV2ThreadShell;
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
@@ -426,7 +427,7 @@ export function startThreadNotifications(
     m: MessageResolver,
   ) => {
     const { thread, status } = state;
-    if (isHidden(environmentId, thread.id)) return;
+    if (isHidden(environmentId, thread.id) || !inSidebarScope(environmentId, thread)) return;
     const { notificationMode, inAppNotificationsEnabled, notificationsOnlyWhenNeeded } =
       getClientSettings();
     // Only when needed quiets sounds and system notifications for finished turns; toasts are their own setting.
@@ -627,6 +628,10 @@ export function startThreadNotifications(
         requestId,
         settled,
         completedAt: settled ? completedAt : null,
+        completionOutsideScope:
+          settled &&
+          (!inSidebarScope(environmentId, thread) ||
+            (prior?.completedAt === completedAt && prior.completionOutsideScope)),
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
@@ -665,6 +670,7 @@ export function startThreadNotifications(
         // A run that ended on blocked tool calls alerts like a finished one, but asks for the user.
         const kind = hasUnseenPermissionDenial(state.thread) ? "input" : gateKind;
         publish(environmentId, state, kind);
+        if (gateKind === "completion" && state.completionOutsideScope) return;
         // Judged now, so widening the filter while messages load cannot replay it.
         if (!inSidebarScope(environmentId, state.thread)) return;
         void getMessages().then((m) => {

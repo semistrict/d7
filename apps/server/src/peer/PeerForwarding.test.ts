@@ -941,6 +941,7 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
         {
           environmentId: box.environmentId,
           projectId: boxProject,
+          workspaceStrategy: { type: "root" },
           title: "Run the suite there",
           modelSelection: codex,
           message: "Run the suite.",

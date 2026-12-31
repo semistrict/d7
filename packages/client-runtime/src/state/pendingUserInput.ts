@@ -87,15 +87,18 @@ export function resolvePendingUserInputAnswer(
   if (question.multiSelect) {
     const hasCustomText = customAnswer !== null && customAnswer.length > 0;
     if (selectionsRequired || selectedOptionValues.length > 0) {
+      const addCustom = hasCustomText && !selectedOptionValues.includes(customAnswer);
+      // Providers receive a single array, so an exact option value is another selection.
+      const customIsOption =
+        addCustom &&
+        question.options.some((option) => (option.value ?? option.label) === customAnswer);
       if (
         selectedOptionValues.length < (question.minSelections ?? 1) ||
-        selectedOptionValues.length > (question.maxSelections ?? Infinity)
+        selectedOptionValues.length + Number(customIsOption) > (question.maxSelections ?? Infinity)
       ) {
         return null;
       }
-      return hasCustomText && !selectedOptionValues.includes(customAnswer)
-        ? [...selectedOptionValues, customAnswer]
-        : selectedOptionValues;
+      return addCustom ? [...selectedOptionValues, customAnswer] : selectedOptionValues;
     }
     if (hasCustomText) {
       return [customAnswer];

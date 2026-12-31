@@ -515,6 +515,12 @@ it("presents a single completion when a connected monitor finishes its run with 
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
   expect(titles()).toEqual(["Thread completed", "Thread completed"]);
   expect(state.sound).toHaveBeenCalledTimes(2);
+
+  useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [EnvironmentId.make("one")] });
+  state.shells.set("one", watching("hidden", "completed", "2026-09-13T07:00:13.000Z", true, []));
+  useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [] });
+  await vi.advanceTimersByTimeAsync(RELEASED_COMPLETION_GRACE_MS);
+  expect(state.sound).toHaveBeenCalledTimes(2);
 });
 
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(

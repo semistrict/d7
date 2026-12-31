@@ -182,6 +182,9 @@ describe("buildPendingUserInputAnswers", () => {
     ]);
 
     const toggledSecond = togglePendingUserInputOptionSelection(extrasQuestion, withCustom, "CI");
+    const limited = { ...extrasQuestion, maxSelections: 1 };
+    expect(resolvePendingUserInputAnswer(limited, withCustom)).toEqual(["Lint", "Also typecheck"]);
+    expect(resolvePendingUserInputAnswer(limited, { ...checked, customAnswer: "CI" })).toBeNull();
     expect(toggledSecond.customAnswer).toBe("Also typecheck");
     expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "Lint")).toBe(true);
     expect(isPendingUserInputOptionSelected(extrasQuestion, toggledSecond, "CI")).toBe(true);

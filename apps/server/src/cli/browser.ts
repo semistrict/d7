@@ -158,7 +158,7 @@ const fontAvailable = Effect.gen(function* () {
 
 const FONT_PACKAGES = ["fontconfig", "fonts-liberation"];
 const SANDBOX_UNVERIFIED =
-  "Could not verify Chrome's sandbox. Try opening a browser tab as the T3 server user.";
+  "Could not verify Chrome's sandbox. Try opening a browser tab as the D7 server user.";
 
 // A profile on disk (even one loaded in a guest) doesn't prove the host permits Chrome's sandbox.
 const checkSandbox = Effect.fn("browserSetup.checkSandbox")(function* (
@@ -180,7 +180,7 @@ const checkSandbox = Effect.fn("browserSetup.checkSandbox")(function* (
   }
   const status = yield* child.exitStatus;
   return status._tag === "Exited" && status.code === 0
-    ? "This host is ready for T3's browser."
+    ? "This host is ready for D7's browser."
     : SANDBOX_UNVERIFIED;
 });
 
@@ -319,7 +319,7 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
       }
       if (Option.isNone(browser)) {
         return yield* Console.log(
-          "T3's browser installs on first use. If it then reports missing libraries, run this again.",
+          "D7's browser installs on first use. If it then reports missing libraries, run this again.",
         );
       }
       if (sandboxDisabled) {
@@ -340,7 +340,7 @@ const isPreviewOpenUrl = Schema.is(EnvironmentPreviewOpenUrl);
 const OPEN_IN_THREAD_TIMEOUT = "30 seconds";
 
 /**
- * Opens `url` in the browser of the thread whose terminal runs this command. A page T3's browser
+ * Opens `url` in the browser of the thread whose terminal runs this command. A page D7's browser
  * can't take, a server that answers `"system"`, or a failure to reach it goes to this host's
  * browser. No path can confirm a page is shown, so it always prints the URL and succeeds.
  */
