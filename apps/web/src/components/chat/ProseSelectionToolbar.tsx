@@ -18,6 +18,7 @@ import { captureCitedTextSelection } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
+  intersectTouchBounds,
   isSelectionRectVisible,
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
@@ -111,7 +112,7 @@ export function ProseSelectionToolbar({
     readonly range: Range;
     readonly placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft" | "releaseX"
+      "bounds" | "selection" | "anchorLeft" | "releaseX" | "avoidSystemMenu"
     >;
   } | null>(null);
   const [pendingComment, setPendingComment] = useState<PendingQuoteComment | null>(null);
@@ -193,7 +194,7 @@ export function ProseSelectionToolbar({
   useEffect(() => {
     if (!viewport || !actions) return;
     const clear = () => setSelection(null);
-    const update = (releaseX: number | null) => {
+    const update = (releaseX: number | null, { touch }: { readonly touch: boolean }) => {
       const nativeSelection = view.getSelection();
       const captured = captureCitedTextSelection(viewport, nativeSelection, sourceSelector);
       if (!captured || captured.source.closest(".invisible") !== null) {
@@ -239,10 +240,11 @@ export function ProseSelectionToolbar({
         source: captured.source,
         range: captured.range,
         placement: {
-          bounds: viewportRect,
+          bounds: touch ? intersectTouchBounds(view, viewportRect) : viewportRect,
           selection: rect,
           anchorLeft: captured.source.getBoundingClientRect().left,
           releaseX,
+          avoidSystemMenu: touch,
         },
       });
     };
@@ -280,6 +282,7 @@ export function ProseSelectionToolbar({
     if (!quote || !actions.cite(quote, { focus: false })) return false;
     let clickedAt: { readonly x: number; readonly y: number } | undefined;
     if (
+      !selection.placement.avoidSystemMenu &&
       event.detail > 0 &&
       !("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch")
     ) {

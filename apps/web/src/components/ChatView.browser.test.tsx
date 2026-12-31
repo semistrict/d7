@@ -2116,3 +2116,35 @@ it("keeps an unused side chat with an unsent draft when closing its tab", async 
     expect(dispatchedCommands().map((command) => command.type)).toContain("thread.delete"),
   );
 });
+
+it("shows the Cite selection toolbar above the composer after a mobile touch long-press", async () => {
+  await page.viewport(390, 844);
+  const thread = threadWithHistory("mobile-cite", 1);
+  using _environment = installFakeEnvironment([thread]);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+
+  const reply = page.getByText(`Answer 0 for ${thread.id}.`);
+  await expect.element(reply).toBeVisible();
+  const replyEl = reply.element();
+  replyEl.dispatchEvent(
+    new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+  );
+  window.getSelection()?.selectAllChildren(replyEl);
+  window.dispatchEvent(
+    new PointerEvent("pointercancel", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+  );
+
+  const menu = page.getByRole("toolbar", { name: "Selection actions" });
+  await expect.element(menu).toBeVisible();
+  const menuTop = Number.parseFloat((menu.element() as HTMLElement).style.top);
+  const replyRect = replyEl.getBoundingClientRect();
+  // Docked clear of the selected text and OS callout, rather than 6px under the selection.
+  expect(menuTop - replyRect.bottom).toBeGreaterThanOrEqual(88);
+
+  await menu.getByRole("button", { name: "Cite selection in composer" }).click();
+  await expect.element(menu).not.toBeInTheDocument();
+  await expect
+    .element(page.getByTestId("composer-editor"))
+    .toHaveTextContent(`Answer 0 for ${thread.id}.`);
+  await expect.element(page.getByPlaceholder("Add an optional comment...")).toBeVisible();
+});
