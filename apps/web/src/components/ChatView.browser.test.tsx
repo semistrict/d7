@@ -254,9 +254,11 @@ it("a first New worktree send reaches launch while Git status is pending", async
 });
 
 it("sends a cloud thread directly without requiring a worktree base branch", async () => {
+  const cloudProjectId = ProjectId.make("project-cloud-render");
   using _environment = installFakeEnvironment([], {
     machine: "cloud",
     settings: { defaultThreadEnvMode: "worktree" },
+    extraProjects: [{ id: cloudProjectId, title: "cloud-render" }],
   });
   using _status = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
     Stream.concat(
@@ -282,7 +284,7 @@ it("sends a cloud thread directly without requiring a worktree base branch", asy
   const draftId = DraftId.make("draft-cloud-no-worktree");
   useComposerDraftStore
     .getState()
-    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, cloudProjectId), draftId, {
       threadId: ThreadId.make("thread-cloud-no-worktree"),
       envMode: "worktree",
       branch: null,
@@ -291,7 +293,7 @@ it("sends a cloud thread directly without requiring a worktree base branch", asy
   await using _app = await openApp(`/draft/${draftId}`);
   const editor = page.getByTestId("composer-editor");
   await expect.element(editor).toBeVisible();
-  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByText("cloud-render", { exact: true }).first()).toBeVisible();
   await expect.element(page.getByText("New worktree")).not.toBeInTheDocument();
   await userEvent.click(editor);
   await insertText("list recent features in development on gh");
@@ -302,6 +304,7 @@ it("sends a cloud thread directly without requiring a worktree base branch", asy
     .element(page.getByText("Select a base branch before sending in New worktree mode."))
     .not.toBeInTheDocument();
   launch.release();
+  await expect.element(editor).toHaveTextContent("list recent features in development on gh");
 });
 
 it("reports a first send that stopped because the user left, and keeps the draft", async () => {
