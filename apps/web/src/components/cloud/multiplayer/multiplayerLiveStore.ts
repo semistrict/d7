@@ -2790,17 +2790,38 @@ export function useActiveClaimedTasksForThread(
   );
 }
 
+export interface PendingDraftWorkstreamTask {
+  readonly workstreamId: string;
+  readonly itemId: string;
+  readonly title: string;
+}
+
 let pendingDraftWorkstreamByThreadId: ReadonlyMap<
   string,
   { readonly id: string; readonly title: string }
 > = EMPTY_PENDING_DRAFT_WORKSTREAMS;
 
+const pendingDraftWorkstreamTaskByThreadId = new Map<string, PendingDraftWorkstreamTask>();
+
 export function setPendingDraftWorkstream(
   threadId: string,
   workstream: { readonly id: string; readonly title: string },
 ): void {
+  const existingTask = pendingDraftWorkstreamTaskByThreadId.get(threadId);
+  const clearedMismatchedTask =
+    existingTask !== undefined && existingTask.workstreamId !== workstream.id;
+  if (clearedMismatchedTask) {
+    pendingDraftWorkstreamTaskByThreadId.delete(threadId);
+  }
   const existing = pendingDraftWorkstreamByThreadId.get(threadId);
-  if (existing && existing.id === workstream.id && existing.title === workstream.title) return;
+  if (
+    !clearedMismatchedTask &&
+    existing &&
+    existing.id === workstream.id &&
+    existing.title === workstream.title
+  ) {
+    return;
+  }
   const next = new Map(pendingDraftWorkstreamByThreadId);
   next.set(threadId, workstream);
   pendingDraftWorkstreamByThreadId = next;
@@ -2815,10 +2836,43 @@ export function getPendingDraftWorkstream(
 }
 
 export function clearPendingDraftWorkstream(threadId: string): void {
-  if (!pendingDraftWorkstreamByThreadId.has(threadId)) return;
-  const next = new Map(pendingDraftWorkstreamByThreadId);
-  next.delete(threadId);
-  pendingDraftWorkstreamByThreadId = next.size === 0 ? EMPTY_PENDING_DRAFT_WORKSTREAMS : next;
+  const deletedTask = pendingDraftWorkstreamTaskByThreadId.delete(threadId);
+  const hadWorkstream = pendingDraftWorkstreamByThreadId.has(threadId);
+  if (!hadWorkstream && !deletedTask) return;
+  if (hadWorkstream) {
+    const next = new Map(pendingDraftWorkstreamByThreadId);
+    next.delete(threadId);
+    pendingDraftWorkstreamByThreadId = next.size === 0 ? EMPTY_PENDING_DRAFT_WORKSTREAMS : next;
+  }
+  notifyListeners();
+}
+
+export function setPendingDraftWorkstreamTask(
+  threadId: string,
+  task: PendingDraftWorkstreamTask,
+): void {
+  const existing = pendingDraftWorkstreamTaskByThreadId.get(threadId);
+  if (
+    existing &&
+    existing.workstreamId === task.workstreamId &&
+    existing.itemId === task.itemId &&
+    existing.title === task.title
+  ) {
+    return;
+  }
+  pendingDraftWorkstreamTaskByThreadId.set(threadId, task);
+  notifyListeners();
+}
+
+export function getPendingDraftWorkstreamTask(
+  threadId: string | null | undefined,
+): PendingDraftWorkstreamTask | null {
+  if (!threadId) return null;
+  return pendingDraftWorkstreamTaskByThreadId.get(threadId) ?? null;
+}
+
+export function clearPendingDraftWorkstreamTask(threadId: string): void {
+  if (!pendingDraftWorkstreamTaskByThreadId.delete(threadId)) return;
   notifyListeners();
 }
 
@@ -2886,6 +2940,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
   pendingDraftWorkstreamByThreadId = EMPTY_PENDING_DRAFT_WORKSTREAMS;
+  pendingDraftWorkstreamTaskByThreadId.clear();
   pendingDraftAccessModeByThreadId.clear();
   closeSocket();
   presenceStack.length = 0;

@@ -82,19 +82,27 @@ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  claimWorkstreamTask,
   linkWorkstreamThread,
   updateThreadAccess,
   type ThreadAccessMode,
 } from "../cloud/multiplayer/multiplayerApi";
 import {
+  applyTaskUpdated,
   applyThreadAccessUpdated,
+  applyWorkstreamItemUpserted,
   applyWorkstreamThreadsUpdated,
   clearPendingDraftAccessMode,
   clearPendingDraftWorkstream,
+  clearPendingDraftWorkstreamTask,
   getPendingDraftAccessMode,
   getPendingDraftWorkstream,
+  getPendingDraftWorkstreamTask,
+  loadOrgTasks,
   setPendingDraftAccessMode,
   setPendingDraftWorkstream,
+  setPendingDraftWorkstreamTask,
+  type PendingDraftWorkstreamTask,
 } from "../cloud/multiplayer/multiplayerLiveStore";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -1734,11 +1742,13 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     let pendingWorkstreamForSend: { readonly id: string; readonly title: string } | null = null;
+    let pendingTaskForSend: PendingDraftWorkstreamTask | null = null;
     let draftAccessModeForSend: ThreadAccessMode | null = null;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       if (isLocalDraftThread) {
         const signedInToDockyard = getDockyardContextSnapshot() !== null;
         pendingWorkstreamForSend = getPendingDraftWorkstream(threadIdForSend);
+        pendingTaskForSend = getPendingDraftWorkstreamTask(threadIdForSend);
         if (signedInToDockyard) {
           draftAccessModeForSend = getPendingDraftAccessMode(threadIdForSend);
           clearPendingDraftAccessMode(threadIdForSend);
@@ -1798,6 +1808,37 @@ export function useComposerSend(input: ComposerSendInput) {
                   linkResult.data.threads,
                   linkResult.data.workstream,
                 );
+              }
+            })
+            .catch(() => undefined);
+        }
+        if (failure === null && signedInToDockyard && pendingTaskForSend) {
+          const taskToClaim = pendingTaskForSend;
+          clearPendingDraftWorkstreamTask(threadIdForSend);
+          await claimWorkstreamTask(taskToClaim.workstreamId, taskToClaim.itemId, {
+            linkedThreadId: threadIdForSend,
+            linkedEnvironmentId: environmentId,
+          })
+            .then((claimResult) => {
+              if (claimResult.ok) {
+                applyTaskUpdated(claimResult.data.task);
+                applyWorkstreamItemUpserted(
+                  taskToClaim.workstreamId,
+                  claimResult.data.item,
+                  claimResult.data.workstream,
+                );
+              } else if (claimResult.conflict || claimResult.status === 409) {
+                const claimer = claimResult.claim?.displayName;
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "warning",
+                    title: claimer
+                      ? m(msg`Already claimed by ${{ name: claimer }}`)
+                      : m(msg("Task is already claimed")),
+                    description: claimResult.error,
+                  }),
+                );
+                void loadOrgTasks({ force: true });
               }
             })
             .catch(() => undefined);
@@ -1988,6 +2029,9 @@ export function useComposerSend(input: ComposerSendInput) {
         restoreFailedDraftThread(draftId, draftThread, restoredThreadId);
         if (pendingWorkstreamForSend) {
           setPendingDraftWorkstream(restoredThreadId, pendingWorkstreamForSend);
+        }
+        if (pendingTaskForSend) {
+          setPendingDraftWorkstreamTask(restoredThreadId, pendingTaskForSend);
         }
         if (draftAccessModeForSend && draftAccessModeForSend !== DEFAULT_THREAD_ACCESS_MODE) {
           setPendingDraftAccessMode(restoredThreadId, draftAccessModeForSend);

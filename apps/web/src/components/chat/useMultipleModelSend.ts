@@ -10,14 +10,22 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
 import { newMessageId } from "~/lib/utils";
 import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
-import { linkWorkstreamThread, updateThreadAccess } from "../cloud/multiplayer/multiplayerApi";
 import {
+  claimWorkstreamTask,
+  linkWorkstreamThread,
+  updateThreadAccess,
+} from "../cloud/multiplayer/multiplayerApi";
+import {
+  applyTaskUpdated,
   applyThreadAccessUpdated,
+  applyWorkstreamItemUpserted,
   applyWorkstreamThreadsUpdated,
   clearPendingDraftAccessMode,
   clearPendingDraftWorkstream,
   getPendingDraftAccessMode,
   getPendingDraftWorkstream,
+  getPendingDraftWorkstreamTask,
+  loadOrgTasks,
 } from "../cloud/multiplayer/multiplayerLiveStore";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import {
@@ -175,8 +183,9 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       const signedInToDockyard = getDockyardContextSnapshot() !== null;
       const draftAccessMode = getPendingDraftAccessMode(threadId);
       const pendingWorkstream = getPendingDraftWorkstream(threadId);
+      const pendingTask = getPendingDraftWorkstreamTask(threadId);
       const starts = Promise.all(
-        targets.map(async (target) => {
+        targets.map(async (target, targetIndex) => {
           const started = await startFanoutThread({
             retryKey: JSON.stringify([
               routeThreadKey,
@@ -215,6 +224,25 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                           linkResult.data.threads,
                           linkResult.data.workstream,
                         );
+                      }
+                    })
+                    .catch(() => undefined);
+                }
+                if (pendingTask && targetIndex === 0) {
+                  await claimWorkstreamTask(pendingTask.workstreamId, pendingTask.itemId, {
+                    linkedThreadId: targetThreadId,
+                    linkedEnvironmentId: environmentId,
+                  })
+                    .then((claimResult) => {
+                      if (claimResult.ok) {
+                        applyTaskUpdated(claimResult.data.task);
+                        applyWorkstreamItemUpserted(
+                          pendingTask.workstreamId,
+                          claimResult.data.item,
+                          claimResult.data.workstream,
+                        );
+                      } else if (claimResult.conflict || claimResult.status === 409) {
+                        void loadOrgTasks({ force: true });
                       }
                     })
                     .catch(() => undefined);
