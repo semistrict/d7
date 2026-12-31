@@ -145,13 +145,7 @@ import {
 import { useQuietThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
-import {
-  getPendingDraftWorkstream,
-  getThreadAccessSnapshot,
-  subscribeMultiplayerLiveStore,
-  usePendingDraftWorkstream,
-  useThreadAccess,
-} from "../cloud/multiplayer/multiplayerLiveStore";
+import { useThreadWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -339,13 +333,7 @@ export function SidebarProjectIcon({
   fallbackProjects: ReadonlyArray<ProjectFaviconProject>;
   className?: string;
 }) {
-  const primary = useSyncExternalStore(
-    subscribeMultiplayerLiveStore,
-    () =>
-      getThreadAccessSnapshot(threadId)?.linkedWorkstreams?.[0] ??
-      getPendingDraftWorkstream(threadId),
-    () => null,
-  );
+  const primary = useThreadWorkstreams(threadId)[0];
   const icon = (
     <ProjectFavicon
       project={project}
@@ -402,9 +390,7 @@ function SidebarThreadTooltip({
   terminalProcessCount: number;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
-  const linked = useThreadAccess(thread.id)?.linkedWorkstreams;
-  const pending = usePendingDraftWorkstream(thread.id);
-  const workstreams = linked?.length ? linked : pending ? [pending] : [];
+  const workstreams = useThreadWorkstreams(thread.id);
   const worktreePath = thread.worktreePath?.trim();
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)

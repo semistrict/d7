@@ -70,6 +70,7 @@ import {
   type OrgThreadPromptSuggestion,
   type ThreadAccessMode,
   type ThreadAccessSummary,
+  type ThreadLinkedWorkstreamRef,
   type WorkstreamDetail,
   type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
@@ -2730,6 +2731,22 @@ export function useThreadAccess(threadId: string): ThreadAccessSummary | null | 
     () => getThreadAccessSnapshot(threadId),
     () => undefined,
   );
+}
+
+export function useThreadWorkstreams(threadId: string): readonly ThreadLinkedWorkstreamRef[] {
+  const membership = useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => {
+      const access = getThreadAccessSnapshot(threadId);
+      if (access?.myRole === "none") return null;
+      if (access?.linkedWorkstreams?.length) return access.linkedWorkstreams;
+      // Cloud-created threads and coordinators can have membership without an access record.
+      return getPendingDraftWorkstream(threadId) ?? workstreamCache.forThread(threadId);
+    },
+    () => null,
+  );
+  if (!membership) return [];
+  return "id" in membership ? [membership] : membership;
 }
 
 export function useThreadAccessById(
