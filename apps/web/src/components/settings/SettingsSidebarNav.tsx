@@ -324,6 +324,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   return (
     <nav
       {...navArea}
+      data-sidebar="sidebar"
       role="navigation"
       onKeyDown={handleNavKeyDown}
       onBlur={(event) => {

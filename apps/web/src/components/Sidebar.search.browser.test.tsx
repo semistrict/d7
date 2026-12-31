@@ -111,6 +111,22 @@ it("opens a thread menu once on hold without following the result on release", a
   const menu = page.getByRole("menu", { name: "Context menu" });
   await expect.element(menu).toBeVisible();
   const opened = menu.element();
+  const sidebar = row.closest('[data-sidebar="sidebar"]');
+  expect(sidebar).not.toBeNull();
+  expect(getComputedStyle(sidebar!).userSelect).toBe("none");
+  expect(getComputedStyle(opened).userSelect).toBe("none");
+  expect(getComputedStyle(search.element()).userSelect).toBe("text");
+  const newThreadButton = page.getByRole("button", { name: /New thread/ }).element();
+  expect(getComputedStyle(newThreadButton).userSelect).toBe("none");
+  const rowSelect = new Event("selectstart", { bubbles: true, cancelable: true });
+  row.dispatchEvent(rowSelect);
+  expect(rowSelect.defaultPrevented).toBe(true);
+  const menuSelect = new Event("selectstart", { bubbles: true, cancelable: true });
+  opened.dispatchEvent(menuSelect);
+  expect(menuSelect.defaultPrevented).toBe(true);
+  const inputSelect = new Event("selectstart", { bubbles: true, cancelable: true });
+  search.element().dispatchEvent(inputSelect);
+  expect(inputSelect.defaultPrevented).toBe(false);
   await act(() => {
     row.dispatchEvent(new PointerEvent("contextmenu", { ...touch, button: 2 }));
     row.dispatchEvent(new PointerEvent("pointerup", touch));
