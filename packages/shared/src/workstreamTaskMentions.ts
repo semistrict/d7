@@ -6,14 +6,14 @@ import { parseWorkstreamLinkHref } from "./workstreamLinks.ts";
 const parser = unified().use(remarkParse);
 
 export function workstreamTaskMentions(texts: readonly (string | null | undefined)[]) {
-  const targets = new Map<string, string>();
+  const targets = new Set<string>();
   for (const text of texts) {
     if (!text?.includes("/workstreams/")) continue;
     const definitions = new Map<string, string>();
     const references = new Set<string>();
     const add = (url: string) => {
       const link = parseWorkstreamLinkHref(url);
-      if (link?.itemId) targets.set(link.itemId, link.workstreamId);
+      if (link?.itemId) targets.add(link.itemId);
     };
     const visit = (node: Root | RootContent) => {
       if (node.type === "link") add(node.url);

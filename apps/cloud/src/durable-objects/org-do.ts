@@ -1178,7 +1178,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, orgMigrations);
       this.workstreams.migrate();
-      this.ctx.storage.transactionSync(() => this.taskLinks.migrate());
+      await this.taskLinks.migrate(this.workstreams);
       await this.backfillCoordinatorThreadRoles();
       if (
         this.hasClosedWorkstreamsNeedingCleanupSync() &&

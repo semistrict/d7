@@ -11403,20 +11403,21 @@ it("keeps task links reciprocal across workstreams and gates pickup on every unf
   expect(
     (await orgDo.setTaskLink({ taskId: ship, otherTaskId: pending, relation: "blocks" })).ok,
   ).toBe(false);
-  // Upgrade a copy of saved tasks from before link indexing existed.
-  const copy = new NodeSqlite.DatabaseSync(":memory:");
-  const saved = db.prepare("SELECT * FROM workstreamItems").all();
-  await createTestOrgHarness(copy);
-  for (const row of saved)
-    copy
-      .prepare("INSERT INTO workstreamItems (id, _creationTime, __doc__) VALUES (?, ?, ?)")
-      .run(row.id!, row._creationTime!, row.__doc__!);
-  copy.exec("DROP TABLE org_task_links");
-  await createTestOrgHarness(copy);
-  expect(copy.prepare("SELECT source, target FROM org_task_links").all()).toEqual([
-    { source: mention, target: ship },
+  // Simulate reopening saved workstreams from before link indexing existed.
+  const cached = (await orgDo.getWorkstream(web.id))!.workstream;
+  db.exec("DROP TABLE org_task_links");
+  const upgraded = await createTestOrgHarness(db);
+  const detail = (await upgraded.orgDo.getWorkstream(web.id))!;
+  expect.soft(detail.workstream.syncRevision).toBeGreaterThan(cached.syncRevision!);
+  expect(detail.items.find((row) => row.id === ship)?.links).toEqual([
+    expect.objectContaining({ relation: "mentioned_by", taskId: mention }),
   ]);
-  copy.close();
+  await orgDo.moveWorkstreamItems(web.id, { destinationWorkstreamId: api.id, itemIds: [ship] });
+  await orgDo.updateWorkstreamItem(api.id, mention, { title: "Update release docs" });
+  expect(await links(api.id, ship)).toEqual([
+    expect.objectContaining({ relation: "mentioned_by", taskId: mention }),
+  ]);
+  await orgDo.moveWorkstreamItems(api.id, { destinationWorkstreamId: web.id, itemIds: [ship] });
   await orgDo.updateWorkstreamItem(api.id, mention, { body: "No longer linked" });
   expect(await links(web.id, ship)).toEqual([]);
   const link = async (taskId: string, otherTaskId: string, relation: string, remove = false) =>

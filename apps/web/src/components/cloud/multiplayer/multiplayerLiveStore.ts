@@ -2291,7 +2291,7 @@ export function applyWorkstreamItemUpserted(
       pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, item.id);
     } else {
       pendingTaskSuggestions = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, item.id);
-      if (item.status === "done") {
+      if (item.status === "done" || isClosedWorkstreamStatus(workstream.status)) {
         pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, item.id);
       } else {
         pickupTasks = sortPickupTasks(upsertOrgTaskInList(pickupTasks, orgTask));

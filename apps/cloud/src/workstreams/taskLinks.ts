@@ -1,6 +1,6 @@
 import type { TaskLinkInput, WorkstreamTaskLink } from "@t3tools/contracts/workstreams";
 import { workstreamTaskMentions } from "@t3tools/shared/workstreamTaskMentions";
-import type { WorkstreamItemRow } from "./lunora.ts";
+import type { WorkstreamItemRow, WorkstreamShard } from "./lunora.ts";
 
 export const BLOCKED_SQL = `EXISTS (
   SELECT 1 FROM org_task_links l JOIN org_workstream_items b ON b.id = l.source
@@ -15,33 +15,46 @@ export class TaskLinks {
     this.sql = sql;
   }
 
-  // Run in a transaction after the shard has installed the item view.
-  migrate() {
+  async migrate(shard: WorkstreamShard) {
     if (
       this.sql
         .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'org_task_links'")
         .toArray().length
     )
       return;
-    this.sql.exec(`CREATE TABLE org_task_links (
+    await shard.write(async (db) => {
+      this.sql.exec(`CREATE TABLE org_task_links (
       source TEXT NOT NULL REFERENCES workstreamItems(id) ON DELETE CASCADE,
       target TEXT NOT NULL REFERENCES workstreamItems(id) ON DELETE CASCADE,
       kind TEXT NOT NULL,
       PRIMARY KEY (source, target, kind)
     )`);
-    this.sql.exec("CREATE INDEX task_links_target ON org_task_links(target, kind)");
-    for (const row of this.sql.exec<TaskText>(
-      `SELECT id, title, body, prompt, outcome_summary FROM org_workstream_items
+      this.sql.exec("CREATE INDEX task_links_target ON org_task_links(target, kind)");
+      for (const row of this.sql.exec<TaskText>(
+        `SELECT id, title, body, prompt, outcome_summary FROM org_workstream_items
        WHERE kind = 'task' AND filing_state = 'filed' AND
          (instr(title, '/workstreams/') OR instr(body, '/workstreams/') OR
           instr(prompt, '/workstreams/') OR instr(outcome_summary, '/workstreams/'))`,
-    ))
-      this.indexText(row);
+      ))
+        this.indexText(row);
+      // Invalidate cached details on both ends without reordering the workstreams.
+      const affected = this.sql
+        .exec<{ id: string; updated_at: number }>(`
+        SELECT id, updated_at FROM org_workstreams WHERE id IN (
+          SELECT workstream_id FROM org_workstream_items WHERE id IN (
+            SELECT source FROM org_task_links UNION SELECT target FROM org_task_links
+          )
+        )`)
+        .toArray();
+      for (const row of affected)
+        await db.patch("workstreams", row.id, { updated_at: row.updated_at });
+    });
   }
 
   indexText(row: TaskText) {
     this.sql.exec("DELETE FROM org_task_links WHERE source = ? AND kind = 'mentions'", row.id);
-    for (const [id, wsId] of workstreamTaskMentions([
+    // Task IDs survive moves, even when the link still names the old workstream.
+    for (const id of workstreamTaskMentions([
       row.title,
       row.body,
       row.prompt,
@@ -51,10 +64,9 @@ export class TaskLinks {
       this.sql.exec(
         `INSERT OR IGNORE INTO org_task_links
          SELECT ?, id, 'mentions' FROM org_workstream_items
-         WHERE id = ? AND workstream_id = ? AND kind = 'task' AND filing_state = 'filed'`,
+         WHERE id = ? AND kind = 'task' AND filing_state = 'filed'`,
         row.id,
         id,
-        wsId,
       );
     }
   }
