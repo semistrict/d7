@@ -46,6 +46,7 @@ import { part, plural, T, useGT, Var } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowDownToLineIcon,
+  ArrowRightIcon,
   ArrowUpIcon,
   ArrowUpToLineIcon,
   BellRingIcon,
@@ -59,7 +60,6 @@ import {
   CircleDotIcon,
   ClockIcon,
   EllipsisIcon,
-  ExternalLinkIcon,
   FolderGit2Icon,
   GripVerticalIcon,
   HandIcon,
@@ -91,7 +91,7 @@ import { useProjects, useQuietThreadShells } from "~/state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { projectsEnsureScratchCommand } from "~/state/orchestration";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { cn, newMessageId } from "~/lib/utils";
+import { cn } from "~/lib/utils";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
@@ -129,7 +129,6 @@ import { applyWorkstreamThreadDefaultsToDraft } from "./ComposerDraftMultiplayer
 import { MentionInput, MentionTextarea } from "./MentionField";
 import { extractMentionHandles } from "./mentions";
 import {
-  DEFAULT_THREAD_ACCESS_MODE,
   claimWorkstreamTask,
   completeWorkstreamTask,
   createMentions,
@@ -143,7 +142,6 @@ import {
   reorderWorkstreamTasks,
   snoozeWorkstreamTask,
   unlinkWorkstreamThread,
-  updateThreadAccess,
   updateWorkstream,
   updateWorkstreamItem,
   updateWorkstreamParticipants,
@@ -162,7 +160,6 @@ import {
 import {
   applyMentionsRead,
   applyTaskUpdated,
-  applyThreadAccessUpdated,
   applyWorkstreamDeleted,
   applyWorkstreamItemDeleted,
   applyWorkstreamItemsReordered,
@@ -198,7 +195,6 @@ import {
   getPrimaryProjectRepoSlug,
   matchLocalProjectByRepoSlug,
   resolveWorkstreamProjectOrScratchTarget,
-  useLaunchOnTarget,
   type LaunchTarget,
 } from "./threadLaunchTarget";
 import { UninvitedMentionsBanner } from "./UninvitedMentionsBanner";
@@ -1840,7 +1836,6 @@ export function WorkstreamWorkspaceView({
       });
   };
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
-  const launchOnTarget = useLaunchOnTarget();
   const handleNewThread = useNewThreadHandler();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -1857,7 +1852,6 @@ export function WorkstreamWorkspaceView({
   const [savingProjects, setSavingProjects] = useState(false);
   const [startingThread, setStartingThread] = useState(false);
   const [quickPrompt, setQuickPrompt] = useState("");
-  const [startingQuickThread, setStartingQuickThread] = useState(false);
   const [threadDefaultsOpen, setThreadDefaultsOpen] = useState(false);
   const [uninvitedState, setUninvitedState] = useState<{
     readonly workstreamId: string;
@@ -2684,91 +2678,6 @@ export function WorkstreamWorkspaceView({
         threadDefaults: defaults,
       });
     }
-  };
-
-  const handleQuickStartThread = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const prompt = quickPrompt.trim();
-    if (!workstream || !prompt || startingQuickThread) return;
-    const target = resolveWorkstreamLaunchTarget();
-    if (!target) {
-      toastManager.add({
-        type: "info",
-        title: gt`No connected environment available`,
-        description: gt`Open Dockyard 7 on a connected computer to start a thread in this workstream.`,
-      });
-      return;
-    }
-
-    setStartingQuickThread(true);
-    const title = prompt.split("\n")[0]?.trim().slice(0, 120) || workstream.title;
-    const accessMode = workstream.threadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
-    const launched = await launchOnTarget(target, {
-      title,
-      base: null,
-      threadDefaults: workstream.threadDefaults,
-      initialMessage: {
-        messageId: newMessageId(),
-        text: prompt,
-        attachments: [],
-      },
-    });
-    setStartingQuickThread(false);
-
-    if (!launched.ok) {
-      toastManager.add({
-        type: "warning",
-        title: gt`Could not start thread`,
-        description:
-          launched.reason === "unavailable"
-            ? gt`Open Dockyard 7 on a connected computer and make sure a provider is ready.`
-            : gt`Try opening the full thread composer instead.`,
-      });
-      return;
-    }
-
-    setQuickPrompt("");
-    const accessResult = await updateThreadAccess(launched.threadId, {
-      environmentId: launched.environmentId,
-      title,
-      accessMode,
-    }).catch(() => null);
-    if (accessResult?.ok) {
-      applyThreadAccessUpdated(accessResult.data.access);
-    }
-
-    const linkResult = await linkWorkstreamThread(workstream.id, {
-      threadId: launched.threadId,
-      environmentId: launched.environmentId,
-      title,
-      branch: launched.branch,
-      shareWithWorkstream: true,
-      accessMode,
-    }).catch(() => null);
-    if (linkResult?.ok) {
-      applyWorkstreamThreadsUpdated(
-        workstream.id,
-        linkResult.data.threads,
-        linkResult.data.workstream,
-      );
-    }
-
-    toastManager.add({
-      type: "success",
-      title: gt`Started "${{ title }}"`,
-      actionProps: {
-        children: gt`Open`,
-        onClick: () => {
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: {
-              environmentId: launched.environmentId,
-              threadId: launched.threadId,
-            },
-          });
-        },
-      },
-    });
   };
 
   const handleLinkThread = async (thread: {
@@ -3821,7 +3730,10 @@ export function WorkstreamWorkspaceView({
                       quickThreadComposer={
                         !isClosedWorkstreamStatus(workstream.status) ? (
                           <form
-                            onSubmit={(event) => void handleQuickStartThread(event)}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void handleStartNewThread(undefined, quickPrompt);
+                            }}
                             data-workstream-quick-thread="true"
                             className="flex items-center gap-1.5 border-b border-border/60 pb-3"
                           >
@@ -3830,7 +3742,7 @@ export function WorkstreamWorkspaceView({
                                 size="sm"
                                 placeholder={gt`Start a thread in this workstream…`}
                                 value={quickPrompt}
-                                disabled={startingQuickThread}
+                                disabled={startingThread}
                                 onChange={(event) => setQuickPrompt(event.target.value)}
                               />
                             </div>
@@ -3857,31 +3769,15 @@ export function WorkstreamWorkspaceView({
                               label={<T>Open full thread composer</T>}
                               render={
                                 <Button
-                                  type="button"
+                                  type="submit"
                                   size="icon-xs"
-                                  variant="ghost-muted"
+                                  variant="default"
                                   data-workstream-new-thread="true"
                                   disabled={startingThread}
                                   aria-busy={startingThread}
                                   aria-label={gt`Open full thread composer`}
-                                  onClick={() => void handleStartNewThread(undefined, quickPrompt)}
                                 >
-                                  {startingThread ? <Spinner size="xs" /> : <ExternalLinkIcon />}
-                                </Button>
-                              }
-                            />
-                            <SharedTooltipTrigger
-                              label={<T>Start thread</T>}
-                              render={
-                                <Button
-                                  type="submit"
-                                  size="icon-xs"
-                                  variant="default"
-                                  disabled={startingQuickThread || quickPrompt.trim().length === 0}
-                                  aria-busy={startingQuickThread}
-                                  aria-label={gt`Start thread`}
-                                >
-                                  {startingQuickThread ? <Spinner size="xs" /> : <ArrowUpIcon />}
+                                  {startingThread ? <Spinner size="xs" /> : <ArrowRightIcon />}
                                 </Button>
                               }
                             />

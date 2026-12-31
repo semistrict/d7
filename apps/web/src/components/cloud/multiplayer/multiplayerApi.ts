@@ -950,6 +950,7 @@ export function filePendingTaskSuggestion(
     readonly body?: string | undefined;
     readonly prompt?: string | null | undefined;
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
+    readonly autoFile?: boolean | undefined;
   },
 ): Promise<
   DockyardApiResult<{

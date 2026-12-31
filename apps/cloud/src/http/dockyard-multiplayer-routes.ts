@@ -1097,6 +1097,10 @@ export async function handleDockyardMultiplayerRoutes(
     if (action === "file") {
       const body = await readOptionalJsonObject(request);
       if (!body) return json({ error: "Invalid JSON body." }, 400);
+      if (body.autoFile !== undefined && typeof body.autoFile !== "boolean") {
+        return json({ error: "autoFile must be a boolean." }, 400);
+      }
+      const autoFile = body.autoFile === true;
       let schedulePatch: WorkstreamTaskSchedulePatch | null | undefined;
       if (body.schedule !== undefined) {
         if (body.schedule === null) {
@@ -1114,6 +1118,7 @@ export async function handleDockyardMultiplayerRoutes(
         schedulePatch,
         source,
         eventOrigin,
+        autoFile ? { autoFile: true } : undefined,
       );
       if (!res.ok) return json({ error: res.error }, res.status);
       const mentionText = [res.item.title, res.item.body].filter(Boolean).join("\n");

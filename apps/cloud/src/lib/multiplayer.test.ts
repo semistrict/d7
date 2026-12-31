@@ -6721,6 +6721,21 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       expect(held.item.autoFileAt).toBeNull();
       expect(getScheduledAlarm()).toBeNull();
 
+      // A stale tab firing autoFile while held must not file the paused suggestion
+      const autoFileWhileHeldRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}/items/${suggested.item.id}/file`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ autoFile: true }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(autoFileWhileHeldRes?.status).toBe(409);
+
       // Alice resumes auto-file -> alarm re-armed
       const resumeRes = await handleDockyardRoutes(
         new Request(
@@ -6738,6 +6753,21 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       const resumed = (await resumeRes!.json()) as { item: WorkstreamItemRecord };
       expect(resumed.item.autoFileAt).toBe(baseTime + 3000);
       expect(getScheduledAlarm()).toBe(baseTime + 3000);
+
+      // An early autoFile before autoFileAt must also be rejected
+      const earlyAutoFileRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${suggested.workstream.id}/items/${suggested.item.id}/file`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ autoFile: true }),
+          },
+        ),
+        env,
+        alice,
+      );
+      expect(earlyAutoFileRes?.status).toBe(409);
 
       // Advance clock past auto_file_at and invoke alarm()
       vi.setSystemTime(baseTime + 3001);

@@ -4862,9 +4862,7 @@ export default function ChatView(props: ChatViewProps) {
                       />
                     </div>
                     <div className="mx-auto mb-2 flex w-full min-w-0 max-w-(--chat-content-max-width) flex-col gap-2 empty:hidden">
-                      <SuggestedTaskBanner
-                        threadId={routeKind === "server" ? activeThreadId : null}
-                      />
+                      <SuggestedTaskBanner />
                       {activePromptSuggestionThreadId && hasPendingPromptSuggestions ? (
                         <ThreadPromptSuggestionsTray
                           threadId={activePromptSuggestionThreadId}
