@@ -552,12 +552,15 @@ export async function handleDockyardMultiplayerRoutes(
         : typeof body.summary === "string"
           ? body.summary
           : undefined;
-    if (
-      body.workstreamId !== undefined &&
-      body.workstreamId !== null &&
-      typeof body.workstreamId !== "string"
-    ) {
-      return json({ error: "workstreamId must be a string or null." }, 400);
+    const rawWorkstreamId = typeof body.workstreamId === "string" ? body.workstreamId.trim() : "";
+    if (!rawWorkstreamId) {
+      return json(
+        {
+          error:
+            'workstreamId is required. Call d7_list_workstreams to find an appropriate existing workstream for the project, or create a project-specific workstream with d7_create_workstream (never a generic "Team Backlog"), then retry with its workstreamId.',
+        },
+        400,
+      );
     }
     const taskFields = parseOptionalTaskFields(body);
     if (!taskFields.ok) {
@@ -567,9 +570,7 @@ export async function handleDockyardMultiplayerRoutes(
     try {
       const created = await orgDo.suggestTask(
         {
-          ...(body.workstreamId !== undefined
-            ? { workstreamId: body.workstreamId as string | null }
-            : {}),
+          workstreamId: rawWorkstreamId,
           title: rawTitle,
           ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
           ...(taskFields.priority !== undefined ? { priority: taskFields.priority } : {}),

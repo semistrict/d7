@@ -297,7 +297,7 @@ const TOOLS = {
   d7_suggest_task: {
     status: "Suggesting task…",
     description:
-      "Suggest a follow-up task or bug discovered outside the current job. Auto-files to the team's workstream after a 6-second countdown (unless dismissed or started now), stamped with provenance so any teammate can pick it up.",
+      'Suggest a follow-up task or bug discovered outside the current job into a specific workstream. Inspect existing workstreams with d7_list_workstreams first to pick one that fits the associated project; if none exists, create a project-specific workstream with d7_create_workstream (setting projectRepos; never a generic "Team Backlog"). Auto-files after a 6-second countdown (unless dismissed or started now), stamped with provenance so any teammate can pick it up.',
     properties: {
       title: text("Concise task title."),
       summary: text("Context and why this matters."),
@@ -306,7 +306,7 @@ const TOOLS = {
       tags: TASK_TAGS,
       projectRepos: TASK_PROJECT_REPOS,
       workstreamId: text(
-        "Target workstream id. Omit for the active thread's linked workstream or team backlog.",
+        "Target workstream id. Inspect existing workstreams with d7_list_workstreams first, or create a project-specific one with d7_create_workstream.",
       ),
       relevantPaths: RELEVANT_PATHS,
       autoFileAfterMs: count(
@@ -314,7 +314,7 @@ const TOOLS = {
       ),
       schedule: SCHEDULE,
     },
-    required: ["title", "prompt"],
+    required: ["workstreamId", "title", "prompt"],
   },
   d7_schedule_rollout: {
     status: "Scheduling rollout…",

@@ -670,13 +670,19 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
   const suggestTask = defineTool({
     name: "d7_suggest_task",
     description:
-      "Suggest a follow-up task or bug discovered outside the current job into a workstream or the organization backlog.",
+      'Suggest a follow-up task or bug discovered outside the current job into a specific workstream. Inspect existing workstreams with d7_list_workstreams first to pick one that fits the associated project; if none exists, create a project-specific workstream with d7_create_workstream (setting projectRepos; never a generic "Team Backlog").',
     replay: "unsafe",
     parameters: obj({
       title: str({ description: "Concise task title." }),
       prompt: str({ description: "Self-contained instructions for whoever picks it up." }),
       summary: opt(str({ description: "Context and why this matters." })),
-      workstreamId: opt(str({ description: "Optional target workstream ID." })),
+      projectRepos: opt(
+        arr(str(), { description: "Optional repository slugs associated with this task." }),
+      ),
+      workstreamId: str({
+        description:
+          "Target workstream ID. Inspect existing workstreams with d7_list_workstreams first, or create a project-specific one with d7_create_workstream.",
+      }),
       relevantPaths: opt(arr(str(), { description: "Relevant file paths or path:line entries." })),
       autoFileAfterMs: opt(int({ minimum: 0 })),
       schedule: opt(scheduleInputSchema),
@@ -690,9 +696,10 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
           requireWrite(caller);
           const schedule = toSchedulePatch(args.schedule);
           const created = await caller.org.suggestTask({
-            ...(args.workstreamId !== undefined ? { workstreamId: args.workstreamId } : {}),
+            workstreamId: args.workstreamId,
             title: args.title,
             ...(args.summary !== undefined ? { body: args.summary } : {}),
+            ...(args.projectRepos !== undefined ? { projectRepos: args.projectRepos } : {}),
             prompt: args.prompt,
             provenance: {
               sourceThreadId: caller.threadId,

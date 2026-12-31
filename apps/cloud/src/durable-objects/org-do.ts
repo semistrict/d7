@@ -8176,7 +8176,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
   async suggestTask(
     input: {
-      readonly workstreamId?: string | null;
+      readonly workstreamId: string;
       readonly title: string;
       readonly body?: string;
       readonly priority?: WorkstreamTaskPriority | null;
@@ -8195,6 +8195,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly workstream: WorkstreamSummary;
     readonly task: OrgPickupableTask;
   } | null> {
+    const explicitWsId = cleanOptionalId(input.workstreamId);
+    if (!explicitWsId) {
+      throw new Error(
+        'workstreamId is required. Call d7_list_workstreams to find an appropriate existing workstream for the project, or create a project-specific workstream with d7_create_workstream (never a generic "Team Backlog"), then retry with its workstreamId.',
+      );
+    }
+    const explicitWs = this.getWorkstreamRowSync(explicitWsId);
+    if (!explicitWs) return null;
+    const targetWorkstreamId = explicitWs.id;
+
     const authorDisplayName = input.author.displayName.trim() || input.author.userId;
     const authorNormalized: WorkstreamAuthor = {
       userId: input.author.userId,
@@ -8219,52 +8229,6 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       checkouts: [],
       relevantPaths: [],
     };
-
-    let targetWorkstreamId: string | null = null;
-    const explicitWsId = cleanOptionalId(input.workstreamId);
-    if (explicitWsId) {
-      const explicitWs = this.getWorkstreamRowSync(explicitWsId);
-      if (!explicitWs) return null;
-      targetWorkstreamId = explicitWs.id;
-    } else if (sanitizedProvenance.source?.threadId) {
-      const linkedWs = this.ctx.storage.sql
-        .exec<{ id: string }>(
-          `SELECT w.id
-           FROM org_workstream_threads wt
-           INNER JOIN org_workstreams w ON w.id = wt.workstream_id
-           WHERE wt.thread_id = ? AND w.status = 'active'
-           ORDER BY wt.linked_at DESC, w.updated_at DESC
-           LIMIT 1`,
-          sanitizedProvenance.source.threadId,
-        )
-        .toArray()[0];
-      if (linkedWs) {
-        targetWorkstreamId = linkedWs.id;
-      }
-    }
-
-    if (!targetWorkstreamId) {
-      const backlog = this.ctx.storage.sql
-        .exec<{ id: string }>(
-          `SELECT id FROM org_workstreams
-           WHERE lower(title) = 'team backlog' AND status NOT IN ('completed', 'archived')
-           ORDER BY updated_at DESC, created_at DESC
-           LIMIT 1`,
-        )
-        .toArray()[0];
-      if (backlog) {
-        targetWorkstreamId = backlog.id;
-      } else {
-        const createdBacklog = await this.createWorkstream({
-          title: "Team Backlog",
-          goal: "",
-          status: "active",
-          template: "custom",
-          createdByUserId: authorNormalized.userId,
-        });
-        targetWorkstreamId = createdBacklog.id;
-      }
-    }
 
     const created = await this.addWorkstreamItem(
       targetWorkstreamId,
