@@ -3,6 +3,7 @@ import {
   isClosedWorkstreamStatus,
   parseWorkstreamCoordinatorModelSelectionInput,
   parseWorkstreamWatchFilter,
+  parseTaskLinkInput,
   sanitizeWorkstreamThreadDefaults,
   validateWorkstreamPersistentAgentInput,
   WORKSTREAM_SYNC_BATCH,
@@ -821,6 +822,14 @@ export async function handleDockyardMultiplayerRoutes(
       return json({ error: "Workstream not found." }, 404);
     }
     return json({ workstream }, 200);
+  }
+
+  if (pathname === "/api/dockyard/tasks/link" && method === "POST") {
+    if (!canWrite) return json({ error: "Write access required." }, 403);
+    const input = parseTaskLinkInput(await readOptionalJsonObject(request));
+    if (!input) return json({ error: "Invalid task link." }, 400);
+    const result = await orgDo.setTaskLink(input, source);
+    return json(result, result.ok ? 200 : 400);
   }
 
   // POST /api/dockyard/workstreams/:id/tasks/reorder

@@ -1,5 +1,5 @@
 import type { ReportedPullRequest } from "@t3tools/contracts/dockyardProtocol";
-import type { WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
+import type { WorkstreamTaskLink, WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
 
 const MAX_DONE_LINES = 8;
 
@@ -13,6 +13,7 @@ export interface BriefThread {
 }
 
 export interface BriefItem {
+  readonly links?: readonly WorkstreamTaskLink[];
   readonly id: string;
   readonly kind: "task" | "check" | "note";
   readonly title: string;
@@ -129,6 +130,16 @@ export function buildWorkstreamBrief(
         ...line("finished", item.outcomeSummary?.trim() || null),
         at: item.completedAt ?? item.updatedAt,
       });
+    } else if (item.links?.some((link) => link.relation === "blocked_by" && !link.done)) {
+      blocked.push(
+        line(
+          "blocked",
+          item.links
+            .filter((link) => link.relation === "blocked_by" && !link.done)
+            .map((link) => link.title)
+            .join(", "),
+        ),
+      );
     } else if (item.status === "review") {
       needsYou.push(line("in-review"));
     } else if (item.status === "in_progress" || item.claim) {

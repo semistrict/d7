@@ -51,6 +51,7 @@ import {
   type WorkstreamItemRow,
   type WorkstreamThreadRow,
 } from "../workstreams/lunora.ts";
+import { BLOCKED_SQL, TaskLinks } from "../workstreams/taskLinks.ts";
 import { runSqlMigrations, type SqlMigration } from "../db/migrate.ts";
 import { userProfileStub, type AppEnv } from "../env.ts";
 import { machineStub } from "../http/machines.ts";
@@ -61,6 +62,9 @@ import {
   isClosedWorkstreamStatus,
   isWorkstreamCoordinatorThreadId,
   isWorkstreamTaskPriority,
+  isTaskBlocked,
+  type TaskLinkInput,
+  type WorkstreamTaskLink,
   matchesWorkstreamTaskProjectFilter,
   matchesWorkstreamTaskTagFilters,
   MAX_WORKSTREAM_ITEM_MOVE_IDS,
@@ -1080,6 +1084,7 @@ function cleanOptionalId(value: unknown): string | null {
 export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg {
   private readonly watches: WorkstreamWatches;
   private readonly workstreamEvents: WorkstreamEvents;
+  private readonly taskLinks: TaskLinks;
   private readonly workstreams: WorkstreamShard;
   private readonly projects: CloudProjects;
   private readonly memories: CloudMemories;
@@ -1092,6 +1097,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
+    this.taskLinks = new TaskLinks(ctx.storage.sql);
     this.workstreams = new WorkstreamShard(ctx.storage);
     this.workstreamEvents = new WorkstreamEvents(ctx.storage.sql, this.workstreams);
     this.projects = new CloudProjects(ctx.storage.sql, this.workstreams);
@@ -1172,6 +1178,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     ctx.blockConcurrencyWhile(async () => {
       runSqlMigrations(this.ctx.storage.sql, orgMigrations);
       this.workstreams.migrate();
+      this.ctx.storage.transactionSync(() => this.taskLinks.migrate());
       await this.backfillCoordinatorThreadRoles();
       if (
         this.hasClosedWorkstreamsNeedingCleanupSync() &&
@@ -2192,6 +2199,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     source?: Watcher,
     options?: { readonly skipWatch?: boolean },
   ) {
+    if (event.type === "task.due" && isTaskBlocked(event.task.item)) return;
     switch (event.type) {
       case "workstream.upserted":
         if (event.workstream.status === "archived") await this.watches.stop(event.workstream.id);
@@ -2452,19 +2460,19 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       .exec<{
         kind: string;
         status: string | null;
-        schedule_state: string | null;
+        effective_state: string | null;
         has_prompt: number;
         count: number;
       }>(
         `SELECT
            kind,
            status,
-           schedule_state,
+           CASE WHEN ${BLOCKED_SQL} THEN 'waiting' ELSE schedule_state END AS effective_state,
            CASE WHEN prompt IS NOT NULL AND length(trim(prompt)) > 0 THEN 1 ELSE 0 END AS has_prompt,
            COUNT(*) AS count
-         FROM org_workstream_items
+         FROM org_workstream_items i
          WHERE workstream_id = ? AND filing_state = 'filed'
-         GROUP BY kind, status, schedule_state, has_prompt`,
+         GROUP BY kind, status, effective_state, has_prompt`,
         row.id,
       )
       .toArray();
@@ -2481,8 +2489,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         if (stat.status === "done") {
           doneTaskCount += stat.count;
         } else if (
-          stat.schedule_state === "ready" ||
-          (stat.has_prompt === 1 && (stat.schedule_state ?? "none") === "none")
+          stat.effective_state === "ready" ||
+          (stat.has_prompt === 1 && (stat.effective_state ?? "none") === "none")
         ) {
           readyTaskCount += stat.count;
         }
@@ -2747,7 +2755,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return a.id.localeCompare(b.id);
   }
 
-  private mapWorkstreamItemRow(row: WorkstreamItemRow): WorkstreamItemRecord {
+  private mapWorkstreamItemRow(
+    row: WorkstreamItemRow,
+    knownLinks?: readonly WorkstreamTaskLink[],
+  ): WorkstreamItemRecord {
     const kind: WorkstreamItemKind = isWorkstreamItemKind(row.kind) ? row.kind : "note";
     const validated = validateWorkstreamItemStatus(kind, row.status, {
       defaultWhenUndefined: true,
@@ -2792,8 +2803,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
       : null;
 
+    const links = knownLinks ?? this.taskLinks.read([row.id]).get(row.id);
     return {
       ...base,
+      ...(links?.length ? { links } : {}),
       priority: isWorkstreamTaskPriority(row.priority) ? row.priority : null,
       sortOrder: this.parseWorkstreamItemSortOrderSync(row),
       tags: this.parseWorkstreamItemTagsSync(row),
@@ -5555,15 +5568,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const shouldAcknowledge = source !== undefined && options?.acknowledgeObserved === true;
     const snapshotSeq = shouldAcknowledge ? this.workstreamEvents.latestSeq(id) : 0;
     const workstream = this.buildWorkstreamSummarySync(row);
-    const items = this.ctx.storage.sql
+    const rows = this.ctx.storage.sql
       .exec<WorkstreamItemRow>(
         `SELECT * FROM org_workstream_items
          WHERE workstream_id = ? AND filing_state = 'filed'
          ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC, id ASC`,
         id,
       )
-      .toArray()
-      .map((itemRow) => this.mapWorkstreamItemRow(itemRow));
+      .toArray();
+    const links = this.taskLinks.read(
+      rows.filter((row) => row.kind === "task").map((row) => row.id),
+    );
+    const items = rows.map((row) => this.mapWorkstreamItemRow(row, links.get(row.id) ?? []));
     const threads = this.listWorkstreamThreadsSync(id, viewer);
     const coordinatorThread = this.getCoordinatorThreadSync(id, viewer);
     if (shouldAcknowledge && snapshotSeq > 0) {
@@ -5930,7 +5946,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const owners = affectedThreadIds
       .flatMap((threadId) => this.threadLinksSync(threadId))
       .map(({ owner_user_id }) => owner_user_id);
-    await this.workstreams.write(async (db) => {
+    const changedTaskIds = this.workstreamItemIds(id).map((item) => item.id);
+    await this.writeTaskChanges(changedTaskIds, false, async (db) => {
       for (const item of this.workstreamItemIds(id)) await db.delete("workstreamItems", item.id);
       for (const thread of this.linkedThreadIdsSync(id))
         await db.delete("workstreamThreads", linkId(id, thread));
@@ -6018,7 +6035,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const now = Date.now();
     const { sql } = this.ctx.storage;
-    await this.workstreams.write(async (db) => {
+    const changedTaskIds = sources.flatMap((ws) =>
+      this.workstreamItemIds(ws.id).map((item) => item.id),
+    );
+    await this.writeTaskChanges(changedTaskIds, false, async (db) => {
       const targetLinksByThreadId = new Map<string, WorkstreamThreadRow>(
         sql
           .exec<WorkstreamThreadRow>(
@@ -6126,7 +6146,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
               );
               targetLinksByThreadId.set(link.thread_id, inserted);
             } else if (existingTarget.role === "coordinator") {
-              await db.patch("workstreamThreads", linkId(targetId, link.thread_id), { role: null });
+              await db.patch("workstreamThreads", linkId(targetId, link.thread_id), {
+                role: null,
+              });
               targetLinksByThreadId.set(link.thread_id, { ...existingTarget, role: null });
             }
           }
@@ -6295,6 +6317,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly passingCheckCount: number;
       readonly failingCheckCount: number;
     },
+    links?: readonly WorkstreamTaskLink[],
   ): OrgPickupableTask | null {
     if (row.kind !== "task") return null;
     const workstream = wsRow ?? this.getWorkstreamRowSync(row.workstream_id);
@@ -6307,7 +6330,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       failingCheckCount: stats.failingCheckCount,
       totalCheckCount: stats.totalCheckCount,
       passingCheckCount: stats.passingCheckCount,
-      item: this.mapWorkstreamItemRow(row),
+      item: this.mapWorkstreamItemRow(row, links),
     };
   }
 
@@ -6336,26 +6359,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       throw new Error("Dependent task not found in this workstream.");
     }
 
-    const visited = new Set<string>();
-    if (currentItemId) visited.add(currentItemId);
-    let cursor: string | null = cleanDepId;
-    while (cursor) {
-      if (visited.has(cursor)) {
-        throw new Error("Task dependency cycle detected.");
-      }
-      visited.add(cursor);
-      const nextRow: { depends_on_task_id: string | null } | undefined = this.ctx.storage.sql
-        .exec<{ depends_on_task_id: string | null }>(
-          `SELECT depends_on_task_id FROM org_workstream_items
-           WHERE workstream_id = ? AND id = ?
-           LIMIT 1`,
-          wsId,
-          cursor,
-        )
-        .toArray()[0];
-      cursor = nextRow?.depends_on_task_id ?? null;
+    if (currentItemId && this.taskLinks.wouldCycle(cleanDepId, currentItemId)) {
+      throw new Error("Task dependency cycle detected.");
     }
-
     return targetRow;
   }
 
@@ -6744,7 +6750,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           ? this.getNextTaskSortOrderSync(row.workstream_id)
           : undefined;
 
-      await this.workstreams.write(async (db) => {
+      await this.writeTaskChanges([row.id], true, async (db) => {
         await db.patch("workstreamItems", row.id, {
           filing_state: "filed",
           auto_file_at: null,
@@ -6853,21 +6859,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       const pickupTask = this.buildOrgPickupableTaskSync(updatedRow, updatedWsRow);
 
       await this.broadcastItem(workstream, item, undefined, { skipWatch: true });
-      await this.emitWorkstreamEvent({
-        workstreamId: row.workstream_id,
-        type: "task.ready",
-        summary: `Task ready: "${item.title}"`,
-        actorUserId: item.author.userId,
-        actorDisplayName: item.author.displayName,
-        itemId: item.id,
-        payload: { kind: "task", status: item.status, title: item.title },
-        origin: this.originFromUserSync(
-          item.author.userId,
-          item.author.displayName,
-          item.author.avatarUrl,
-        ),
-        autoStart: true,
-      });
+      await this.notifyReadyTask(item, row.workstream_id);
       if (pickupTask) {
         await this.broadcastEvent({ type: "task.updated", task: pickupTask });
         await this.broadcastEvent({ type: "task.due", task: pickupTask });
@@ -7111,6 +7103,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     } else if (filterStatus === "all") {
       // Include both open and done filed tasks.
     } else if (filterStatus === "ready") {
+      whereClauses.push(`NOT ${BLOCKED_SQL}`);
       whereClauses.push("COALESCE(i.status, 'todo') != 'done'");
       whereClauses.push(
         "(i.schedule_state = 'ready' OR (i.schedule_state = 'none' AND i.prompt IS NOT NULL AND length(trim(i.prompt)) > 0))",
@@ -7210,9 +7203,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       ...queryParams,
     );
 
-    const tasks: OrgPickupableTask[] = [];
+    const matches: WorkstreamItemRow[] = [];
     for (const row of filedCursor) {
-      if (tasks.length >= MAX_ORG_PICKUP_TASKS) break;
+      if (matches.length >= MAX_ORG_PICKUP_TASKS) break;
       const rowTags =
         filterTags.length > 0 || searchTokens.length > 0
           ? this.parseWorkstreamItemTagsSync(row)
@@ -7229,12 +7222,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         continue;
       }
       if (!matchesRowSearch(row, rowTags, rowRepos)) continue;
+      matches.push(row);
+    }
+    const links = this.taskLinks.read(matches.map((row) => row.id));
+    const tasks: OrgPickupableTask[] = [];
+    for (const row of matches) {
       const ws = wsById.get(row.workstream_id);
       if (!ws) continue;
       const pickup = this.buildOrgPickupableTaskSync(
         row,
         ws,
         checkStatsByWs.get(ws.id) ?? emptyChecks,
+        links.get(row.id) ?? [],
       );
       if (pickup) tasks.push(pickup);
     }
@@ -7324,6 +7323,131 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return this.listOrgTasksSync(viewerUserId, filters);
   }
 
+  private async notifyReadyTask(item: WorkstreamItemRecord, workstreamId: string) {
+    if (isTaskBlocked(item)) return;
+    await this.emitWorkstreamEvent({
+      workstreamId,
+      type: "task.ready",
+      summary: `Task ready: "${item.title}"`,
+      actorUserId: item.author.userId,
+      actorDisplayName: item.author.displayName,
+      itemId: item.id,
+      payload: { kind: "task", status: item.status, title: item.title },
+      origin: this.originFromUserSync(
+        item.author.userId,
+        item.author.displayName,
+        item.author.avatarUrl,
+      ),
+      autoStart: true,
+    });
+  }
+
+  private async publishTaskLinks(ids: readonly string[], deferred: ReadonlySet<string>) {
+    if (!ids.length) return [];
+    const rows = this.ctx.storage.sql
+      .exec<WorkstreamItemRow>(
+        "SELECT * FROM org_workstream_items WHERE id IN (SELECT value FROM json_each(?)) AND filing_state = 'filed'",
+        JSON.stringify(ids),
+      )
+      .toArray();
+    const summaries = new Map<string, WorkstreamSummary>();
+    const links = this.taskLinks.read(ids);
+    const updates = rows.map((row) => {
+      let workstream = summaries.get(row.workstream_id);
+      if (!workstream) {
+        workstream = this.buildWorkstreamSummarySync(this.getWorkstreamRowSync(row.workstream_id)!);
+        summaries.set(row.workstream_id, workstream);
+      }
+      return { workstream, item: this.mapWorkstreamItemRow(row, links.get(row.id) ?? []) };
+    });
+    for (const { item, workstream } of updates) {
+      await this.broadcastItem(workstream, item, undefined, { skipWatch: true });
+      if (
+        deferred.has(item.id) &&
+        !isTaskBlocked(item) &&
+        workstream.status === "active" &&
+        item.schedule?.state === "ready" &&
+        item.status !== "done"
+      ) {
+        const row = this.getWorkstreamItemRowSync(workstream.id, item.id);
+        if (!row) continue;
+        const task = this.buildOrgPickupableTaskSync(row);
+        if (task) await this.broadcastEvent({ type: "task.due", task });
+        await this.notifyReadyTask(item, workstream.id);
+      }
+    }
+    return updates;
+  }
+
+  // Link titles, destinations and completion are projections of the other task. Update
+  // the affected workstream revisions in the same transaction so offline caches catch up.
+  private async writeTaskChanges(
+    ids: readonly string[],
+    reindex: boolean,
+    write: (db: WorkstreamWriter) => Promise<void>,
+  ) {
+    if (!ids.length) return this.workstreams.write(write);
+    const peers = new Map<string, string>();
+    const collect = () => {
+      for (const links of this.taskLinks.read(ids).values()) {
+        for (const link of links) peers.set(link.taskId, link.workstreamId);
+      }
+    };
+    const deferred = await this.workstreams.write(async (db) => {
+      collect();
+      const waiting = peers.size ? this.taskLinks.deferred(ids) : new Set<string>();
+      await write(db);
+      if (reindex) {
+        for (const row of this.ctx.storage.sql.exec<WorkstreamItemRow>(
+          "SELECT * FROM org_workstream_items WHERE id IN (SELECT value FROM json_each(?)) AND kind = 'task' AND filing_state = 'filed'",
+          JSON.stringify(ids),
+        ))
+          this.taskLinks.indexText(row);
+        collect();
+      }
+      for (const id of ids) peers.delete(id);
+      for (const wsId of new Set(peers.values()))
+        await db.patch("workstreams", wsId, { updated_at: Date.now() });
+      return waiting;
+    });
+    await this.publishTaskLinks([...peers.keys()], deferred);
+  }
+
+  async setTaskLink(input: TaskLinkInput, source?: Watcher) {
+    const ids = [input.taskId, input.otherTaskId];
+    const result = await this.workstreams.write(async (db) => {
+      const rows = this.ctx.storage.sql
+        .exec<{ workstream_id: string }>(
+          "SELECT workstream_id FROM org_workstream_items WHERE id IN (?,?) AND kind = 'task' AND filing_state = 'filed'",
+          ...ids,
+        )
+        .toArray();
+      if (rows.length !== 2) return "Select two different filed tasks.";
+      const deferred =
+        input.remove && input.relation !== "related"
+          ? this.taskLinks.deferred(ids)
+          : new Set<string>();
+      if (!this.taskLinks.set(input)) return "Task dependency cycle detected.";
+      for (const wsId of new Set(rows.map((row) => row.workstream_id))) {
+        await db.patch("workstreams", wsId, { updated_at: Date.now() });
+      }
+      return deferred;
+    });
+    if (typeof result === "string") return { ok: false as const, error: result };
+    const updates = await this.publishTaskLinks(ids, result);
+    for (const { workstream, item } of updates) {
+      await this.emitWorkstreamEvent({
+        workstreamId: workstream.id,
+        type: "task.updated",
+        itemId: item.id,
+        summary: `Task link ${input.remove ? "removed" : "added"} for "${item.title}"`,
+        payload: { kind: "task", ...input },
+        source,
+      });
+    }
+    return { ok: true as const, updates };
+  }
+
   async addWorkstreamItem(
     wsId: string,
     input: {
@@ -7409,7 +7533,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ? JSON.stringify(projectReposCheck.projectRepos)
         : null;
 
-    await this.workstreams.write(async (db) => {
+    const changedTaskIds = isTask && filingState === "filed" ? [id] : [];
+    await this.writeTaskChanges(changedTaskIds, true, async (db) => {
       await db.insert(
         "workstreamItems",
         {
@@ -7576,6 +7701,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         throw new Error(statusCheck.error);
       }
       nextStatus = statusCheck.status;
+      if (
+        nextStatus === "in_progress" &&
+        existingRow.status !== nextStatus &&
+        isTaskBlocked(this.mapWorkstreamItemRow(existingRow))
+      ) {
+        throw new Error("Complete or unlink the blocking tasks before starting this task.");
+      }
     }
     let nextPriority: WorkstreamTaskPriority | null = isWorkstreamTaskPriority(existingRow.priority)
       ? existingRow.priority
@@ -7695,7 +7827,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         : undefined;
     let activatedDependentIds: Array<string> = [];
 
-    await this.workstreams.write(async (db) => {
+    const changedTaskIds =
+      kind === "task" &&
+      !isPending &&
+      (transitionedToDone ||
+        reopenedFromDone ||
+        nextTitle !== existingRow.title ||
+        nextBody !== existingRow.body ||
+        nextPrompt !== existingRow.prompt)
+        ? [itemId]
+        : [];
+    await this.writeTaskChanges(changedTaskIds, true, async (db) => {
       await db.patch("workstreamItems", itemId, {
         title: nextTitle,
         body: nextBody,
@@ -7786,7 +7928,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         const depItem = this.mapWorkstreamItemRow(depRow);
         const depPickup = this.buildOrgPickupableTaskSync(depRow, updatedWs);
         await this.broadcastItem(workstream, depItem, source, { skipWatch: true });
-        if (depItem.schedule?.state === "ready") {
+        if (depItem.schedule?.state === "ready" && !isTaskBlocked(depItem)) {
           await this.emitWorkstreamEvent({
             workstreamId: wsId,
             type: "task.ready",
@@ -7800,7 +7942,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         }
         if (depPickup) {
           await this.broadcastEvent({ type: "task.updated", task: depPickup });
-          if (depItem.schedule?.state === "ready") {
+          if (depItem.schedule?.state === "ready" && !isTaskBlocked(depItem)) {
             await this.broadcastEvent({ type: "task.due", task: depPickup });
           }
         }
@@ -7937,7 +8079,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const now = Date.now();
     const affectedDependentIds: string[] = [];
-    await this.workstreams.write(async (db) => {
+    await this.writeTaskChanges([itemId], false, async (db) => {
       const dependents = this.ctx.storage.sql
         .exec<WorkstreamItemRow>(
           `SELECT * FROM org_workstream_items
@@ -8416,7 +8558,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const hasFiledItem = movedRows.some((row) => row.filing_state === "filed");
     const hasTaskItem = movedRows.some((row) => row.kind === "task");
 
-    await this.workstreams.write(async (db) => {
+    const changedTaskIds = movedRows.map((row) => row.id);
+    await this.writeTaskChanges(changedTaskIds, false, async (db) => {
       for (const row of movedRows) {
         const nextSortOrder =
           row.kind === "task" ? (assignedSortOrderById.get(row.id) ?? null) : undefined;
@@ -8876,7 +9019,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ? this.getNextTaskSortOrderSync(wsId)
         : undefined;
 
-    await this.workstreams.write(async (db) => {
+    await this.writeTaskChanges(wasPending ? [itemId] : [], true, async (db) => {
       await db.patch("workstreamItems", itemId, {
         filing_state: "filed",
         auto_file_at: null,
@@ -8976,6 +9119,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       return { ok: false, status: 404, error: "Workstream task not found." };
     }
 
+    if (isTaskBlocked(this.mapWorkstreamItemRow(row))) {
+      return {
+        ok: false,
+        status: 409,
+        error: "Complete or unlink the blocking tasks before claiming this task.",
+      };
+    }
     const existingClaimerId = row.claimed_by_user_id ?? null;
     const existingClaimExpired =
       existingClaimerId !== null &&
@@ -9038,7 +9188,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ? this.getNextTaskSortOrderSync(wsId)
         : undefined;
 
-    await this.workstreams.write(async (db) => {
+    const changedTaskIds = wasPending || row.status === "done" ? [itemId] : [];
+    await this.writeTaskChanges(changedTaskIds, true, async (db) => {
       await db.patch("workstreamItems", itemId, {
         filing_state: "filed",
         auto_file_at: null,
@@ -9403,7 +9554,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       : null;
 
     let activatedIds: Array<string> = [];
-    await this.workstreams.write(async (db) => {
+    await this.writeTaskChanges([itemId], true, async (db) => {
       await db.patch("workstreamItems", itemId, {
         status: "done",
         sort_order: null,
@@ -9450,7 +9601,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       activatedTasks.push(depItem);
       const depPickup = this.buildOrgPickupableTaskSync(depRow, wsRow);
       await this.broadcastItem(workstream, depItem, source, { skipWatch: true });
-      if (depItem.schedule?.state === "ready") {
+      if (depItem.schedule?.state === "ready" && !isTaskBlocked(depItem)) {
         await this.emitWorkstreamEvent({
           workstreamId: wsId,
           type: "task.ready",
@@ -9466,7 +9617,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
       if (depPickup) {
         await this.broadcastEvent({ type: "task.updated", task: depPickup });
-        if (depItem.schedule?.state === "ready") {
+        if (depItem.schedule?.state === "ready" && !isTaskBlocked(depItem)) {
           await this.broadcastEvent({ type: "task.due", task: depPickup });
         }
       }

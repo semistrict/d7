@@ -11363,3 +11363,104 @@ it("atomically moves tasks, checks, and notes between workstreams with dependenc
       .movedItems[0],
   ).toMatchObject({ id: prereqTask.item.id, workstreamId: destWs.id });
 });
+
+it("keeps task links reciprocal across workstreams and gates pickup on every unfinished blocker", async () => {
+  const { orgDo, env, alice, db } = await createTestOrgHarness();
+  const author = { userId: alice.userId, displayName: alice.displayName, avatarUrl: null };
+  const create = (title: string) =>
+    orgDo.createWorkstream({ title, goal: title, createdByUserId: alice.userId });
+  const api = await create("API");
+  const web = await create("Web");
+  const add = async (id: string, title: string, body = "", autoFileAfterMs = 0) =>
+    (await orgDo.addWorkstreamItem(id, {
+      kind: "task",
+      title,
+      body,
+      author,
+      prompt: title,
+      autoFileAfterMs,
+    }))!.item.id;
+  const schema = await add(api.id, "Define schema");
+  const client = await add(web.id, "Generate client");
+  const ship = await add(web.id, "Ship changes");
+  const url = `/workstreams/${web.id}?item=${ship}`;
+  const mention = await add(
+    api.id,
+    "Document release",
+    `[ship](${url}) and [also](https://acme.d7.semistrict.com${url})`,
+  );
+  await add(
+    api.id,
+    "Examples",
+    `\`[ship](${url})\` ![image](${url}) [other](https://example.org${url})`,
+  );
+  const pending = await add(api.id, "Private", `[ship](${url})`, 60_000);
+  const links = async (id: string, task: string) =>
+    (await orgDo.getWorkstream(id))!.items.find((row) => row.id === task)?.links ?? [];
+  expect(await links(web.id, ship)).toEqual([
+    expect.objectContaining({ relation: "mentioned_by", taskId: mention }),
+  ]);
+  expect(
+    (await orgDo.setTaskLink({ taskId: ship, otherTaskId: pending, relation: "blocks" })).ok,
+  ).toBe(false);
+  // Upgrade a copy of saved tasks from before link indexing existed.
+  const copy = new NodeSqlite.DatabaseSync(":memory:");
+  const saved = db.prepare("SELECT * FROM workstreamItems").all();
+  await createTestOrgHarness(copy);
+  for (const row of saved)
+    copy
+      .prepare("INSERT INTO workstreamItems (id, _creationTime, __doc__) VALUES (?, ?, ?)")
+      .run(row.id!, row._creationTime!, row.__doc__!);
+  copy.exec("DROP TABLE org_task_links");
+  await createTestOrgHarness(copy);
+  expect(copy.prepare("SELECT source, target FROM org_task_links").all()).toEqual([
+    { source: mention, target: ship },
+  ]);
+  copy.close();
+  await orgDo.updateWorkstreamItem(api.id, mention, { body: "No longer linked" });
+  expect(await links(web.id, ship)).toEqual([]);
+  const link = async (taskId: string, otherTaskId: string, relation: string, remove = false) =>
+    handleDockyardMultiplayerRoutes(
+      new Request("https://acme.d7.example/api/dockyard/tasks/link", {
+        method: "POST",
+        body: JSON.stringify({ taskId, otherTaskId, relation, remove }),
+      }),
+      env,
+      alice,
+    );
+  expect((await link(schema, ship, "blocks"))?.status).toBe(200);
+  expect((await link(ship, client, "blocked_by"))?.status).toBe(200);
+  expect((await link(ship, schema, "blocks"))?.status).toBe(400);
+  expect((await link(client, client, "related"))?.status).toBe(400);
+  expect((await link(schema, client, "related"))?.status).toBe(200);
+  expect((await link(client, schema, "related"))?.status).toBe(200);
+  expect(await links(api.id, schema)).toHaveLength(2);
+  expect(await links(web.id, client)).toContainEqual(
+    expect.objectContaining({ relation: "related", taskId: schema }),
+  );
+  expect((await link(client, schema, "related", true))?.status).toBe(200);
+  expect(await links(api.id, schema)).toEqual([
+    expect.objectContaining({ relation: "blocks", taskId: ship }),
+  ]);
+  await expect(
+    orgDo.updateWorkstreamItem(web.id, client, {
+      schedule: { triggerKind: "after_task", dependsOnTaskId: ship },
+    }),
+  ).rejects.toThrow(/cycle/);
+  const ready = async () =>
+    (await orgDo.listOrgTasks(alice.userId, { status: "ready" })).tasks.map((t) => t.item.id);
+  expect(await ready()).not.toContain(ship);
+  expect((await orgDo.claimWorkstreamTask(web.id, ship, author)).ok).toBe(false);
+  await orgDo.completeWorkstreamTask(api.id, schema, author);
+  expect(await ready()).not.toContain(ship);
+  await orgDo.completeWorkstreamTask(web.id, client, author);
+  expect(await ready()).toContain(ship);
+  await orgDo.updateWorkstreamItem(api.id, schema, { status: "todo" });
+  expect(await ready()).not.toContain(ship);
+  await orgDo.deleteWorkstreamItem(api.id, schema);
+  expect(await ready()).toContain(ship);
+  const restarted = await createTestOrgHarness(db);
+  expect(
+    (await restarted.orgDo.getWorkstream(web.id))!.items.find((row) => row.id === ship)?.links,
+  ).toEqual([expect.objectContaining({ relation: "blocked_by", taskId: client, done: true })]);
+});

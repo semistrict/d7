@@ -42,6 +42,7 @@ import {
   type WorkstreamPersistentAgentInput,
   type WorkstreamRevision,
   type WorkstreamTaskPriority,
+  type WorkstreamTaskLink,
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
   type WorkstreamThreadEnvMode,
@@ -220,6 +221,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
 }
 
 export interface WorkstreamItemRecord {
+  readonly links?: ReadonlyArray<WorkstreamTaskLink>;
   readonly id: string;
   readonly workstreamId?: string;
   readonly kind: WorkstreamItemKind;

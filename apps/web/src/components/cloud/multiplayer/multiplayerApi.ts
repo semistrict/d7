@@ -1,3 +1,4 @@
+import type { TaskLinkInput } from "@t3tools/contracts/workstreams";
 import type {
   CloudMemory,
   CloudMemoryCreateInput,
@@ -587,6 +588,15 @@ export function deleteWorkstreamItem(
       method: "DELETE",
     },
   );
+}
+
+export function setTaskLink(input: TaskLinkInput) {
+  return fetchMultiplayerJson<{
+    updates: readonly { workstream: WorkstreamSummary; item: WorkstreamItemRecord }[];
+  }>("/api/dockyard/tasks/link", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 export function reorderWorkstreamTasks(

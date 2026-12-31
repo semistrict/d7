@@ -1,3 +1,4 @@
+import { isTaskBlocked } from "@t3tools/contracts/workstreams";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
@@ -70,7 +71,10 @@ export function MentionsInboxButton({ onNavigate }: { readonly onNavigate?: () =
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const dueTasks = pickupTasks.filter(
-    (task) => task.item.status !== "done" && task.item.schedule?.state === "ready",
+    (task) =>
+      task.item.status !== "done" &&
+      !isTaskBlocked(task.item) &&
+      task.item.schedule?.state === "ready",
   );
   const totalUnreadBadgeCount =
     unreadCount + incomingRequests.length + incomingPromptSuggestions.length + dueTasks.length;

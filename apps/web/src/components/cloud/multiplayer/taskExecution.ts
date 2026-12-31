@@ -1,3 +1,4 @@
+import { isTaskBlocked } from "@t3tools/contracts/workstreams";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -243,7 +244,7 @@ export function useBeginWorkstreamTask() {
     options?: BeginWorkstreamTaskOptions,
   ): Promise<boolean> => {
     const taskKey = `${task.workstreamId}:${task.item.id}`;
-    if (beginningTaskKey !== null) return false;
+    if (beginningTaskKey !== null || isTaskBlocked(task.item)) return false;
 
     setBeginningTaskKey(taskKey);
 

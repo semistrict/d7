@@ -1,3 +1,4 @@
+import { isTaskBlocked } from "@t3tools/contracts/workstreams";
 import { useAuth } from "@clerk/react";
 import {
   createSharedThreadProjectLookup,
@@ -365,6 +366,7 @@ function OrgLiveHub({
     (task) =>
       task.item.status !== "done" &&
       task.item.filingState !== "pending" &&
+      !isTaskBlocked(task.item) &&
       (task.item.schedule?.state === "ready" ||
         !task.item.schedule ||
         task.item.schedule.state === "none"),

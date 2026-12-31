@@ -2638,6 +2638,14 @@ function getWorkstreamItemByIdSnapshot(itemId: string | null): ResolvedWorkstrea
   return getWorkstreamItemsByIdSnapshot().get(itemId) ?? null;
 }
 
+export function useWorkstreamItems() {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamItemsByIdSnapshot,
+    getWorkstreamItemsByIdSnapshot,
+  );
+}
+
 export function useWorkstreamItemById(itemId: string | null): ResolvedWorkstreamItem | null {
   return useSyncExternalStore(
     subscribeMultiplayerLiveStore,
