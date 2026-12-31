@@ -328,7 +328,34 @@ it("keeps advertised JSON schemas compact and Gemini-compatible", () => {
   }
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
-  expect(totalBytes).toBeLessThan(9_500);
+  expect(totalBytes).toBeLessThan(9_000);
+});
+
+it("freezes static DockyardTaskToolkit so new cloud-only d7_* tools go in apps/cloud/src/workstreams/threadTools.ts", () => {
+  // Adding a tool to DockyardTaskToolkit bakes it into the desktop/CLI binary and hides it from
+  // existing installs until they upgrade. Add new cloud-only d7_* tools to apps/cloud/src/workstreams/threadTools.ts
+  // instead so every linked thread gets them immediately via /api/dockyard/thread-tools.
+  expect(Object.keys(DockyardTaskToolkit.tools).toSorted()).toEqual([
+    "d7_add_workstream_item",
+    "d7_catch_up",
+    "d7_create_workstream",
+    "d7_delete_workstream",
+    "d7_delete_workstream_item",
+    "d7_get_workstream",
+    "d7_link_workstream_thread",
+    "d7_list_members",
+    "d7_list_tasks",
+    "d7_list_workstreams",
+    "d7_merge_workstreams",
+    "d7_reorder_workstream_tasks",
+    "d7_schedule_rollout",
+    "d7_suggest_task",
+    "d7_task_action",
+    "d7_unlink_workstream_thread",
+    "d7_update_workstream",
+    "d7_update_workstream_item",
+    "d7_update_workstream_participants",
+  ]);
 });
 
 it.effect(
@@ -1471,73 +1498,4 @@ it.effect(
         coordinatorModelSelection: null,
       });
     }),
-);
-
-it.effect("forwards d7_move_workstream_items and rejects moving within the same workstream", () =>
-  Effect.gen(function* () {
-    const http = makeMockHttpClient(() => ({
-      status: 200,
-      body: {
-        movedItems: [{ id: "wsi_1", workstreamId: "ws_dest" }],
-        clearedDependencyItemIds: [],
-        sourceWorkstream: { id: "ws_src" },
-        destinationWorkstream: { id: "ws_dest" },
-      },
-    }));
-    const codexInstanceId = ProviderInstanceId.make("codex");
-    const threadShell = makeThreadShell({
-      providerInstanceId: codexInstanceId,
-      modelSelection: {
-        instanceId: codexInstanceId,
-        model: "gpt-6.3-astra",
-      },
-    });
-    const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
-    const layer = makeHandlerTestLayer({
-      credentials: makeCredentials(),
-      httpLayer: http.layer,
-      threadShell,
-      gitLayer,
-      scope: {
-        thread: {
-          threadId: TEST_THREAD_ID,
-          providerSessionId: "provider-session-1",
-          providerInstanceId: codexInstanceId,
-        },
-      },
-    });
-
-    const [moved, sameWsErr] = yield* Effect.gen(function* () {
-      const ok = yield* callTool("d7_move_workstream_items", {
-        sourceWorkstreamId: "ws_src",
-        destinationWorkstreamId: "ws_dest",
-        itemIds: ["wsi_1", "wsi_2"],
-        onDependencyConflict: "clear",
-      });
-      const err = yield* callTool("d7_move_workstream_items", {
-        sourceWorkstreamId: "ws_src",
-        destinationWorkstreamId: "ws_src",
-        itemIds: ["wsi_1"],
-      });
-      return [ok, err] as const;
-    }).pipe(Effect.provide(layer));
-
-    expect(moved).toMatchObject({
-      movedItems: [{ id: "wsi_1", workstreamId: "ws_dest" }],
-    });
-    expect(sameWsErr).toMatchObject({
-      code: "invalid_request",
-      message: "Source and destination workstreams must be different.",
-    });
-    expect(http.requests).toHaveLength(1);
-    expect(http.requests[0]?.method).toBe("POST");
-    expect(new URL(http.requests[0]!.url).pathname).toBe(
-      "/api/dockyard/workstreams/ws_src/items/move",
-    );
-    expect(http.requests[0]?.body).toEqual({
-      destinationWorkstreamId: "ws_dest",
-      itemIds: ["wsi_1", "wsi_2"],
-      onDependencyConflict: "clear",
-    });
-  }),
 );

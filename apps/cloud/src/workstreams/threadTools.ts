@@ -1,3 +1,8 @@
+/**
+ * Canonical dynamic MCP tool catalog for Dockyard 7 (`GET/POST /api/dockyard/thread-tools`).
+ * Local desktop/CLI servers fetch this per thread and deduplicate against static `DockyardTaskToolkit`,
+ * so pure-cloud `d7_*` tools added here roll out to existing installs immediately without upgrading desktop.
+ */
 import type {
   CloudReviewBatchCommentInput,
   CloudReviewState,
@@ -9,11 +14,15 @@ import {
   type WorkstreamWatchHoldSync,
 } from "@t3tools/contracts/dockyardProtocol";
 import {
+  MAX_WORKSTREAM_ITEM_MOVE_IDS,
+  MAX_WORKSTREAM_TASK_REORDER_IDS,
+  WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES,
   WORKSTREAM_WATCH_EVENT_CATEGORIES,
   WORKSTREAM_WATCH_MAX_FILTER_THREADS,
   parseWorkstreamCoordinatorModelSelectionInput,
   parseWorkstreamWatchFilter,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamItemMoveDependencyMode,
 } from "@t3tools/contracts/workstreams";
 import type { orgStub } from "../env.ts";
 import {
@@ -33,6 +42,7 @@ export interface ThreadToolContext {
   readonly environmentId?: string | null;
   readonly displayName?: string | null;
   readonly avatarUrl?: string | null;
+  readonly isAdmin?: boolean | undefined;
 }
 
 interface ThreadTool extends DockyardThreadTool {
@@ -1480,12 +1490,231 @@ const walkthroughReviewTool: ThreadTool = {
   },
 };
 
+const MOVE_ITEMS_ALLOWED_KEYS = new Set([
+  "sourceWorkstreamId",
+  "destinationWorkstreamId",
+  "itemIds",
+  "onDependencyConflict",
+]);
+
+const moveWorkstreamItemsTool: ThreadTool = {
+  name: "d7_move_workstream_items",
+  description:
+    "Atomically move one or more tasks, checks, or notes from one workstream to another, preserving IDs, status, provenance, claims, and schedules. Cross-workstream task dependencies are rejected unless moved together in the same batch or onDependencyConflict is 'clear'.",
+  annotations: { idempotentHint: false, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      sourceWorkstreamId: { type: "string", minLength: 1 },
+      destinationWorkstreamId: { type: "string", minLength: 1 },
+      itemIds: {
+        type: "array",
+        items: { type: "string", minLength: 1 },
+        minItems: 1,
+        maxItems: MAX_WORKSTREAM_ITEM_MOVE_IDS,
+      },
+      onDependencyConflict: {
+        type: "string",
+        enum: [...WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES],
+        description:
+          "Default 'reject'; pass 'clear' to detach cross-workstream dependsOnTaskId links.",
+      },
+    },
+    required: ["sourceWorkstreamId", "destinationWorkstreamId", "itemIds"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    for (const key of Object.keys(args)) {
+      if (!MOVE_ITEMS_ALLOWED_KEYS.has(key)) {
+        return Response.json({ error: `Unexpected argument: ${key}.` }, { status: 400 });
+      }
+    }
+    const sourceWorkstreamId =
+      typeof args.sourceWorkstreamId === "string" ? args.sourceWorkstreamId.trim() : "";
+    const destinationWorkstreamId =
+      typeof args.destinationWorkstreamId === "string" ? args.destinationWorkstreamId.trim() : "";
+    if (!sourceWorkstreamId || !destinationWorkstreamId) {
+      return Response.json(
+        { error: "sourceWorkstreamId and destinationWorkstreamId are required." },
+        { status: 400 },
+      );
+    }
+    if (
+      !Array.isArray(args.itemIds) ||
+      args.itemIds.length === 0 ||
+      !args.itemIds.every((entry): entry is string => typeof entry === "string")
+    ) {
+      return Response.json(
+        { error: "itemIds must be a non-empty array of strings." },
+        { status: 400 },
+      );
+    }
+    let onDependencyConflict: WorkstreamItemMoveDependencyMode | undefined;
+    if (args.onDependencyConflict !== undefined) {
+      if (args.onDependencyConflict !== "reject" && args.onDependencyConflict !== "clear") {
+        return Response.json(
+          { error: 'onDependencyConflict must be "reject" or "clear".' },
+          { status: 400 },
+        );
+      }
+      onDependencyConflict = args.onDependencyConflict;
+    }
+    const displayName = context?.displayName?.trim() || caller.login || caller.owner;
+    const avatarUrl = context?.avatarUrl ?? null;
+    const result = await org.moveWorkstreamItems(
+      sourceWorkstreamId,
+      {
+        destinationWorkstreamId,
+        itemIds: args.itemIds,
+        ...(onDependencyConflict !== undefined ? { onDependencyConflict } : {}),
+      },
+      {
+        userId: caller.owner,
+        displayName,
+        avatarUrl,
+        isAdmin: context?.isAdmin === true,
+      },
+      caller,
+      {
+        userId: caller.owner,
+        displayName,
+        avatarUrl,
+        login: caller.login,
+        environmentId: context?.environmentId ?? null,
+        machineId: caller.machine,
+      },
+    );
+    if (!result.ok) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+    return Response.json({
+      movedItems: result.movedItems,
+      clearedDependencyItemIds: result.clearedDependencyItemIds,
+      sourceWorkstream: result.sourceWorkstream,
+      destinationWorkstream: result.destinationWorkstream,
+    });
+  },
+};
+
+const REORDER_TASKS_ALLOWED_KEYS = new Set([
+  "workstreamId",
+  "taskIds",
+  "beforeTaskId",
+  "afterTaskId",
+  "position",
+]);
+
+const reorderWorkstreamTasksTool: ThreadTool = {
+  name: "d7_reorder_workstream_tasks",
+  description:
+    "Force-order open tasks in a workstream. Pass `taskIds` in top-to-bottom rank order to pin them at the top (or list all open task ids for a total order), or use `beforeTaskId`, `afterTaskId`, or `position`.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      workstreamId: { type: "string", minLength: 1 },
+      taskIds: {
+        type: "array",
+        items: { type: "string", minLength: 1 },
+        minItems: 1,
+        maxItems: MAX_WORKSTREAM_TASK_REORDER_IDS,
+      },
+      beforeTaskId: { type: "string", minLength: 1 },
+      afterTaskId: { type: "string", minLength: 1 },
+      position: { type: "string", enum: ["top", "bottom"] },
+    },
+    required: ["workstreamId", "taskIds"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args, context) {
+    for (const key of Object.keys(args)) {
+      if (!REORDER_TASKS_ALLOWED_KEYS.has(key)) {
+        return Response.json({ error: `Unexpected argument: ${key}.` }, { status: 400 });
+      }
+    }
+    const workstreamId = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
+    if (!workstreamId) {
+      return Response.json({ error: "workstreamId is required." }, { status: 400 });
+    }
+    if (
+      !Array.isArray(args.taskIds) ||
+      args.taskIds.length === 0 ||
+      !args.taskIds.every((entry): entry is string => typeof entry === "string")
+    ) {
+      return Response.json(
+        { error: "taskIds must be a non-empty array of strings." },
+        { status: 400 },
+      );
+    }
+    if (
+      args.beforeTaskId !== undefined &&
+      args.beforeTaskId !== null &&
+      typeof args.beforeTaskId !== "string"
+    ) {
+      return Response.json({ error: "beforeTaskId must be a string or null." }, { status: 400 });
+    }
+    if (
+      args.afterTaskId !== undefined &&
+      args.afterTaskId !== null &&
+      typeof args.afterTaskId !== "string"
+    ) {
+      return Response.json({ error: "afterTaskId must be a string or null." }, { status: 400 });
+    }
+    if (
+      args.position !== undefined &&
+      args.position !== null &&
+      args.position !== "top" &&
+      args.position !== "bottom"
+    ) {
+      return Response.json({ error: 'position must be "top" or "bottom".' }, { status: 400 });
+    }
+    const displayName = context?.displayName?.trim() || caller.login || caller.owner;
+    const avatarUrl = context?.avatarUrl ?? null;
+    const result = await org.reorderWorkstreamTasks(
+      workstreamId,
+      {
+        taskIds: args.taskIds,
+        ...(args.beforeTaskId !== undefined
+          ? { beforeTaskId: args.beforeTaskId as string | null }
+          : {}),
+        ...(args.afterTaskId !== undefined
+          ? { afterTaskId: args.afterTaskId as string | null }
+          : {}),
+        ...(args.position !== undefined
+          ? { position: args.position as "top" | "bottom" | null }
+          : {}),
+      },
+      { userId: caller.owner, displayName, avatarUrl },
+      caller,
+      {
+        userId: caller.owner,
+        displayName,
+        avatarUrl,
+        login: caller.login,
+        environmentId: context?.environmentId ?? null,
+        machineId: caller.machine,
+      },
+    );
+    if (!result.ok) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+    return Response.json({
+      workstream: result.workstream,
+      taskIds: result.taskIds,
+      itemOrders: result.itemOrders,
+      updatedAt: result.updatedAt,
+    });
+  },
+};
+
 const tools = [
   watch(true),
   watch(false),
   coordinator,
   eventsTool,
   saveCoordinatorStateTool,
+  moveWorkstreamItemsTool,
+  reorderWorkstreamTasksTool,
   listProjects,
   getProject,
   createProject,

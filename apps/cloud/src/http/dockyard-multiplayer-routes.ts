@@ -248,6 +248,7 @@ export async function handleDockyardMultiplayerRoutes(
         environmentId: triggeringEnvironmentId,
         displayName,
         avatarUrl: session.avatarUrl,
+        isAdmin: session.isAdmin,
       });
     return json({ error: "Method not allowed." }, 405);
   }

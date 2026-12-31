@@ -978,9 +978,9 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
           reorders.push({ workstreamId, payload });
           return {};
         }),
-      moveWorkstreamItems: (sourceWorkstreamId: string, payload: unknown) =>
+      callThreadTool: (name: string, payload: unknown) =>
         Effect.sync(() => {
-          moves.push({ sourceWorkstreamId, payload });
+          moves.push({ name, payload });
           return {};
         }),
     } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
@@ -1029,12 +1029,16 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
         itemIds: ["wsi_1", "", "wsi_2"],
         onDependencyConflict: "",
       },
-      {},
+      { threadId: ThreadId.make("thr_voice_1") },
     );
     expect(moves).toEqual([
       {
-        sourceWorkstreamId: "ws_1",
-        payload: { destinationWorkstreamId: "ws_2", itemIds: ["wsi_1", "wsi_2"] },
+        name: "d7_move_workstream_items",
+        payload: {
+          sourceWorkstreamId: "ws_1",
+          destinationWorkstreamId: "ws_2",
+          itemIds: ["wsi_1", "wsi_2"],
+        },
       },
     ]);
   }),

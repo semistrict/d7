@@ -46,7 +46,7 @@ const CLEARABLE_TEAM = new Set(["teamSlug", "teamId"]);
 /** Object fields that clear to null on d7_update_workstream only when explicitly null. */
 const CLEARABLE_NULL_OBJECT = new Set(["coordinatorModelSelection", "persistentAgent"]);
 
-function withoutBlanks(value: unknown, name: WorkstreamToolName): unknown {
+function withoutBlanks(value: unknown, name: VoiceWorkstreamToolName): unknown {
   if (Array.isArray(value)) {
     return value.map((entry) => withoutBlanks(entry, name)).filter((entry) => entry !== "");
   }
@@ -71,6 +71,7 @@ export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTo
   args: Record<string, unknown>,
   { threadId, projectId }: Pick<RealtimeVoiceToolRequest, "threadId" | "projectId">,
 ) {
+  const cleanedArgs = withoutBlanks(args, name) as Record<string, unknown>;
   if (!isLocal(name)) {
     if (!threadId)
       return yield* new OrchestratorMcpFailure({
@@ -78,11 +79,11 @@ export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTo
         message: "Open a thread to use this tool.",
       });
     return yield* client
-      .callThreadTool(name, args)
+      .callThreadTool(name, cleanedArgs)
       .pipe(Effect.provideService(CallingThread, threadId));
   }
   // An unknown argument is refused: ignored, it would let the call act on the active thread instead.
-  const input = yield* decodeInput[name](withoutBlanks(args, name), {
+  const input = yield* decodeInput[name](cleanedArgs, {
     onExcessProperty: "error",
   }).pipe(
     Effect.mapError(
