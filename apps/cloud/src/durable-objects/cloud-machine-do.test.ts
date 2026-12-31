@@ -1,3 +1,5 @@
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { createPiTurn } from "../lib/cloud-pi-turn.ts";
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -2397,6 +2399,76 @@ describe("CloudMachineDO", () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it("restores pre-tool text on replay and keeps one provider cache key per thread", async () => {
+    const state = createDurableObjectState();
+    let step = 0;
+    const ai = {
+      run: vi.fn(async () => {
+        const delta = {
+          role: "assistant",
+          content: ++step === 1 ? "Checking." : "Found it.",
+          tool_calls: [
+            {
+              index: 0,
+              id: "pwd",
+              type: "function",
+              function: { name: "bash", arguments: '{"command":"pwd"}' },
+            },
+          ],
+        };
+        const chunk = { id: "test", choices: [{ index: 0, delta, finish_reason: "tool_calls" }] };
+        return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", {
+          headers: { "content-type": "text/event-stream" },
+        });
+      }),
+    };
+    const env = makeTestEnv({ AI: ai as unknown as Ai });
+    const machine = new CloudMachineDO(state, env);
+    machine.enroll("usr_test", "Cloud", "env-test");
+    const models = createCloudPiModels(env);
+    const model = models.getModel("cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1214")!;
+    const keys: Array<string | undefined> = [];
+    const updates: string[] = [];
+    const launch = (thread: string, run: string) =>
+      createPiTurn({
+        input: {
+          threadId: ThreadId.make(thread),
+          runId: RunId.make(run),
+          text: "Use bash",
+          onAssistantDelta: async (text) => {
+            updates.push(text);
+          },
+        },
+        model,
+        models: {
+          streamSimple: (target, context, options) => {
+            keys.push(options?.sessionId);
+            return models.streamSimple(target, context, options);
+          },
+        },
+        sql: state.storage.sql,
+        extensions: [],
+        messages: [],
+        userId: null,
+        signal: new AbortController().signal,
+        assertActive: () => {},
+      });
+    const request = JSON.stringify({
+      messages: [{ role: "user", content: "Use bash", timestamp: 1 }],
+    });
+    const first = await launch("one", "run1").generate(request);
+    const resumed = launch("one", "run1");
+    expect(await resumed.generate(request)).toBe(first);
+    expect(ai.run).toHaveBeenCalledTimes(1);
+    await resumed.generate(request);
+    expect(updates.at(-1)).toBe("Checking.\n\nFound it.");
+    await launch("one", "run2").generate(request);
+    await launch("two", "run3").generate(request);
+    expect(keys[0]).toBeTruthy();
+    expect(keys.slice(0, 3)).toEqual([keys[0], keys[0], keys[0]]);
+    expect(keys[3]).not.toBe(keys[0]);
   });
 
   it("routes regular chat, tool replay, workspace files and revoke through the bound Linux VM", async () => {

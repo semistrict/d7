@@ -93,8 +93,8 @@ function readHistory(
 
 export function createPiTurn(options: {
   sql: DoSqlStorage;
-  input: DoWsRpcTurnInput;
-  models: Models;
+  input: Pick<DoWsRpcTurnInput, "threadId" | "runId" | "text" | "onAssistantDelta">;
+  models: Pick<Models, "streamSimple">;
   model: ChatModel;
   extensions: Extension[];
   messages: readonly TranscriptEntry[];
@@ -105,7 +105,26 @@ export function createPiTurn(options: {
   const { sql, input, models, model, extensions, messages, userId, signal, assertActive } = options;
   const runId = String(input.runId);
   const tools = extensions.flatMap((e) => e.tools);
+  // Keep an opaque provider cache key across guest restarts, including for existing threads.
+  const stored = sql
+    .exec("SELECT pi_session_id FROM d7_cloud_do_pi_sessions WHERE thread_id = ?", input.threadId)
+    .toArray()[0];
+  const sessionId = stored ? String(stored.pi_session_id) : crypto.randomUUID();
+  if (!stored)
+    sql.exec(
+      "INSERT INTO d7_cloud_do_pi_sessions (thread_id,pi_session_id) VALUES (?,?)",
+      input.threadId,
+      sessionId,
+    );
   let step = 0;
+  let completedText = "";
+  function completeStep(event: AssistantMessageEvent) {
+    if (event.type !== "done") return;
+    const text = event.message.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("");
+    if (text) completedText = completedText ? completedText + "\n\n" + text : text;
+  }
   const cancelled = Promise.withResolvers<void>();
   signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
   return {
@@ -131,10 +150,14 @@ export function createPiTurn(options: {
           index,
         )
         .toArray()[0];
-      if (previous) return String(previous.result);
+      if (previous) {
+        const value = String(previous.result);
+        completeStep(JSON.parse(value));
+        return value;
+      }
       const context: Context = JSON.parse(json);
-      const stream = models.streamSimple(model, context, { signal });
-      let text = "";
+      const stream = models.streamSimple(model, context, { signal, sessionId });
+      let text = completedText ? completedText + "\n\n" : "";
       let last = 0;
       for await (const event of stream) {
         signal.throwIfAborted();
@@ -154,6 +177,15 @@ export function createPiTurn(options: {
             index,
             value,
           );
+          const before = completedText;
+          completeStep(event);
+          if (
+            completedText !== before &&
+            event.type === "done" &&
+            event.message.content.some((part) => part.type === "toolCall")
+          ) {
+            await input.onAssistantDelta?.(completedText);
+          }
           return value;
         }
       }

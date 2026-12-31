@@ -39,7 +39,8 @@ export async function runTurn(
     customTools: turn.tools.map((tool) => ({
       ...tool,
       label: tool.name,
-      promptSnippet: tool.description,
+      // Pi says "(none)" if every snippet is omitted. Full descriptions are in the tool schemas.
+      ...(tool.name === "bash" ? { promptSnippet: "Run a Linux shell command" } : {}),
       async execute(id, args) {
         signal.throwIfAborted();
         const result = await turn.execute(id, tool.name, args);
@@ -70,12 +71,21 @@ export async function runTurn(
     signal.throwIfAborted();
     session.setAutoRetryEnabled(false);
     session.setAutoCompactionEnabled(false);
+    const startIndex = session.messages.length;
     await session.prompt(turn.prompt);
     const last = session.messages.at(-1);
     if (last?.role !== "assistant") throw new Error("Pi returned no assistant message");
     if (last.stopReason === "error" || last.stopReason === "aborted")
       throw new Error(last.errorMessage || last.stopReason);
-    const text = last.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    const text = session.messages
+      .slice(startIndex)
+      .flatMap((message) =>
+        message.role === "assistant"
+          ? [message.content.map((part) => (part.type === "text" ? part.text : "")).join("")]
+          : [],
+      )
+      .filter(Boolean)
+      .join("\n\n");
     await io.write(new TextEncoder().encode(text), false);
     return 0;
   } finally {
