@@ -9,7 +9,7 @@ import { getMessages, msg } from "gt-react";
 import { isWebUrl } from "@t3tools/shared/url";
 import { requestConfirmDialog } from "./confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
-import { readCloudTheme } from "./hooks/useTheme";
+import { dockyardRelay } from "./cloud/publicConfig";
 import { syncBrowserPreferences } from "./clientPersistenceStorage";
 import { canMountHostFolders, rekernel } from "./rekernel/bridge";
 
@@ -83,6 +83,9 @@ export function createLocalApi(): LocalApi {
         if (window.desktopBridge) {
           return window.desktopBridge.getClientSettings();
         }
+        if (!dockyardRelay()) return syncBrowserPreferences();
+        // The theme module initializes the environment catalog. Keep it out of local API startup.
+        const { readCloudTheme } = await import("./hooks/useTheme");
         return syncBrowserPreferences(undefined, readCloudTheme);
       },
       setClientSettings: async (settings) => {
