@@ -13,11 +13,18 @@ type SelectionToolbarSpace = {
   viewport: { width: number; height: number };
 };
 
-export function resolveTouchBoundsBottom(view: Window, bottom: number) {
-  const visualBottom = view.visualViewport
-    ? view.visualViewport.offsetTop + view.visualViewport.height
-    : view.innerHeight;
-  return Math.min(bottom, visualBottom);
+export function intersectTouchBounds(view: Window, bounds: SelectionRect): SelectionRect {
+  const vv = view.visualViewport;
+  const left = vv ? vv.offsetLeft : 0;
+  const top = vv ? vv.offsetTop : 0;
+  const right = vv ? vv.offsetLeft + vv.width : view.innerWidth;
+  const bottom = vv ? vv.offsetTop + vv.height : view.innerHeight;
+  return {
+    left: Math.max(bounds.left, left),
+    top: Math.max(bounds.top, top),
+    right: Math.min(bounds.right, right),
+    bottom: Math.min(bounds.bottom, bottom),
+  };
 }
 
 /** The widest a selection toolbar can be inside the visible part of `bounds`. */
@@ -150,6 +157,8 @@ export function observeSelectionActions({
   let timer: number | null = null;
   let frame: number | null = null;
   let touch = false;
+  let touchGesturePointerId: number | null = null;
+  let touchContextMenuEvent: MouseEvent | null = null;
   let lastPointerType: string | null = null;
 
   const isActionTarget = (target: EventTarget | null) =>
@@ -182,6 +191,8 @@ export function observeSelectionActions({
   const cancel = () => {
     cancelPending();
     pointerDown = gestureActive = false;
+    touchGesturePointerId = null;
+    touchContextMenuEvent = null;
     dismissed = true;
     restorable = restoreOnFocus = false;
   };
@@ -197,8 +208,10 @@ export function observeSelectionActions({
       pointerDown = false;
       gestureActive = false;
       dismissed = false;
+      touchContextMenuEvent = event;
       schedule(0, null);
       queueMicrotask(() => {
+        if (touchContextMenuEvent === event) touchContextMenuEvent = null;
         if (event.defaultPrevented) dismiss();
       });
       return;
@@ -236,6 +249,8 @@ export function observeSelectionActions({
     pointerDown = event.button === 0;
     const inside = element.contains(event.target as Node);
     gestureActive = false;
+    touchGesturePointerId = null;
+    touchContextMenuEvent = null;
     dismissed = true;
     restorable = restoreOnFocus = false;
     if (inside) onDismiss("interaction");
@@ -248,6 +263,7 @@ export function observeSelectionActions({
     gestureActive = event.button === 0 && !event.defaultPrevented;
     dismissed = !gestureActive;
     touch = event.pointerType === "touch";
+    touchGesturePointerId = touch && gestureActive ? event.pointerId : null;
   };
   const onPointerUp = (event: PointerEvent) => {
     if (!event.isPrimary) return;
@@ -255,6 +271,7 @@ export function observeSelectionActions({
       releaseActionPressed();
       return;
     }
+    if (touchGesturePointerId === event.pointerId) touchGesturePointerId = null;
     // Preventing pointerdown (for example on a toolbar) can suppress mouseup.
     if (event.button === 0) {
       pointerDown = false;
@@ -270,8 +287,17 @@ export function observeSelectionActions({
       releaseActionPressed();
       return;
     }
-    if (event.pointerType === "touch" && gestureActive) {
+    const matchingTouchGesture =
+      event.pointerType === "touch" &&
+      (gestureActive ||
+        (touchGesturePointerId !== null && event.pointerId === touchGesturePointerId));
+    if (matchingTouchGesture) {
+      if (touchContextMenuEvent?.defaultPrevented) {
+        dismiss();
+        return;
+      }
       // Mobile browsers cancel the pointer when native text selection or scrolling takes over.
+      touchGesturePointerId = null;
       pointerDown = false;
       gestureActive = false;
       dismissed = false;
@@ -372,6 +398,7 @@ export function observeSelectionActions({
   view.addEventListener("focus", onFocus);
   view.addEventListener("resize", onResize);
   view.visualViewport?.addEventListener("resize", onResize);
+  view.visualViewport?.addEventListener("scroll", onResize);
 
   return {
     get pending() {
@@ -419,6 +446,7 @@ export function observeSelectionActions({
       view.removeEventListener("focus", onFocus);
       view.removeEventListener("resize", onResize);
       view.visualViewport?.removeEventListener("resize", onResize);
+      view.visualViewport?.removeEventListener("scroll", onResize);
     },
   };
 }

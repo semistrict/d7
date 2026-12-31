@@ -18,11 +18,11 @@ import { captureCitedTextSelection } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
+  intersectTouchBounds,
   isSelectionRectVisible,
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
-  resolveTouchBoundsBottom,
   selectionClipRects,
 } from "~/lib/selectionActions";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
@@ -240,14 +240,7 @@ export function ProseSelectionToolbar({
         source: captured.source,
         range: captured.range,
         placement: {
-          bounds: touch
-            ? {
-                left: viewportRect.left,
-                top: viewportRect.top,
-                right: viewportRect.right,
-                bottom: resolveTouchBoundsBottom(view, viewportRect.bottom),
-              }
-            : viewportRect,
+          bounds: touch ? intersectTouchBounds(view, viewportRect) : viewportRect,
           selection: rect,
           anchorLeft: captured.source.getBoundingClientRect().left,
           releaseX,

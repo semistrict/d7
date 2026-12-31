@@ -24,11 +24,11 @@ import {
 import { isEditableFocused } from "~/lib/editableFocus";
 import {
   intersectSelectionRects,
+  intersectTouchBounds,
   isSelectionRectVisible,
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
-  resolveTouchBoundsBottom,
   selectionClipRects,
 } from "~/lib/selectionActions";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -37,7 +37,7 @@ import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 
-function resolveTouchTimelineBottom(viewport: HTMLElement, viewportRect: DOMRect, view: Window) {
+function resolveTouchTimelineBounds(viewport: HTMLElement, viewportRect: DOMRect, view: Window) {
   const composer = viewport
     .closest("[data-chat-workspace-drop-target]")
     ?.querySelector<HTMLElement>("[data-chat-composer-overlay]");
@@ -48,7 +48,12 @@ function resolveTouchTimelineBottom(viewport: HTMLElement, viewportRect: DOMRect
     composerTop < viewportRect.bottom
       ? composerTop
       : viewportRect.bottom;
-  return resolveTouchBoundsBottom(view, bottom);
+  return intersectTouchBounds(view, {
+    left: viewportRect.left,
+    top: viewportRect.top,
+    right: viewportRect.right,
+    bottom,
+  });
 }
 
 export function AssistantSelectionToolbar({
@@ -206,14 +211,14 @@ export function AssistantSelectionToolbar({
         placement: {
           // Desktop may cover the composer to stay below text at the end of the timeline;
           // touch docks above the composer so the OS selection callout cannot cover the actions.
-          bounds: {
-            left: viewportRect.left,
-            top: viewportRect.top,
-            right: viewportRect.right,
-            bottom: touch
-              ? resolveTouchTimelineBottom(viewport, viewportRect, view)
-              : view.innerHeight,
-          },
+          bounds: touch
+            ? resolveTouchTimelineBounds(viewport, viewportRect, view)
+            : {
+                left: viewportRect.left,
+                top: viewportRect.top,
+                right: viewportRect.right,
+                bottom: view.innerHeight,
+              },
           // Text scrolled out of a code block must not push the toolbar away from the rest.
           selection: intersectSelectionRects(rect, [
             viewportRect,

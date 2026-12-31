@@ -7,6 +7,7 @@ import {
 } from "~/lib/assistantTextSelection";
 import {
   intersectSelectionRects,
+  intersectTouchBounds,
   resolveSelectionToolbarPosition,
   selectionClipRects,
 } from "~/lib/selectionActions";
@@ -553,13 +554,13 @@ export function HtmlRenderDocument(props: {
     if (props.onCite || props.onAskInSideChat) {
       const selected = readHtmlRenderSelection(event.data);
       if (selected !== undefined) {
-        if (
-          active === frame ||
-          (selected === null &&
-            ((!menuRef.current?.contains(active) && !menuPointerDownRef.current) ||
-              isHtmlRenderSelectionScrolled(event.data)))
+        if (selected !== null) {
+          if (active === frame) setSelection(selected);
+        } else if (
+          isHtmlRenderSelectionScrolled(event.data) ||
+          (!menuPointerDownRef.current && !menuRef.current?.contains(active))
         ) {
-          setSelection(selected);
+          setSelection(null);
         }
         return;
       }
@@ -654,15 +655,17 @@ export function HtmlRenderDocument(props: {
             // The expanded preview is zoomed; the page reports its own unzoomed pixels.
             const zoom = box.width / frame.offsetWidth || 1;
             const size = menu.getBoundingClientRect();
+            const avoidSystemMenu = view.matchMedia?.("(pointer: coarse)").matches ?? false;
+            const rawBounds = intersectSelectionRects(box, selectionClipRects(frame.parentElement));
             const position = resolveSelectionToolbarPosition({
-              bounds: intersectSelectionRects(box, selectionClipRects(frame.parentElement)),
+              bounds: avoidSystemMenu ? intersectTouchBounds(view, rawBounds) : rawBounds,
               viewport: { width: view.innerWidth, height: view.innerHeight },
               selection: {
                 top: box.top + selection.top * zoom,
                 bottom: box.top + selection.bottom * zoom,
               },
               anchorLeft: box.left + selection.left * zoom,
-              avoidSystemMenu: view.matchMedia?.("(pointer: coarse)").matches ?? false,
+              avoidSystemMenu,
               size,
             });
             menu.style.left = `${(position.x - box.left) / zoom}px`;

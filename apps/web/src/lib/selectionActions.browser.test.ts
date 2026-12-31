@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { observeSelectionActions, resolveSelectionToolbarPosition } from "./selectionActions";
+import {
+  intersectTouchBounds,
+  observeSelectionActions,
+  resolveSelectionToolbarPosition,
+} from "./selectionActions";
 
 describe("observeSelectionActions", () => {
   it("consumes Escape only while an action element is shown", () => {
@@ -188,9 +192,14 @@ describe("observeSelectionActions", () => {
     await expect.poll(() => shown).toBe(true);
     expect(lastTouch).toBe(true);
 
-    // Android long-press contextmenu (unhandled by app).
+    // Android long-press contextmenu (unhandled by app) followed by pointercancel on the same touch.
     element.dispatchEvent(
-      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+      }),
     );
     expect(shown).toBe(false);
     element.dispatchEvent(
@@ -200,7 +209,46 @@ describe("observeSelectionActions", () => {
         pointerType: "touch",
       }),
     );
+    window.dispatchEvent(
+      new PointerEvent("pointercancel", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+      }),
+    );
     await expect.poll(() => shown).toBe(true);
+
+    // A prevented touch contextmenu (e.g. custom link menu) followed by pointercancel stays dismissed.
+    const preventContextMenu = (event: Event) => event.preventDefault();
+    element.addEventListener("contextmenu", preventContextMenu);
+    stack.defer(() => element.removeEventListener("contextmenu", preventContextMenu));
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+      }),
+    );
+    element.dispatchEvent(
+      new PointerEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "touch",
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent("pointercancel", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+      }),
+    );
+    expect(actions.pending).toBe(false);
+    expect(shown).toBe(false);
+    element.removeEventListener("contextmenu", preventContextMenu);
 
     // Desktop mouse contextmenu stays dismissed.
     element.dispatchEvent(
@@ -302,5 +350,27 @@ describe("resolveSelectionToolbarPosition", () => {
       size,
     });
     expect(nearBottom).toEqual({ x: 65, y: 64 });
+  });
+
+  it("intersects DOMRect bounds with a zoomed/panned visual viewport on all four edges", () => {
+    const domRect = new DOMRect(0, 56, 390, 644);
+    const zoomedView = {
+      innerWidth: 390,
+      innerHeight: 844,
+      visualViewport: { offsetLeft: 40, offsetTop: 250, width: 280, height: 400 },
+    } as unknown as Window;
+
+    const clipped = intersectTouchBounds(zoomedView, domRect);
+    expect(clipped).toEqual({ left: 40, top: 250, right: 320, bottom: 650 });
+
+    const flipped = resolveSelectionToolbarPosition({
+      bounds: clipped,
+      viewport: { width: 390, height: 844 },
+      selection: { top: 600, bottom: 620 },
+      anchorLeft: 80,
+      avoidSystemMenu: true,
+      size: { width: 220, height: 40 },
+    });
+    expect(flipped).toEqual({ x: 70, y: 258 });
   });
 });

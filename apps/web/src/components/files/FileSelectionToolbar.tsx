@@ -13,11 +13,11 @@ import { createPortal } from "react-dom";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
+  intersectTouchBounds,
   isSelectionRectVisible,
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
-  resolveTouchBoundsBottom,
 } from "~/lib/selectionActions";
 
 import { dismissChatOverlaysIn } from "../chat/dismissChatOverlaysIn";
@@ -166,16 +166,14 @@ export function FileSelectionToolbar({
     const toolbar = toolbarRef.current;
     if (!toolbar || !selection) return;
     const viewport = { width: view.innerWidth, height: view.innerHeight };
+    const bounds = avoidSystemMenu
+      ? intersectTouchBounds(view, selection.placement.bounds)
+      : selection.placement.bounds;
     toolbar.style.left = "0px";
-    toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport })}px`;
+    toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds, viewport })}px`;
     const position = resolveSelectionToolbarPosition({
       ...selection.placement,
-      bounds: avoidSystemMenu
-        ? {
-            ...selection.placement.bounds,
-            bottom: resolveTouchBoundsBottom(view, selection.placement.bounds.bottom),
-          }
-        : selection.placement.bounds,
+      bounds,
       avoidSystemMenu,
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport,
