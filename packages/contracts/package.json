@@ -24,6 +24,7 @@
     "./checkpointDiff": "./src/checkpointDiff.ts",
     "./clientRpcPermissions": "./src/clientRpcPermissions.ts",
     "./cloudMemories": "./src/cloudMemories.ts",
+    "./cloudPiProcess": "./src/cloudPiProcess.ts",
     "./cloudProjects": "./src/cloudProjects.ts",
     "./cloudReviews": "./src/cloudReviews.ts",
     "./composerContext": "./src/composerContext.ts",

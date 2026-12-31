@@ -486,7 +486,7 @@ export function createCloudPiModels(
           name: "OpenAI (ChatGPT Plus/Pro)",
           isSubscription: true,
           login: async () => {
-            throw new Error("Sign in via Dockyard 7 Settings → Providers → Pi (Durable).");
+            throw new Error("Sign in via Dockyard 7 Settings → Providers → Pi (Linux).");
           },
           refresh: async (credential) => {
             const refreshed = await refreshCodexOAuthToken(credential.refresh);
@@ -597,7 +597,7 @@ export function buildCloudPiServerProvider(
   return {
     instanceId: CLOUD_PI_PROVIDER_INSTANCE_ID,
     driver: CLOUD_PI_PROVIDER_DRIVER,
-    displayName: "Pi (Durable)",
+    displayName: "Pi (Linux)",
     badgeLabel: options?.hasVm ? "Linux 7.4 + CladeFS" : "Cloudflare Workers AI",
     showInteractionModeToggle: true,
     reportsContextWindow: true,

@@ -13,6 +13,7 @@ export default defineConfig(() => ({
       LinuxVmDO: cfExports.durableObject({ storage: "sqlite" }),
     },
     env: {
+      PI: bindings.worker({ worker: "dockyard7-pi" }),
       WORKSPACE_DISK: bindings.r2({ name: "d7-cloud-do-disks" }),
       CLADEFS_MASTER_KEY: bindings.secret(),
     },

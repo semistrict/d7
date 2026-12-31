@@ -134,6 +134,14 @@
       "entry": ["src/server.ts!", "cloudflare.config.ts"],
       "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
     },
+    "apps/cloud-pi": {
+      "entry": ["src/server.ts!", "cloudflare.config.ts"],
+      "ignoreDependencies": [
+        "@cloudflare/workers-types",
+        "@earendil-works/pi-coding-agent",
+        "vite-plus",
+      ],
+    },
     "apps/cloud-vm": {
       // Companion Linux 7.4 + CladeFS Durable Object Worker and guest fetch script.
       "entry": ["src/server.ts!", "cloudflare.config.ts", "scripts/fetch-guest.mjs"],

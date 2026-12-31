@@ -584,7 +584,7 @@ function makeDefaultCloudDoProvider(): ServerProvider {
   return {
     instanceId: DEFAULT_PROVIDER_INSTANCE,
     driver: DEFAULT_PROVIDER_DRIVER,
-    displayName: "Pi (Durable)",
+    displayName: "Pi (Linux)",
     badgeLabel: "Linux 7.4 + CladeFS",
     enabled: true,
     installed: true,
@@ -1030,7 +1030,7 @@ export async function executeCloudDoTurn(
       if (!res.stdout && !res.stderr) parts.push("_(no output)_");
       replyText = parts.join("\n\n");
     } else {
-      replyText = "No PiDurable harness or Linux guest configured on this `CloudMachineDO` yet.";
+      replyText = "No Cloud turn handler or Linux guest configured on this `CloudMachineDO` yet.";
     }
   } catch (err) {
     if (ctx.isTurnAdmitted?.(input.runId)) {

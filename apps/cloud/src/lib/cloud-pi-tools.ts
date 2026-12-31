@@ -1,4 +1,4 @@
-import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
+import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import { int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type { DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop.ts";
 
@@ -459,18 +459,17 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
     },
   });
 
-  return defineExtension({
+  return {
     name: "d7-cloud-do-linux",
     sections: [
-      section("workspace", () =>
+      () =>
         [
           "You are running in Dockyard 7 Cloud on a Cloudflare Durable Object with a persistent Linux 7.4 (wasm64, --mode separate) environment backed by encrypted CladeFS storage.",
           `Workspace root: ${root()}`,
           "Use the bash, read, write, edit, ls, find, and grep tools to inspect and modify local files or run commands (including hotbed and curl).",
           "If the active project is a large GitHub repository that was not materialized in full onto local disk, you can also browse or search its remote GitHub files using github_ls, github_read, github_find, and github_grep.",
         ].join("\n"),
-      ),
     ],
     tools: [bashTool, readTool, writeTool, editTool, lsTool, findTool, grepTool],
-  });
+  };
 }

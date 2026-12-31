@@ -1,4 +1,4 @@
-import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
+import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import { arr, bool, lit, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type { DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop.ts";
 
@@ -43,12 +43,19 @@ interface ConversationBrowserBucket {
   activeTabId: string | null;
 }
 
-class CloudBrowserSessionManager {
+export class CloudBrowserSessionManager {
   readonly #getBinding: () => Fetcher | undefined;
   readonly #buckets = new Map<string, ConversationBrowserBucket>();
 
   constructor(getBinding: () => Fetcher | undefined) {
     this.#getBinding = getBinding;
+  }
+
+  closeAll(): void {
+    for (const { tabs } of this.#buckets.values()) {
+      for (const tab of tabs.values()) tab.ws.close(1000, "Machine unlinked");
+    }
+    this.#buckets.clear();
   }
 
   #scopeKey(conversationId?: string): string {
@@ -386,9 +393,10 @@ function resolveLocatorJs(locator?: string): string {
  * `preview_screenshot`, `preview_act`, `preview_evaluate`, `preview_status`, `preview_close`)
  * backed by Cloudflare Browser Rendering (`env.BROWSER`).
  */
-export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extension {
-  const manager = new CloudBrowserSessionManager(host.getBrowserBinding);
-
+export function createCloudPiBrowserExtension(
+  host: CloudPiBrowserHost,
+  manager = new CloudBrowserSessionManager(host.getBrowserBinding),
+): Extension {
   const runTool = async <T>(
     name: string,
     args: unknown,
@@ -778,7 +786,7 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       ),
   });
 
-  return defineExtension({
+  return {
     name: "d7-cloud-browser",
     tools: [
       previewOpen,
@@ -791,11 +799,8 @@ export function createCloudPiBrowserExtension(host: CloudPiBrowserHost): Extensi
       previewClose,
     ],
     sections: [
-      section(
-        "dockyard-browser",
-        () =>
-          "You have headless browser preview tools (`preview_open`, `preview_navigate`, `preview_snapshot`, `preview_screenshot`, `preview_act`, `preview_evaluate`, `preview_status`, `preview_close`) powered by Cloudflare Browser Rendering.",
-      ),
+      () =>
+        "You have headless browser preview tools (`preview_open`, `preview_navigate`, `preview_snapshot`, `preview_screenshot`, `preview_act`, `preview_evaluate`, `preview_status`, `preview_close`) powered by Cloudflare Browser Rendering.",
     ],
-  });
+  };
 }

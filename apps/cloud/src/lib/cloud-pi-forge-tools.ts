@@ -1,4 +1,4 @@
-import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
+import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import { arr, bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { userProfileStub, type AppEnv } from "../env.ts";
 
@@ -837,7 +837,7 @@ export function createCloudPiForgeExtension(host: CloudPiForgeHost): Extension {
       ),
   });
 
-  return defineExtension({
+  return {
     name: "d7-cloud-forge",
     tools: [
       pullRequestList,
@@ -855,11 +855,8 @@ export function createCloudPiForgeExtension(host: CloudPiForgeHost): Extension {
       commentOnIssue,
     ],
     sections: [
-      section(
-        "dockyard-forge",
-        () =>
-          "You have direct GitHub PR, CI, and Issues tools (`pull_request_list`, `pull_request_read`, `pull_request_create`, `pull_request_update`, `pull_request_respond`, `pull_request_review`, `pull_request_merge`, `ci_logs`, `ci_rerun`, `list_issues`, `read_issue`, `create_issue`, `comment_on_issue`) authenticated via the user's connected GitHub account.",
-      ),
+      () =>
+        "You have direct GitHub PR, CI, and Issues tools (`pull_request_list`, `pull_request_read`, `pull_request_create`, `pull_request_update`, `pull_request_respond`, `pull_request_review`, `pull_request_merge`, `ci_logs`, `ci_rerun`, `list_issues`, `read_issue`, `create_issue`, `comment_on_issue`) authenticated via the user's connected GitHub account.",
     ],
-  });
+  };
 }

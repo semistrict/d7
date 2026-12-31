@@ -1,6 +1,5 @@
-import { createRegistry, Harness, type LiveState } from "@earendil-works/pi-durable";
-import type { PiHarness } from "agents/harness/pi";
-import type { Lifecycle } from "agents/lifecycle";
+import type { Extension } from "../lib/cloud-pi-tool.ts";
+import { createPiTurn } from "../lib/cloud-pi-turn.ts";
 import {
   AuthAccessTokenType,
   AuthOrchestrationOperateScope,
@@ -106,7 +105,10 @@ import {
   parseCloudPiModelSlug,
   resolveEnvApiKeyForPiProvider,
 } from "../lib/cloud-pi-models.ts";
-import { createCloudPiBrowserExtension } from "../lib/cloud-pi-browser-tools.ts";
+import {
+  CloudBrowserSessionManager,
+  createCloudPiBrowserExtension,
+} from "../lib/cloud-pi-browser-tools.ts";
 import { createCloudPiForgeExtension } from "../lib/cloud-pi-forge-tools.ts";
 import {
   buildGithubWorkspaceContext,
@@ -176,28 +178,9 @@ interface WsTicketPayload {
   readonly expiresAt: number;
 }
 
-interface ActiveTurnContext {
-  readonly threadId: string;
-  readonly runId: string;
-  readonly piSessionId: string;
-  readonly canMutate: boolean;
-  readonly isLiveCaller: boolean;
-  readonly workspaceRoot: string;
-  readonly repoContext: CloudGithubWorkspaceContext | null;
-  readonly onToolStart?: (call: { readonly name: string; readonly input: string }) => void;
-  readonly onToolEnd?: (call: {
-    readonly name: string;
-    readonly input: string;
-    readonly output: string;
-    readonly exitCode?: number;
-    readonly isError?: boolean;
-  }) => void;
-}
-
-type DurablePiRunRow = {
+type QueuedTurnRow = {
   readonly run_id: string;
   readonly thread_id: string;
-  readonly pi_session_id: string;
   readonly user_message_id: string | null;
   readonly assistant_msg_id: string | null;
   readonly assistant_item_id: string | null;
@@ -311,7 +294,7 @@ function unauthorized(reason = "invalid_credential"): Response {
   );
 }
 
-/** D7 Cloud Durable Object hosting `apps/server` Orchestration V2, PiDurable, and Linux 7.4 + CladeFS. */
+/** D7 Cloud Durable Object hosting `apps/server` Orchestration V2, and Linux 7.4 + CladeFS. */
 export class CloudMachineDO extends DurableObject<AppEnv> {
   readonly #sql: DoSqlStorage;
   readonly #agentLoop: DoAgentLoop;
@@ -319,9 +302,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   #serverRuntime: ReturnType<typeof makeDoServerCoreRuntime> | null = null;
   #vmPromise: Promise<DoAgentToolExec> | null = null;
   readonly #ensuredWorkspaceDirs = new Set<string>();
-  #piHarness: PiHarness | null = null;
-  #lifecycle: Lifecycle<AppEnv> | null = null;
-  #lifecycleStarted = false;
   #activeAuthFlow: {
     readonly flowId: string;
     readonly method: "device" | "browser";
@@ -331,13 +311,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   } | null = null;
   #authState: ProviderAuthState | null = null;
   #enrollmentEpoch = 0;
-  readonly #activeTurns = new Map<string, ActiveTurnContext>();
-  readonly #activeSessionByThread = new Map<
-    string,
-    { readonly piSessionId: string; readonly runId: string }
-  >();
+  readonly #browser = new CloudBrowserSessionManager(() => this.env.BROWSER);
+  readonly #turnControllers = new Map<string, AbortController>();
   readonly #runningRunIds = new Set<string>();
-  readonly #admittingRuns = new Map<string, Promise<void>>();
   readonly #pendingUserQuestions = new Map<
     string,
     { readonly runId: string | null; readonly resolve: (answers: ProviderUserInputAnswers) => void }
@@ -489,6 +465,17 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
            ON d7_cloud_do_project_repos(workspace_root)`,
         ],
       },
+      {
+        id: "015_linux_pi_steps",
+        statements: [
+          `CREATE TABLE IF NOT EXISTS d7_cloud_pi_steps (
+            run_id TEXT NOT NULL, kind TEXT NOT NULL, step INTEGER NOT NULL,
+            call_id TEXT NOT NULL, result TEXT,
+            PRIMARY KEY(run_id,kind,step,call_id)
+          )`,
+          "DELETE FROM d7_cloud_do_alarm_sources WHERE source='pi'",
+        ],
+      },
     ]);
 
     if (typeof ctx.getWebSockets === "function") {
@@ -519,7 +506,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   async #setAlarmSource(
-    source: "pi" | "agent_loop" | "scheduled_tasks" | "recovery",
+    source: "agent_loop" | "scheduled_tasks" | "recovery",
     atMs: number | null,
     options?: { readonly preserveRecovery?: boolean },
   ): Promise<void> {
@@ -598,16 +585,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
   }
 
-  #resolveTurnContext(conversationId?: string): ActiveTurnContext | null {
-    if (conversationId) {
-      return this.#activeTurns.get(conversationId) ?? null;
-    }
-    if (this.#activeTurns.size === 1) {
-      return this.#activeTurns.values().next().value ?? null;
-    }
-    return null;
-  }
-
   #resolveThreadWorkspaceSync(threadId: string): {
     readonly workspaceRoot: string;
     readonly repoContext: CloudGithubWorkspaceContext | null;
@@ -654,11 +631,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       workspaceRoot,
       repoContext: repoRow ? buildGithubWorkspaceContext(repoRow, branch) : null,
     };
-  }
-
-  #canMutateSession(conversationId?: string): boolean {
-    const turn = this.#resolveTurnContext(conversationId);
-    return turn ? turn.canMutate : false;
   }
 
   #getWorkstreamOrgId(threadId: string): string | null {
@@ -1500,27 +1472,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#authState = null;
     this.#pendingUserQuestions.clear();
 
-    const activePiRows = this.ctx.storage.sql
-      .exec<{ run_id: string; pi_session_id: string }>(
-        "SELECT run_id, pi_session_id FROM d7_cloud_do_active_pi_runs WHERE pi_session_id <> ''",
-      )
-      .toArray();
-    if (this.#piHarness) {
-      await Promise.allSettled(
-        activePiRows.map((row) =>
-          this.#piHarness!.session(row.pi_session_id)
-            .abort(row.run_id)
-            .catch(() => false),
-        ),
-      );
-    }
+    for (const controller of this.#turnControllers.values()) controller.abort();
+    this.#turnControllers.clear();
+    this.#browser.closeAll();
     for (const run of this.#agentLoop.listRuns()) {
       if (run.status === "queued" || run.status === "running") {
         this.#agentLoop.stopRun(run.id);
       }
     }
-    this.#activeTurns.clear();
-    this.#activeSessionByThread.clear();
     this.#runningRunIds.clear();
     this.#projectClones.clear();
     this.#cloneAttemptTokens.clear();
@@ -1536,18 +1495,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       }
     }
 
-    const oldLifecycle = this.#lifecycle;
     const oldRuntime = this.#serverRuntime;
     this.#serverRuntime = null;
-    this.#piHarness = null;
-    this.#lifecycle = null;
-    this.#lifecycleStarted = false;
     this.#vmPromise = null;
     this.#ensuredWorkspaceDirs.clear();
-    if (oldLifecycle) {
-      await oldLifecycle.disableAlarms().catch(() => {});
-      await oldLifecycle.dispose().catch(() => {});
-    }
     if (oldRuntime) {
       await oldRuntime.dispose().catch(() => {});
     }
@@ -1950,242 +1901,177 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     };
   }
 
-  #createLifecycleHost(): DurableObject<AppEnv> {
-    const baseCtx = this.ctx;
-    const baseStorage = baseCtx.storage;
-    const setPiAlarm = (atMs: number | Date) => {
-      const ms = typeof atMs === "number" ? atMs : atMs.getTime();
-      return this.#setAlarmSource("pi", ms);
+  #turnExtensions(
+    input: DoWsRpcTurnInput,
+    workspace: { workspaceRoot: string; repoContext: CloudGithubWorkspaceContext | null },
+    vm: LinuxVmDoStub,
+    canMutate: () => boolean,
+  ): Extension[] {
+    const extensions: Extension[] = [];
+    const getActiveThreadId = () => String(input.threadId);
+    const activeRunId = String(input.runId);
+    const getVm = async (): Promise<DoAgentToolExec> => ({
+      exec: (cmd, args, opts) => vm.exec(cmd, args, { ...opts, piRunId: activeRunId }),
+    });
+    let sequence = 0;
+    const activeToolIds = new Map<string, string>();
+    const onToolStart = (call: { name: string; input: string }) => {
+      const id = `${activeRunId}-t${++sequence}`;
+      activeToolIds.set(call.input, id);
+      void input.onToolExecution?.({ id, name: call.name, input: call.input, status: "running" });
     };
-    const deletePiAlarm = () => this.#setAlarmSource("pi", null);
-    const wrappedStorage = new Proxy(baseStorage, {
-      get(target, prop, receiver) {
-        if (prop === "setAlarm") return setPiAlarm;
-        if (prop === "deleteAlarm") return deletePiAlarm;
-        const val = Reflect.get(target, prop, receiver);
-        return typeof val === "function" ? val.bind(target) : val;
-      },
-    });
-    const wrappedCtx = new Proxy(baseCtx, {
-      get(target, prop, receiver) {
-        if (prop === "storage") return wrappedStorage;
-        const val = Reflect.get(target, prop, receiver);
-        return typeof val === "function" ? val.bind(target) : val;
-      },
-    });
-    return new Proxy(this, {
-      get(target, prop, receiver) {
-        if (prop === "ctx") return wrappedCtx;
-        const val = Reflect.get(target, prop, receiver);
-        return typeof val === "function" ? val.bind(target) : val;
-      },
-    });
-  }
-
-  async #ensurePiHarness(): Promise<PiHarness> {
-    if (!this.#piHarness || !this.#lifecycle) {
-      const [{ PiHarness: PiHarnessCtor }, { Lifecycle: LifecycleCtor }] = await Promise.all([
-        import("agents/harness/pi"),
-        import("agents/lifecycle"),
-      ]);
-      const defaultModel = parseCloudPiModelSlug(undefined, {
+    const onToolEnd = (call: {
+      name: string;
+      input: string;
+      output: string;
+      exitCode?: number;
+      isError?: boolean;
+    }) => {
+      const id = activeToolIds.get(call.input) ?? `${activeRunId}-t${++sequence}`;
+      activeToolIds.delete(call.input);
+      void input.onToolExecution?.({
+        id,
+        name: call.name,
+        input: call.input,
+        output: call.output,
+        ...(call.exitCode !== undefined ? { exitCode: call.exitCode } : {}),
+        status: call.isError ? "failed" : "completed",
+      });
+    };
+    extensions.push(
+      createCloudPiLinuxExtension({
+        getVm,
+        getWorkspaceRoot: () => workspace.workspaceRoot,
+        getExtraEnv: () => ({
+          ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
+          ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
+        }),
+        canMutate,
+        onToolStart,
+        onToolEnd,
+      }),
+    );
+    extensions.push(
+      createCloudPiGithubWorkspaceExtension({
         env: this.env,
-        hasCodexOAuth: readCodexAccountLabel(this.#sql) !== null,
-      });
-      const onToolStart = (call: {
-        readonly conversationId?: string;
-        readonly name: string;
-        readonly input: string;
-      }) => {
-        this.#resolveTurnContext(call.conversationId)?.onToolStart?.(call);
-      };
-      const onToolEnd = (call: {
-        readonly conversationId?: string;
-        readonly name: string;
-        readonly input: string;
-        readonly output: string;
-        readonly exitCode?: number;
-        readonly isError?: boolean;
-      }) => {
-        this.#resolveTurnContext(call.conversationId)?.onToolEnd?.(call);
-      };
-      const getActiveThreadId = (conversationId?: string) =>
-        this.#resolveTurnContext(conversationId)?.threadId ?? null;
-      const canMutate = (conversationId?: string) => this.#canMutateSession(conversationId);
-
-      this.#piHarness = new PiHarnessCtor({
-        agentName: "d7-cloud-do-pi",
-        defaults: {
-          model: { provider: defaultModel.provider, id: defaultModel.id },
+        getOwner: () => this.#machine?.owner ?? null,
+        getWorkspaceContext: () => workspace.repoContext,
+        toolPrefix: "github_",
+        onToolStart,
+        onToolEnd,
+      }),
+    );
+    extensions.push(
+      createCloudPiWorkstreamExtension({
+        env: this.env,
+        getMachineInfo: () => {
+          const m = this.#machine;
+          if (!m) return null;
+          return {
+            owner: m.owner,
+            environmentId: m.environment_id,
+            machineId: this.#readMeta("machine_id") ?? m.environment_id,
+          };
         },
-        harness: async ({ storage, context, instrument }) => {
-          const harnessEpoch = this.#enrollmentEpoch;
-          const harnessEnrollmentId = this.#readMeta("enrollment_id");
-          const models = createCloudPiModels(this.env, this.#sql, {
-            shouldCommitCredential: this.#makeCredentialCommitGuard(
-              harnessEpoch,
-              harnessEnrollmentId,
-            ),
-          });
-          const registry = createRegistry();
-          if (this.#hasVm()) {
-            registry.install(
-              createCloudPiLinuxExtension({
-                getVm: () => this.#getVm(),
-                getWorkspaceRoot: (conversationId) =>
-                  this.#resolveTurnContext(conversationId)?.workspaceRoot ??
-                  "/home/agent/workspace",
-                getExtraEnv: () => ({
-                  ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
-                  ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
-                }),
-                canMutate,
-                onToolStart,
-                onToolEnd,
-              }),
-            );
-            registry.install(
-              createCloudPiGithubWorkspaceExtension({
-                env: this.env,
-                getOwner: () => this.#machine?.owner ?? null,
-                getWorkspaceContext: (conversationId) =>
-                  this.#resolveTurnContext(conversationId)?.repoContext ?? null,
-                toolPrefix: "github_",
-                onToolStart,
-                onToolEnd,
-              }),
-            );
-          } else {
-            registry.install(
-              createCloudPiGithubWorkspaceExtension({
-                env: this.env,
-                getOwner: () => this.#machine?.owner ?? null,
-                getWorkspaceContext: (conversationId) =>
-                  this.#resolveTurnContext(conversationId)?.repoContext ?? null,
-                onToolStart,
-                onToolEnd,
-              }),
-            );
+        getActiveThreadId,
+        getWorkstreamOrgId: (threadId) => this.#getWorkstreamOrgId(threadId),
+        canMutate,
+        onToolStart,
+        onToolEnd,
+      }),
+    );
+    extensions.push(
+      createCloudPiThreadExtension({
+        env: this.env,
+        sql: this.#sql,
+        getMachineInfo: () => {
+          const m = this.#machine;
+          if (!m) return null;
+          return {
+            owner: m.owner,
+            environmentId: m.environment_id,
+            label: m.label,
+            machineId: this.#readMeta("machine_id") ?? m.environment_id,
+          };
+        },
+        getActiveThreadId,
+        getWorkstreamOrgId: (threadId) => this.#getWorkstreamOrgId(threadId),
+        canMutate,
+        getDefaultModelSelection: () => this.#defaultModelSelection(),
+        getServerRuntime: () => this.#ensureServerRuntime(),
+        getRpcContext: () => {
+          const m = this.#machine;
+          return m ? this.#makeRpcContext(m) : null;
+        },
+        scheduleAlarm: (atMs) => this.#setAlarmSource("scheduled_tasks", atMs),
+        onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
+        waitForUserInputAnswer: (threadId, requestId) => {
+          const existing = this.ctx.storage.sql
+            .exec<{ status: string; answers_json: string | null }>(
+              "SELECT status, answers_json FROM d7_cloud_do_user_questions WHERE question_id = ?",
+              requestId,
+            )
+            .toArray()[0];
+          if (existing?.status === "answered" && existing.answers_json) {
+            try {
+              return Promise.resolve(JSON.parse(existing.answers_json) as ProviderUserInputAnswers);
+            } catch {
+              // Fall through to live wait.
+            }
           }
-          registry.install(
-            createCloudPiWorkstreamExtension({
-              env: this.env,
-              getMachineInfo: () => {
-                const m = this.#machine;
-                if (!m) return null;
-                return {
-                  owner: m.owner,
-                  environmentId: m.environment_id,
-                  machineId: this.#readMeta("machine_id") ?? m.environment_id,
-                };
+          if (!this.#wsHub.hasThreadSubscriber(threadId)) {
+            return Promise.resolve(null);
+          }
+
+          return new Promise<ProviderUserInputAnswers | null>((resolve) => {
+            const timer = setTimeout(() => {
+              this.#pendingUserQuestions.delete(requestId);
+              resolve(null);
+            }, USER_QUESTION_WAIT_MS);
+            this.#pendingUserQuestions.set(requestId, {
+              runId: activeRunId,
+              resolve: (answers) => {
+                clearTimeout(timer);
+                this.#pendingUserQuestions.delete(requestId);
+                resolve(answers);
               },
-              getActiveThreadId,
-              getWorkstreamOrgId: (threadId) => this.#getWorkstreamOrgId(threadId),
-              canMutate,
-              onToolStart,
-              onToolEnd,
-            }),
-          );
-          registry.install(
-            createCloudPiThreadExtension({
-              env: this.env,
-              sql: this.#sql,
-              getMachineInfo: () => {
-                const m = this.#machine;
-                if (!m) return null;
-                return {
-                  owner: m.owner,
-                  environmentId: m.environment_id,
-                  label: m.label,
-                  machineId: this.#readMeta("machine_id") ?? m.environment_id,
-                };
-              },
-              getActiveThreadId,
-              getWorkstreamOrgId: (threadId) => this.#getWorkstreamOrgId(threadId),
-              canMutate,
-              getDefaultModelSelection: () => this.#defaultModelSelection(),
-              getServerRuntime: () => this.#ensureServerRuntime(),
-              getRpcContext: () => {
-                const m = this.#machine;
-                return m ? this.#makeRpcContext(m) : null;
-              },
-              scheduleAlarm: (atMs) => this.#setAlarmSource("scheduled_tasks", atMs),
-              onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
-              waitForUserInputAnswer: (threadId, requestId) => {
-                const existing = this.ctx.storage.sql
-                  .exec<{ status: string; answers_json: string | null }>(
-                    "SELECT status, answers_json FROM d7_cloud_do_user_questions WHERE question_id = ?",
-                    requestId,
-                  )
-                  .toArray()[0];
-                if (existing?.status === "answered" && existing.answers_json) {
-                  try {
-                    return Promise.resolve(
-                      JSON.parse(existing.answers_json) as ProviderUserInputAnswers,
-                    );
-                  } catch {
-                    // Fall through to live wait.
-                  }
-                }
-                if (!this.#wsHub.hasThreadSubscriber(threadId)) {
-                  return Promise.resolve(null);
-                }
-                const activeRunId = this.#activeSessionByThread.get(threadId)?.runId ?? null;
-                return new Promise<ProviderUserInputAnswers | null>((resolve) => {
-                  const timer = setTimeout(() => {
-                    this.#pendingUserQuestions.delete(requestId);
-                    resolve(null);
-                  }, USER_QUESTION_WAIT_MS);
-                  this.#pendingUserQuestions.set(requestId, {
-                    runId: activeRunId,
-                    resolve: (answers) => {
-                      clearTimeout(timer);
-                      this.#pendingUserQuestions.delete(requestId);
-                      resolve(answers);
-                    },
-                  });
-                });
-              },
-              ...(typeof this.ctx.waitUntil === "function"
-                ? { waitUntil: (promise: Promise<unknown>) => this.ctx.waitUntil(promise) }
-                : {}),
-              onToolStart,
-              onToolEnd,
-            }),
-          );
-          registry.install(
-            createCloudPiForgeExtension({
-              env: this.env,
-              getOwner: () => this.#machine?.owner ?? null,
-              canMutate,
-              onToolStart,
-              onToolEnd,
-            }),
-          );
-          registry.install(
-            createCloudPiBrowserExtension({
-              getBrowserBinding: () => this.env.BROWSER,
-              ...(this.#hasVm() ? { getVm: () => this.#getVm() } : {}),
-              onToolStart,
-              onToolEnd,
-            }),
-          );
-          return Harness.open(storage, instrument({ models, registry }), context);
+            });
+          });
         },
-      });
-      this.#lifecycle = new LifecycleCtor<AppEnv>(this.#createLifecycleHost()).use(this.#piHarness);
-    }
-    if (!this.#lifecycleStarted) {
-      await this.#lifecycle.start();
-      this.#lifecycleStarted = true;
-    }
-    return this.#piHarness;
+        ...(typeof this.ctx.waitUntil === "function"
+          ? { waitUntil: (promise: Promise<unknown>) => this.ctx.waitUntil(promise) }
+          : {}),
+        onToolStart,
+        onToolEnd,
+      }),
+    );
+    extensions.push(
+      createCloudPiForgeExtension({
+        env: this.env,
+        getOwner: () => this.#machine?.owner ?? null,
+        canMutate,
+        onToolStart,
+        onToolEnd,
+      }),
+    );
+    extensions.push(
+      createCloudPiBrowserExtension(
+        {
+          getBrowserBinding: () => this.env.BROWSER,
+          getVm,
+          onToolStart,
+          onToolEnd,
+        },
+        this.#browser,
+      ),
+    );
+    return extensions;
   }
 
-  #readPendingTurnRow(runId: string): DurablePiRunRow | null {
+  #readPendingTurnRow(runId: string): QueuedTurnRow | null {
     if (!this.#machine) return null;
     const row = this.ctx.storage.sql
-      .exec<DurablePiRunRow>("SELECT * FROM d7_cloud_do_active_pi_runs WHERE run_id = ?", runId)
+      .exec<QueuedTurnRow>("SELECT * FROM d7_cloud_do_active_pi_runs WHERE run_id = ?", runId)
       .toArray()[0];
     return row ?? null;
   }
@@ -2195,7 +2081,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return row !== null && row.state !== "cancelling";
   }
 
-  #rowToTurnIntent(row: DurablePiRunRow): CloudDoTurnIntent {
+  #rowToTurnIntent(row: QueuedTurnRow): CloudDoTurnIntent {
     const defaultSel = this.#defaultModelSelection();
     let parsedSel: CloudDoTurnIntent["modelSelection"] = {
       instanceId: ProviderInstanceId.make(defaultSel.instanceId),
@@ -2240,7 +2126,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const activeMachine = machine ?? this.#machine;
     if (!activeMachine) return;
     const head = this.ctx.storage.sql
-      .exec<DurablePiRunRow>(
+      .exec<QueuedTurnRow>(
         "SELECT * FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
         threadId,
       )
@@ -2252,7 +2138,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const intent = this.#rowToTurnIntent(head);
     const rpcCtx = this.#makeRpcContext(activeMachine);
     const expectedEpoch = this.#enrollmentEpoch;
-    void this.#wsHub
+    const work = this.#wsHub
       .enqueueThreadWork(threadId, async () => {
         try {
           if (this.#enrollmentEpoch !== expectedEpoch || !this.#machine) return;
@@ -2269,9 +2155,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
       })
       .catch(() => {});
+    this.ctx.waitUntil(work);
   }
 
-  async #runPiDurableTurn(input: DoWsRpcTurnInput): Promise<DoWsRpcTurnResult> {
+  async #runLinuxTurn(input: DoWsRpcTurnInput): Promise<DoWsRpcTurnResult> {
     const trimmed = input.text.trim();
     const canMutate = input.interactionMode !== "plan" && input.runtimeMode !== "approval-required";
     const runIdStr = String(input.runId);
@@ -2343,362 +2230,115 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       };
     }
 
-    const harness = await this.#ensurePiHarness();
-    const rowAfterHarness = this.#readPendingTurnRow(runIdStr);
+    const vm = this.#linuxVmStub();
+    if (!vm) return { text: "Cloud chat requires a Linux guest.", failed: true };
+    const models = createCloudPiModels(this.env, this.#sql, {
+      shouldCommitCredential: this.#makeCredentialCommitGuard(
+        expectedEpoch,
+        this.#readMeta("enrollment_id"),
+      ),
+    });
+    const model = models.getModel(target.provider, target.id);
+    if (!model) return { text: `Unknown Cloud model: ${target.slug}`, failed: true };
+    const workspace = this.#resolveThreadWorkspaceSync(String(input.threadId));
+    await this.#ensureWorkspaceDir(workspace.workspaceRoot);
+    const projection = await this.#ensureServerRuntime().runPromise(
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        return yield* projections.getThreadProjection(input.threadId);
+      }),
+    );
     if (
       this.#enrollmentEpoch !== expectedEpoch ||
-      !rowAfterHarness ||
-      rowAfterHarness.state !== "pending"
-    ) {
+      !this.#machine ||
+      this.#readPendingTurnRow(runIdStr)?.state !== "pending"
+    )
       return { text: "", aborted: true };
-    }
-    const existingRow = this.ctx.storage.sql
-      .exec<{ pi_session_id: string }>(
-        "SELECT pi_session_id FROM d7_cloud_do_pi_sessions WHERE thread_id = ?",
-        input.threadId,
-      )
-      .toArray()[0];
-
-    const session = existingRow
-      ? harness.session(existingRow.pi_session_id)
-      : await harness.sessions.create({
-          agent: { model: { provider: target.provider, modelId: target.id } },
-        });
-    if (this.#enrollmentEpoch !== expectedEpoch || !this.#machine) {
-      return { text: "", aborted: true };
-    }
-    if (!existingRow) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO d7_cloud_do_pi_sessions (thread_id, pi_session_id) VALUES (?, ?)",
-        input.threadId,
-        session.id,
-      );
-    }
-
-    await session.setModel({ provider: target.provider, id: target.id });
-
-    let toolSeq = 0;
-    const activeToolIds = new Map<string, string>();
-    const workspace = this.#resolveThreadWorkspaceSync(String(input.threadId));
-    if (!registeredVmFactory && this.#linuxVmStub()) {
-      await this.#ensureWorkspaceDir(workspace.workspaceRoot).catch(() => {});
-    }
-    const turnCtx: ActiveTurnContext = {
-      threadId: String(input.threadId),
-      runId: runIdStr,
-      piSessionId: session.id,
-      canMutate,
-      isLiveCaller: true,
-      workspaceRoot: workspace.workspaceRoot,
-      repoContext: workspace.repoContext,
-      onToolStart: (call) => {
-        const id = `${input.runId}-t${++toolSeq}`;
-        activeToolIds.set(call.input, id);
-        void input.onToolExecution?.({
-          id,
-          name: call.name,
-          input: call.input,
-          status: "running",
-        });
-      },
-      onToolEnd: (call) => {
-        const id = activeToolIds.get(call.input) ?? `${input.runId}-t${++toolSeq}`;
-        void input.onToolExecution?.({
-          id,
-          name: call.name,
-          input: call.input,
-          output: call.output,
-          ...(call.exitCode !== undefined ? { exitCode: call.exitCode } : {}),
-          status: call.isError ? "failed" : "completed",
-        });
-      },
+    const controller = new AbortController();
+    this.#turnControllers.set(runIdStr, controller);
+    const active = () =>
+      this.#enrollmentEpoch === expectedEpoch &&
+      !controller.signal.aborted &&
+      this.#readPendingTurnRow(runIdStr)?.state === "linux";
+    const assertActive = () => {
+      if (!active()) throw new Error("Cloud turn interrupted");
     };
-    this.#activeTurns.set(session.id, turnCtx);
-    this.#activeSessionByThread.set(String(input.threadId), {
-      piSessionId: session.id,
-      runId: runIdStr,
-    });
-
-    let lastStreamed = "";
-    let lastFailureDetail = "";
-    let watchHandle: Awaited<ReturnType<typeof session.watch>> | null = null;
     try {
-      watchHandle = await session.watch({ min: 50, max: 100 });
-      watchHandle.start(async (call) => {
-        if (call.kind !== "value") return;
-        const live = call.value.docs["pi.live"] as LiveState | undefined;
-        const failure = live?.runFailure as
-          | { reason?: string; detail?: string; error?: string }
-          | undefined;
-        if (failure?.detail || failure?.error) {
-          lastFailureDetail = failure.detail || failure.error || "";
-        }
-        const text =
-          live?.run &&
-          typeof (live.run as { streaming?: { text?: string } }).streaming?.text === "string"
-            ? (live.run as { streaming?: { text?: string } }).streaming!.text!
-            : "";
-        if (text && text !== lastStreamed) {
-          lastStreamed = text;
-          await input.onAssistantDelta?.(text);
-        }
+      this.ctx.storage.sql.exec(
+        "UPDATE d7_cloud_do_active_pi_runs SET state='linux' WHERE run_id=? AND state='pending'",
+        runIdStr,
+      );
+      const turn = createPiTurn({
+        input,
+        sql: this.#sql,
+        model,
+        models,
+        messages: projection?.messages ?? [],
+        userId: initialRow.user_message_id,
+        extensions: this.#turnExtensions(input, workspace, vm, () => canMutate && active()),
+        signal: controller.signal,
+        assertActive,
       });
-
-      // Atomically persist session.id + 'admitting' BEFORE calling Pi submit so an interrupt
-      // or restart during admission never treats an admitted operation as unstarted.
-      const admittedClaim = this.ctx.storage.transactionSync(() => {
-        if (this.#enrollmentEpoch !== expectedEpoch || !this.#machine) return false;
-        const updated = this.ctx.storage.sql
-          .exec<{ run_id: string }>(
-            "UPDATE d7_cloud_do_active_pi_runs SET pi_session_id = ?, state = 'admitting' WHERE run_id = ? AND state = 'pending' RETURNING run_id",
-            session.id,
-            runIdStr,
-          )
-          .toArray();
-        return updated.length > 0;
-      });
-      if (!admittedClaim) {
-        return { text: "", aborted: true };
-      }
-
-      try {
-        const admitPromise = session
-          .submit(input.text, { operationId: runIdStr })
-          .then(() => undefined);
-        this.#admittingRuns.set(runIdStr, admitPromise);
-        try {
-          await admitPromise;
-        } finally {
-          if (this.#admittingRuns.get(runIdStr) === admitPromise) {
-            this.#admittingRuns.delete(runIdStr);
-          }
-        }
-
-        const transitioned = this.ctx.storage.transactionSync(() => {
-          if (this.#enrollmentEpoch !== expectedEpoch || !this.#machine) return false;
-          const updated = this.ctx.storage.sql
-            .exec<{ run_id: string }>(
-              "UPDATE d7_cloud_do_active_pi_runs SET state = 'submitted' WHERE run_id = ? AND state = 'admitting' RETURNING run_id",
-              runIdStr,
-            )
-            .toArray();
-          return updated.length > 0;
-        });
-        if (!transitioned) {
-          await session.abort(runIdStr).catch(() => false);
-          await this.#setAlarmSource("recovery", Date.now() + 2_000, {
-            preserveRecovery: true,
-          }).catch(() => {});
-          return { text: "", deferred: true };
-        }
-
-        const response = await session.wait(runIdStr);
-        if (response.status !== "done") {
-          const detail = lastFailureDetail;
-          const isAborted = response.reason === "aborted" || response.reason === "cancelled";
-          if (!isAborted) {
-            console.error("[CloudMachineDO] PiDurable turn failed:", {
-              model: target.slug,
-              status: response.status,
-              reason: response.reason,
-              detail,
-            });
-          }
-          return {
-            text:
-              response.text ||
-              (isAborted
-                ? ""
-                : `PiDurable turn ended (${response.reason ?? response.status})${detail ? `: ${detail}` : "."}`),
-            failed: !isAborted,
-            aborted: isAborted,
-          };
-        }
-        return { text: response.text || lastStreamed || "(completed)" };
-      } catch (err) {
-        // Observation or admission errors do not prove Pi failed; keep the durable row at the
-        // queue head and let recovery reconcile by operationId once Pi settles.
-        console.error("[CloudMachineDO] Deferring PiDurable turn reconciliation:", err);
-        await this.#setAlarmSource("recovery", Date.now() + 2_000, {
-          preserveRecovery: true,
-        }).catch(() => {});
-        return { text: "", deferred: true };
-      }
+      const result = await vm.runPi(workspace.workspaceRoot, turn);
+      if (!active()) return { text: "", aborted: true };
+      if (result.exitCode !== 0)
+        return {
+          text:
+            result.stderr ||
+            `Linux Pi exited with ${result.signal !== null ? "signal " + result.signal : "status " + result.exitCode}.`,
+          failed: true,
+        };
+      return { text: result.stdout || "(completed)" };
+    } catch (error) {
+      if (!active()) return { text: "", aborted: true };
+      return { text: error instanceof Error ? error.message : String(error), failed: true };
     } finally {
-      if (this.#activeTurns.get(session.id)?.runId === runIdStr) {
-        this.#activeTurns.delete(session.id);
-      }
-      const currentForThread = this.#activeSessionByThread.get(String(input.threadId));
-      if (currentForThread?.runId === runIdStr) {
-        this.#activeSessionByThread.delete(String(input.threadId));
-      }
-      await watchHandle?.stop().catch(() => {});
+      controller.abort();
+      this.#turnControllers.delete(runIdStr);
     }
   }
 
-  #rehydrateActivePiTurns(): void {
+  async #recoverTurns(machine: CloudMachineRow): Promise<void> {
     const rows = this.ctx.storage.sql
-      .exec<DurablePiRunRow>(
-        "SELECT * FROM d7_cloud_do_active_pi_runs WHERE state IN ('admitting', 'submitted') AND pi_session_id <> '' ORDER BY created_at ASC, rowid ASC",
-      )
+      .exec<QueuedTurnRow>("SELECT * FROM d7_cloud_do_active_pi_runs ORDER BY created_at, rowid")
       .toArray();
+    const blocked = new Set<string>();
     for (const row of rows) {
-      if (this.#activeTurns.has(row.pi_session_id)) continue;
-      const canMutate = row.interaction_mode !== "plan" && row.runtime_mode !== "approval-required";
-      const workspace = this.#resolveThreadWorkspaceSync(row.thread_id);
-      this.#activeTurns.set(row.pi_session_id, {
-        threadId: row.thread_id,
-        runId: row.run_id,
-        piSessionId: row.pi_session_id,
-        canMutate,
-        isLiveCaller: false,
-        workspaceRoot: workspace.workspaceRoot,
-        repoContext: workspace.repoContext,
-      });
-      if (!this.#activeSessionByThread.has(row.thread_id)) {
-        this.#activeSessionByThread.set(row.thread_id, {
-          piSessionId: row.pi_session_id,
-          runId: row.run_id,
-        });
-      }
-    }
-  }
-
-  async #reconcileOrphanedPiRuns(machine: CloudMachineRow): Promise<void> {
-    const rows = this.ctx.storage.sql
-      .exec<DurablePiRunRow>(
-        "SELECT * FROM d7_cloud_do_active_pi_runs ORDER BY created_at ASC, rowid ASC",
-      )
-      .toArray();
-    if (rows.length === 0) return;
-    const rpcCtx = this.#makeRpcContext(machine);
-    const harness = await this.#ensurePiHarness();
-    const blockedThreads = new Set<string>();
-
-    for (const row of rows) {
-      if (blockedThreads.has(row.thread_id)) continue;
-
-      const liveEntry = row.pi_session_id ? this.#activeTurns.get(row.pi_session_id) : undefined;
-      if (
-        (liveEntry?.isLiveCaller && liveEntry.runId === row.run_id) ||
-        this.#runningRunIds.has(row.run_id)
-      ) {
-        blockedThreads.add(row.thread_id);
-        continue;
-      }
-
-      const assistantMessageId = row.assistant_msg_id
-        ? MessageId.make(row.assistant_msg_id)
-        : undefined;
-      const assistantItemId = row.assistant_item_id
-        ? TurnItemId.make(row.assistant_item_id)
-        : undefined;
-
-      try {
-        if (row.state === "cancelling") {
-          if (row.pi_session_id) {
-            await harness
-              .session(row.pi_session_id)
-              .abort(row.run_id)
-              .catch(() => false);
-            const stillPending = await harness.pending({ session: row.pi_session_id });
-            if (stillPending.some((op) => op.operationId === row.run_id)) {
-              // Keep cancelling row and block later turns until Pi confirms operation stopped.
-              blockedThreads.add(row.thread_id);
-              continue;
-            }
-          }
-          await reconcileCloudDoRunCompletion(rpcCtx, {
-            threadId: ThreadId.make(row.thread_id),
-            runId: RunId.make(row.run_id),
-            text: "",
-            status: "interrupted",
-            ...(assistantMessageId ? { assistantMessageId } : {}),
-            ...(assistantItemId ? { assistantItemId } : {}),
-            assistantItemOrdinal: row.assistant_item_ordinal,
-          });
-          if (row.pi_session_id && this.#activeTurns.get(row.pi_session_id)?.runId === row.run_id) {
-            this.#activeTurns.delete(row.pi_session_id);
-          }
-          if (this.#activeSessionByThread.get(row.thread_id)?.runId === row.run_id) {
-            this.#activeSessionByThread.delete(row.thread_id);
-          }
-          continue;
-        }
-
-        if (row.state === "pending") {
-          blockedThreads.add(row.thread_id);
-          this.#pumpThreadQueue(row.thread_id, machine);
-          continue;
-        }
-
-        if (!row.pi_session_id) {
-          // Admitting/submitted row without session ID cannot have been admitted; reset to pending.
-          this.ctx.storage.sql.exec(
-            "UPDATE d7_cloud_do_active_pi_runs SET state = 'pending', pi_session_id = '' WHERE run_id = ? AND state IN ('admitting', 'submitted')",
+      if (blocked.has(row.thread_id)) continue;
+      blocked.add(row.thread_id);
+      if (this.#runningRunIds.has(row.run_id)) continue;
+      const cancelled = row.state === "cancelling";
+      const uncertain =
+        this.#sql
+          .exec(
+            "SELECT 1 FROM d7_cloud_pi_steps WHERE run_id=? AND result IS NULL LIMIT 1",
             row.run_id,
-          );
-          blockedThreads.add(row.thread_id);
-          this.#pumpThreadQueue(row.thread_id, machine);
-          continue;
-        }
-
-        const pendingOps = await harness.pending({ session: row.pi_session_id });
-        if (pendingOps.some((op) => op.operationId === row.run_id)) {
-          // Still running inside PiDurable; block later turns on this thread until it finishes.
-          blockedThreads.add(row.thread_id);
-          continue;
-        }
-        const opResult = await harness
-          .session(row.pi_session_id)
-          .wait(row.run_id, AbortSignal.timeout(1_000));
-        if (opResult.status === "unanswered" && opResult.reason === "not_found") {
-          // Crash occurred before PiDurable admitted the operation; resume from persisted intent.
-          this.ctx.storage.sql.exec(
-            "UPDATE d7_cloud_do_active_pi_runs SET state = 'pending', pi_session_id = '' WHERE run_id = ? AND state IN ('admitting', 'submitted')",
-            row.run_id,
-          );
-          if (this.#activeTurns.get(row.pi_session_id)?.runId === row.run_id) {
-            this.#activeTurns.delete(row.pi_session_id);
-          }
-          if (this.#activeSessionByThread.get(row.thread_id)?.runId === row.run_id) {
-            this.#activeSessionByThread.delete(row.thread_id);
-          }
-          blockedThreads.add(row.thread_id);
-          this.#pumpThreadQueue(row.thread_id, machine);
-          continue;
-        }
-        let status: "completed" | "failed" | "interrupted";
-        let finalText = opResult.text ?? "";
-        if (opResult.status === "done") {
-          status = "completed";
-        } else if (opResult.reason === "aborted" || opResult.reason === "cancelled") {
-          status = "interrupted";
-        } else {
-          status = "failed";
-          if (!finalText) {
-            finalText = `PiDurable turn ended (${opResult.reason ?? opResult.status}).`;
-          }
-        }
-        await reconcileCloudDoRunCompletion(rpcCtx, {
+          )
+          .toArray().length > 0;
+      if (!uncertain && (row.state === "pending" || row.state === "linux")) {
+        this.ctx.storage.sql.exec(
+          "UPDATE d7_cloud_do_active_pi_runs SET state='pending' WHERE run_id=?",
+          row.run_id,
+        );
+      } else {
+        // An old submission or a tool with an unknown outcome must never be run twice.
+        await reconcileCloudDoRunCompletion(this.#makeRpcContext(machine), {
           threadId: ThreadId.make(row.thread_id),
           runId: RunId.make(row.run_id),
-          text: finalText,
-          status,
-          ...(assistantMessageId ? { assistantMessageId } : {}),
-          ...(assistantItemId ? { assistantItemId } : {}),
+          text: cancelled
+            ? ""
+            : "Cloud execution was interrupted. Check the last action before retrying.",
+          status: cancelled ? "interrupted" : "failed",
+          ...(row.assistant_msg_id
+            ? { assistantMessageId: MessageId.make(row.assistant_msg_id) }
+            : {}),
+          ...(row.assistant_item_id
+            ? { assistantItemId: TurnItemId.make(row.assistant_item_id) }
+            : {}),
           assistantItemOrdinal: row.assistant_item_ordinal,
         });
-        if (this.#activeTurns.get(row.pi_session_id)?.runId === row.run_id) {
-          this.#activeTurns.delete(row.pi_session_id);
-        }
-        if (this.#activeSessionByThread.get(row.thread_id)?.runId === row.run_id) {
-          this.#activeSessionByThread.delete(row.thread_id);
-        }
-      } catch {
-        // Keep thread blocked and let the dedicated recovery alarm retry on the next tick.
-        blockedThreads.add(row.thread_id);
       }
+      this.#pumpThreadQueue(row.thread_id, machine);
     }
   }
 
@@ -2755,37 +2395,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   override async alarm(): Promise<void> {
-    const now = Date.now();
     const machine = this.#machine;
     if (!machine) return;
-
-    const hasPiAlarm =
-      this.ctx.storage.sql
-        .exec<{ source: string }>(
-          "SELECT source FROM d7_cloud_do_alarm_sources WHERE source = 'pi' AND due_at <= ?",
-          now,
-        )
-        .toArray().length > 0;
-    const hasActivePiRuns =
-      this.ctx.storage.sql
-        .exec<{ run_id: string }>("SELECT run_id FROM d7_cloud_do_active_pi_runs LIMIT 1")
-        .toArray().length > 0;
-
-    if (this.#lifecycle || hasPiAlarm || hasActivePiRuns) {
-      this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'pi'");
-      // Rehydrate active turn contexts BEFORE Lifecycle runs any resumed tools.
-      this.#rehydrateActivePiTurns();
-      await this.#ensurePiHarness();
-      await this.#lifecycle!.alarm();
-    }
 
     this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'agent_loop'");
     await this.#agentLoop.stepNext();
 
     this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'recovery'");
-    if (hasActivePiRuns) {
-      await this.#reconcileOrphanedPiRuns(machine);
-    }
+    await this.#recoverTurns(machine);
     await this.#reconcileUndeliveredUserAnswers(machine);
     await runDueCloudScheduledTasks({
       sql: this.#sql,
@@ -3646,14 +3263,11 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
         return { relativePath: cleanRel };
       },
-      runTurn: (turnInput) => this.#runPiDurableTurn(turnInput),
+      runTurn: (turnInput) => this.#runLinuxTurn(turnInput),
       canExecuteTurn: (runId) => this.#canExecuteTurn(String(runId)),
       isTurnAdmitted: (runId) => {
         const row = this.#readPendingTurnRow(String(runId));
-        return (
-          row !== null &&
-          (row.state === "admitting" || row.state === "submitted" || row.state === "cancelling")
-        );
+        return row !== null && (row.state === "linux" || row.state === "cancelling");
       },
       enqueueDurableTurn: (intent) => this.#pumpThreadQueue(String(intent.threadId), machine),
       onTurnCommitted: (intent) => {
@@ -3700,15 +3314,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         const claimed = this.ctx.storage.transactionSync(() => {
           const row = runId
             ? this.ctx.storage.sql
-                .exec<{ run_id: string; pi_session_id: string; state: string }>(
-                  "SELECT run_id, pi_session_id, state FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? AND run_id = ?",
+                .exec<{ run_id: string }>(
+                  "SELECT run_id FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? AND run_id = ?",
                   String(threadId),
                   String(runId),
                 )
                 .toArray()[0]
             : this.ctx.storage.sql
-                .exec<{ run_id: string; pi_session_id: string; state: string }>(
-                  "SELECT run_id, pi_session_id, state FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
+                .exec<{ run_id: string }>(
+                  "SELECT run_id FROM d7_cloud_do_active_pi_runs WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
                   String(threadId),
                 )
                 .toArray()[0];
@@ -3721,29 +3335,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         });
         if (!claimed) return false;
 
-        if (claimed.state === "pending") {
-          // Claimed before 'admitting'; #runPiDurableTurn cannot call session.submit().
-          return true;
-        }
-        const inFlightAdmit = this.#admittingRuns.get(claimed.run_id);
-        if (inFlightAdmit) {
-          await inFlightAdmit.catch(() => {});
-        }
-        if (!claimed.pi_session_id) {
-          return true;
-        }
-        const harness = await this.#ensurePiHarness();
-        await harness
-          .session(claimed.pi_session_id)
-          .abort(claimed.run_id)
-          .catch(() => false);
-        const stillPending = await harness.pending({ session: claimed.pi_session_id });
-        if (stillPending.some((op) => op.operationId === claimed.run_id)) {
-          await this.#setAlarmSource("recovery", Date.now() + 2_000, {
-            preserveRecovery: true,
-          }).catch(() => {});
-          return false;
-        }
+        this.#turnControllers.get(claimed.run_id)?.abort();
         return true;
       },
       onThreadLifecycle: (event) => {

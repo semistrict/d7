@@ -7,6 +7,7 @@ import {
   encodeGitHubRefPath,
   generateRandomCladefsCellId,
 } from "./cell-id.ts";
+import { createPiCommand } from "./pi-command.ts";
 import { streamExtractTarArchive, type ExtractedTarFile } from "./tar.ts";
 
 const CROCKFORD_RE = /^[0-9a-hjkmnp-tv-z]{13}$/;
@@ -193,5 +194,58 @@ describe("streamExtractTarArchive", () => {
 
     expect(res.exceededArchiveLimit).toBe(true);
     expect(res.fileCount).toBe(0);
+  });
+});
+
+describe("Linux Pi processes", () => {
+  it("cancels guest commands when the Pi process goes away and releases the machine for the next run", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const ended = Promise.withResolvers<{ type: "signal"; signal: number }>();
+    const events: string[] = [];
+    const command = createPiCommand(
+      {
+        async run(io) {
+          if (io.pid === 43) return 0;
+          const child = io.bash(1, "sleep 60", io.write);
+          await io.closed();
+          expect(await child).toBe(137);
+          return 130;
+        },
+      },
+      () => ({
+        spawn: async (_file, _args, { signal }) => ({
+          pid: 44,
+          stdin: new WritableStream({ close: () => started.resolve(signal) }),
+          stdout: new ReadableStream({ start: (stream) => stream.close() }),
+          stderr: new ReadableStream({ start: (stream) => stream.close() }),
+          ended: ended.promise,
+          kill(name) {
+            events.push(name);
+            ended.resolve({ type: "signal", signal: 9 });
+          },
+          async close() {
+            events.push("close");
+          },
+        }),
+      }),
+    );
+    const context = (pid: number, signal: AbortSignal) => ({
+      args: ["--mode", "rpc"],
+      pid,
+      cwd: "/home/agent/workspace",
+      stdin: new ReadableStream<Uint8Array>(),
+      stdout: new WritableStream<Uint8Array | string>(),
+      stderr: new WritableStream<Uint8Array | string>(),
+      signal,
+    });
+    const process = new AbortController();
+    const first = command(context(42, process.signal));
+    const childSignal = await started.promise;
+    expect(childSignal.aborted).toBe(false);
+    process.abort();
+    expect(childSignal.aborted).toBe(true);
+    expect(await command(context(43, new AbortController().signal))).toBe(0);
+    expect(await first).toBe(130);
+    expect(events).toEqual(["SIGKILL", "close"]);
   });
 });
