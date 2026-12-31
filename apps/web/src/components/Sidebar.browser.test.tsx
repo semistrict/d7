@@ -377,6 +377,10 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
 
+  // A coordinator can be known only through the workstream summary.
+  const coordinator = screen.getByText("Thread 0").first().element().closest("[data-thread-item]");
+  expect(coordinator?.querySelector('[aria-label="Alpha launch"]')).toBeTruthy();
+
   await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
   await expect.element(page.getByPlaceholder("Search workstreams and projects...")).toBeVisible();
   await page.getByRole("option", { name: "Alpha launch" }).click();

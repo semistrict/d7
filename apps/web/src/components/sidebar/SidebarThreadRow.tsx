@@ -144,6 +144,8 @@ import {
 } from "../Sidebar.snooze";
 import { useQuietThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
+import { useThreadWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
 import { PersistentAgentAvatar } from "../PersistentAgentAvatar";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -320,6 +322,39 @@ export function SidebarProviderStack(props: {
   );
 }
 
+export function SidebarProjectIcon({
+  threadId,
+  project,
+  fallbackProjects,
+  className,
+}: {
+  threadId: string;
+  project: ProjectFaviconProject;
+  fallbackProjects: ReadonlyArray<ProjectFaviconProject>;
+  className?: string;
+}) {
+  const primary = useThreadWorkstreams(threadId)[0];
+  const icon = (
+    <ProjectFavicon
+      project={project}
+      fallbackProjects={fallbackProjects}
+      className={cn(primary ? "absolute -top-0.5 left-0 size-3" : "size-4 shrink-0", className)}
+    />
+  );
+  if (!primary) return icon;
+  return (
+    <span className="relative size-4 shrink-0">
+      {icon}
+      <WorkstreamAvatar
+        workstreamId={primary.id}
+        name={primary.title}
+        size={12}
+        className="absolute -right-0.5 -bottom-0.5 size-3 rounded-[25%] outline outline-sidebar"
+      />
+    </span>
+  );
+}
+
 function SidebarThreadTooltip({
   thread,
   project,
@@ -355,6 +390,7 @@ function SidebarThreadTooltip({
   terminalProcessCount: number;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
+  const workstreams = useThreadWorkstreams(thread.id);
   const worktreePath = thread.worktreePath?.trim();
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)
@@ -410,6 +446,14 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
+        {workstreams.map((workstream) => (
+          <div key={workstream.id} className="flex min-w-0 items-center gap-2">
+            <WorkstreamAvatar workstreamId={workstream.id} size={12} className="size-3" />
+            <div className="truncate text-foreground/75" dir={textDirection(workstream.title)}>
+              {workstream.title}
+            </div>
+          </div>
+        ))}
         {environmentLabel ? (
           <div className="flex min-w-0 items-center gap-2">
             <EnvironmentMachineIcon
@@ -1675,13 +1719,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       />
     ) : null;
   const projectFavicon = props.project ? (
-    <ProjectFavicon
+    <SidebarProjectIcon
+      threadId={thread.id}
       project={props.project}
       fallbackProjects={projectIconFallbacks}
       className={cn(
-        "size-4 shrink-0",
-        variant === "outline" &&
-          variantAction === "unsettle" &&
+        ((variant === "outline" && variantAction === "unsettle") ||
+          (variant === "slim" && (!props.isActive || variantAction === "unsettle"))) &&
           `transition-opacity ${DIMMED_PROJECT_ICON_CLASS_NAME}`,
       )}
     />
@@ -2105,27 +2149,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : persistentAgentAvatar !== null ? (
-              persistentAgentAvatar
-            ) : !shows("projectIcon") ? null : (
-              <span
-                className={cn(
-                  "flex shrink-0 items-center transition-opacity",
-                  (!props.isActive || variantAction === "unsettle") &&
-                    DIMMED_PROJECT_ICON_CLASS_NAME,
-                )}
-              >
-                {props.project ? (
-                  <ProjectFavicon
-                    project={props.project}
-                    fallbackProjects={projectIconFallbacks}
-                    className="size-4"
-                  />
-                ) : null}
-              </span>
-            )}
-            {outline && shows("projectIcon") ? (persistentAgentAvatar ?? projectFavicon) : null}
-            {inFolder && (!outline || !shows("projectIcon")) ? persistentAgentAvatar : null}
+            {persistentAgentAvatar ??
+              ((variant === "slim" || outline) && shows("projectIcon") ? projectFavicon : null)}
             {questionBadgeIndicator}
             {draftIndicator}
             {title}
@@ -2674,11 +2699,12 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             size={16}
           />
         ) : props.project ? (
-          <ProjectFavicon
+          <SidebarProjectIcon
+            threadId={thread.id}
             project={props.project}
             fallbackProjects={projectIconFallbacks}
             className={cn(
-              "size-4 shrink-0 transition-opacity",
+              "transition-opacity",
               props.isSettled &&
                 !props.isRouteActive &&
                 !props.isHighlighted &&

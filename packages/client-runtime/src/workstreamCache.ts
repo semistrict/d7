@@ -1,5 +1,6 @@
 import { isClosedWorkstreamStatus, WORKSTREAM_SYNC_BATCH } from "@t3tools/contracts/workstreams";
 import { createIndexedDbQueryCache, type QueryCacheAdapter } from "@lunora/client";
+import { resolveWorkstreamThreadIds } from "./workstreams.ts";
 import type {
   WorkstreamDetail,
   WorkstreamSummary,
@@ -290,6 +291,11 @@ export class WorkstreamCache {
   hydrated = false;
   readonly details = new Map<string, WorkstreamDetailState>();
   private _detailsSnapshot: ReadonlyMap<string, WorkstreamDetailState> | null = null;
+  private threadIndex?: {
+    list: readonly WorkstreamSummary[];
+    details: ReadonlyMap<string, WorkstreamDetailState>;
+    byThread: Map<string, WorkstreamSummary[]>;
+  };
   private rawList: readonly WorkstreamSummary[] = [];
   private readonly rawDetails = new Map<string, WorkstreamDetailState>();
   private readonly optimisticLayers = new Map<
@@ -323,6 +329,28 @@ export class WorkstreamCache {
       this._detailsSnapshot = new Map(this.details);
     }
     return this._detailsSnapshot;
+  }
+
+  // Invert the sidebar filter once per snapshot, not once per visible thread.
+  forThread(threadId: string): readonly WorkstreamSummary[] | undefined {
+    const details = this.detailsSnapshot;
+    if (this.threadIndex?.list !== this.list || this.threadIndex.details !== details) {
+      const byThread = new Map<string, WorkstreamSummary[]>();
+      for (const workstream of this.list) {
+        const ids = resolveWorkstreamThreadIds({
+          workstreamId: workstream.id,
+          workstream,
+          detail: details.get(workstream.id)?.detail,
+        });
+        for (const id of ids) {
+          const entries = byThread.get(id);
+          if (entries) entries.push(workstream);
+          else byThread.set(id, [workstream]);
+        }
+      }
+      this.threadIndex = { list: this.list, details, byThread };
+    }
+    return this.threadIndex.byThread.get(threadId);
   }
 
   private key(id: string) {
