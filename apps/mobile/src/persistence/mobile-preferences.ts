@@ -1,3 +1,7 @@
+import {
+  mobilePreferenceAccount,
+  syncMobilePreferences,
+} from "@t3tools/client-runtime/cloud-preferences";
 import { ThreadSwipePreferences } from "@t3tools/client-runtime/state/thread-list";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
@@ -34,8 +38,10 @@ import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
 
-const PREFERENCES_KEY = "t3code.preferences";
-const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";
+const PREFERENCES_KEY = mobilePreferenceAccount
+  ? `d7.preferences.${mobilePreferenceAccount}`
+  : "t3code.preferences";
+const PREFERENCES_FALLBACK_KEY = PREFERENCES_KEY + ".fallback";
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 export { PullRequestListControls, PullRequestSavedView };
@@ -789,11 +795,21 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   });
 
   const loadUnlocked = Effect.suspend(() =>
-    clean === null ? readUnlocked : Effect.succeed(clean),
+    clean === null || mobilePreferenceAccount ? readUnlocked : Effect.succeed(clean),
   );
 
+  const refresh = Effect.gen(function* () {
+    const current = yield* loadUnlocked;
+    if (!mobilePreferenceAccount) return current;
+    const patch = yield* Effect.promise(() => syncMobilePreferences(current));
+    if (!patch) return current;
+    const next = sanitizePreferences({ ...current, ...patch });
+    yield* saveJson(yield* encode(PREFERENCES_KEY, next));
+    return next;
+  });
+
   const load = lock
-    .withPermits(1)(loadUnlocked)
+    .withPermits(1)(refresh)
     .pipe(Effect.mapError((cause) => new MobilePreferencesLoadError({ cause })));
 
   const update = Effect.fn("MobilePreferencesStore.update")(
@@ -811,6 +827,9 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
             const payload = yield* encode(PREFERENCES_KEY, next);
             clean = null;
             const savedToDatabase = yield* saveJson(payload, undefined, wasClean);
+            if (mobilePreferenceAccount) {
+              yield* Effect.promise(() => syncMobilePreferences(next, current));
+            }
             if (wasClean && savedToDatabase) {
               const stored = parsePayload(payload);
               clean = stored === null ? null : sanitizePreferences(stored);

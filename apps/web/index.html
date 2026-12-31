@@ -17,9 +17,11 @@
         const DARK_BACKGROUND = "#000000";
         const CUSTOM_THEMES_STORAGE_KEY = "t3code:themes:v1";
         const ENVIRONMENT_THEMES_STORAGE_KEY = "t3code:environment-themes:v1";
-        const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "t3code:theme-follow-system";
-        const THEME_APPEARANCE_MODE_STORAGE_KEY = "t3code:theme-appearance-mode";
-        const THEME_HALVES_STORAGE_KEY = "t3code:theme-halves:v1";
+        const account = window.__D7_RELAY__?.accountId;
+        const themePrefix = account ? `d7:${account}:` : "";
+        const THEME_FOLLOW_SYSTEM_STORAGE_KEY = themePrefix + "t3code:theme-follow-system";
+        const THEME_APPEARANCE_MODE_STORAGE_KEY = themePrefix + "t3code:theme-appearance-mode";
+        const THEME_HALVES_STORAGE_KEY = themePrefix + "t3code:theme-halves:v1";
         const SPLASH_COLORS = {
           light: {
             background: "#ffffff",
@@ -220,7 +222,28 @@
         };
 
         try {
-          const storedTheme = window.localStorage.getItem("t3code:theme");
+          // Before relay startup replaces the owner, claim the old unscoped selection only for its last owner.
+          if (account) {
+            const ownerKey = "d7:legacy-theme-owner";
+            const owner =
+              localStorage.getItem(ownerKey) ?? localStorage.getItem("d7:relay-owner") ?? "";
+            localStorage.setItem(ownerKey, owner);
+            if (owner === JSON.stringify([window.location.origin, account])) {
+              for (const key of [
+                "t3code:theme",
+                "t3code:theme-follow-system",
+                "t3code:theme-appearance-mode",
+                "t3code:theme-halves:v1",
+              ]) {
+                const value = localStorage.getItem(key);
+                if (value !== null && localStorage.getItem(themePrefix + key) === null) {
+                  localStorage.setItem(themePrefix + key, value);
+                }
+              }
+              localStorage.setItem(ownerKey, "");
+            }
+          }
+          const storedTheme = window.localStorage.getItem(themePrefix + "t3code:theme");
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           const LEGACY_THEME_IDS = {
             "t3-chat-dark": "t3-chat",

@@ -104,9 +104,13 @@ const OCEAN_THEME_ID = "ocean" as const;
 const EMBER_THEME_ID = "ember" as const;
 const IRIS_THEME_ID = "iris" as const;
 export const CUSTOM_THEMES_STORAGE_KEY = "t3code:themes:v1";
-export const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "t3code:theme-follow-system";
-export const THEME_APPEARANCE_MODE_STORAGE_KEY = "t3code:theme-appearance-mode";
-export const THEME_HALVES_STORAGE_KEY = "t3code:theme-halves:v1";
+const themeAccount = (globalThis as { __D7_RELAY__?: { accountId: string } }).__D7_RELAY__
+  ?.accountId;
+const themePrefix = themeAccount ? `d7:${themeAccount}:` : "";
+export const THEME_STORAGE_KEY = themePrefix + "t3code:theme";
+export const THEME_FOLLOW_SYSTEM_STORAGE_KEY = themePrefix + "t3code:theme-follow-system";
+export const THEME_APPEARANCE_MODE_STORAGE_KEY = themePrefix + "t3code:theme-appearance-mode";
+export const THEME_HALVES_STORAGE_KEY = themePrefix + "t3code:theme-halves:v1";
 const ENVIRONMENT_THEMES_STORAGE_KEY = "t3code:environment-themes:v1";
 
 const LEGACY_T3_CHAT_DARK_THEME_ID = "t3-chat-dark";

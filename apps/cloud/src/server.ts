@@ -499,8 +499,8 @@ export default {
               accountId: session.userId,
             }).replaceAll("<", "\\u003c");
             html = html.replace(
-              "</head>",
-              () => `<script>window.__D7_RELAY__=${config};</script></head>`,
+              /<head\b[^>]*>/i,
+              (head) => `${head}<script>window.__D7_RELAY__=${config};</script>`,
             );
           }
           const headers = new Headers(assetRes.headers);

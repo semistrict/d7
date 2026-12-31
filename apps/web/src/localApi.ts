@@ -9,6 +9,7 @@ import { getMessages, msg } from "gt-react";
 import { isWebUrl } from "@t3tools/shared/url";
 import { requestConfirmDialog } from "./confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
+import { readCloudTheme } from "./hooks/useTheme";
 import { syncBrowserPreferences } from "./clientPersistenceStorage";
 import { canMountHostFolders, rekernel } from "./rekernel/bridge";
 
@@ -82,7 +83,7 @@ export function createLocalApi(): LocalApi {
         if (window.desktopBridge) {
           return window.desktopBridge.getClientSettings();
         }
-        return syncBrowserPreferences();
+        return syncBrowserPreferences(undefined, readCloudTheme);
       },
       setClientSettings: async (settings) => {
         if (window.desktopBridge) {

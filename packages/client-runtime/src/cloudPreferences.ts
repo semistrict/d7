@@ -76,6 +76,13 @@ export async function syncCloudPreferences(
   }
 }
 
+// Only the hosted mobile site has a Dockyard browser session. Its old cache has no account identity.
+export const mobilePreferenceAccount = (globalThis as { __D7_RELAY__?: { accountId: string } })
+  .__D7_RELAY__?.accountId;
+export const mobilePreferenceStorageKey = mobilePreferenceAccount
+  ? `d7:mobile:preferences:${mobilePreferenceAccount}`
+  : "t3mobile:preferences:v2";
+
 const mobileNames = {
   language: "language",
   usageLimitsShowUsed: "usageLimitsShowUsed",
@@ -94,7 +101,7 @@ const mobileNames = {
   sidebarWorkingShelfEnabled: "workingShelfEnabled",
 } as const satisfies Partial<Record<keyof CloudPreferences, string>>;
 
-export function mobileCloudPreferences(preferences: Record<string, unknown>) {
+function mobileCloudPreferences(preferences: Record<string, unknown>) {
   return decode(
     Object.fromEntries(
       Object.entries(mobileNames).flatMap(([key, name]) =>
@@ -104,10 +111,33 @@ export function mobileCloudPreferences(preferences: Record<string, unknown>) {
   );
 }
 
-export function mobilePreferencePatch(remote: CloudPreferences) {
+function mobilePreferencePatch(remote: CloudPreferences) {
   return Object.fromEntries(
     Object.entries(mobileNames).flatMap(([key, name]) =>
       Object.hasOwn(remote, key) ? [[name, remote[key as keyof CloudPreferences]]] : [],
     ),
   );
+}
+
+export async function syncMobilePreferences(current: object, previous?: object) {
+  if (!mobilePreferenceAccount) return null;
+  try {
+    const local = mobileCloudPreferences({ ...current });
+    if (previous)
+      queueCloudPreferences(
+        mobilePreferenceStorageKey,
+        local,
+        mobileCloudPreferences({ ...previous }),
+      );
+    const remote = await syncCloudPreferences(
+      mobilePreferenceAccount,
+      mobilePreferenceStorageKey,
+      local,
+      !previous,
+    );
+    return remote ? mobilePreferencePatch(remote) : null;
+  } catch {
+    // Private browsers can deny access to the preferences cache.
+    return null;
+  }
 }

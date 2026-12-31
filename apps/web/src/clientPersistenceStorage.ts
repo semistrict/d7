@@ -17,7 +17,10 @@ const CLIENT_SETTINGS_STORAGE_KEY = account
   ? `d7:preferences:${account}`
   : "t3code:client-settings:v1";
 
-export async function syncBrowserPreferences(settings?: ClientSettings) {
+export async function syncBrowserPreferences(
+  settings?: ClientSettings,
+  readTheme?: () => Pick<ClientSettings, "themeSelection">,
+) {
   if (!account && settings) {
     writeBrowserClientSettings(settings);
     return settings;
@@ -36,7 +39,7 @@ export async function syncBrowserPreferences(settings?: ClientSettings) {
   const remote = await syncCloudPreferences(
     account,
     CLIENT_SETTINGS_STORAGE_KEY,
-    local ?? {},
+    { ...readTheme?.(), ...local },
     !settings,
   );
   // The settings store publishes refreshes. A save only acknowledges its own edits.
