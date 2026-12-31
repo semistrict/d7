@@ -1134,6 +1134,19 @@ describe("CloudMachineDO", () => {
         };
       },
       deleteWorkstreamItem: async () => ({ itemId: "item_1", workstream: { id: "ws_1" } }),
+      moveWorkstreamItems: async (
+        _sourceWsId: string,
+        input: { destinationWorkstreamId: string; itemIds: ReadonlyArray<string> },
+      ) => ({
+        ok: true,
+        movedItems: input.itemIds.map((id) => ({
+          id,
+          workstreamId: input.destinationWorkstreamId,
+        })),
+        clearedDependencyItemIds: [],
+        sourceWorkstream: { id: "ws_1" },
+        destinationWorkstream: { id: input.destinationWorkstreamId },
+      }),
       unlinkWorkstreamThread: async () => ({ threads: [], workstream: { id: "ws_1" } }),
       suggestTask: async (input: { title: string }) => ({
         item: { id: "item_sug", title: input.title },
@@ -1192,6 +1205,7 @@ describe("CloudMachineDO", () => {
     for (const required of [
       "d7_create_workstream",
       "d7_delete_workstream",
+      "d7_move_workstream_items",
       "d7_delete_workstream_item",
       "d7_unlink_workstream_thread",
       "d7_suggest_task",
@@ -1231,6 +1245,24 @@ describe("CloudMachineDO", () => {
     );
     expect(rolloutRes.isError).toBeUndefined();
     expect(createdItems).toEqual(["Stage 10%", "Stage 100%"]);
+
+    const moveTool = wsExt.tools!.find((t) => t.name === "d7_move_workstream_items")!;
+    const moveRes = await moveTool.execute(
+      {
+        sourceWorkstreamId: "ws_1",
+        destinationWorkstreamId: "ws_2",
+        itemIds: ["item_1", "item_2"],
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(moveRes.isError).toBeUndefined();
+    expect(JSON.parse(firstOutputText(moveRes as never))).toMatchObject({
+      movedItems: [
+        { id: "item_1", workstreamId: "ws_2" },
+        { id: "item_2", workstreamId: "ws_2" },
+      ],
+    });
 
     // 2. Cron helper computes exact next UTC minute.
     const nextCron = computeNextCronRunAt("30 9 * * *", Date.UTC(2026, 0, 1, 9, 0, 0));

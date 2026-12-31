@@ -22,6 +22,7 @@ import {
   formatWorkstreamCoordinatorName,
   workstreamCoordinatorAvatarSeed,
   type WorkstreamCoordinatorModelSelection,
+  type WorkstreamItemMoveDependencyMode,
   type WorkstreamPersistentAgentInput,
   type WorkstreamTaskPriority,
 } from "@t3tools/contracts/workstreams";
@@ -167,6 +168,12 @@ export interface DockyardReorderWorkstreamTasksPayload {
   readonly beforeTaskId?: string | undefined;
   readonly afterTaskId?: string | undefined;
   readonly position?: "top" | "bottom" | undefined;
+}
+
+export interface DockyardMoveWorkstreamItemsPayload {
+  readonly destinationWorkstreamId: string;
+  readonly itemIds: ReadonlyArray<string>;
+  readonly onDependencyConflict?: WorkstreamItemMoveDependencyMode | undefined;
 }
 
 export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
@@ -565,6 +572,10 @@ export class DockyardTaskClient extends Context.Service<
     readonly reorderWorkstreamTasks: (
       workstreamId: string,
       payload: DockyardReorderWorkstreamTasksPayload,
+    ) => DockyardReply;
+    readonly moveWorkstreamItems: (
+      sourceWorkstreamId: string,
+      payload: DockyardMoveWorkstreamItemsPayload,
     ) => DockyardReply;
     readonly runTaskAction: (
       workstreamId: string,
@@ -1214,6 +1225,15 @@ const make = Effect.gen(function* () {
         return yield* requestJson(
           "POST",
           workstreamPath(workstreamId, "tasks", "reorder"),
+          payload,
+        );
+      },
+    ),
+    moveWorkstreamItems: Effect.fn("DockyardTaskClient.moveWorkstreamItems")(
+      function* (sourceWorkstreamId, payload) {
+        return yield* requestJson(
+          "POST",
+          workstreamPath(sourceWorkstreamId, "items", "move"),
           payload,
         );
       },

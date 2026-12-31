@@ -894,6 +894,65 @@ export async function handleDockyardMultiplayerRoutes(
     );
   }
 
+  // POST /api/dockyard/workstreams/:id/items/move
+  const wsMoveItemsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/items\/move$/.exec(pathname);
+  if (wsMoveItemsMatch?.[1]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(wsMoveItemsMatch[1]);
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ error: "Invalid JSON body." }, 400);
+    }
+    const destinationWorkstreamId =
+      typeof body.destinationWorkstreamId === "string" ? body.destinationWorkstreamId.trim() : "";
+    if (!destinationWorkstreamId) {
+      return json({ error: "destinationWorkstreamId must be a non-empty string." }, 400);
+    }
+    const itemIds = parseStringArray(body.itemIds);
+    if (!itemIds || itemIds.length === 0) {
+      return json({ error: "itemIds must be a non-empty array of strings." }, 400);
+    }
+    if (
+      body.onDependencyConflict !== undefined &&
+      body.onDependencyConflict !== null &&
+      body.onDependencyConflict !== "reject" &&
+      body.onDependencyConflict !== "clear"
+    ) {
+      return json({ error: 'onDependencyConflict must be "reject" or "clear".' }, 400);
+    }
+    const result = await orgDo.moveWorkstreamItems(
+      wsId,
+      {
+        destinationWorkstreamId,
+        itemIds,
+        ...(body.onDependencyConflict !== undefined
+          ? { onDependencyConflict: body.onDependencyConflict as "reject" | "clear" | null }
+          : {}),
+      },
+      {
+        userId: session.userId,
+        displayName,
+        avatarUrl: session.avatarUrl,
+        isAdmin: session.isAdmin,
+      },
+      source,
+      eventOrigin,
+    );
+    if (!result.ok) {
+      return json({ error: result.error }, result.status);
+    }
+    return json(
+      {
+        movedItems: result.movedItems,
+        clearedDependencyItemIds: result.clearedDependencyItemIds,
+        sourceWorkstream: result.sourceWorkstream,
+        destinationWorkstream: result.destinationWorkstream,
+      },
+      200,
+    );
+  }
+
   // POST /api/dockyard/workstreams/:id/items
   const wsItemsMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/items$/.exec(pathname);
   if (wsItemsMatch?.[1]) {

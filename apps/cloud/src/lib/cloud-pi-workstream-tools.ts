@@ -601,13 +601,67 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       ),
   });
 
+  const moveWorkstreamItems = defineTool({
+    name: "d7_move_workstream_items",
+    description:
+      "Atomically move one or more tasks, checks, or notes from one Dockyard 7 workstream to another, preserving IDs, status, provenance, claims, and schedules.",
+    replay: "unsafe",
+    parameters: obj({
+      sourceWorkstreamId: str({ description: "Source workstream ID." }),
+      destinationWorkstreamId: str({ description: "Destination workstream ID." }),
+      itemIds: arr(str(), { description: "Item IDs (tasks, checks, or notes) to move." }),
+      onDependencyConflict: opt(
+        union([lit("reject"), lit("clear")], {
+          description:
+            "How to handle cross-workstream dependsOnTaskId links: 'reject' (default) or 'clear'.",
+        }),
+      ),
+    }),
+    execute: (args, api) =>
+      runTool(
+        "d7_move_workstream_items",
+        args,
+        async (conversationId) => {
+          const caller = await resolveOrgCaller(host, conversationId);
+          requireWrite(caller);
+          const moved = await caller.org.moveWorkstreamItems(
+            args.sourceWorkstreamId,
+            {
+              destinationWorkstreamId: args.destinationWorkstreamId,
+              itemIds: args.itemIds,
+              ...(args.onDependencyConflict !== undefined
+                ? { onDependencyConflict: args.onDependencyConflict }
+                : {}),
+            },
+            {
+              userId: caller.owner,
+              displayName: caller.displayName,
+              avatarUrl: caller.avatarUrl,
+              isAdmin: caller.isAdmin,
+            },
+            caller.watcher,
+          );
+          if (!moved.ok) throw new Error(moved.error);
+          return {
+            movedItems: moved.movedItems,
+            clearedDependencyItemIds: moved.clearedDependencyItemIds,
+            sourceWorkstream: moved.sourceWorkstream,
+            destinationWorkstream: moved.destinationWorkstream,
+          };
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
+  });
+
   const linkWorkstreamThread = defineTool({
     name: "d7_link_workstream_thread",
-    description: "Link this thread (or specified thread IDs) into a Dockyard 7 workstream.",
+    description:
+      "Link this thread (or specified thread IDs) into a Dockyard 7 workstream. Pass move=true to unlink them from other workstreams.",
     replay: "unsafe",
     parameters: obj({
       workstreamId: str({ description: "Workstream ID." }),
       threadIds: opt(arr(str(), { description: "Optional thread IDs (defaults to this thread)." })),
+      move: opt(bool({ description: "Also unlink them from every other workstream." })),
     }),
     execute: (args, api) =>
       runTool(
@@ -620,6 +674,12 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
             args.threadIds && args.threadIds.length > 0 ? args.threadIds : [caller.threadId];
           let last: unknown = null;
           for (const id of ids) {
+            const others =
+              args.move === true && typeof caller.org.getThreadWorkstreamContext === "function"
+                ? (await caller.org.getThreadWorkstreamContext(id, caller.viewer))
+                    .map((ws) => ws.workstreamId)
+                    .filter((wsId) => wsId !== args.workstreamId)
+                : [];
             last = await caller.org.linkWorkstreamThread(
               args.workstreamId,
               {
@@ -631,6 +691,9 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
               caller.viewer,
               caller.watcher,
             );
+            for (const otherId of others) {
+              await caller.org.unlinkWorkstreamThread(otherId, id, caller.viewer, caller.watcher);
+            }
           }
           return last ?? { linked: ids };
         },
@@ -1384,6 +1447,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       deleteWorkstream,
       addWorkstreamItem,
       updateWorkstreamItem,
+      moveWorkstreamItems,
       deleteWorkstreamItem,
       linkWorkstreamThread,
       unlinkWorkstreamThread,
@@ -1409,7 +1473,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       section("dockyard-workstreams", () =>
         [
           "You are running inside Dockyard Cloud (a Cloudflare Durable Object with a persistent Linux 7.4 + CladeFS environment), independently of the user's desktop app.",
-          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_watch_workstream`, `d7_unwatch_workstream`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
+          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_move_workstream_items`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_watch_workstream`, `d7_unwatch_workstream`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
           "When acting as a workstream coordinator, call `d7_watch_workstream`, `d7_list_workstream_events`, and `d7_save_coordinator_state` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
         ].join("\n"),
       ),

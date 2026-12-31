@@ -31,6 +31,10 @@ const MAX_WORKSTREAM_TASK_TAG_CHARS = 64;
 export const MAX_WORKSTREAM_TASK_PROJECT_REPOS = 12;
 const MAX_WORKSTREAM_TASK_PROJECT_REPO_CHARS = 200;
 export const MAX_WORKSTREAM_TASK_REORDER_IDS = 500;
+export const MAX_WORKSTREAM_ITEM_MOVE_IDS = 100;
+export const WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES = ["reject", "clear"] as const;
+export type WorkstreamItemMoveDependencyMode =
+  (typeof WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES)[number];
 
 export interface ParsedWorkstreamTaskTag {
   readonly raw: string;
@@ -522,12 +526,18 @@ export type WorkstreamEventType =
   | "task.snoozed"
   | "task.paused"
   | "task.resumed"
+  | "task.moved_in"
+  | "task.moved_out"
   | "task.deleted"
   | "check.created"
   | "check.updated"
+  | "check.moved_in"
+  | "check.moved_out"
   | "check.deleted"
   | "note.created"
   | "note.updated"
+  | "note.moved_in"
+  | "note.moved_out"
   | "note.deleted"
   | "thread.linked"
   | "thread.unlinked"
