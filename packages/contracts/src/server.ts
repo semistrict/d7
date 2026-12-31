@@ -1350,6 +1350,18 @@ export function resolveEnvironmentMachineKind(
   return config?.settings?.environmentIcon ?? config?.environment.platform.machine ?? "server";
 }
 
+/** Cloud environments run threads directly without Git worktrees. */
+export function environmentSupportsWorktrees(
+  config:
+    | {
+        readonly environment?: Pick<ExecutionEnvironmentDescriptor, "platform"> | undefined;
+      }
+    | null
+    | undefined,
+): boolean {
+  return config?.environment?.platform?.machine !== "cloud";
+}
+
 const ServerUpsertKeybindingReplaceTarget = Schema.Struct({
   key: KeybindingValue,
   command: KeybindingCommand,

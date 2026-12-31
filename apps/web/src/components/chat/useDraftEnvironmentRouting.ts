@@ -8,6 +8,7 @@ import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
+import { environmentSupportsWorktrees } from "@t3tools/contracts/server";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { type ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
@@ -239,9 +240,13 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       automaticEnvironment &&
       originalDraft.loadBalancedEnvironmentId != null &&
       !composerHasAttachments;
+    const supportsWorktrees = environmentSupportsWorktrees(
+      environmentById.get(originalDraft.environmentId)?.serverConfig,
+    );
     if (
       !shouldBalance &&
       (!isGitRepo ||
+        !supportsWorktrees ||
         activeProjectIsScratch ||
         originalDraft.envMode !== "worktree" ||
         originalDraft.worktreePath !== null ||
@@ -333,7 +338,11 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const projectRef = scopeProjectRef(target.environmentId, target.projectId);
       const moved = changesProject(originalDraft, projectRef);
       const workspace = moved ? await readDestinationWorkspace(originalDraft, projectRef) : {};
-      const isWorktree = (workspace.envMode ?? originalDraft.envMode) === "worktree";
+      const targetSupportsWorktrees = environmentSupportsWorktrees(
+        current.input.environmentById.get(target.environmentId)?.serverConfig,
+      );
+      const isWorktree =
+        targetSupportsWorktrees && (workspace.envMode ?? originalDraft.envMode) === "worktree";
       const branch =
         isWorktree && (moved || originalDraft.branch === null)
           ? ((await readWorktreeBase(projectRef, originalDraft.branch)) ??

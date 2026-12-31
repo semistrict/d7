@@ -635,6 +635,7 @@ export function buildCloudPiServerProvider(
 export function buildCloudPiServerSettings(): ServerSettings {
   return {
     ...DEFAULT_SERVER_SETTINGS,
+    defaultThreadEnvMode: "local",
     addProjectBaseDirectory: "/home/agent/workspace",
     providerInstances: {
       ...DEFAULT_SERVER_SETTINGS.providerInstances,

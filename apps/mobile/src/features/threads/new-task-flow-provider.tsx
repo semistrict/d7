@@ -413,7 +413,7 @@ export function NewTaskFlowProvider(
     refresh: refreshWorktreeRepositoryChoices,
   } = useWorktreeRepositoryChoices(props.active === false ? null : selectedProject);
   const projectSettings = projectDefaults.projectSettings;
-  const canChooseWorkspace = !isScratchDraft;
+  const canChooseWorkspace = !isScratchDraft && projectDefaults.supportsWorktrees;
   const defaultWorkspaceMode: WorkspaceMode = projectDefaults.defaultWorkspaceMode;
   const branchState = usePaginatedBranches({
     environmentId: selectedProject?.environmentId ?? null,

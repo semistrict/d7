@@ -347,4 +347,13 @@ it("defaults new chats to a new worktree unless overridden at the project level"
   };
   appAtomRegistry.refresh(atom);
   expect(appAtomRegistry.get(atom)).toBe("local");
+  saved.config = {
+    environment: { platform: { os: "linux", arch: "other", machine: "cloud" } },
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultThreadEnvMode: "worktree",
+    },
+  };
+  appAtomRegistry.refresh(atom);
+  expect(appAtomRegistry.get(atom)).toBe("local");
 });

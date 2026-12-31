@@ -253,7 +253,9 @@ export function resolveNewThreadEnvMode(input: {
   readonly workspaceRoot: string | null;
   readonly newProjectsRoot: string | null | undefined;
   readonly projectHasThreads: boolean;
+  readonly supportsWorktrees?: boolean;
 }): ThreadEnvMode {
+  if (input.supportsWorktrees === false) return "local";
   const configured = input.projectSettings.settings.defaultThreadEnvMode;
   if (
     configured === "local" ||
@@ -275,12 +277,14 @@ export function resolveNewThreadEnvMode(input: {
   return isNewProjectFolder ? "local" : configured;
 }
 
-/** Worktree mode needs a repository: the project folder, or a folder the project tracks. */
+/** Worktree mode needs a repository (the project folder or a tracked folder) and an environment that supports worktrees. */
 export function resolveSendEnvMode(input: {
   readonly requestedEnvMode: ThreadEnvMode;
   readonly isGitRepo: boolean;
   readonly tracksGitRepositories?: boolean;
+  readonly supportsWorktrees?: boolean;
 }): ThreadEnvMode {
+  if (input.supportsWorktrees === false) return "local";
   return input.isGitRepo || input.tracksGitRepositories === true ? input.requestedEnvMode : "local";
 }
 

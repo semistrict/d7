@@ -576,6 +576,7 @@ export function makeCloudDoEnvironmentDescriptor(
       projectCloneTracking: true,
       connectionProbe: true,
       accessTokenRenewal: true,
+      worktreeLaunchWithoutBaseRef: true,
     },
   };
 }
@@ -626,6 +627,7 @@ export function makeCloudDoServerConfig(
       : [makeDefaultCloudDoProvider()];
   const settings = options?.settings ?? {
     ...DEFAULT_SERVER_SETTINGS,
+    defaultThreadEnvMode: "local",
     addProjectBaseDirectory: "/home/agent/workspace",
     providerInstances: {
       ...DEFAULT_SERVER_SETTINGS.providerInstances,
@@ -2315,6 +2317,12 @@ async function handleDispatchCommand(
           if (typeof cmd.title === "string" && cmd.title.trim()) {
             nextThread = { ...nextThread, title: cmd.title.trim() };
           }
+          if (cmd.branch === null || (typeof cmd.branch === "string" && cmd.branch.trim())) {
+            nextThread = {
+              ...nextThread,
+              branch: cmd.branch === null ? null : (cmd.branch.trim() as never),
+            };
+          }
         } else if (type === "thread.persistent-identity.set") {
           eventType = "thread.metadata-updated";
           if (cmd.persistentIdentity === null) {
@@ -2588,19 +2596,34 @@ export async function handleDoWsRpcMessage(
 
       if (frame.tag === ORCHESTRATION_V2_WS_METHODS.launchThread) {
         const input = (frame.payload ?? {}) as Record<string, unknown>;
-        const createCommandId =
-          typeof input.commandId === "string"
-            ? CommandId.make(`${input.commandId}:create`)
-            : CommandId.make(`cmd-create-${shortRandomId()}`);
-        const existingReceipt =
-          typeof input.commandId === "string"
-            ? await ctx.runtime.runPromise(
-                Effect.gen(function* () {
-                  const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
-                  return yield* receipts.getByCommandId(createCommandId);
-                }),
-              )
-            : Option.none();
+        const reuseExistingThread = input.reuseExistingThread === true;
+        const baseCommandId =
+          typeof input.commandId === "string" && input.commandId.trim().length > 0
+            ? input.commandId.trim()
+            : null;
+        if (
+          reuseExistingThread &&
+          (typeof input.threadId !== "string" || input.threadId.trim().length === 0)
+        ) {
+          sendExitFailure(ws, requestId, "Reusing an existing thread requires a thread id.");
+          continue;
+        }
+        const createCommandId = baseCommandId
+          ? CommandId.make(`${baseCommandId}:${reuseExistingThread ? "reuse" : "create"}`)
+          : CommandId.make(`cmd-${reuseExistingThread ? "reuse" : "create"}-${shortRandomId()}`);
+        const existingReceipt = baseCommandId
+          ? await ctx.runtime.runPromise(
+              Effect.gen(function* () {
+                const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+                const claimReceipt = yield* receipts.getByCommandId(createCommandId);
+                if (Option.isSome(claimReceipt)) return claimReceipt;
+                if (reuseExistingThread) {
+                  return yield* receipts.getByCommandId(CommandId.make(baseCommandId));
+                }
+                return Option.none();
+              }),
+            )
+          : Option.none();
         const resumed = Option.isSome(existingReceipt);
         const rawThreadId = resumed
           ? String(existingReceipt.value.threadId)
@@ -2614,28 +2637,97 @@ export async function handleDoWsRpcMessage(
           typeof input.title === "string" && input.title.trim().length > 0
             ? input.title.trim()
             : initText.trim().slice(0, 64) || "New Thread";
-        const createCmd: Record<string, unknown> = {
-          type: "thread.create",
-          commandId: createCommandId,
-          threadId,
-          projectId: input.projectId,
-          title:
-            rawTitle === "New thread" || rawTitle === "New Thread"
-              ? initText.trim().slice(0, 64) || rawTitle
-              : rawTitle,
-          modelSelection: input.modelSelection,
-          runtimeMode: input.runtimeMode,
-          interactionMode: input.interactionMode,
-        };
-        let lastSeq = Option.isSome(existingReceipt)
-          ? existingReceipt.value.resultSequence
-          : (await handleDispatchCommand(ctx, createCmd)).sequence;
+        const strategy = input.workspaceStrategy as
+          | { readonly branch?: unknown; readonly baseRef?: unknown }
+          | undefined;
+        const strategyBranch =
+          typeof strategy?.branch === "string" && strategy.branch.trim().length > 0
+            ? strategy.branch.trim()
+            : typeof strategy?.baseRef === "string" &&
+                strategy.baseRef.trim().length > 0 &&
+                strategy.baseRef.trim() !== "HEAD"
+              ? strategy.baseRef.trim()
+              : undefined;
+        let lastSeq: number;
+        if (Option.isSome(existingReceipt)) {
+          lastSeq = existingReceipt.value.resultSequence;
+        } else if (reuseExistingThread) {
+          const existingThread = await ctx.runtime.runPromise(
+            Effect.gen(function* () {
+              const projections = yield* ProjectionStore.ProjectionStoreV2;
+              return yield* projections.getThreadProjection(threadId);
+            }),
+          );
+          if (
+            !existingThread ||
+            String(existingThread.thread.projectId) !== String(input.projectId) ||
+            existingThread.thread.archivedAt !== null ||
+            existingThread.thread.deletedAt !== null ||
+            existingThread.messages.length > 0 ||
+            existingThread.runs.length > 0
+          ) {
+            sendExitFailure(
+              ws,
+              requestId,
+              "Only an empty active thread in the target project can change workspace during launch.",
+            );
+            continue;
+          }
+          if (
+            (input.interactionMode === "plan" || input.interactionMode === "default") &&
+            input.interactionMode !== existingThread.thread.interactionMode
+          ) {
+            await handleDispatchCommand(ctx, {
+              type: "thread.interaction-mode.set",
+              commandId: baseCommandId
+                ? `${baseCommandId}:reuse-interaction`
+                : `cmd-reuse-int-${shortRandomId()}`,
+              threadId,
+              interactionMode: input.interactionMode,
+            });
+          }
+          const rawModelSel = input.modelSelection as
+            | { readonly instanceId?: string; readonly model?: string }
+            | undefined;
+          if (rawModelSel?.instanceId && rawModelSel?.model) {
+            await handleDispatchCommand(ctx, {
+              type: "thread.model-selection.set",
+              commandId: baseCommandId
+                ? `${baseCommandId}:reuse-model`
+                : `cmd-reuse-model-${shortRandomId()}`,
+              threadId,
+              modelSelection: input.modelSelection,
+            });
+          }
+          const reuseMetaRes = await handleDispatchCommand(ctx, {
+            type: "thread.metadata.update",
+            commandId: createCommandId,
+            threadId,
+            ...(strategyBranch ? { branch: strategyBranch } : {}),
+          });
+          lastSeq = reuseMetaRes.sequence;
+        } else {
+          const createCmd: Record<string, unknown> = {
+            type: "thread.create",
+            commandId: createCommandId,
+            threadId,
+            projectId: input.projectId,
+            title:
+              rawTitle === "New thread" || rawTitle === "New Thread"
+                ? initText.trim().slice(0, 64) || rawTitle
+                : rawTitle,
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
+            ...(strategyBranch ? { branch: strategyBranch } : {}),
+          };
+          lastSeq = (await handleDispatchCommand(ctx, createCmd)).sequence;
+        }
 
         if (rawInit && typeof rawInit.text === "string") {
           const dispatchRes = await handleDispatchCommand(ctx, {
             type: "message.dispatch",
-            commandId:
-              typeof input.commandId === "string" ? input.commandId : `cmd-msg-${shortRandomId()}`,
+            commandId: baseCommandId ?? `cmd-msg-${shortRandomId()}`,
             threadId,
             messageId:
               typeof rawInit.messageId === "string"
@@ -2643,6 +2735,8 @@ export async function handleDoWsRpcMessage(
                 : `msg-usr-${shortRandomId()}`,
             text: rawInit.text,
             modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
           });
           lastSeq = dispatchRes.sequence;
         }

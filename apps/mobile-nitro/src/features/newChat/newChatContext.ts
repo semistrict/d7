@@ -8,6 +8,7 @@ import {
   worktreeRepositoryChoices,
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import { environmentSupportsWorktrees } from "@t3tools/contracts/server";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
@@ -175,9 +176,13 @@ export function useNewChatContext(draft: NewChatDraft) {
   const knownIsGitRepo = isScratchDraft ? false : (branchList?.isRepo ?? null);
   // Unread refs count as a repository, like apps/mobile, so a worktree draft does not turn local.
   const isGitRepo = knownIsGitRepo ?? true;
+  const supportsWorktrees = environmentSupportsWorktrees(config);
   // A non-Git project folder can still start a worktree of each tracked repository.
   const canWorktree =
-    project !== null && !isScratchDraft && (isGitRepo || repositories.tracksGitRepositories);
+    supportsWorktrees &&
+    project !== null &&
+    !isScratchDraft &&
+    (isGitRepo || repositories.tracksGitRepositories);
   const workspaceMode = canWorktree ? (draft.workspaceMode ?? defaultWorkspaceMode) : "local";
   const currentBranch =
     branchList?.refs.find((branch) => !branch.isRemote && branch.current)?.name ?? null;
@@ -212,6 +217,7 @@ export function useNewChatContext(draft: NewChatDraft) {
     isGitRepo,
     currentBranch,
     defaultBranch,
+    supportsWorktrees,
     canWorktree,
     workspaceMode,
     baseBranch,

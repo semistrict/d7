@@ -12,6 +12,7 @@ import {
   applyServerProviderDeltas,
   applyUsageLimitSourceCheckStamps,
   compactProviderModelCapabilities,
+  environmentSupportsWorktrees,
   expandCompactServerConfig,
   expandProviderModelCapabilities,
   expandSnapshotUnchangedConfig,
@@ -399,6 +400,15 @@ describe("resolveEnvironmentMachineKind", () => {
     expect(
       resolveEnvironmentMachineKind({ environment: parsed, settings: decodeSettings({}) }),
     ).toBe("server");
+  });
+
+  it("reports worktrees unsupported only for cloud-platform environments", () => {
+    const cloud = descriptor({ machine: "cloud" });
+    const linux = descriptor({ machine: "server" });
+
+    expect(environmentSupportsWorktrees({ environment: cloud })).toBe(false);
+    expect(environmentSupportsWorktrees({ environment: linux })).toBe(true);
+    expect(environmentSupportsWorktrees(null)).toBe(true);
   });
 });
 
