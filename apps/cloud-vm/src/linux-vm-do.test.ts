@@ -200,24 +200,32 @@ describe("streamExtractTarArchive", () => {
 describe("Linux Pi processes", () => {
   it("cancels guest commands when the Pi process goes away and releases the machine for the next run", async () => {
     const started = Promise.withResolvers<AbortSignal>();
+    const ended = Promise.withResolvers<{ type: "signal"; signal: number }>();
+    const events: string[] = [];
     const command = createPiCommand(
       {
         async run(io) {
           if (io.pid === 43) return 0;
-          const child = io.bash(1, "cat");
+          const child = io.bash(1, "sleep 60", io.write);
           await io.closed();
-          await expect(child).rejects.toThrow("aborted");
+          expect(await child).toBe(137);
           return 130;
         },
       },
       () => ({
-        exec: async (_file, _args, opts) => {
-          const signal = opts!.signal!;
-          started.resolve(signal);
-          return new Promise<never>((_resolve, reject) => {
-            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-          });
-        },
+        spawn: async (_file, _args, { signal }) => ({
+          stdin: new WritableStream({ close: () => started.resolve(signal) }),
+          stdout: new ReadableStream({ start: (stream) => stream.close() }),
+          stderr: new ReadableStream({ start: (stream) => stream.close() }),
+          ended: ended.promise,
+          kill(name) {
+            events.push(name);
+            ended.resolve({ type: "signal", signal: 9 });
+          },
+          async close() {
+            events.push("close");
+          },
+        }),
       }),
     );
     const context = (pid: number, signal: AbortSignal) => ({
@@ -237,5 +245,6 @@ describe("Linux Pi processes", () => {
     expect(childSignal.aborted).toBe(true);
     expect(await command(context(43, new AbortController().signal))).toBe(0);
     expect(await first).toBe(130);
+    expect(events).toEqual(["SIGKILL", "close"]);
   });
 });

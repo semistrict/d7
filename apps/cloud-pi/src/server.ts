@@ -5,7 +5,9 @@ import * as NodeModule from "node:module";
 import * as NodeStream from "node:stream";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { start } from "virtual:pi-rpc";
-import type { PiProcess } from "./process.ts";
+import type { PiProcess } from "@t3tools/contracts/cloudPiProcess";
+
+import { printOutput } from "./print-output.ts";
 
 const loadBuiltin = NodeModule.createRequire(import.meta.url);
 const model = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
@@ -67,15 +69,25 @@ function guestChildren(io: PiProcess) {
       stdout: new NodeStream.PassThrough(),
       stderr: new NodeStream.PassThrough(),
     });
-    void io.bash(pid, args[1]!).then(
-      (result) => {
-        child.stdout.end(result.stdout);
-        child.stderr.end(result.stderr);
-        child.emit("exit", result.exitCode);
-        child.emit("close", result.exitCode);
-      },
-      (error: unknown) => child.emit("error", error),
-    );
+    void io
+      .bash(pid, args[1]!, async (chunk, isError) => {
+        const pipe = isError ? child.stderr : child.stdout;
+        if (!pipe.write(chunk)) await new Promise<void>((resolve) => pipe.once("drain", resolve));
+      })
+      .then(
+        (code) => {
+          child.stdout.end();
+          child.stderr.end();
+          child.emit("exit", code);
+          child.emit("close", code);
+        },
+        (error: unknown) => {
+          child.stdout.end();
+          child.stderr.end();
+          child.emit("error", error);
+          child.emit("close", null);
+        },
+      );
     return child;
   }
   return {
@@ -100,61 +112,23 @@ async function feedInput(io: PiProcess, stdin: NodeStream.PassThrough) {
   stdin.end();
 }
 
-interface PiEvent {
-  type: string;
-  success?: boolean;
-  error?: string;
-  message?: { role?: string; content?: { type: string; text?: string }[]; errorMessage?: string };
-}
-
-function printOutput(io: PiProcess, stdin: NodeStream.PassThrough) {
-  let status = 0;
-  const encoder = new TextEncoder();
-  return {
-    get status() {
-      return status;
-    },
-    async write(line: string) {
-      if (!line.trim()) return;
-      const event: PiEvent = JSON.parse(line);
-      if (event.type === "message_end" && event.message?.role === "assistant") {
-        const text = event.message.content
-          ?.filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("");
-        if (text) await io.write(encoder.encode(text + "\n"), false);
-        if (event.message.errorMessage) {
-          status = 1;
-          await io.write(encoder.encode(event.message.errorMessage + "\n"), true);
-        }
-      }
-      if (event.type === "response" && event.success === false) {
-        status = 1;
-        await io.write(encoder.encode((event.error ?? "Pi prompt failed") + "\n"), true);
-        stdin.end();
-      }
-      if (event.type === "agent_settled") stdin.end();
-    },
-  };
-}
-
 export default class PiWorker extends WorkerEntrypoint<{ AI: Ai }> {
   async run(io: PiProcess) {
     configurePi();
     const lifetime = new AbortController();
     const exit = Promise.withResolvers<number>();
     const stdin = new NodeStream.PassThrough();
-    const print = io.prompt !== null ? printOutput(io, stdin) : null;
+    const print = io.prompt !== null ? printOutput(io, () => stdin.end()) : null;
+    let outputFailure: Error | undefined;
     const output = (stderr: boolean) =>
       new NodeStream.Writable({
         write(chunk: Buffer, _encoding, done) {
           const sent =
-            !stderr && print
-              ? print.write(chunk.toString())
-              : io.write(new Uint8Array(chunk), stderr);
+            !stderr && print ? print.write(chunk) : io.write(new Uint8Array(chunk), stderr);
           void sent.then(
             () => done(),
             (error: Error) => {
+              outputFailure = error;
               exit.reject(error);
               done();
             },
@@ -241,8 +215,20 @@ export default class PiWorker extends WorkerEntrypoint<{ AI: Ai }> {
     try {
       start(load, proc, globals, globals, request, console);
       void feedInput(io, stdin).catch(exit.reject);
-      const status = await Promise.race([exit.promise, io.closed().then(() => 130)]);
-      return status || print?.status || 0;
+      const flushed = exit.promise.then(async (status) => {
+        await Promise.all(
+          [stdout, stderr].map(
+            (stream) =>
+              new Promise<void>((resolve, reject) =>
+                stream.end((error?: Error | null) => (error ? reject(error) : resolve())),
+              ),
+          ),
+        );
+        if (outputFailure) throw outputFailure;
+        await print?.write();
+        return status || print?.status || 0;
+      });
+      return await Promise.race([flushed, io.closed().then(() => 130)]);
     } finally {
       lifetime.abort();
       stdin.destroy();

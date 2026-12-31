@@ -5,7 +5,7 @@ export interface PiProcess {
   closed(): Promise<void>;
   read(): Promise<Uint8Array | null>;
   write(chunk: Uint8Array, stderr: boolean): Promise<void>;
-  bash(id: number, command: string): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  bash(id: number, command: string, write: PiProcess["write"]): Promise<number>;
   kill(id: number): Promise<void>;
 }
 

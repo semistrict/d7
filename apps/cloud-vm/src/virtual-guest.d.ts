@@ -129,12 +129,10 @@ declare module "virtual:d7-cloud-vm-guest" {
   }
 
   export interface WorkerVmExecOptions {
-    readonly signal?: AbortSignal;
     readonly cwd?: string;
     readonly env?: Record<string, string>;
     readonly timeout?: number;
     readonly input?: Uint8Array | string;
-    readonly maxBuffer?: number;
   }
 
   export interface WorkerVmExecResult {
@@ -152,6 +150,22 @@ declare module "virtual:d7-cloud-vm-guest" {
       args?: ReadonlyArray<string>,
       opts?: WorkerVmExecOptions,
     ): Promise<WorkerVmExecResult>;
+    spawn(
+      cmd: string,
+      args: string[],
+      opts: { cwd: string; signal: AbortSignal },
+    ): Promise<{
+      stdin: WritableStream<Uint8Array | string>;
+      stdout: ReadableStream<Uint8Array>;
+      stderr: ReadableStream<Uint8Array>;
+      kill(signal: string): void;
+      close(): Promise<void>;
+      ended: Promise<
+        | { type: "exit"; code: number }
+        | { type: "signal"; signal: number }
+        | { type: "closed" | "lost" }
+      >;
+    }>;
     sync(timeoutMs?: number): Promise<void>;
     stop(reason?: string): Promise<void>;
   }

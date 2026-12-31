@@ -29,7 +29,7 @@ import {
   encodeGitHubRefPath,
   generateRandomCladefsCellId,
 } from "./cell-id.ts";
-import type { PiService } from "../../cloud-pi/src/process.ts";
+import type { PiService } from "@t3tools/contracts/cloudPiProcess";
 import { createPiCommand } from "./pi-command.ts";
 import { streamExtractTarArchive } from "./tar.ts";
 

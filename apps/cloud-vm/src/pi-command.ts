@@ -1,10 +1,10 @@
 import type { HostCommandContext, WorkerLinuxVmInstance } from "virtual:d7-cloud-vm-guest";
 
-import type { PiService } from "../../cloud-pi/src/process.ts";
+import type { PiService } from "@t3tools/contracts/cloudPiProcess";
 
 export function createPiCommand(
   service: PiService,
-  getVm: () => Pick<WorkerLinuxVmInstance, "exec">,
+  getVm: () => Pick<WorkerLinuxVmInstance, "spawn">,
 ) {
   let active: AbortSignal | undefined;
   return async (ctx: HostCommandContext) => {
@@ -42,21 +42,33 @@ export function createPiCommand(
         write(chunk, isError) {
           return (isError ? stderr : stdout).write(chunk);
         },
-        async bash(id, command) {
+        async bash(id, command, write) {
           signal.throwIfAborted();
           const controller = new AbortController();
           children.set(id, controller);
+          const childSignal = AbortSignal.any([signal, controller.signal]);
           try {
-            const result = await getVm().exec("/bin/bash", ["-c", command], {
+            const child = await getVm().spawn("/bin/bash", ["-c", command], {
               cwd: ctx.cwd,
-              signal: AbortSignal.any([signal, controller.signal, AbortSignal.timeout(180_000)]),
-              maxBuffer: 1024 * 1024,
+              signal: childSignal,
             });
-            return {
-              stdout: result.stdout,
-              stderr: result.stderr,
-              exitCode: result.exitCode ?? 128 + (result.signal ?? 0),
-            };
+            const kill = () => child.kill("SIGKILL");
+            childSignal.addEventListener("abort", kill, { once: true });
+            try {
+              childSignal.throwIfAborted();
+              const [end] = await Promise.all([
+                child.ended,
+                child.stdin.close(),
+                child.stdout.pipeTo(new WritableStream({ write: (chunk) => write(chunk, false) })),
+                child.stderr.pipeTo(new WritableStream({ write: (chunk) => write(chunk, true) })),
+              ]);
+              if (end.type === "exit") return end.code;
+              if (end.type === "signal") return 128 + end.signal;
+              throw new Error("Lost guest shell connection");
+            } finally {
+              childSignal.removeEventListener("abort", kill);
+              await child.close();
+            }
           } finally {
             children.delete(id);
           }
