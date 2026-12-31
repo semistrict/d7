@@ -193,6 +193,9 @@ if (!isLiveVoiceOrbOverlay) {
   contextBridge.exposeInMainWorld("desktopBridge", {
     liveVoiceOrb: liveVoiceOrbBridge,
     connectConfig: null,
+    ...(clientPlatform === "darwin"
+      ? { releaseSecureInput: () => ipcRenderer.invoke(IpcChannels.RELEASE_SECURE_INPUT_CHANNEL) }
+      : {}),
     isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
     restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
     chooseCustomFrontend: () => ipcRenderer.invoke(IpcChannels.CHOOSE_CUSTOM_FRONTEND_CHANNEL),
@@ -211,9 +214,6 @@ if (!isLiveVoiceOrbOverlay) {
     },
     getPathForFile: (file: File) => webUtils.getPathForFile(file),
     getClientPlatform: () => clientPlatform,
-    ...(clientPlatform === "darwin"
-      ? { releaseSecureInput: () => ipcRenderer.invoke(IpcChannels.RELEASE_SECURE_INPUT_CHANNEL) }
-      : {}),
     restartAudioService: () => ipcRenderer.invoke(IpcChannels.RESTART_AUDIO_SERVICE_CHANNEL),
     setNotificationBadge: (badge) =>
       ipcRenderer.invoke(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, badge),
@@ -221,6 +221,21 @@ if (!isLiveVoiceOrbOverlay) {
       const handler = () => listener();
       ipcRenderer.on(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
       return () => ipcRenderer.removeListener(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
+    },
+    threadNotifications: {
+      show: (notification) =>
+        ipcRenderer.invoke(IpcChannels.SHOW_THREAD_NOTIFICATION_CHANNEL, notification),
+      close: (id) => ipcRenderer.invoke(IpcChannels.CLOSE_THREAD_NOTIFICATION_CHANNEL, id),
+      setReady: (ready) => ipcRenderer.invoke(IpcChannels.THREAD_NOTIFICATION_READY_CHANNEL, ready),
+      onEvent: (listener) => {
+        const handler = (
+          _event: Electron.IpcRendererEvent,
+          event: Parameters<typeof listener>[0],
+        ) => listener(event);
+        ipcRenderer.on(IpcChannels.THREAD_NOTIFICATION_EVENT_CHANNEL, handler);
+        return () =>
+          ipcRenderer.removeListener(IpcChannels.THREAD_NOTIFICATION_EVENT_CHANNEL, handler);
+      },
     },
     onSystemResume: (listener) => {
       const handler = () => listener();

@@ -5,6 +5,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpImportedSender } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 
 /** One message of a conversation that happened before its thread ran here. */
@@ -14,6 +15,8 @@ export interface ImportedHistoryMessage {
   readonly createdAt: string;
   /** Context attached to the message, such as who wrote a user message when not this thread's user. */
   readonly context?: OrchestrationMessageContext | undefined;
+  /** Set on a prompt the user did not type. */
+  readonly sender?: OrchestratorMcpImportedSender | undefined;
 }
 
 /**
@@ -89,9 +92,12 @@ export function importedMessageEvents(input: {
       : input.preserveAttribution === true
         ? input.message.context
         : importableContext(input.message.context);
+  const sender =
+    input.message.role === "user"
+      ? (input.message.sender ?? { createdBy: "user" as const, creationSource: "server" as const })
+      : { createdBy: "agent" as const, creationSource: "server" as const };
   const message: OrchestrationV2ConversationMessage = {
-    createdBy: input.message.role === "user" ? "user" : "agent",
-    creationSource: "server",
+    ...sender,
     id: messageId,
     threadId: input.threadId,
     runId: null,
@@ -108,8 +114,7 @@ export function importedMessageEvents(input: {
     input.message.role === "user"
       ? {
           ...common,
-          createdBy: "user",
-          creationSource: "server",
+          ...sender,
           type: "user_message",
           messageId,
           inputIntent: "turn_start",

@@ -23,7 +23,6 @@ import {
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
   selectionClipRects,
-  type SelectionPoint,
 } from "~/lib/selectionActions";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -112,7 +111,7 @@ export function ProseSelectionToolbar({
     readonly range: Range;
     readonly placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft" | "release"
+      "bounds" | "selection" | "anchorLeft" | "releaseX"
     >;
   } | null>(null);
   const [pendingComment, setPendingComment] = useState<PendingQuoteComment | null>(null);
@@ -177,7 +176,7 @@ export function ProseSelectionToolbar({
     toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport: viewportSize })}px`;
     const position = resolveSelectionToolbarPosition({
       ...selection.placement,
-      release: actions ? (selection.placement.release ?? null) : null,
+      releaseX: actions ? (selection.placement.releaseX ?? null) : null,
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport: viewportSize,
     });
@@ -194,7 +193,7 @@ export function ProseSelectionToolbar({
   useEffect(() => {
     if (!viewport || !actions) return;
     const clear = () => setSelection(null);
-    const update = (release: SelectionPoint | null) => {
+    const update = (releaseX: number | null) => {
       const nativeSelection = view.getSelection();
       const captured = captureCitedTextSelection(viewport, nativeSelection, sourceSelector);
       if (!captured || captured.source.closest(".invisible") !== null) {
@@ -243,7 +242,7 @@ export function ProseSelectionToolbar({
           bounds: viewportRect,
           selection: rect,
           anchorLeft: captured.source.getBoundingClientRect().left,
-          release,
+          releaseX,
         },
       });
     };

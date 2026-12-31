@@ -4,6 +4,7 @@ export interface PendingUserInputQuestion {
   readonly options: ReadonlyArray<{ readonly label: string; readonly value?: string | undefined }>;
   readonly multiSelect?: boolean | undefined;
   readonly minSelections?: number | undefined;
+  readonly maxSelections?: number | undefined;
   readonly allowCustomAnswer?: boolean | undefined;
   readonly initialAnswer?: string | undefined;
   readonly required?: boolean | undefined;
@@ -85,16 +86,11 @@ export function resolvePendingUserInputAnswer(
     (question.allowCustomAnswer !== false && (draft?.attachmentCount ?? 0) > 0 ? "" : null);
   if (question.multiSelect) {
     const hasCustomText = customAnswer !== null && customAnswer.length > 0;
-    if (selectionsRequired) {
-      if (selectedOptionValues.length < (question.minSelections ?? 1)) {
-        return null;
-      }
-      return hasCustomText && !selectedOptionValues.includes(customAnswer)
-        ? [...selectedOptionValues, customAnswer]
-        : selectedOptionValues;
-    }
-    if (selectedOptionValues.length > 0) {
-      if (selectedOptionValues.length < (question.minSelections ?? 1)) {
+    if (selectionsRequired || selectedOptionValues.length > 0) {
+      if (
+        selectedOptionValues.length < (question.minSelections ?? 1) ||
+        selectedOptionValues.length > (question.maxSelections ?? Infinity)
+      ) {
         return null;
       }
       return hasCustomText && !selectedOptionValues.includes(customAnswer)
