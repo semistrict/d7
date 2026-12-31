@@ -17,6 +17,7 @@ import {
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
+  resolveTouchBoundsBottom,
 } from "~/lib/selectionActions";
 
 import { dismissChatOverlaysIn } from "../chat/dismissChatOverlaysIn";
@@ -117,6 +118,7 @@ interface ActiveFileSelection {
   readonly container: HTMLElement;
   readonly resetKey: string | number | undefined;
   readonly value: ResolvedFileSelection;
+  readonly avoidSystemMenu: boolean;
 }
 
 export function FileSelectionToolbar({
@@ -155,6 +157,7 @@ export function FileSelectionToolbar({
     setActiveSelection(null);
   }
   const selection = isStale ? null : (activeSelection?.value ?? null);
+  const avoidSystemMenu = isStale ? false : (activeSelection?.avoidSystemMenu ?? false);
 
   const readSelection = useEffectEvent(() => resolveSelection());
 
@@ -167,6 +170,13 @@ export function FileSelectionToolbar({
     toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport })}px`;
     const position = resolveSelectionToolbarPosition({
       ...selection.placement,
+      bounds: avoidSystemMenu
+        ? {
+            ...selection.placement.bounds,
+            bottom: resolveTouchBoundsBottom(view, selection.placement.bounds.bottom),
+          }
+        : selection.placement.bounds,
+      avoidSystemMenu,
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport,
     });
@@ -178,9 +188,11 @@ export function FileSelectionToolbar({
   useEffect(() => {
     if (!container || disabled) return;
     const clear = () => setActiveSelection(null);
-    const update = () => {
+    const update = (_releaseX: number | null, { touch }: { readonly touch: boolean }) => {
       const next = readSelection();
-      setActiveSelection(next ? { container, resetKey, value: next } : null);
+      setActiveSelection(
+        next ? { container, resetKey, value: next, avoidSystemMenu: touch } : null,
+      );
     };
     const actions = observeSelectionActions({
       element: container,
@@ -232,18 +244,18 @@ export function FileSelectionToolbar({
   };
 
   const handleQuote = () => {
-    // A keystroke can change the selection before the pending refresh replaces this snapshot.
-    const range = resolveSelection()?.range;
+    // A keystroke can change the selection before the pending refresh replaces this snapshot,
+    // while a touch tap on mobile browsers can collapse the DOM selection before click runs.
+    const range = resolveSelection()?.range ?? selection.range;
     dismiss();
-    if (!range) return;
     onQuote(range);
     dismissChatOverlaysIn(view);
   };
 
   const handleComment = () => {
-    const range = resolveSelection()?.range;
+    const range = resolveSelection()?.range ?? selection.range;
     dismiss();
-    if (range) onComment?.(range);
+    onComment?.(range);
   };
 
   return createPortal(

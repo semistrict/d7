@@ -401,6 +401,7 @@ export function HtmlRenderDocument(props: {
   const [selection, setSelection] = useState<ReturnType<typeof readHtmlRenderSelection>>(null);
   const tooLong = selection && selection.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuPointerDownRef = useRef(false);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
   const pendingCite = useRef<{
     chord: NonNullable<ReturnType<typeof readHtmlRenderKeyDown>>;
@@ -414,8 +415,15 @@ export function HtmlRenderDocument(props: {
   const cite = (event: MouseEvent<HTMLButtonElement>) => {
     const frame = frameRef.current;
     if (!selection || !frame) return;
+    const view = frame.ownerDocument.defaultView ?? window;
+    const avoidSystemMenu = view.matchMedia?.("(pointer: coarse)").matches ?? false;
     const anchor = frameCitationSourceAnchor(frame, selection);
-    handleSelection(props.onCite?.(selection.text, anchor && withCiteClick(anchor, event)));
+    handleSelection(
+      props.onCite?.(
+        selection.text,
+        anchor && (avoidSystemMenu ? anchor : withCiteClick(anchor, event)),
+      ),
+    );
   };
   const askInSideChat = () => {
     if (selection) handleSelection(props.onAskInSideChat?.(selection.text));
@@ -548,7 +556,8 @@ export function HtmlRenderDocument(props: {
         if (
           active === frame ||
           (selected === null &&
-            (!menuRef.current?.contains(active) || isHtmlRenderSelectionScrolled(event.data)))
+            ((!menuRef.current?.contains(active) && !menuPointerDownRef.current) ||
+              isHtmlRenderSelectionScrolled(event.data)))
         ) {
           setSelection(selected);
         }
@@ -653,12 +662,26 @@ export function HtmlRenderDocument(props: {
                 bottom: box.top + selection.bottom * zoom,
               },
               anchorLeft: box.left + selection.left * zoom,
+              avoidSystemMenu: view.matchMedia?.("(pointer: coarse)").matches ?? false,
               size,
             });
             menu.style.left = `${(position.x - box.left) / zoom}px`;
             menu.style.top = `${(position.y - box.top) / zoom}px`;
           }}
           citeButtonRef={citeButtonRef}
+          onPointerDownCapture={(event) => {
+            menuPointerDownRef.current = true;
+            const view = event.currentTarget.ownerDocument.defaultView ?? window;
+            const release = () => {
+              view.removeEventListener("pointerup", release, true);
+              view.removeEventListener("pointercancel", release, true);
+              view.setTimeout(() => {
+                menuPointerDownRef.current = false;
+              }, 0);
+            };
+            view.addEventListener("pointerup", release, true);
+            view.addEventListener("pointercancel", release, true);
+          }}
           onKeyUp={(event) => {
             const pending = pendingCite.current;
             if (!pending || !event.isTrusted || event.target !== event.currentTarget) return;

@@ -2,6 +2,9 @@ export const SELECTION_MULTI_CLICK_INTERVAL_MS = 500;
 const SELECTION_SCROLL_SETTLE_MS = 150;
 const SELECTION_TOOLBAR_GAP = 6;
 const SELECTION_TOOLBAR_MARGIN = 8;
+// Mobile browsers draw a native Copy/Look Up callout (~56px) plus selection handles (~24px)
+// directly above or below the selection, on top of web content. Keep touch toolbars clear of it.
+const TOUCH_SYSTEM_MENU_CLEARANCE = 88;
 // Where the cursor sits across the toolbar: over its first action, past the border and padding.
 const RELEASE_INSET = 16;
 
@@ -10,6 +13,13 @@ type SelectionToolbarSpace = {
   viewport: { width: number; height: number };
 };
 
+export function resolveTouchBoundsBottom(view: Window, bottom: number) {
+  const visualBottom = view.visualViewport
+    ? view.visualViewport.offsetTop + view.visualViewport.height
+    : view.innerHeight;
+  return Math.min(bottom, visualBottom);
+}
+
 /** The widest a selection toolbar can be inside the visible part of `bounds`. */
 export function resolveSelectionToolbarMaxWidth({ bounds, viewport }: SelectionToolbarSpace) {
   const width = Math.min(bounds.right, viewport.width) - Math.max(bounds.left, 0);
@@ -17,24 +27,44 @@ export function resolveSelectionToolbarMaxWidth({ bounds, viewport }: SelectionT
 }
 
 /**
- * Places a selection toolbar below the selection so it never covers the selected text. It lines up
- * with `releaseX`, where a mouse drag let go, or else with `anchorLeft`. Without room below inside
- * `bounds` and the window it goes above. Only a selection that leaves no room on either side is
- * overlapped, at its bottom edge.
+ * Places a selection toolbar below the selection (or above if needed) aligned with `releaseX` or
+ * `anchorLeft`. With `avoidSystemMenu` (touch), docks centered at the bottom of `bounds` clear of
+ * the OS selection callout and handles, flipping to the top edge near the bottom.
  */
 export function resolveSelectionToolbarPosition(
   options: SelectionToolbarSpace & {
     selection: { top: number; bottom: number };
     anchorLeft: number;
     releaseX?: number | null;
+    avoidSystemMenu?: boolean;
     size: { width: number; height: number };
   },
 ) {
-  const { bounds, selection, anchorLeft, releaseX, size, viewport } = options;
+  const { bounds, selection, anchorLeft, releaseX, avoidSystemMenu, size, viewport } = options;
   const minLeft = Math.max(bounds.left, 0) + SELECTION_TOOLBAR_MARGIN;
   const maxLeft = Math.min(bounds.right, viewport.width) - SELECTION_TOOLBAR_MARGIN - size.width;
   const minTop = Math.max(bounds.top, 0) + SELECTION_TOOLBAR_MARGIN;
   const maxTop = Math.min(bounds.bottom, viewport.height) - SELECTION_TOOLBAR_MARGIN - size.height;
+  if (avoidSystemMenu) {
+    const visibleLeft = Math.max(bounds.left, 0);
+    const visibleRight = Math.min(bounds.right, viewport.width);
+    const centeredLeft = (visibleLeft + visibleRight - size.width) / 2;
+    const clampedMaxTop = Math.max(minTop, maxTop);
+    const bottomClearance = clampedMaxTop - selection.bottom;
+    const topClearance = selection.top - (minTop + size.height);
+    const y =
+      bottomClearance >= TOUCH_SYSTEM_MENU_CLEARANCE
+        ? clampedMaxTop
+        : topClearance >= TOUCH_SYSTEM_MENU_CLEARANCE
+          ? minTop
+          : bottomClearance >= topClearance
+            ? clampedMaxTop
+            : minTop;
+    return {
+      x: Math.max(minLeft, Math.min(centeredLeft, maxLeft)),
+      y,
+    };
+  }
   const left = releaseX == null ? anchorLeft : releaseX - RELEASE_INSET;
   const below = Math.max(selection.bottom + SELECTION_TOOLBAR_GAP, minTop);
   const above = Math.min(selection.top - SELECTION_TOOLBAR_GAP - size.height, maxTop);
@@ -104,7 +134,7 @@ export function observeSelectionActions({
    */
   immediateMultiClick?: boolean;
   /** `releaseX` is where a single-click mouse or pen drag let go; null for every other selection. */
-  onSelection: (releaseX: number | null) => void;
+  onSelection: (releaseX: number | null, meta: { readonly touch: boolean }) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
 }) {
   const document = element.ownerDocument;
@@ -114,14 +144,36 @@ export function observeSelectionActions({
   let dismissed = false;
   let restorable = false;
   let restoreOnFocus = false;
+  let actionPressed = false;
+  let actionPressTimer: number | null = null;
   let releaseX: number | null = null;
   let timer: number | null = null;
   let frame: number | null = null;
   let touch = false;
+  let lastPointerType: string | null = null;
 
   const isActionTarget = (target: EventTarget | null) =>
     target !== null && (getActionElement?.()?.contains(target as Node) ?? false);
 
+  const isTouchMode = () =>
+    lastPointerType !== null
+      ? lastPointerType === "touch"
+      : (view.matchMedia?.("(pointer: coarse)").matches ?? false);
+
+  const clearActionPressed = () => {
+    actionPressed = false;
+    if (actionPressTimer !== null) {
+      view.clearTimeout(actionPressTimer);
+      actionPressTimer = null;
+    }
+  };
+  const releaseActionPressed = () => {
+    if (actionPressTimer !== null) view.clearTimeout(actionPressTimer);
+    actionPressTimer = view.setTimeout(() => {
+      actionPressTimer = null;
+      actionPressed = false;
+    }, 0);
+  };
   const cancelPending = () => {
     if (timer !== null) view.clearTimeout(timer);
     if (frame !== null) view.cancelAnimationFrame(frame);
@@ -137,28 +189,49 @@ export function observeSelectionActions({
     cancel();
     onDismiss("cancel");
   };
-  const onContextMenu = () => {
+  const onContextMenu = (event: MouseEvent) => {
+    const touchEvent =
+      ("pointerType" in event && event.pointerType === "touch") || (touch && gestureActive);
+    if (touchEvent) {
+      // Android Chrome fires contextmenu on long-press text selection; keep listening unless a custom menu claims it.
+      pointerDown = false;
+      gestureActive = false;
+      dismissed = false;
+      schedule(0, null);
+      queueMicrotask(() => {
+        if (event.defaultPrevented) dismiss();
+      });
+      return;
+    }
     cancel();
     onDismiss("interaction");
   };
   const schedule = (delay: number, x: number | null = null) => {
+    const touchMode = isTouchMode();
     restorable = true;
-    releaseX = x;
+    releaseX = touchMode ? null : x;
     cancelPending();
     timer = view.setTimeout(() => {
       timer = null;
       frame = view.requestAnimationFrame(() => {
         frame = null;
-        onSelection(x);
+        onSelection(releaseX, { touch: touchMode });
       });
     }, delay);
   };
   const onPointerDown = (event: PointerEvent) => {
     if (!event.isPrimary) return;
+    if (event.pointerType) lastPointerType = event.pointerType;
     if (isActionTarget(event.target)) {
+      actionPressed = true;
+      if (actionPressTimer !== null) {
+        view.clearTimeout(actionPressTimer);
+        actionPressTimer = null;
+      }
       cancel();
       return;
     }
+    clearActionPressed();
     cancelPending();
     pointerDown = event.button === 0;
     const inside = element.contains(event.target as Node);
@@ -177,8 +250,35 @@ export function observeSelectionActions({
     touch = event.pointerType === "touch";
   };
   const onPointerUp = (event: PointerEvent) => {
+    if (!event.isPrimary) return;
+    if (actionPressed) {
+      releaseActionPressed();
+      return;
+    }
     // Preventing pointerdown (for example on a toolbar) can suppress mouseup.
-    if (event.isPrimary && event.button === 0) pointerDown = false;
+    if (event.button === 0) {
+      pointerDown = false;
+      if (event.pointerType === "touch" && gestureActive) {
+        gestureActive = false;
+        schedule(0, null);
+      }
+    }
+  };
+  const onPointerCancel = (event: PointerEvent) => {
+    if (!event.isPrimary) return;
+    if (actionPressed) {
+      releaseActionPressed();
+      return;
+    }
+    if (event.pointerType === "touch" && gestureActive) {
+      // Mobile browsers cancel the pointer when native text selection or scrolling takes over.
+      pointerDown = false;
+      gestureActive = false;
+      dismissed = false;
+      schedule(0, null);
+      return;
+    }
+    dismiss();
   };
   const onMouseUp = (event: MouseEvent) => {
     if (event.button !== 0) return;
@@ -247,12 +347,22 @@ export function observeSelectionActions({
     }
     onDismiss("cancel");
   };
+  const onResize = () => {
+    if (isTouchMode() && !pointerDown && !dismissed && restorable) {
+      cancelPending();
+      releaseX = null;
+      schedule(SELECTION_SCROLL_SETTLE_MS, null);
+      onDismiss("cancel");
+      return;
+    }
+    dismiss();
+  };
 
   document.addEventListener("pointerdown", onPointerDown, true);
   element.addEventListener("pointerdown", onSelectionStart);
   view.addEventListener("pointerup", onPointerUp);
   view.addEventListener("mouseup", onMouseUp);
-  view.addEventListener("pointercancel", dismiss);
+  view.addEventListener("pointercancel", onPointerCancel);
   element.addEventListener("keydown", onKeyDown);
   document.addEventListener("keydown", onKeyDown);
   document.addEventListener("focusin", onFocusIn);
@@ -260,28 +370,46 @@ export function observeSelectionActions({
   element.addEventListener("scroll", onScroll, true);
   view.addEventListener("blur", onBlur);
   view.addEventListener("focus", onFocus);
-  view.addEventListener("resize", dismiss);
+  view.addEventListener("resize", onResize);
+  view.visualViewport?.addEventListener("resize", onResize);
 
   return {
     get pending() {
       return timer !== null || frame !== null;
     },
     cancel,
-    selectionChanged() {
-      if (isActionTarget(document.activeElement)) return;
+    selectionChanged(event?: Event) {
+      if (actionPressed || isActionTarget(document.activeElement)) return;
       if (pointerDown || gestureActive) {
         onDismiss("cancel");
-      } else if (!dismissed && timer === null && frame === null) {
+        return;
+      }
+      if (dismissed) {
+        const nativeSelection = document.getSelection();
+        if (
+          event?.type === "selectionchange" &&
+          isTouchMode() &&
+          !restoreOnFocus &&
+          nativeSelection !== null &&
+          !nativeSelection.isCollapsed
+        ) {
+          dismissed = false;
+        } else {
+          return;
+        }
+      }
+      if (timer === null && frame === null) {
         schedule(0);
       }
     },
     dispose() {
+      clearActionPressed();
       cancel();
       document.removeEventListener("pointerdown", onPointerDown, true);
       element.removeEventListener("pointerdown", onSelectionStart);
       view.removeEventListener("pointerup", onPointerUp);
       view.removeEventListener("mouseup", onMouseUp);
-      view.removeEventListener("pointercancel", dismiss);
+      view.removeEventListener("pointercancel", onPointerCancel);
       element.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("focusin", onFocusIn);
@@ -289,7 +417,8 @@ export function observeSelectionActions({
       element.removeEventListener("scroll", onScroll, true);
       view.removeEventListener("blur", onBlur);
       view.removeEventListener("focus", onFocus);
-      view.removeEventListener("resize", dismiss);
+      view.removeEventListener("resize", onResize);
+      view.visualViewport?.removeEventListener("resize", onResize);
     },
   };
 }

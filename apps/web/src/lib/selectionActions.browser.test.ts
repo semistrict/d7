@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { observeSelectionActions } from "./selectionActions";
+import { observeSelectionActions, resolveSelectionToolbarPosition } from "./selectionActions";
 
 describe("observeSelectionActions", () => {
   it("consumes Escape only while an action element is shown", () => {
@@ -120,5 +120,187 @@ describe("observeSelectionActions", () => {
     await scrolled;
 
     expect(shown).toBe(true);
+  });
+
+  it("shows actions after a touch long-press that cancels the pointer", async () => {
+    using stack = new DisposableStack();
+    const element = stack.adopt(document.body.appendChild(document.createElement("p")), (e) =>
+      e.remove(),
+    );
+    element.textContent = "Selected mobile reply";
+    const calls: Array<{ releaseX: number | null; touch: boolean }> = [];
+    const actions = observeSelectionActions({
+      element,
+      restoreAfterScroll: true,
+      onSelection: (releaseX, meta) => {
+        if (window.getSelection()?.toString() === "Selected mobile reply") {
+          calls.push({ releaseX, touch: meta.touch });
+        }
+      },
+      onDismiss: () => {},
+    });
+    stack.defer(() => actions.dispose());
+    stack.defer(() => window.getSelection()?.removeAllRanges());
+    document.addEventListener("selectionchange", actions.selectionChanged);
+    stack.defer(() => document.removeEventListener("selectionchange", actions.selectionChanged));
+
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    window.getSelection()?.selectAllChildren(element);
+    window.dispatchEvent(
+      new PointerEvent("pointercancel", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+
+    await expect.poll(() => calls).toEqual([{ releaseX: null, touch: true }]);
+  });
+
+  it("shows actions on touch pointerup without mouseup and on native touch contextmenu", async () => {
+    using stack = new DisposableStack();
+    const element = stack.adopt(document.body.appendChild(document.createElement("p")), (e) =>
+      e.remove(),
+    );
+    element.textContent = "Android touch selection";
+    let shown = false;
+    let lastTouch = false;
+    const actions = observeSelectionActions({
+      element,
+      restoreAfterScroll: true,
+      onSelection: (_releaseX, meta) => {
+        shown = window.getSelection()?.toString() === "Android touch selection";
+        lastTouch = meta.touch;
+      },
+      onDismiss: () => {
+        shown = false;
+      },
+    });
+    stack.defer(() => actions.dispose());
+    stack.defer(() => window.getSelection()?.removeAllRanges());
+
+    // Touch pointerup without compatibility mouseup.
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    window.getSelection()?.selectAllChildren(element);
+    window.dispatchEvent(
+      new PointerEvent("pointerup", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    await expect.poll(() => shown).toBe(true);
+    expect(lastTouch).toBe(true);
+
+    // Android long-press contextmenu (unhandled by app).
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    expect(shown).toBe(false);
+    element.dispatchEvent(
+      new PointerEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "touch",
+      }),
+    );
+    await expect.poll(() => shown).toBe(true);
+
+    // Desktop mouse contextmenu stays dismissed.
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        button: 2,
+        pointerType: "mouse",
+      }),
+    );
+    element.dispatchEvent(
+      new PointerEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "mouse",
+      }),
+    );
+    expect(actions.pending).toBe(false);
+    expect(shown).toBe(false);
+  });
+
+  it("restores touch actions on handle selectionchange and preserves the toolbar across action tap", async () => {
+    using stack = new DisposableStack();
+    const element = stack.adopt(document.body.appendChild(document.createElement("p")), (e) =>
+      e.remove(),
+    );
+    element.textContent = "Handle adjusted text";
+    const actionButton = stack.adopt(
+      document.body.appendChild(document.createElement("button")),
+      (e) => e.remove(),
+    );
+    let shown = false;
+    const actions = observeSelectionActions({
+      element,
+      getActionElement: () => (shown ? actionButton : null),
+      restoreAfterScroll: true,
+      onSelection: () => {
+        shown = window.getSelection()?.toString() === "Handle adjusted text";
+      },
+      onDismiss: () => {
+        shown = false;
+      },
+    });
+    stack.defer(() => actions.dispose());
+    stack.defer(() => window.getSelection()?.removeAllRanges());
+    document.addEventListener("selectionchange", actions.selectionChanged);
+    stack.defer(() => document.removeEventListener("selectionchange", actions.selectionChanged));
+
+    // Initial touch selection, then dismiss via Escape.
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    window.getSelection()?.selectAllChildren(element);
+    window.dispatchEvent(
+      new PointerEvent("pointercancel", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    await expect.poll(() => shown).toBe(true);
+
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(shown).toBe(false);
+
+    // Dragging a native handle fires selectionchange without pointerdown on element.
+    document.dispatchEvent(new Event("selectionchange"));
+    await expect.poll(() => shown).toBe(true);
+
+    // Tapping the action button must not dismiss the toolbar if selection collapses before click.
+    actionButton.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(actions.pending).toBe(false);
+    expect(shown).toBe(true);
+  });
+});
+
+describe("resolveSelectionToolbarPosition", () => {
+  it("docks touch toolbars at the bottom clear of the OS callout, flipping to top near the bottom edge", () => {
+    const bounds = { left: 0, top: 56, right: 390, bottom: 700 };
+    const viewport = { width: 390, height: 844 };
+    const size = { width: 260, height: 40 };
+
+    const middle = resolveSelectionToolbarPosition({
+      bounds,
+      viewport,
+      selection: { top: 330, bottom: 350 },
+      anchorLeft: 80,
+      avoidSystemMenu: true,
+      size,
+    });
+    expect(middle).toEqual({ x: 65, y: 652 });
+
+    const nearBottom = resolveSelectionToolbarPosition({
+      bounds,
+      viewport,
+      selection: { top: 610, bottom: 635 },
+      anchorLeft: 80,
+      avoidSystemMenu: true,
+      size,
+    });
+    expect(nearBottom).toEqual({ x: 65, y: 64 });
   });
 });

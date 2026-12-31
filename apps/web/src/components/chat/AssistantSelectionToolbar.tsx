@@ -28,6 +28,7 @@ import {
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
+  resolveTouchBoundsBottom,
   selectionClipRects,
 } from "~/lib/selectionActions";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -35,6 +36,20 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
+
+function resolveTouchTimelineBottom(viewport: HTMLElement, viewportRect: DOMRect, view: Window) {
+  const composer = viewport
+    .closest("[data-chat-workspace-drop-target]")
+    ?.querySelector<HTMLElement>("[data-chat-composer-overlay]");
+  const composerTop = composer?.getBoundingClientRect().top;
+  const bottom =
+    composerTop !== undefined &&
+    composerTop > viewportRect.top + 80 &&
+    composerTop < viewportRect.bottom
+      ? composerTop
+      : viewportRect.bottom;
+  return resolveTouchBoundsBottom(view, bottom);
+}
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -62,7 +77,7 @@ export function AssistantSelectionToolbar({
     citation: AssistantCitation;
     placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft" | "releaseX"
+      "bounds" | "selection" | "anchorLeft" | "releaseX" | "avoidSystemMenu"
     >;
     sourceAnchor: AssistantCitationSourceAnchor & { range: Range };
   } | null>(null);
@@ -139,7 +154,7 @@ export function AssistantSelectionToolbar({
   useEffect(() => {
     if (!viewport) return;
     const clear = () => setSelection(null);
-    const update = (releaseX: number | null) => {
+    const update = (releaseX: number | null, { touch }: { readonly touch: boolean }) => {
       const nativeSelection = view.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
@@ -189,12 +204,15 @@ export function AssistantSelectionToolbar({
           ...captured.selector,
         },
         placement: {
-          // The toolbar may cover the composer to stay below text at the end of the timeline.
+          // Desktop may cover the composer to stay below text at the end of the timeline;
+          // touch docks above the composer so the OS selection callout cannot cover the actions.
           bounds: {
             left: viewportRect.left,
             top: viewportRect.top,
             right: viewportRect.right,
-            bottom: view.innerHeight,
+            bottom: touch
+              ? resolveTouchTimelineBottom(viewport, viewportRect, view)
+              : view.innerHeight,
           },
           // Text scrolled out of a code block must not push the toolbar away from the rest.
           selection: intersectSelectionRects(rect, [
@@ -207,6 +225,7 @@ export function AssistantSelectionToolbar({
           // The message's own edge, so selections without a release point share one column.
           anchorLeft: captured.source.getBoundingClientRect().left,
           releaseX,
+          avoidSystemMenu: touch,
         },
       });
     };
@@ -237,8 +256,10 @@ export function AssistantSelectionToolbar({
     setSelection(null);
   };
   const cite = (event: MouseEvent<HTMLButtonElement>) => {
-    if (tooLong || !onCite?.(selection.citation, withCiteClick(selection.sourceAnchor, event)))
-      return false;
+    const anchor = selection.placement.avoidSystemMenu
+      ? selection.sourceAnchor
+      : withCiteClick(selection.sourceAnchor, event);
+    if (tooLong || !onCite?.(selection.citation, anchor)) return false;
     view.getSelection()?.removeAllRanges();
     dismiss();
     return true;
