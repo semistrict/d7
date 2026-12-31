@@ -3,6 +3,7 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
+import { deadlineAfter } from "../clock.ts";
 import type { NetworkStatus } from "../connection/model.ts";
 import {
   connectionErrorText,
@@ -196,6 +197,32 @@ function shouldShowWorkspaceConnectionStatus(state: WorkspaceState, quietSync: b
     state.hasPendingShellSnapshot ||
     (state.hasLoadedShellSnapshot && !state.hasReadyEnvironment)
   );
+}
+
+export const ENVIRONMENT_RECONNECT_WARNING_GRACE_MS = 4_000;
+const STATUS_SHOW_DELAY_MS = 800;
+
+export function createWorkspaceStatusDeadlineAtom(input: {
+  readonly workspaceStateAtom: Atom.Atom<WorkspaceState>;
+  readonly quietSyncAtom: Atom.Atom<boolean>;
+  readonly appOpenedAtAtom: Atom.Atom<number | null>;
+}) {
+  // Retries and changes to the set of machines must not restart a continuous outage.
+  const delayAtom = Atom.make((get) => {
+    const state = get(input.workspaceStateAtom);
+    if (!shouldShowWorkspaceConnectionStatus(state, get(input.quietSyncAtom))) return null;
+    const reconnecting =
+      (state.connectionState === "connecting" || state.connectionState === "reconnecting") &&
+      !state.connectingEnvironments.some((environment) => environment.awaitingApproval);
+    return reconnecting ? ENVIRONMENT_RECONNECT_WARNING_GRACE_MS : STATUS_SHOW_DELAY_MS;
+  });
+
+  // A new opening resets the deadline even if React never rendered the background state.
+  return Atom.make((get) => {
+    if (get(input.appOpenedAtAtom) === null) return null;
+    const delay = get(delayAtom);
+    return delay === null ? null : deadlineAfter(delay);
+  }).pipe(Atom.withLabel("workspace-status-deadline"));
 }
 
 function workspaceConnectionStatusLabel(state: WorkspaceState, resolve: M): string {

@@ -33,7 +33,7 @@ import { usePendingHostFolder, useReconnectHostFolder } from "../../rekernel/hos
 import { serverEnvironment } from "../../state/server";
 import { type EnvironmentPresentation } from "../../state/environments";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
-import { ENVIRONMENT_RECONNECT_WARNING_GRACE_MS } from "../ChatView.logic";
+import { ENVIRONMENT_RECONNECT_WARNING_GRACE_MS } from "@t3tools/client-runtime/state/workspace";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { refusedUpdateReason, serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
