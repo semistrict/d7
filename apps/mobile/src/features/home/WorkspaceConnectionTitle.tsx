@@ -1,5 +1,6 @@
 import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import { Animated, Platform, Pressable, View } from "react-native";
+import { createWorkspaceStatusDeadlineAtom } from "@t3tools/client-runtime/state/workspace";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -7,17 +8,24 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
-import { useAppForeground } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { useDeadlinePassed } from "../../lib/clock";
-import { quietThreadSyncAtom, syncingThreadsEnvironmentIdsAtom } from "../../state/threads";
-import { useWorkspaceState } from "../../state/workspace";
+import {
+  appOpenedAtAtom,
+  quietThreadSyncAtom,
+  syncingThreadsEnvironmentIdsAtom,
+} from "../../state/threads";
+import { workspaceStateAtom } from "../../state/workspace";
 import {
   workspaceConnectionStatusPresentation,
   type WorkspaceConnectionStatusPresentation,
 } from "./workspace-connection-status";
 
-const STATUS_SHOW_DELAY_MS = 800;
+const statusDeadlineAtom = createWorkspaceStatusDeadlineAtom({
+  workspaceStateAtom,
+  quietSyncAtom: quietThreadSyncAtom,
+  appOpenedAtAtom,
+});
 const FADE_IN_MS = 250;
 
 type ConnectionStatus = WorkspaceConnectionStatusPresentation & {
@@ -34,32 +42,22 @@ const ConnectionStatusContext = createContext<ConnectionStatus | null>(null);
  * a moment when it came back, while context still reaches it.
  */
 export function WorkspaceConnectionStatusProvider(props: { readonly children: ReactNode }) {
-  const { state } = useWorkspaceState();
+  const state = useAtomValue(workspaceStateAtom);
   const m = useMessages();
   // The syncing set is already delayed, so it shows without the delay below.
   const syncingRows = useAtomValue(syncingThreadsEnvironmentIdsAtom).size > 0;
   const quietSync = useAtomValue(quietThreadSyncAtom);
   const presentation = workspaceConnectionStatusPresentation(state, m, syncingRows, quietSync);
-  const hasStatus = useAppForeground() && presentation !== null;
-  // When the current status run began; a gap in the status restarts the delay, and so does
-  // opening the app, whose connections may have been down since it was closed.
-  const [statusSince, setStatusSince] = useState(() => (hasStatus ? Date.now() : null));
-  if (hasStatus !== (statusSince !== null)) {
-    // oxlint-disable-next-line react/purity -- Reads the clock only in the render-phase adjustment that runs when the status appears.
-    setStatusSince(hasStatus ? Date.now() : null);
-  }
-  const since = hasStatus ? statusSince : null;
-  const fadeStarted = useDeadlinePassed(since === null ? null : since + STATUS_SHOW_DELAY_MS);
-  const fadeEnded = useDeadlinePassed(
-    since === null ? null : since + STATUS_SHOW_DELAY_MS + FADE_IN_MS,
-  );
+  const deadline = useAtomValue(statusDeadlineAtom);
+  const fadeStarted = useDeadlinePassed(deadline);
+  const fadeEnded = useDeadlinePassed(deadline === null ? null : deadline + FADE_IN_MS);
 
   const status =
     presentation === null
       ? null
       : presentation.syncing
         ? { ...presentation, fadeIn: false }
-        : since === null || !fadeStarted
+        : !fadeStarted
           ? null
           : { ...presentation, fadeIn: !fadeEnded };
   return <ConnectionStatusContext value={status}>{props.children}</ConnectionStatusContext>;

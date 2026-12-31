@@ -53,6 +53,7 @@ import {
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
 import {
+  createWorkspaceStatusDeadlineAtom,
   deriveHomeEmptyState,
   workspaceConnectionStatusPresentation,
 } from "@t3tools/client-runtime/state/workspace";
@@ -105,7 +106,7 @@ import {
 } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
-import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
+import { useIsFocused } from "../../lib/screenState.ts";
 import {
   useAtomValueWhileVisible,
   useSyncExternalStoreWhileVisible,
@@ -145,6 +146,7 @@ import {
 import { launchingChatsAtom, withLaunchingThreads } from "../../state/threadOutbox.ts";
 import { pendingThreadOrderAtom } from "../../state/threadOrder.ts";
 import {
+  appOpenedAtAtom,
   environmentProjects,
   environmentThreadShells,
   quietThreadSyncAtom,
@@ -587,7 +589,11 @@ function HiddenInboxThreads(props: { readonly searching: boolean }) {
   return null;
 }
 
-const STATUS_SHOW_DELAY_MS = 800;
+const statusDeadlineAtom = createWorkspaceStatusDeadlineAtom({
+  workspaceStateAtom,
+  quietSyncAtom: quietThreadSyncAtom,
+  appOpenedAtAtom,
+});
 
 /**
  * apps/mobile's WorkspaceConnectionStatusProvider: the connection status, once it has lasted
@@ -603,14 +609,7 @@ function useConnectionStatus() {
     syncingRows,
     useAtomValue(quietThreadSyncAtom),
   );
-  const hasStatus = useAppForeground() && presentation !== null;
-  const [since, setSince] = useState(() => (hasStatus ? Date.now() : null));
-  // oxlint-disable-next-line react/purity -- reads the clock only in the render-phase adjustment that runs when the status appears
-  if (hasStatus !== (since !== null)) setSince(hasStatus ? Date.now() : null);
-  const effectiveSince = hasStatus ? since : null;
-  const shown = useDeadlinePassed(
-    effectiveSince === null ? null : effectiveSince + STATUS_SHOW_DELAY_MS,
-  );
+  const shown = useDeadlinePassed(useAtomValue(statusDeadlineAtom));
   return shown || presentation?.syncing === true ? presentation : null;
 }
 
