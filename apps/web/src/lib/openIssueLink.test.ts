@@ -15,6 +15,8 @@ vi.mock("../components/issue/issueListPreferences", () => ({
 vi.mock("../rightPanelStore", () => ({
   ISSUES_PANEL_REF: { environmentId: "issues", threadId: "issues" },
   PULL_REQUESTS_PANEL_REF: { environmentId: "pulls", threadId: "pulls" },
+  isWorkstreamPanelRef: (ref: { environmentId: string }) =>
+    ref.environmentId === "workstream-panel",
   useRightPanelStore: { getState: () => ({ openIssue: state.openIssue }) },
 }));
 vi.mock("../rpc/atomRegistry", () => ({
@@ -69,6 +71,46 @@ describe("useOpenIssueLink", () => {
     expect(state.openIssue).toHaveBeenCalledWith(
       threadRef,
       expect.objectContaining({ tracker: "github", scope: "owner/repo", key: "1" }),
+    );
+  });
+
+  it("routes issue links from a workstream PR panel into the Issues page panel", () => {
+    setup();
+    const workstreamRef = {
+      environmentId: EnvironmentId.make("workstream-panel"),
+      threadId: ThreadId.make("ws_1"),
+    };
+    const event = click();
+    expect(useOpenIssueLink(undefined, workstreamRef)(event, url, environmentId)).toBe(true);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(state.openIssue).toHaveBeenCalledWith(
+      { environmentId: "issues", threadId: "issues" },
+      expect.objectContaining({
+        environmentId,
+        tracker: "github",
+        scope: "owner/repo",
+        key: "1",
+      }),
+    );
+  });
+
+  it("resolves a connected issue-capable environment for environment-less workstream markdown links", () => {
+    setup();
+    const workstreamRef = {
+      environmentId: EnvironmentId.make("workstream-panel"),
+      threadId: ThreadId.make("ws_1"),
+    };
+    const event = click();
+    expect(useOpenIssueLink(undefined, workstreamRef)(event, url)).toBe(true);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(state.openIssue).toHaveBeenCalledWith(
+      { environmentId: "issues", threadId: "issues" },
+      expect.objectContaining({
+        environmentId,
+        tracker: "github",
+        scope: "owner/repo",
+        key: "1",
+      }),
     );
   });
 });

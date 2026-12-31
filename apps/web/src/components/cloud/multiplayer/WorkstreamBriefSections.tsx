@@ -1,8 +1,10 @@
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   buildWorkstreamHomeData,
   type WorkstreamHomeData,
   type WorkstreamHomeSectionFilter,
 } from "@t3tools/client-runtime/workstreams";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import {
   formatWorkstreamHandoff,
@@ -25,11 +27,19 @@ import {
   MessageSquareIcon,
   UnlinkIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useContext, useState, type MouseEvent, type ReactNode } from "react";
 
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { pullRequestLinkPanelTarget, useOpenPrLink } from "~/lib/openPullRequestLink";
 import { cn } from "~/lib/utils";
+import {
+  selectActiveRightPanelSurface,
+  useRightPanelStore,
+  type PullRequestSurface,
+} from "~/rightPanelStore";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 import { textDirection } from "~/textDirection";
+import { preloadPullRequestDetailPanel } from "../../chat/rightPanelSurfacePreload";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
 import { PullRequestOpenThreadButton } from "../../pullRequest/PullRequestOpenThreadButton";
 import {
@@ -46,6 +56,7 @@ import type {
   WorkstreamSummary,
 } from "./multiplayerApi";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { WorkstreamPanelRefContext } from "./WorkstreamPullRequestPanel";
 
 function CollapsibleWorkstreamSection({
   heading,
@@ -585,6 +596,26 @@ function WorkstreamSummarySection({
   );
 }
 
+function matchesPullRequestSurface(
+  surface: PullRequestSurface,
+  pullRequest: Pick<WorkstreamPullRequest, "url" | "repository" | "number">,
+): boolean {
+  if (surface.url === pullRequest.url) return true;
+  if (
+    surface.number !== pullRequest.number ||
+    surface.repository.toLowerCase() !== pullRequest.repository.toLowerCase()
+  ) {
+    return false;
+  }
+  const link = sourceControlClients.parseChangeRequestUrl(pullRequest.url)?.link;
+  const pullRequestHost = (link?.authority ?? link?.host)?.toLowerCase();
+  return (
+    surface.host === undefined ||
+    pullRequestHost === undefined ||
+    surface.host.toLowerCase() === pullRequestHost
+  );
+}
+
 function PullRequestRow({
   pullRequest,
   environmentIds,
@@ -593,8 +624,15 @@ function PullRequestRow({
   readonly environmentIds: ReadonlyMap<string, string>;
 }) {
   const m = useMessages();
+  const panelRef = useContext(WorkstreamPanelRefContext);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const openPrLink = useOpenPrLink(undefined, panelRef ?? undefined);
   const { url, repository, number, title, state, isDraft, review, threads } = pullRequest;
   const reference = `${repository}#${number}`;
+  const isActive = useRightPanelStore((store) => {
+    const surface = selectActiveRightPanelSurface(store.byThreadKey, panelRef);
+    return surface?.kind === "pull-request" && matchesPullRequestSurface(surface, pullRequest);
+  });
   const checks =
     state === "open" && pullRequest.checks !== null
       ? pullRequestChecksStatePresentation(pullRequest.checks, m)
@@ -603,32 +641,63 @@ function PullRequestRow({
     const environmentId = environmentIds.get(thread.threadId);
     return environmentId ? [{ environmentId, threadId: thread.threadId, title: thread.title }] : [];
   });
+  const handleOpenPullRequest = (event: MouseEvent<HTMLAnchorElement>) => {
+    // Prefer a linked thread's own environment when it is connected with this repository;
+    // otherwise leave environment unset so teammates' PRs resolve through the viewer's client.
+    const preferredEnvironmentId = explicitThreads
+      .map((thread) => EnvironmentId.make(thread.environmentId))
+      .find(
+        (environmentId) =>
+          pullRequestLinkPanelTarget({
+            url,
+            environmentId,
+            projectId: undefined,
+            primaryEnvironmentId,
+            lendHostProject: false,
+          }) !== null,
+      );
+    openPrLink(event, url, undefined, preferredEnvironmentId);
+  };
   return (
-    <li className="flex items-center gap-2 px-3 py-2 text-xs">
-      {state === null ? (
-        <PullRequestGlyph.pullRequest
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-      ) : (
-        <PullRequestStateGlyph state={state} isDraft={isDraft} />
+    <li
+      className={cn(
+        "flex items-center gap-2 px-3 py-2 text-xs transition-colors hover:bg-accent/40",
+        isActive && "bg-accent/60",
       )}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="min-w-0 truncate font-medium text-foreground hover:underline"
-          dir={textDirection(title ?? reference)}
-        >
-          {title ?? reference}
-        </a>
-        <span className="truncate text-2xs text-muted-foreground">
-          {[...(title === null ? [] : [reference]), ...threads.map((thread) => thread.title)].join(
-            " · ",
-          )}
+    >
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-current={isActive ? "true" : undefined}
+        onPointerEnter={preloadPullRequestDetailPanel}
+        onFocus={preloadPullRequestDetailPanel}
+        onClick={handleOpenPullRequest}
+        className="group flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {state === null ? (
+          <PullRequestGlyph.pullRequest
+            aria-hidden
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+        ) : (
+          <PullRequestStateGlyph state={state} isDraft={isDraft} />
+        )}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span
+            className="min-w-0 truncate font-medium text-foreground group-hover:underline"
+            dir={textDirection(title ?? reference)}
+          >
+            {title ?? reference}
+          </span>
+          <span className="truncate text-2xs text-muted-foreground">
+            {[
+              ...(title === null ? [] : [reference]),
+              ...threads.map((thread) => thread.title),
+            ].join(" · ")}
+          </span>
         </span>
-      </div>
+      </a>
       {state === "open" && review !== null ? (
         <span className="shrink-0 text-2xs text-muted-foreground">
           <PullRequestReviewDecisionGlyph decision={review} labeled />

@@ -208,12 +208,8 @@ import {
   useCommandPalettePopupMount,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
-import {
-  ISSUES_PANEL_REF,
-  PULL_REQUESTS_PANEL_REF,
-  selectActiveRightPanel,
-  useRightPanelStore,
-} from "../rightPanelStore";
+import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { usePagePanelRef } from "../state/pagePanel";
 import { getLatestThreadForProject, sortThreads } from "@t3tools/client-runtime/state/thread-sort";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -560,20 +556,14 @@ function OpenCommandPaletteDialog(props: {
   const issuesPanelEnvironmentId =
     environments.find((environment) => environment.serverConfig?.environment.capabilities.issues)
       ?.environmentId ?? null;
+  const pagePanelRef = usePagePanelRef();
   const referencePanelRef =
-    pathname === "/pull-requests"
-      ? environments.some((environment) => environment.serverConfig !== null)
-        ? PULL_REQUESTS_PANEL_REF
-        : null
-      : pathname === "/issues"
-        ? issuesPanelEnvironmentId !== null
-          ? ISSUES_PANEL_REF
-          : null
-        : activeThread
-          ? scopeThreadRef(activeThread.environmentId, activeThread.id)
-          : paletteRouteTarget?.kind === "draft" && activeDraftThread?.threadId
-            ? scopeThreadRef(activeDraftThread.environmentId, activeDraftThread.threadId)
-            : null;
+    pagePanelRef ??
+    (activeThread
+      ? scopeThreadRef(activeThread.environmentId, activeThread.id)
+      : paletteRouteTarget?.kind === "draft" && activeDraftThread?.threadId
+        ? scopeThreadRef(activeDraftThread.environmentId, activeDraftThread.threadId)
+        : null);
   const activeCopyThreadOrDraft =
     activeThread ?? (paletteRouteTarget?.kind === "draft" ? activeDraftThread : null);
   const activeCopyProject = activeCopyThreadOrDraft
@@ -597,7 +587,10 @@ function OpenCommandPaletteDialog(props: {
     workspaceRoot:
       activeCopyThreadOrDraft?.worktreePath ?? activeCopyProject?.workspaceRoot ?? null,
     thread:
-      pathname === "/pull-requests" || pathname === "/issues" || !activeThread
+      pagePanelRef !== null ||
+      pathname === "/pull-requests" ||
+      pathname === "/issues" ||
+      !activeThread
         ? null
         : {
             threadRef: scopeThreadRef(activeThread.environmentId, activeThread.id),
