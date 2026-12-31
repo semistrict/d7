@@ -352,6 +352,7 @@ function Sidebar({
             "flex h-full w-(--sidebar-width) flex-col bg-sidebar surface-grain text-sidebar-foreground",
             className,
           )}
+          data-sidebar="sidebar"
           data-slot="sidebar"
           {...props}
         >

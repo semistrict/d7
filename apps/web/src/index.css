@@ -48,6 +48,49 @@
   }
 }
 
+@layer base {
+  /* Keep Safari's link preview and text loupe off interactive chrome like sidebars, buttons, and menus. */
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="tablist"],
+  [role="menu"],
+  [role="menubar"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"],
+  [role="listbox"],
+  [role="option"],
+  [role="switch"],
+  [role="checkbox"],
+  [role="radio"],
+  [data-slot="button"],
+  [data-slot="inline-button"],
+  [data-slot="toggle"],
+  [data-slot="select-trigger"],
+  [data-slot="menu-trigger"],
+  [data-sidebar="sidebar"],
+  [data-context-menu],
+  [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
+  [data-slot="select-popup"],
+  [data-slot="combobox-popup"],
+  [data-slot="autocomplete-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="command-overlay-popup"] {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+
+  /* WebKit blocks focus and text selection in inputs under a user-select: none ancestor. */
+  input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"]),
+  textarea,
+  [contenteditable]:not([contenteditable="false"]) {
+    -webkit-touch-callout: default;
+    user-select: text;
+  }
+}
+
 /* Keep Safari's link preview and text loupe off controls with their own hold action. */
 [data-touch-menu] {
   -webkit-touch-callout: none;

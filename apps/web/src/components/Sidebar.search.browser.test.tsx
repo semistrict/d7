@@ -96,6 +96,38 @@ it("opens a thread menu once on hold without following the result on release", a
   await expect.element(result).toBeVisible();
   const row = result.element();
   using _menu = { [Symbol.dispose]: dismissContextMenu };
+  const sidebar = row.closest('[data-sidebar="sidebar"]');
+  expect(sidebar).not.toBeNull();
+  expect(getComputedStyle(sidebar!).userSelect).toBe("none");
+  expect(getComputedStyle(search.element()).userSelect).toBe("text");
+  expect(
+    getComputedStyle(page.getByRole("button", { name: /New thread/ }).element()).userSelect,
+  ).toBe("none");
+  // Before any hold is active, the sidebar surface selector still blocks selection outside inputs.
+  const rowSelect = new Event("selectstart", { bubbles: true, cancelable: true });
+  row.dispatchEvent(rowSelect);
+  expect(rowSelect.defaultPrevented).toBe(true);
+  const inputSelect = new Event("selectstart", { bubbles: true, cancelable: true });
+  search.element().dispatchEvent(inputSelect);
+  expect(inputSelect.defaultPrevented).toBe(false);
+  const paragraph = document.createElement("p");
+  const prose = document.createTextNode("Keep selected ");
+  const fileLink = document.createElement("button");
+  fileLink.type = "button";
+  fileLink.setAttribute("data-touch-menu", "");
+  fileLink.textContent = "file.ts";
+  fileLink.addEventListener("contextmenu", (event) => event.preventDefault());
+  paragraph.append(prose, fileLink);
+  document.body.append(paragraph);
+  using _paragraph = {
+    [Symbol.dispose]() {
+      document.getSelection()?.removeAllRanges();
+      paragraph.remove();
+    },
+  };
+  const proseSelect = new Event("selectstart", { bubbles: true, cancelable: true });
+  paragraph.dispatchEvent(proseSelect);
+  expect(proseSelect.defaultPrevented).toBe(false);
   const touch = {
     bubbles: true,
     cancelable: true,
@@ -103,6 +135,20 @@ it("opens a thread menu once on hold without following the result on release", a
     pointerId: 2,
     isPrimary: true,
   };
+  // Holding an inline touch-menu control must not clear unrelated selected text in the same paragraph.
+  const range = document.createRange();
+  range.setStart(prose, 0);
+  range.setEnd(prose, 4);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  await act(() => {
+    using _timers = fakeTimers();
+    fileLink.dispatchEvent(new PointerEvent("pointerdown", touch));
+    vi.advanceTimersByTime(600);
+  });
+  expect(selection.toString()).toBe("Keep");
+  selection.removeAllRanges();
   await act(() => {
     using _timers = fakeTimers();
     row.dispatchEvent(new PointerEvent("pointerdown", touch));
@@ -111,12 +157,18 @@ it("opens a thread menu once on hold without following the result on release", a
   const menu = page.getByRole("menu", { name: "Context menu" });
   await expect.element(menu).toBeVisible();
   const opened = menu.element();
+  expect(getComputedStyle(opened).userSelect).toBe("none");
   await act(() => {
     row.dispatchEvent(new PointerEvent("contextmenu", { ...touch, button: 2 }));
     row.dispatchEvent(new PointerEvent("pointerup", touch));
     row.dispatchEvent(new PointerEvent("click", { ...touch, detail: 1 }));
   });
   expect(menu.element()).toBe(opened);
+  // After the hold state resets on a new pointerdown inside the menu, the surface selector still blocks selection.
+  opened.dispatchEvent(new PointerEvent("pointerdown", { ...touch, pointerId: 3 }));
+  const menuSelect = new Event("selectstart", { bubbles: true, cancelable: true });
+  opened.dispatchEvent(menuSelect);
+  expect(menuSelect.defaultPrevented).toBe(true);
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
 });
 
