@@ -28,6 +28,8 @@ import {
   applyThreadAccessUpdated,
   clearComposerTyping,
   clearPendingDraftAccessMode,
+  clearPendingDraftWorkstream,
+  clearPendingDraftWorkstreamTask,
   getActiveClaimedTasksForThreadSnapshot,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
@@ -38,6 +40,7 @@ import {
   getOrgPickupTasksSnapshot,
   getOutgoingAccessRequestForThreadSnapshot,
   getPendingDraftAccessMode,
+  getPendingDraftWorkstreamTask,
   getPendingTaskSuggestionsSnapshot,
   getSharedThreadsSnapshot,
   getThreadAccessSnapshot,
@@ -58,6 +61,8 @@ import {
   reportComposerTyping,
   resetMultiplayerLiveStoreForTests,
   setPendingDraftAccessMode,
+  setPendingDraftWorkstream,
+  setPendingDraftWorkstreamTask,
   startFollowingPeer,
   stopFollowingPeer,
   subscribeAccessRequestCreated,
@@ -1562,6 +1567,46 @@ describe("multiplayerLiveStore", () => {
     expect(getPendingDraftAccessMode("thr_draft_1")).toBe("org_collaborate");
   });
 
+  it("clears pending draft workstream task when clearing or switching the draft workstream", () => {
+    setPendingDraftWorkstream("thr_task_1", { id: "ws_1", title: "Alpha" });
+    setPendingDraftWorkstreamTask("thr_task_1", {
+      workstreamId: "ws_1",
+      itemId: "task_1",
+      title: "Fix crash",
+    });
+    expect(getPendingDraftWorkstreamTask("thr_task_1")).toEqual({
+      workstreamId: "ws_1",
+      itemId: "task_1",
+      title: "Fix crash",
+    });
+
+    // Re-setting the same workstream keeps the pending task intact.
+    setPendingDraftWorkstream("thr_task_1", { id: "ws_1", title: "Alpha" });
+    expect(getPendingDraftWorkstreamTask("thr_task_1")?.itemId).toBe("task_1");
+
+    // Switching to another workstream clears the mismatched pending task.
+    setPendingDraftWorkstream("thr_task_1", { id: "ws_2", title: "Beta" });
+    expect(getPendingDraftWorkstreamTask("thr_task_1")).toBeNull();
+
+    // Clearing the workstream also clears any pending task.
+    setPendingDraftWorkstreamTask("thr_task_1", {
+      workstreamId: "ws_2",
+      itemId: "task_2",
+      title: "Second task",
+    });
+    clearPendingDraftWorkstream("thr_task_1");
+    expect(getPendingDraftWorkstreamTask("thr_task_1")).toBeNull();
+
+    // Clearing the task directly works independently.
+    setPendingDraftWorkstreamTask("thr_task_2", {
+      workstreamId: "ws_2",
+      itemId: "task_3",
+      title: "Third task",
+    });
+    clearPendingDraftWorkstreamTask("thr_task_2");
+    expect(getPendingDraftWorkstreamTask("thr_task_2")).toBeNull();
+  });
+
   it("prefers the workstream's remembered coordinator model and options over global settings", () => {
     const providers = [
       {
@@ -1773,5 +1818,115 @@ describe("multiplayerLiveStore", () => {
       { model: "model-2-final", isLatest: true },
     ]);
     expect(saver.hasPendingOrInFlight("ws_1")).toBe(false);
+  });
+
+  it("reconciles remaining task check counts and cached mentions when items move across workstreams", async () => {
+    const wsSource = makeWorkstream("ws_src", "Source Stream");
+    const wsDest = makeWorkstream("ws_dest", "Dest Stream");
+    const ctx = makeContext("org_acme", "acme");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/dockyard/context")) {
+          return Response.json(ctx);
+        }
+        return Response.json({ workstreams: [] });
+      }),
+    );
+
+    const mentionListener = vi.fn();
+    const unsubMention = subscribeMentionCreated(mentionListener);
+    await refreshDockyardContextNow();
+    const unsubStore = subscribeMultiplayerLiveStore(() => {});
+    try {
+      const ws = MockWebSocket.instances.at(-1)!;
+      ws.emitOpen();
+      ws.emitEvent({
+        type: "snapshot",
+        workstreams: [
+          { ...wsSource, checkCount: 1, failingCheckCount: 1, passingCheckCount: 0 },
+          { ...wsDest, checkCount: 0, failingCheckCount: 0, passingCheckCount: 0 },
+        ],
+        peers: [],
+        threadAccess: [],
+        mentions: [
+          {
+            id: "m_1",
+            orgId: "org_acme",
+            recipientUserId: "usr_alice",
+            actorUserId: "usr_bob",
+            actorDisplayName: "Bob",
+            actorAvatarUrl: null,
+            targetKind: "workstream",
+            threadId: null,
+            environmentId: null,
+            workstreamId: "ws_src",
+            workstreamItemId: "item_task_moved",
+            targetTitle: "Source Stream",
+            snippet: "Ping @alice",
+            matchedHandle: "@alice",
+            readAt: null,
+            createdAt: 1000,
+          },
+        ],
+        unreadMentionCount: 1,
+        pickupTasks: [
+          {
+            workstreamId: "ws_src",
+            workstreamTitle: "Source Stream",
+            workstreamTeamSlug: null,
+            failingCheckCount: 1,
+            totalCheckCount: 1,
+            passingCheckCount: 0,
+            item: {
+              id: "item_task_stay",
+              workstreamId: "ws_src",
+              kind: "task",
+              title: "Stays in source",
+              body: "",
+              status: "todo",
+              author: { userId: "usr_alice", displayName: "Alice" },
+            },
+          },
+        ],
+        pendingTaskSuggestions: [],
+      });
+
+      // Moving the failing check out of ws_src updates check counts on remaining tasks in ws_src.
+      ws.emitEvent({
+        type: "workstream.item.deleted",
+        workstreamId: "ws_src",
+        itemId: "item_check_1",
+        workstream: { ...wsSource, checkCount: 0, failingCheckCount: 0, passingCheckCount: 0 },
+      });
+      const stayingTask = getOrgPickupTasksSnapshot().find((t) => t.item.id === "item_task_stay");
+      expect(stayingTask?.failingCheckCount).toBe(0);
+      expect(stayingTask?.totalCheckCount).toBe(0);
+
+      // Moving item_task_moved into ws_dest updates cached mention target without firing a new alert.
+      ws.emitEvent({
+        type: "workstream.item.upserted",
+        workstreamId: "ws_dest",
+        item: {
+          id: "item_task_moved",
+          workstreamId: "ws_dest",
+          kind: "task",
+          title: "Moved task",
+          body: "",
+          status: "todo",
+          author: { userId: "usr_alice", displayName: "Alice" },
+        },
+        workstream: wsDest,
+      });
+      const updatedMention = getMentionsSnapshot().find((m) => m.id === "m_1");
+      expect(updatedMention?.workstreamId).toBe("ws_dest");
+      expect(updatedMention?.targetTitle).toBe("Dest Stream");
+      expect(mentionListener).not.toHaveBeenCalled();
+    } finally {
+      unsubStore();
+      unsubMention();
+    }
   });
 });

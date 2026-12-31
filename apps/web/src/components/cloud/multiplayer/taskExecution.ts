@@ -1,37 +1,30 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { useNavigate } from "@tanstack/react-router";
-import { part, plural, useGT } from "gt-react";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { useGT } from "gt-react";
 import { useState } from "react";
-import { requestConfirmDialog } from "~/confirmDialog";
-import { newMessageId, newThreadId } from "~/lib/utils";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import { projectsEnsureScratchCommand } from "~/state/orchestration";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { toastManager } from "../../ui/toast";
+import { applyWorkstreamThreadDefaultsToDraft } from "./ComposerDraftMultiplayerControls";
 import {
-  DEFAULT_THREAD_ACCESS_MODE,
-  claimWorkstreamTask,
   filePendingTaskSuggestion,
-  linkWorkstreamThread,
-  updateThreadAccess,
   type OrgPickupableTask,
   type WorkstreamTaskCheckoutSnapshot,
   type WorkstreamThreadDefaults,
 } from "./multiplayerApi";
 import {
   applyTaskUpdated,
-  applyThreadAccessUpdated,
   applyWorkstreamItemUpserted,
-  applyWorkstreamThreadsUpdated,
   getWorkstreamsSnapshot,
-  loadOrgTasks,
+  setPendingDraftWorkstream,
+  setPendingDraftWorkstreamTask,
 } from "./multiplayerLiveStore";
-import {
-  doesLocalProjectMatchRepoSlug,
-  matchLocalProjectByRepoSlug,
-  useLaunchOnTarget,
-  type LaunchTarget,
-} from "./threadLaunchTarget";
+import { matchLocalProjectByRepoSlug, type LaunchTarget } from "./threadLaunchTarget";
 
 const MAX_DIRTY_FILES_IN_PROMPT = 20;
 
@@ -233,17 +226,16 @@ export interface BeginWorkstreamTaskOptions {
   readonly workstreamGoal?: string | null | undefined;
   readonly workstreamProjectRepos?: ReadonlyArray<string> | undefined;
   readonly workstreamThreadDefaults?: WorkstreamThreadDefaults | null | undefined;
-  readonly stayInWorkstream?: boolean | undefined;
   readonly fileFirst?: boolean | undefined;
   readonly onStarted?: (() => void) | undefined;
 }
 
 export function useBeginWorkstreamTask() {
   const gt = useGT();
-  const navigate = useNavigate();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const launchOnTarget = useLaunchOnTarget();
+  const handleNewThread = useNewThreadHandler();
+  const runEnsureScratch = useAtomCommand(projectsEnsureScratchCommand, { reportFailure: false });
   const [beginningTaskKey, setBeginningTaskKey] = useState<string | null>(null);
 
   const beginTask = async (
@@ -252,29 +244,6 @@ export function useBeginWorkstreamTask() {
   ): Promise<boolean> => {
     const taskKey = `${task.workstreamId}:${task.item.id}`;
     if (beginningTaskKey !== null) return false;
-
-    const shouldWarnFailingChecks =
-      task.failingCheckCount > 0 && task.item.schedule?.gateMode !== "none";
-    if (shouldWarnFailingChecks) {
-      const failingLabel = gt`${plural(
-        { count: task.failingCheckCount },
-        {
-          one: part`${{ count: task.failingCheckCount }} failing check`,
-          other: part`${{ count: task.failingCheckCount }} failing checks`,
-        },
-      )}`;
-      const confirmed = await requestConfirmDialog(
-        gt`Begin "${{ title: task.item.title }}" with ${{ checks: failingLabel }}?\n${{ workstream: task.workstreamTitle }} currently has ${{ checks: failingLabel }}. Review the failing checks or continue anyway.`,
-        {
-          variant: "destructive",
-          confirmLabel: gt`Continue anyway`,
-          cancelLabel: gt`Cancel`,
-        },
-      );
-      if (!confirmed) {
-        return false;
-      }
-    }
 
     setBeginningTaskKey(taskKey);
 
@@ -299,39 +268,8 @@ export function useBeginWorkstreamTask() {
       );
     }
 
-    const claimResult = await claimWorkstreamTask(activeTask.workstreamId, activeTask.item.id);
-    if (!claimResult.ok) {
-      setBeginningTaskKey(null);
-      if (claimResult.conflict || claimResult.status === 409) {
-        const claimer = claimResult.claim?.displayName;
-        toastManager.add({
-          type: "warning",
-          title: claimer
-            ? gt`Already claimed by ${{ name: claimer }}`
-            : gt`Task is already claimed`,
-          description: claimResult.error,
-        });
-        void loadOrgTasks({ force: true });
-        return false;
-      }
-      toastManager.add({
-        type: "error",
-        title: gt`Could not claim task`,
-        description: claimResult.error,
-      });
-      return false;
-    }
-
-    const claimedTask = claimResult.data.task;
-    applyTaskUpdated(claimedTask);
-    applyWorkstreamItemUpserted(
-      claimedTask.workstreamId,
-      claimResult.data.item,
-      claimResult.data.workstream,
-    );
-
     const liveWorkstream =
-      getWorkstreamsSnapshot().find((ws) => ws.id === claimedTask.workstreamId) ?? null;
+      getWorkstreamsSnapshot().find((ws) => ws.id === activeTask.workstreamId) ?? null;
     const effectiveProjectRepos = options?.workstreamProjectRepos ?? liveWorkstream?.projectRepos;
     const effectiveThreadDefaults =
       options?.workstreamThreadDefaults !== undefined
@@ -339,163 +277,96 @@ export function useBeginWorkstreamTask() {
         : (liveWorkstream?.threadDefaults ?? null);
 
     const target = matchProjectForTask(
-      claimedTask,
+      activeTask,
       projects,
       primaryEnvironmentId,
       effectiveProjectRepos,
     );
 
-    if (!target) {
+    let targetRef: ScopedProjectRef | null = null;
+    if (target?.kind === "project") {
+      targetRef = scopeProjectRef(target.project.environmentId, target.project.id);
+    } else {
+      const scratchEnvironmentId =
+        target?.environmentId ??
+        projects.find((project) => project.archivedAt == null)?.environmentId ??
+        null;
+      if (scratchEnvironmentId) {
+        const existingScratch =
+          projects.find(
+            (project) =>
+              project.archivedAt == null &&
+              project.isScratch === true &&
+              project.environmentId === scratchEnvironmentId,
+          ) ?? null;
+        if (existingScratch) {
+          targetRef = scopeProjectRef(existingScratch.environmentId, existingScratch.id);
+        } else {
+          const scratchResult = await runEnsureScratch({
+            environmentId: scratchEnvironmentId,
+            input: {},
+          });
+          if (scratchResult._tag === "Success") {
+            targetRef = scopeProjectRef(scratchEnvironmentId, scratchResult.value.projectId);
+          }
+        }
+      }
+    }
+
+    if (!targetRef) {
       setBeginningTaskKey(null);
       toastManager.add({
         type: "info",
-        title: gt`Task claimed`,
-        description: gt`Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.`,
+        title: gt`No connected environment available`,
+        description: gt`Open Dockyard 7 on a connected computer to start a thread for this task.`,
       });
-      return true;
+      return false;
     }
 
-    const accessMode = effectiveThreadDefaults?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
-    const preallocatedThreadId = newThreadId();
-    const targetEnvironmentId =
-      target.kind === "project" ? target.project.environmentId : target.environmentId;
-    // Persist visibility before launching the thread so a Private pick can never race with shell sync.
-    const preAccessResult = await updateThreadAccess(preallocatedThreadId, {
-      environmentId: targetEnvironmentId,
-      title: claimedTask.item.title,
-      accessMode,
+    const handoffPrompt = buildTaskHandoffPrompt(
+      activeTask,
+      options?.workstreamGoal ?? liveWorkstream?.goal,
+    );
+    const created = await handleNewThread(targetRef, {
+      ...(effectiveThreadDefaults?.envMode !== undefined
+        ? { envMode: effectiveThreadDefaults.envMode }
+        : {}),
+      ...(effectiveThreadDefaults?.baseBranch
+        ? { branch: effectiveThreadDefaults.baseBranch }
+        : {}),
+      ...(effectiveThreadDefaults?.startFromOrigin !== undefined
+        ? { startFromOrigin: effectiveThreadDefaults.startFromOrigin }
+        : {}),
+      prompt: handoffPrompt,
     }).catch(() => null);
-    if (preAccessResult?.ok) {
-      applyThreadAccessUpdated(preAccessResult.data.access);
-    } else if (accessMode === "private") {
-      setBeginningTaskKey(null);
-      toastManager.add({
-        type: "error",
-        title: gt`Task claimed: thread not started`,
-        description:
-          preAccessResult && !preAccessResult.ok
-            ? preAccessResult.error
-            : gt`Could not save private thread visibility before starting the agent.`,
-      });
-      return true;
-    }
-
-    const matchingCheckout =
-      target.kind === "project"
-        ? (claimedTask.item.provenance?.checkouts.find(
-            (checkout) =>
-              doesLocalProjectMatchRepoSlug(target.project, checkout.repoFullName) ||
-              doesLocalProjectMatchRepoSlug(target.project, checkout.remoteUrl),
-          ) ?? null)
-        : null;
-    const sourceBranch = matchingCheckout?.branch?.trim();
-    const launched = await launchOnTarget(target, {
-      threadId: preallocatedThreadId,
-      title: claimedTask.item.title.trim().slice(0, 120) || gt`Workstream task`,
-      base: sourceBranch ? { branch: sourceBranch, fromOrigin: false } : null,
-      threadDefaults: effectiveThreadDefaults,
-      initialMessage: {
-        messageId: newMessageId(),
-        text: buildTaskHandoffPrompt(claimedTask, options?.workstreamGoal ?? liveWorkstream?.goal),
-        attachments: [],
-      },
-    });
     setBeginningTaskKey(null);
 
-    if (!launched.ok) {
-      toastManager.add(
-        launched.reason === "unavailable"
-          ? {
-              type: "info",
-              title: gt`Task claimed`,
-              description: gt`Claimed. Open Dockyard 7 on your computer to run with an agent, or mark complete manually.`,
-            }
-          : {
-              type: "warning",
-              title: gt`Task claimed`,
-              description: gt`Could not start an agent thread automatically. Open Dockyard 7 on your computer or mark complete manually.`,
-            },
-      );
-      return true;
+    if (!created) {
+      toastManager.add({
+        type: "warning",
+        title: gt`Could not open thread composer`,
+        description: gt`Try opening a new thread and pasting the task details manually.`,
+      });
+      return false;
     }
 
-    const { environmentId, threadId: launchedThreadId, branch: launchedBranch } = launched;
-
-    void claimWorkstreamTask(claimedTask.workstreamId, claimedTask.item.id, {
-      linkedThreadId: launchedThreadId,
-      linkedEnvironmentId: environmentId,
-    }).then((linkClaimResult) => {
-      if (linkClaimResult.ok) {
-        applyTaskUpdated(linkClaimResult.data.task);
-        applyWorkstreamItemUpserted(
-          claimedTask.workstreamId,
-          linkClaimResult.data.item,
-          linkClaimResult.data.workstream,
-        );
-      }
+    setPendingDraftWorkstream(created.threadId, {
+      id: activeTask.workstreamId,
+      title: activeTask.workstreamTitle,
+    });
+    setPendingDraftWorkstreamTask(created.threadId, {
+      workstreamId: activeTask.workstreamId,
+      itemId: activeTask.item.id,
+      title: activeTask.item.title,
+    });
+    applyWorkstreamThreadDefaultsToDraft({
+      environmentId: targetRef.environmentId,
+      threadId: created.threadId,
+      draftId: created.draftId,
+      threadDefaults: effectiveThreadDefaults,
     });
 
-    const accessPromise = preAccessResult?.ok
-      ? Promise.resolve(preAccessResult)
-      : updateThreadAccess(launchedThreadId, {
-          environmentId,
-          title: claimedTask.item.title,
-          accessMode,
-        }).then((accessResult) => {
-          if (accessResult.ok) {
-            applyThreadAccessUpdated(accessResult.data.access);
-          }
-          return accessResult;
-        });
-
-    void accessPromise
-      .then(() =>
-        linkWorkstreamThread(claimedTask.workstreamId, {
-          threadId: launchedThreadId,
-          environmentId,
-          title: claimedTask.item.title,
-          branch: launchedBranch,
-          shareWithWorkstream: true,
-          accessMode,
-        }),
-      )
-      .then((linkThreadResult) => {
-        if (linkThreadResult.ok) {
-          applyWorkstreamThreadsUpdated(
-            claimedTask.workstreamId,
-            linkThreadResult.data.threads,
-            linkThreadResult.data.workstream,
-          );
-        }
-      });
-
     options?.onStarted?.();
-    if (options?.stayInWorkstream) {
-      toastManager.add({
-        type: "success",
-        title: gt`Started thread for "${{ title: claimedTask.item.title }}"`,
-        actionProps: {
-          children: gt`Open`,
-          onClick: () => {
-            void navigate({
-              to: "/$environmentId/$threadId",
-              params: {
-                environmentId,
-                threadId: launchedThreadId,
-              },
-            });
-          },
-        },
-      });
-    } else {
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: {
-          environmentId,
-          threadId: launchedThreadId,
-        },
-      });
-    }
     return true;
   };
 

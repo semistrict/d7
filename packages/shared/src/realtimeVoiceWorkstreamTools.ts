@@ -1,4 +1,7 @@
-import { WORKSTREAM_TASK_PRIORITIES } from "@t3tools/contracts/workstreams";
+import {
+  WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES,
+  WORKSTREAM_TASK_PRIORITIES,
+} from "@t3tools/contracts/workstreams";
 
 export interface RealtimeFunctionToolDefinition {
   readonly type: "function";
@@ -269,6 +272,21 @@ const TOOLS = {
       position: choice(["top", "bottom"], "Place taskIds at 'top' (default) or 'bottom'."),
     },
     required: ["workstreamId", "taskIds"],
+  },
+  d7_move_workstream_items: {
+    status: "Moving workstream items…",
+    description:
+      "Atomically move one or more tasks, checks, or notes from one Dockyard 7 workstream to another, preserving IDs, status, provenance, claims, and schedules.",
+    properties: {
+      sourceWorkstreamId: text("Workstream id moving items out of."),
+      destinationWorkstreamId: text("Workstream id moving items into."),
+      itemIds: list("Item ids (tasks, checks, or notes) to move."),
+      onDependencyConflict: choice(
+        WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES,
+        "How to handle cross-workstream dependsOnTaskId links: 'reject' (default) or 'clear'.",
+      ),
+    },
+    required: ["sourceWorkstreamId", "destinationWorkstreamId", "itemIds"],
   },
   d7_delete_workstream_item: {
     status: "Deleting workstream item…",

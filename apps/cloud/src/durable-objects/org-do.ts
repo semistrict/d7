@@ -63,6 +63,7 @@ import {
   isWorkstreamTaskPriority,
   matchesWorkstreamTaskProjectFilter,
   matchesWorkstreamTaskTagFilters,
+  MAX_WORKSTREAM_ITEM_MOVE_IDS,
   MAX_WORKSTREAM_TASK_REORDER_IDS,
   sanitizeWorkstreamCoordinatorModelSelection,
   sanitizeWorkstreamPersistentAgent,
@@ -82,6 +83,7 @@ import {
   type WorkstreamCoordinatorModelSelection,
   type WorkstreamEventRecord,
   type WorkstreamEventType,
+  type WorkstreamItemMoveDependencyMode,
   type WorkstreamPersistentAgent,
   type WorkstreamPersistentAgentInput,
   type WorkstreamPersistentAgentRosterEntry,
@@ -7842,6 +7844,68 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return { item, workstream: latestWs };
   }
 
+  private buildDetachedDependencyPatchSync(row: WorkstreamItemRow): {
+    readonly depends_on_task_id: null;
+    readonly schedule_state: WorkstreamTaskScheduleState;
+    readonly due_at: number | null;
+    readonly schedule_json: string | null;
+  } {
+    const depSchedule = this.parseScheduleRowSync(row);
+    if (!depSchedule) {
+      return {
+        depends_on_task_id: null,
+        schedule_state: "none",
+        due_at: null,
+        schedule_json: null,
+      };
+    }
+    const isDone = row.status === "done";
+    if (isDone || row.schedule_state === "waiting" || depSchedule.state === "waiting") {
+      const nextSchedule: WorkstreamTaskSchedule = {
+        ...depSchedule,
+        triggerKind: "immediate",
+        state: "none",
+        scheduledAt: null,
+        dependsOnTaskId: null,
+        delayMs: null,
+        dueAt: null,
+        snoozedUntil: null,
+      };
+      return {
+        depends_on_task_id: null,
+        schedule_state: "none",
+        due_at: null,
+        schedule_json: JSON.stringify(nextSchedule),
+      };
+    }
+    const keepResolvedDue =
+      depSchedule.dueAt !== null &&
+      (depSchedule.state === "scheduled" || depSchedule.state === "paused");
+    const nextSchedule: WorkstreamTaskSchedule = keepResolvedDue
+      ? {
+          ...depSchedule,
+          triggerKind: "at_time",
+          scheduledAt: depSchedule.dueAt,
+          dependsOnTaskId: null,
+          delayMs: null,
+          dueAt: depSchedule.dueAt,
+        }
+      : {
+          ...depSchedule,
+          triggerKind: "immediate",
+          scheduledAt: null,
+          dependsOnTaskId: null,
+          delayMs: null,
+          dueAt: null,
+        };
+    return {
+      depends_on_task_id: null,
+      schedule_state: nextSchedule.state,
+      due_at: nextSchedule.dueAt,
+      schedule_json: JSON.stringify(nextSchedule),
+    };
+  }
+
   async deleteWorkstreamItem(
     wsId: string,
     itemId: string,
@@ -7883,22 +7947,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         )
         .toArray();
       for (const dep of dependents) {
-        const depSchedule = this.parseScheduleRowSync(dep);
-        const nextState: WorkstreamTaskScheduleState =
-          dep.schedule_state === "waiting" ? "none" : (depSchedule?.state ?? "none");
-        const nextSchedule: WorkstreamTaskSchedule | null = depSchedule
-          ? {
-              ...depSchedule,
-              dependsOnTaskId: null,
-              state: nextState,
-              ...(nextState === "none" ? { dueAt: null } : {}),
-            }
-          : null;
         await db.patch("workstreamItems", dep.id, {
-          depends_on_task_id: null,
-          schedule_state: nextState,
-          due_at: nextSchedule?.dueAt ?? null,
-          schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
+          ...this.buildDetachedDependencyPatchSync(dep),
           updated_at: now,
         });
         if (dep.filing_state === "filed") {
@@ -8172,6 +8222,440 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const latestWs = this.buildWorkstreamSummarySync(this.getWorkstreamRowSync(wsId)!);
     return { ok: true, workstream: latestWs, taskIds: nextOrderedIds, itemOrders, updatedAt: now };
+  }
+
+  async moveWorkstreamItems(
+    sourceWorkstreamId: string,
+    input: {
+      readonly destinationWorkstreamId: string;
+      readonly itemIds: ReadonlyArray<string>;
+      readonly onDependencyConflict?: WorkstreamItemMoveDependencyMode | null;
+    },
+    actor?: {
+      readonly userId: string;
+      readonly displayName: string;
+      readonly avatarUrl: string | null;
+      readonly isAdmin?: boolean;
+    },
+    source?: Watcher,
+    origin?: WorkstreamEventOrigin,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly movedItems: ReadonlyArray<WorkstreamItemRecord>;
+        readonly clearedDependencyItemIds: ReadonlyArray<string>;
+        readonly sourceWorkstream: WorkstreamSummary;
+        readonly destinationWorkstream: WorkstreamSummary;
+      }
+    | { readonly ok: false; readonly status: 400 | 403 | 404; readonly error: string }
+  > {
+    const sourceId = sourceWorkstreamId.trim();
+    const destId =
+      typeof input.destinationWorkstreamId === "string" ? input.destinationWorkstreamId.trim() : "";
+    if (!sourceId || !destId) {
+      return {
+        ok: false,
+        status: 400,
+        error: "sourceWorkstreamId and destinationWorkstreamId are required.",
+      };
+    }
+    if (sourceId === destId) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Source and destination workstreams must be different.",
+      };
+    }
+    const onDependencyConflict: WorkstreamItemMoveDependencyMode =
+      input.onDependencyConflict ?? "reject";
+    if (onDependencyConflict !== "reject" && onDependencyConflict !== "clear") {
+      return {
+        ok: false,
+        status: 400,
+        error: 'onDependencyConflict must be "reject" or "clear".',
+      };
+    }
+    if (
+      !Array.isArray(input.itemIds) ||
+      input.itemIds.length === 0 ||
+      input.itemIds.length > MAX_WORKSTREAM_ITEM_MOVE_IDS
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: `itemIds must be a non-empty array of up to ${MAX_WORKSTREAM_ITEM_MOVE_IDS} item ids.`,
+      };
+    }
+
+    const requestedIds: Array<string> = [];
+    const movedSet = new Set<string>();
+    for (const rawId of input.itemIds) {
+      const id = typeof rawId === "string" ? rawId.trim() : "";
+      if (!id) {
+        return { ok: false, status: 400, error: "itemIds entries must be non-empty strings." };
+      }
+      if (movedSet.has(id)) {
+        return { ok: false, status: 400, error: `Duplicate item id in itemIds: ${id}.` };
+      }
+      movedSet.add(id);
+      requestedIds.push(id);
+    }
+
+    const sourceWs = this.getWorkstreamRowSync(sourceId);
+    if (!sourceWs) {
+      return { ok: false, status: 404, error: "Source workstream not found." };
+    }
+    if (sourceWs.status === "archived") {
+      return { ok: false, status: 400, error: "Cannot move items from an archived workstream." };
+    }
+    const destWs = this.getWorkstreamRowSync(destId);
+    if (!destWs) {
+      return {
+        ok: false,
+        status: 404,
+        error: "Destination workstream not found in this organization.",
+      };
+    }
+    if (destWs.status === "archived") {
+      return { ok: false, status: 400, error: "Cannot move items into an archived workstream." };
+    }
+
+    const movedRows: Array<WorkstreamItemRow> = [];
+    for (const id of requestedIds) {
+      const row = this.getWorkstreamItemRowSync(sourceId, id);
+      if (!row) {
+        return {
+          ok: false,
+          status: 404,
+          error: `Workstream item not found in source workstream: ${id}.`,
+        };
+      }
+      if (row.filing_state === "pending") {
+        const controllingUserId = this.getControllingUserIdSync(row);
+        if (actor && actor.userId !== controllingUserId && !actor.isAdmin) {
+          return {
+            ok: false,
+            status: 403,
+            error: "Only the controlling user or an org admin can move a pending task suggestion.",
+          };
+        }
+      }
+      movedRows.push(row);
+    }
+
+    const movedUpstreamConflicts: Array<WorkstreamItemRow> = [];
+    for (const row of movedRows) {
+      if (row.kind !== "task" || !row.depends_on_task_id) continue;
+      if (!movedSet.has(row.depends_on_task_id)) {
+        if (onDependencyConflict === "reject") {
+          return {
+            ok: false,
+            status: 400,
+            error: `Cannot move task ${row.id} without its prerequisite task ${row.depends_on_task_id} in the same batch (include ${row.depends_on_task_id} in itemIds, or pass onDependencyConflict: "clear" to detach cross-workstream dependencies).`,
+          };
+        }
+        movedUpstreamConflicts.push(row);
+      }
+    }
+
+    const sourceDependentRows = this.ctx.storage.sql
+      .exec<WorkstreamItemRow>(
+        `SELECT * FROM org_workstream_items
+         WHERE workstream_id = ? AND depends_on_task_id IS NOT NULL`,
+        sourceId,
+      )
+      .toArray()
+      .filter(
+        (dep) =>
+          !movedSet.has(dep.id) &&
+          dep.depends_on_task_id !== null &&
+          movedSet.has(dep.depends_on_task_id),
+      );
+    for (const dep of sourceDependentRows) {
+      if (dep.filing_state !== "pending") continue;
+      const controllingUserId = this.getControllingUserIdSync(dep);
+      if (actor && actor.userId !== controllingUserId && !actor.isAdmin) {
+        return {
+          ok: false,
+          status: 403,
+          error:
+            "Only the controlling user or an org admin can move a task that another user's pending task suggestion depends on.",
+        };
+      }
+    }
+    if (sourceDependentRows.length > 0 && onDependencyConflict === "reject") {
+      const firstDep = sourceDependentRows[0]!;
+      return {
+        ok: false,
+        status: 400,
+        error: `Cannot move task ${firstDep.depends_on_task_id} while task ${firstDep.id} in the source workstream depends on it (include ${firstDep.id} in itemIds, or pass onDependencyConflict: "clear" to detach cross-workstream dependencies).`,
+      };
+    }
+
+    const clearedUpstreamSet = new Set(movedUpstreamConflicts.map((row) => row.id));
+    const clearedDependencyItemIds: Array<string> = [
+      ...movedUpstreamConflicts.map((row) => row.id),
+      ...sourceDependentRows.map((row) => row.id),
+    ];
+
+    let destNextSortOrder = this.getNextTaskSortOrderSync(destId);
+    const assignedSortOrderById = new Map<string, number>();
+    if (destNextSortOrder !== null) {
+      const movedActiveTasks = movedRows
+        .filter(
+          (row) => row.kind === "task" && row.filing_state === "filed" && row.status !== "done",
+        )
+        .toSorted((a, b) => this.compareActiveTaskRows(a, b));
+      for (const task of movedActiveTasks) {
+        assignedSortOrderById.set(task.id, destNextSortOrder);
+        destNextSortOrder += 1;
+      }
+    }
+
+    const now = Date.now();
+    const hasFiledItem = movedRows.some((row) => row.filing_state === "filed");
+    const hasTaskItem = movedRows.some((row) => row.kind === "task");
+
+    await this.workstreams.write(async (db) => {
+      for (const row of movedRows) {
+        const nextSortOrder =
+          row.kind === "task" ? (assignedSortOrderById.get(row.id) ?? null) : undefined;
+        await db.patch("workstreamItems", row.id, {
+          workstream_id: destId,
+          updated_at: now,
+          ...(nextSortOrder !== undefined ? { sort_order: nextSortOrder } : {}),
+          ...(clearedUpstreamSet.has(row.id) ? this.buildDetachedDependencyPatchSync(row) : {}),
+        });
+      }
+      for (const dep of sourceDependentRows) {
+        await db.patch("workstreamItems", dep.id, {
+          ...this.buildDetachedDependencyPatchSync(dep),
+          updated_at: now,
+        });
+      }
+      if (hasFiledItem || sourceDependentRows.some((dep) => dep.filing_state === "filed")) {
+        await db.patch("workstreams", sourceId, { updated_at: now });
+      }
+      if (hasFiledItem) {
+        await db.patch("workstreams", destId, { updated_at: now });
+        if (actor?.userId) {
+          await this.ensureWorkstreamParticipant(db, destId, actor.userId, now);
+        }
+      }
+      for (const row of movedRows) {
+        this.ctx.storage.sql.exec(
+          "UPDATE org_mentions SET workstream_id = ?, target_title = ? WHERE workstream_id = ? AND workstream_item_id = ?",
+          destId,
+          destWs.title,
+          sourceId,
+          row.id,
+        );
+      }
+    });
+
+    if (hasTaskItem || clearedDependencyItemIds.length > 0) {
+      this.recomputeNextAlarmSync();
+    }
+
+    // Snapshot all committed rows and summaries before any external awaits (e.g. coordinator auto-start)
+    // so live WS item broadcasts all share the committed revision and never drop behind a bumped summary.
+    const updatedSourceRow = this.getWorkstreamRowSync(sourceId)!;
+    const updatedDestRow = this.getWorkstreamRowSync(destId)!;
+    const sourceSummary = this.buildWorkstreamSummarySync(updatedSourceRow);
+    const destSummary = this.buildWorkstreamSummarySync(updatedDestRow);
+    const resolvedOrigin =
+      origin ??
+      (actor
+        ? this.originFromUserSync(actor.userId, actor.displayName, actor.avatarUrl, source)
+        : undefined);
+
+    const movedEntries = requestedIds.map((id) => {
+      const savedRow = this.getWorkstreamItemRowSync(destId, id)!;
+      return {
+        savedRow,
+        item: this.mapWorkstreamItemRow(savedRow),
+        pickupTask:
+          savedRow.kind === "task"
+            ? this.buildOrgPickupableTaskSync(savedRow, updatedDestRow)
+            : null,
+        controllingUserId:
+          savedRow.filing_state === "pending" ? this.getControllingUserIdSync(savedRow) : null,
+      };
+    });
+    const clearedSourceDepEntries = sourceDependentRows.flatMap((dep) => {
+      const depRow = this.getWorkstreamItemRowSync(sourceId, dep.id);
+      if (!depRow) return [];
+      return [
+        {
+          depRow,
+          depItem: this.mapWorkstreamItemRow(depRow),
+          depPickup: this.buildOrgPickupableTaskSync(depRow, updatedSourceRow),
+          controllingUserId:
+            depRow.filing_state === "pending" ? this.getControllingUserIdSync(depRow) : null,
+        },
+      ];
+    });
+
+    // Phase 1: Broadcast all live WS deltas before emitting events that can auto-start a coordinator.
+    for (const entry of movedEntries) {
+      const { savedRow, item, pickupTask, controllingUserId } = entry;
+      if (savedRow.filing_state === "pending") {
+        if (controllingUserId) {
+          this.pushEventToUser(controllingUserId, {
+            type: "task.suggestion.removed",
+            workstreamId: sourceId,
+            itemId: item.id,
+          });
+          if (pickupTask) {
+            this.pushEventToUser(controllingUserId, {
+              type: "task.suggested",
+              task: pickupTask,
+            });
+          }
+        }
+        continue;
+      }
+
+      await this.broadcastEvent(
+        {
+          type: "workstream.item.deleted",
+          workstreamId: sourceId,
+          itemId: item.id,
+          workstream: sourceSummary,
+        },
+        source,
+        { skipWatch: true },
+      );
+      await this.broadcastItem(destSummary, item, source, { skipWatch: true });
+
+      if (item.kind === "task") {
+        await this.broadcastEvent({
+          type: "task.deleted",
+          workstreamId: sourceId,
+          itemId: item.id,
+        });
+        if (pickupTask) {
+          await this.broadcastEvent({ type: "task.updated", task: pickupTask });
+        }
+      }
+    }
+
+    for (const entry of clearedSourceDepEntries) {
+      const { depRow, depItem, depPickup, controllingUserId } = entry;
+      if (depRow.filing_state === "pending") {
+        if (controllingUserId && depPickup) {
+          this.pushEventToUser(controllingUserId, {
+            type: "task.suggested",
+            task: depPickup,
+          });
+        }
+        continue;
+      }
+      await this.broadcastItem(sourceSummary, depItem, source, { skipWatch: true });
+      if (depPickup) {
+        await this.broadcastEvent({ type: "task.updated", task: depPickup });
+      }
+    }
+
+    // Phase 2: Emit durable workstream events and notify watchers/coordinators on both workstreams.
+    for (const entry of movedEntries) {
+      const { savedRow, item } = entry;
+      if (savedRow.filing_state === "pending") continue;
+
+      const kindLabel = item.kind === "task" ? "Task" : item.kind === "check" ? "Check" : "Note";
+      const titlePreview = item.title || item.body.slice(0, 80);
+      const movedOutType: WorkstreamEventType =
+        item.kind === "task"
+          ? "task.moved_out"
+          : item.kind === "check"
+            ? "check.moved_out"
+            : "note.moved_out";
+      const movedInType: WorkstreamEventType =
+        item.kind === "task"
+          ? "task.moved_in"
+          : item.kind === "check"
+            ? "check.moved_in"
+            : "note.moved_in";
+
+      await this.emitWorkstreamEvent({
+        workstreamId: sourceId,
+        type: movedOutType,
+        summary: `${kindLabel} moved to "${destSummary.title}": "${titlePreview}"`,
+        actorUserId: actor?.userId ?? source?.owner ?? null,
+        actorDisplayName: actor?.displayName ?? null,
+        itemId: item.id,
+        payload: {
+          kind: item.kind,
+          title: item.title,
+          destinationWorkstreamId: destId,
+          destinationWorkstreamTitle: destSummary.title,
+        },
+        source,
+        origin: resolvedOrigin,
+      });
+
+      const failingCheck = item.kind === "check" && item.status === "failing";
+      await this.emitWorkstreamEvent({
+        workstreamId: destId,
+        type: movedInType,
+        summary: `${kindLabel} moved from "${sourceSummary.title}": "${titlePreview}"`,
+        actorUserId: actor?.userId ?? source?.owner ?? null,
+        actorDisplayName: actor?.displayName ?? null,
+        itemId: item.id,
+        payload: {
+          kind: item.kind,
+          status: item.status,
+          title: item.title,
+          sourceWorkstreamId: sourceId,
+          sourceWorkstreamTitle: sourceSummary.title,
+          ...(item.kind === "task"
+            ? {
+                priority: item.priority ?? null,
+                tags: item.tags ?? [],
+                projectRepos: item.projectRepos ?? [],
+              }
+            : {}),
+        },
+        source,
+        origin: resolvedOrigin,
+        autoStart: item.kind === "task" || failingCheck,
+        failed: failingCheck,
+      });
+    }
+
+    for (const entry of clearedSourceDepEntries) {
+      if (entry.depRow.filing_state !== "filed") continue;
+      await this.emitWorkstreamEvent({
+        workstreamId: sourceId,
+        type: "task.updated",
+        summary: `Task dependency cleared: "${entry.depItem.title}"`,
+        actorUserId: actor?.userId ?? source?.owner ?? null,
+        actorDisplayName: actor?.displayName ?? null,
+        itemId: entry.depItem.id,
+        payload: {
+          kind: "task",
+          status: entry.depItem.status,
+          title: entry.depItem.title,
+          dependencyCleared: true,
+        },
+        source,
+        origin: resolvedOrigin,
+      });
+    }
+
+    const latestSourceRow = this.getWorkstreamRowSync(sourceId);
+    const latestDestRow = this.getWorkstreamRowSync(destId);
+    return {
+      ok: true,
+      movedItems: movedEntries.map((entry) => entry.item),
+      clearedDependencyItemIds,
+      sourceWorkstream: latestSourceRow
+        ? this.buildWorkstreamSummarySync(latestSourceRow)
+        : sourceSummary,
+      destinationWorkstream: latestDestRow
+        ? this.buildWorkstreamSummarySync(latestDestRow)
+        : destSummary,
+    };
   }
 
   async suggestTask(
@@ -9359,6 +9843,42 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       });
     }
     return entries;
+  }
+
+  /** Returns every workstream link for a thread without the context projection cap. Archived links stay historical unless requested. */
+  async listThreadWorkstreamLinks(
+    threadId: string,
+    options?: { readonly includeArchived?: boolean },
+  ): Promise<
+    Array<{
+      readonly workstreamId: string;
+      readonly title: string;
+      readonly status: WorkstreamStatus;
+    }>
+  > {
+    const cleanThreadId = threadId.trim();
+    if (!cleanThreadId) return [];
+    const rows = this.ctx.storage.sql
+      .exec<Pick<WorkstreamRow, "id" | "title" | "status">>(
+        options?.includeArchived
+          ? `SELECT w.id, w.title, w.status
+             FROM org_workstream_threads wt
+             INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+             WHERE wt.thread_id = ?
+             ORDER BY wt.linked_at ASC, w.id ASC`
+          : `SELECT w.id, w.title, w.status
+             FROM org_workstream_threads wt
+             INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+             WHERE wt.thread_id = ? AND w.status != 'archived'
+             ORDER BY wt.linked_at ASC, w.id ASC`,
+        cleanThreadId,
+      )
+      .toArray();
+    return rows.map((row) => ({
+      workstreamId: row.id,
+      title: row.title,
+      status: isWorkstreamStatus(row.status) ? row.status : "active",
+    }));
   }
 
   async getThreadWorkstreamContext(

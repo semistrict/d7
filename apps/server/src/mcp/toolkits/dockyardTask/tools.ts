@@ -4,9 +4,11 @@ import {
   OrchestratorMcpModelSelection,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
+  MAX_WORKSTREAM_ITEM_MOVE_IDS,
   MAX_WORKSTREAM_TASK_PROJECT_REPOS,
   MAX_WORKSTREAM_TASK_REORDER_IDS,
   MAX_WORKSTREAM_TASK_TAGS,
+  WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES,
   WORKSTREAM_TASK_PRIORITIES,
 } from "@t3tools/contracts/workstreams";
 import * as Schema from "effect/Schema";
@@ -35,6 +37,9 @@ const TaskProjectReposSchema = Schema.Array(TrimmedNonEmptyString)
   .check(Schema.isMaxLength(MAX_WORKSTREAM_TASK_PROJECT_REPOS))
   .annotate({ description: "Repo slugs." });
 const TaskReorderPositionSchema = Schema.Literals(["top", "bottom"]);
+const ItemMoveDependencyConflictSchema = Schema.Literals([
+  ...WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES,
+]);
 const TaskListStatus = Schema.Literals([
   "ready",
   "scheduled",
@@ -441,6 +446,30 @@ const ReorderWorkstreamTasksTool = Tool.make("d7_reorder_workstream_tasks", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
 
+const MoveWorkstreamItemsTool = Tool.make("d7_move_workstream_items", {
+  description:
+    "Atomically move one or more tasks, checks, or notes from one workstream to another, preserving IDs, status, provenance, claims, and schedules. Cross-workstream task dependencies are rejected unless moved together in the same batch or onDependencyConflict is 'clear'.",
+  parameters: Schema.Struct({
+    sourceWorkstreamId: TrimmedNonEmptyString,
+    destinationWorkstreamId: TrimmedNonEmptyString,
+    itemIds: Schema.Array(TrimmedNonEmptyString).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_WORKSTREAM_ITEM_MOVE_IDS),
+    ),
+    onDependencyConflict: Schema.optional(ItemMoveDependencyConflictSchema),
+  }),
+  success: Schema.Record(Schema.String, Schema.Unknown),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Title, "Move workstream items")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhenDockyardUnlinked);
+
 const DeleteWorkstreamItemTool = Tool.make("d7_delete_workstream_item", {
   description: "Delete a task, check, or note from a workstream, or dismiss a suggested task.",
   parameters: Schema.Struct({
@@ -647,6 +676,7 @@ export const DockyardTaskToolkit = Toolkit.make(
   AddWorkstreamItemTool,
   UpdateWorkstreamItemTool,
   ReorderWorkstreamTasksTool,
+  MoveWorkstreamItemsTool,
   DeleteWorkstreamItemTool,
   LinkWorkstreamThreadTool,
   UnlinkWorkstreamThreadTool,
