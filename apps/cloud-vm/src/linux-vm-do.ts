@@ -29,9 +29,12 @@ import {
   encodeGitHubRefPath,
   generateRandomCladefsCellId,
 } from "./cell-id.ts";
+import type { PiService } from "../../cloud-pi/src/process.ts";
+import { createPiCommand } from "./pi-command.ts";
 import { streamExtractTarArchive } from "./tar.ts";
 
 export interface LinuxVmEnv {
+  readonly PI: PiService;
   readonly WORKSPACE_DISK?: R2Bucket;
   readonly CLADEFS_MASTER_KEY?: string;
   readonly HOTBED_URL?: string;
@@ -319,7 +322,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       throw new Error("Linux VM was destroyed during boot.");
     }
 
-    const vm = new WorkerLinuxVm({
+    const vm: WorkerLinuxVmInstance = new WorkerLinuxVm({
+      commands: { pi: createPiCommand(this.env.PI, () => vm) },
       kernel: KERNEL_MODULE,
       staticPrograms: STATIC_PROGRAMS,
       disks: [dataDisk, toolsDisk],

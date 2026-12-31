@@ -10,6 +10,7 @@ on:
     paths:
       - apps/cloud/**
       - apps/cloud-vm/**
+      - apps/cloud-pi/**
       - apps/server/**
       - apps/web/**
       - apps/mobile/**
@@ -62,7 +63,15 @@ jobs:
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@t3tools/cloud... --filter=@t3tools/cloud-vm... --filter=@t3tools/web... --filter=@t3tools/mobile... --filter=t3...
+          install-args: --filter=@t3tools/cloud... --filter=@t3tools/cloud-vm... --filter=@t3tools/cloud-pi... --filter=@t3tools/web... --filter=@t3tools/mobile... --filter=t3...
+
+      - name: Deploy private Pi runtime
+        working-directory: apps/cloud-pi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: pnpm exec cf deploy $FORCE --message "Pi runtime (${GITHUB_SHA:0:10})"
 
       # Deploy the companion Linux 7.4 + CladeFS VM worker first so the cross-worker
       # LINUX_VM_DO Durable Object binding on dockyard7 is always live.

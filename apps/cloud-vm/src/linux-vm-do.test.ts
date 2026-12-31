@@ -7,6 +7,7 @@ import {
   encodeGitHubRefPath,
   generateRandomCladefsCellId,
 } from "./cell-id.ts";
+import { createPiCommand } from "./pi-command.ts";
 import { streamExtractTarArchive, type ExtractedTarFile } from "./tar.ts";
 
 const CROCKFORD_RE = /^[0-9a-hjkmnp-tv-z]{13}$/;
@@ -193,5 +194,48 @@ describe("streamExtractTarArchive", () => {
 
     expect(res.exceededArchiveLimit).toBe(true);
     expect(res.fileCount).toBe(0);
+  });
+});
+
+describe("Linux Pi processes", () => {
+  it("cancels guest commands when the Pi process goes away and releases the machine for the next run", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const command = createPiCommand(
+      {
+        async run(io) {
+          if (io.pid === 43) return 0;
+          const child = io.bash(1, "cat");
+          await io.closed();
+          await expect(child).rejects.toThrow("aborted");
+          return 130;
+        },
+      },
+      () => ({
+        exec: async (_file, _args, opts) => {
+          const signal = opts!.signal!;
+          started.resolve(signal);
+          return new Promise<never>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+        },
+      }),
+    );
+    const context = (pid: number, signal: AbortSignal) => ({
+      args: ["--mode", "rpc"],
+      pid,
+      cwd: "/home/agent/workspace",
+      stdin: new ReadableStream<Uint8Array>(),
+      stdout: new WritableStream<Uint8Array | string>(),
+      stderr: new WritableStream<Uint8Array | string>(),
+      signal,
+    });
+    const process = new AbortController();
+    const first = command(context(42, process.signal));
+    const childSignal = await started.promise;
+    expect(childSignal.aborted).toBe(false);
+    process.abort();
+    expect(childSignal.aborted).toBe(true);
+    expect(await command(context(43, new AbortController().signal))).toBe(0);
+    expect(await first).toBe(130);
   });
 });

@@ -118,7 +118,18 @@ declare module "virtual:d7-cloud-vm-guest" {
   export function gunzipIfNeeded(bytes: Uint8Array): Promise<Uint8Array>;
   export function decodeKwsparse(bytes: Uint8Array): unknown;
 
+  export interface HostCommandContext {
+    readonly args: readonly string[];
+    readonly pid: number;
+    readonly cwd: string;
+    readonly stdin: ReadableStream<Uint8Array>;
+    readonly stdout: WritableStream<Uint8Array | string>;
+    readonly stderr: WritableStream<Uint8Array | string>;
+    readonly signal: AbortSignal;
+  }
+
   export interface WorkerVmExecOptions {
+    readonly signal?: AbortSignal;
     readonly cwd?: string;
     readonly env?: Record<string, string>;
     readonly timeout?: number;
@@ -155,6 +166,7 @@ declare module "virtual:d7-cloud-vm-guest" {
     readonly memoryMiB?: number;
     readonly memoryFallbackMiB?: Array<number>;
     readonly cmdline?: string;
+    readonly commands?: Record<string, (ctx: HostCommandContext) => Promise<number>>;
     readonly net?:
       | boolean
       | {

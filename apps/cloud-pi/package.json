@@ -1,0 +1,21 @@
+{
+  "name": "@t3tools/cloud-pi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0-rc.6",
+    "@cloudflare/workers-types": "catalog:",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "catalog:",
+    "cf": "^1.0.0-rc.6",
+    "esbuild": "0.28.2",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
