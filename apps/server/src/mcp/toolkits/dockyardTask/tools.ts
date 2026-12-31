@@ -121,7 +121,7 @@ const RolloutStageInput = Schema.Struct({
 
 const SuggestTaskTool = Tool.make("d7_suggest_task", {
   description:
-    "Suggest a follow-up task or bug discovered outside the current job. Auto-files to the team's workstream after a 6-second countdown (unless dismissed or started now), stamped with model, effort, and git checkout provenance so any teammate can pick it up.",
+    'Suggest a follow-up task or bug discovered outside the current job into a specific workstream. Before calling, inspect existing workstreams with d7_list_workstreams to find one that fits the associated project; if none exists, create a project-specific workstream with d7_create_workstream (setting projectRepos; never a generic "Team Backlog"). Auto-files after a 6-second countdown (unless dismissed or started now), stamped with model, effort, and git checkout provenance so any teammate can pick it up.',
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
       description: "Concise task title.",
@@ -137,11 +137,10 @@ const SuggestTaskTool = Tool.make("d7_suggest_task", {
     priority: Schema.optional(TaskPrioritySchema),
     tags: Schema.optional(TaskTagsSchema),
     projectRepos: Schema.optional(TaskProjectReposSchema),
-    workstreamId: Schema.optional(
-      TrimmedNonEmptyString.annotate({
-        description: "Defaults to linked workstream or backlog.",
-      }),
-    ),
+    workstreamId: TrimmedNonEmptyString.annotate({
+      description:
+        "Target workstream id. Inspect existing workstreams with d7_list_workstreams first, or create a project-specific one with d7_create_workstream.",
+    }),
     relevantPaths: Schema.optional(
       Schema.Array(TrimmedNonEmptyString)
         .check(Schema.isMaxLength(20))

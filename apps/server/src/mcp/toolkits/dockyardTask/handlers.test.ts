@@ -1301,6 +1301,7 @@ it.effect(
           priority: "none",
         });
         yield* callTool("d7_suggest_task", {
+          workstreamId: "ws_sec",
           title: "Follow up on CSP",
           prompt: "Tighten CSP directives.",
           priority: "high",
