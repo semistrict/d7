@@ -1499,3 +1499,176 @@ it.effect(
       });
     }),
 );
+
+it.effect(
+  "exposes cloud org tools to write-capable outside MCP clients without a thread and hides them from read-only clients",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const dockyardLinkLayer = Layer.succeed(
+          DockyardLink.DockyardLink,
+          DockyardLink.DockyardLink.of({
+            command: () => Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
+            credentials: Effect.succeed(makeCredentials()),
+            prepareBrowserLogin: Effect.succeed(null),
+            completeBrowserLogin: () =>
+              Effect.succeed({ status: "idle", origin: "https://d7.example.test" }),
+          }),
+        );
+        const envLayer = Layer.succeed(
+          ServerEnvironment.ServerEnvironment,
+          ServerEnvironment.ServerEnvironment.of({
+            getEnvironmentId: Effect.succeed(TEST_ENV_ID),
+            getDescriptor: Effect.succeed(makeDescriptor()),
+          }),
+        );
+        const registryContext = yield* Layer.build(
+          McpSessionRegistry.layer.pipe(Layer.provide(envLayer), Layer.provide(NodeCrypto.layer)),
+        );
+        const http = makeMockHttpClient((request) => {
+          if (request.url !== "https://d7.example.test/api/dockyard/thread-tools")
+            return { status: 404, body: {} };
+          if (request.method === "GET") {
+            return {
+              status: 200,
+              body: {
+                tools: [
+                  {
+                    name: "d7_move_workstream_items",
+                    description: "Move items",
+                    inputSchema: {
+                      type: "object",
+                      properties: {
+                        sourceWorkstreamId: { type: "string" },
+                        destinationWorkstreamId: { type: "string" },
+                        itemIds: { type: "array", items: { type: "string" } },
+                      },
+                      required: ["sourceWorkstreamId", "destinationWorkstreamId", "itemIds"],
+                    },
+                  },
+                ],
+              },
+            };
+          }
+          return { status: 200, body: { movedItems: [{ id: "wsi_1", workstreamId: "ws_2" }] } };
+        });
+        const clientAuthLayer = Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+          authenticate: (request) => {
+            const auth = request.headers.authorization;
+            if (auth === "Bearer outside-rw") {
+              return Effect.succeed({
+                environmentId: TEST_ENV_ID,
+                requestNamespace: "client:outside-rw",
+                thread: undefined,
+                client: {
+                  sessionId: "sess-rw",
+                  label: "External RW",
+                  access: "full-access" as const,
+                },
+                capabilities: new Set(["orchestration" as const]),
+                issuedAt: DateTime.toEpochMillis(EPOCH),
+                dockyardLinked: true,
+              });
+            }
+            if (auth === "Bearer outside-ro") {
+              return Effect.succeed({
+                environmentId: TEST_ENV_ID,
+                requestNamespace: "client:outside-ro",
+                thread: undefined,
+                client: {
+                  sessionId: "sess-ro",
+                  label: "External RO",
+                  access: "read-only" as const,
+                },
+                capabilities: new Set(["orchestration" as const]),
+                issuedAt: DateTime.toEpochMillis(EPOCH),
+                dockyardLinked: true,
+              });
+            }
+            return Effect.undefined;
+          },
+        });
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.layerDockyardTaskToolkit,
+        ).pipe(
+          Layer.provide(dockyardLinkLayer),
+          Layer.provide(http.layer),
+          Layer.provide(NodePath.layer),
+          Layer.provide(envLayer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(clientAuthLayer),
+          Layer.provide(Layer.succeedContext(registryContext)),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const rpc = (token: string, method: string, params: object = {}) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            };
+            const init = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method: "initialize",
+                  params: {
+                    protocolVersion: "2025-06-18",
+                    capabilities: {},
+                    clientInfo: { name: "ext", version: "1.0.0" },
+                  },
+                }),
+                "application/json",
+              ),
+            });
+            const response = yield* httpClient.post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": init.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            });
+            const text = yield* response.text;
+            const messages = text.startsWith("data:")
+              ? text
+                  .split("\n")
+                  .filter((line) => line.startsWith("data:"))
+                  .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
+              : [JSON.parse(text) as { readonly id?: number }];
+            return messages.find((message) => message.id === 2) as {
+              readonly result?: {
+                readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                readonly structuredContent?: unknown;
+              };
+            };
+          });
+
+        const rwTools = (yield* rpc("outside-rw", "tools/list")).result?.tools?.map((t) => t.name);
+        expect(rwTools).toContain("d7_move_workstream_items");
+        const callRes = yield* rpc("outside-rw", "tools/call", {
+          name: "d7_move_workstream_items",
+          arguments: {
+            sourceWorkstreamId: "ws_1",
+            destinationWorkstreamId: "ws_2",
+            itemIds: ["wsi_1"],
+          },
+        });
+        expect(callRes.result?.structuredContent).toEqual({
+          movedItems: [{ id: "wsi_1", workstreamId: "ws_2" }],
+        });
+        expect(http.requests.at(-1)?.headers["x-d7-thread-id"]).toBeUndefined();
+
+        const roTools = (yield* rpc("outside-ro", "tools/list")).result?.tools?.map((t) => t.name);
+        expect(roTools).not.toContain("d7_move_workstream_items");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

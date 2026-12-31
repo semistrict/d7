@@ -533,7 +533,7 @@ export class DockyardTaskClient extends Context.Service<
     }) => DockyardReply;
     readonly createWorkstream: (payload: DockyardCreateWorkstreamPayload) => DockyardReply;
     readonly listThreadTools: (
-      threadId: ThreadId,
+      threadId?: ThreadId,
     ) => Effect.Effect<ReadonlyArray<DockyardThreadTool>>;
     readonly callThreadTool: (
       name: string,
@@ -620,11 +620,15 @@ const make = Effect.gen(function* () {
     const callerId = ThreadId.make(callerThreadId);
     yield* dockyardThreads.value.syncThreadHolds(callerId, parsed.value.holds, parsed.value.seq);
   });
-  // A new thread gets a fresh list. Repeated deferred searches share its lookup.
+  const NO_THREAD_CATALOG_KEY = "__org__";
+  // A new thread gets a fresh list; outside clients share the org catalog cache key.
   const catalogs = yield* Cache.makeWith(
-    (threadId: ThreadId) =>
+    (key: string) =>
       requestJson("GET", DOCKYARD_THREAD_TOOLS_PATH).pipe(
-        Effect.provideService(CallingThread, threadId),
+        Effect.provideService(
+          CallingThread,
+          key === NO_THREAD_CATALOG_KEY ? undefined : ThreadId.make(key),
+        ),
         Effect.flatMap(decodeThreadTools),
         Effect.map(({ tools }) => tools),
         Effect.timeout("2 seconds"),
@@ -1059,7 +1063,7 @@ const make = Effect.gen(function* () {
       return yield* requestJson("POST", WORKSTREAMS_PATH, payload);
     }),
     listThreadTools: Effect.fn("DockyardTaskClient.listThreadTools")((threadId) =>
-      Cache.get(catalogs, threadId).pipe(Effect.orElseSucceed(() => [])),
+      Cache.get(catalogs, threadId ?? NO_THREAD_CATALOG_KEY).pipe(Effect.orElseSucceed(() => [])),
     ),
     callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")(function* (name, args) {
       let effectiveArgs: Record<string, unknown> = { ...args };

@@ -479,7 +479,8 @@ async function extractMachineThreadScopeHints(
     url.pathname === "/api/dockyard/reviews" ||
     url.pathname.startsWith("/api/dockyard/reviews/") ||
     /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
-  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute) {
+  const isThreadToolsRoute = url.pathname === DOCKYARD_THREAD_TOOLS_PATH;
+  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute && !isThreadToolsRoute) {
     return null;
   }
 

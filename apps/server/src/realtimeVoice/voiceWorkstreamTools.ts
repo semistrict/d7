@@ -65,6 +65,11 @@ function withoutBlanks(value: unknown, name: VoiceWorkstreamToolName): unknown {
   return kept;
 }
 
+const THREAD_BOUND_CLOUD_TOOLS: ReadonlySet<VoiceWorkstreamToolName> = new Set([
+  "d7_watch_workstream",
+  "d7_unwatch_workstream",
+]);
+
 export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTool")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
   name: VoiceWorkstreamToolName,
@@ -73,7 +78,7 @@ export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTo
 ) {
   const cleanedArgs = withoutBlanks(args, name) as Record<string, unknown>;
   if (!isLocal(name)) {
-    if (!threadId)
+    if (THREAD_BOUND_CLOUD_TOOLS.has(name) && !threadId)
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message: "Open a thread to use this tool.",

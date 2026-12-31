@@ -39,20 +39,40 @@ import {
 import type { Watcher } from "./workstreamWatches.ts";
 
 export interface ThreadToolContext {
+  readonly userId?: string | null;
+  readonly login?: string | null;
+  readonly machineId?: string | null;
   readonly environmentId?: string | null;
   readonly displayName?: string | null;
   readonly avatarUrl?: string | null;
   readonly isAdmin?: boolean | undefined;
 }
 
-interface ThreadTool extends DockyardThreadTool {
+interface OrgThreadTool extends DockyardThreadTool {
+  readonly allowWithoutThread: true;
+  execute: (
+    org: ReturnType<typeof orgStub>,
+    caller: Watcher | undefined,
+    args: Readonly<Record<string, unknown>>,
+    context?: ThreadToolContext,
+  ) => Promise<Response>;
+}
+
+/**
+ * Helper for thread-bound tools that rely on a non-null `Watcher`.
+ * `callThreadTool` enforces `!tool.allowWithoutThread && !caller` before calling `execute`.
+ */
+type BoundThreadTool = DockyardThreadTool & {
+  readonly allowWithoutThread?: false;
   execute: (
     org: ReturnType<typeof orgStub>,
     caller: Watcher,
     args: Readonly<Record<string, unknown>>,
     context?: ThreadToolContext,
   ) => Promise<Response>;
-}
+};
+
+type ThreadTool = OrgThreadTool | BoundThreadTool;
 
 const WATCH_ALLOWED_KEYS = new Set(["workstreamId", "threadIds", "events"]);
 
@@ -64,7 +84,7 @@ function jsonWithWatchHold(body: unknown, watchHoldSync: WorkstreamWatchHoldSync
   return Response.json(body, { headers });
 }
 
-const watch = (watching: boolean): ThreadTool => ({
+const watch = (watching: boolean): BoundThreadTool => ({
   name: watching ? "d7_watch_workstream" : "d7_unwatch_workstream",
   description: watching
     ? "Wake this thread on cross-user and cross-machine workstream updates: PR opened/merged/closed/ready (plus checks/reviews once the owning thread settles), thread settled/unsettled/archived/deleted, run results, blockers, notes, tasks, and checks. Optionally filter by `threadIds` and/or `events`. Does not share this thread. Act on the returned snapshot now, then end your turn. Stop with d7_unwatch_workstream."
@@ -122,7 +142,7 @@ const watch = (watching: boolean): ThreadTool => ({
 
 const COORDINATOR_ALLOWED_KEYS = new Set(["workstreamId", "active", "modelSelection"]);
 
-const coordinator: ThreadTool = {
+const coordinator: BoundThreadTool = {
   name: "d7_set_workstream_coordinator",
   description:
     "Assign this thread as the workstream's active coordinator (atomically replacing any previous coordinator and starting its workstream watch), or step down with active: false.",
@@ -231,7 +251,7 @@ const coordinator: ThreadTool = {
   },
 };
 
-const eventsTool: ThreadTool = {
+const eventsTool: BoundThreadTool = {
   name: "d7_list_workstream_events",
   description:
     "Query the unified event log for a workstream (tasks, checks, notes, thread updates, PR changes, membership, and coordinator changes), optionally after sinceSeq.",
@@ -294,7 +314,7 @@ const eventsTool: ThreadTool = {
   },
 };
 
-const saveCoordinatorStateTool: ThreadTool = {
+const saveCoordinatorStateTool: BoundThreadTool = {
   name: "d7_save_coordinator_state",
   description:
     "Save a compact running-state checkpoint for this workstream's coordinator persistent agent so another environment can take over cleanly if this machine goes offline.",
@@ -344,7 +364,7 @@ const saveCoordinatorStateTool: ThreadTool = {
   },
 };
 
-const listProjects: ThreadTool = {
+const listProjects: BoundThreadTool = {
   name: "d7_list_projects",
   description:
     "List organization cloud projects, their canonical repositories, shared scripts, and bound machine checkouts.",
@@ -367,7 +387,7 @@ const listProjects: ThreadTool = {
   },
 };
 
-const getProject: ThreadTool = {
+const getProject: BoundThreadTool = {
   name: "d7_get_project",
   description: "Read one organization cloud project by id, including its bound machine checkouts.",
   annotations: { idempotentHint: true, destructiveHint: false },
@@ -389,7 +409,7 @@ const getProject: ThreadTool = {
   },
 };
 
-const createProject: ThreadTool = {
+const createProject: BoundThreadTool = {
   name: "d7_create_project",
   description:
     "Create an organization cloud project (or return the existing active project for the same canonical repository).",
@@ -430,7 +450,7 @@ const createProject: ThreadTool = {
   },
 };
 
-const updateProject: ThreadTool = {
+const updateProject: BoundThreadTool = {
   name: "d7_update_project",
   description:
     "Update an organization cloud project's shared title, description, repo metadata, or archive state.",
@@ -483,7 +503,7 @@ const updateProject: ThreadTool = {
   },
 };
 
-const listMemories: ThreadTool = {
+const listMemories: BoundThreadTool = {
   name: "d7_list_memories",
   description:
     "List Dockyard 7 cloud memories across the organization, scoped by org, project, or target user.",
@@ -519,7 +539,7 @@ const listMemories: ThreadTool = {
   },
 };
 
-const getMemory: ThreadTool = {
+const getMemory: BoundThreadTool = {
   name: "d7_get_memory",
   description:
     "Read the full body, rationale, and revision history of one Dockyard 7 cloud memory by id or slug.",
@@ -549,7 +569,7 @@ const getMemory: ThreadTool = {
   },
 };
 
-const addMemory: ThreadTool = {
+const addMemory: BoundThreadTool = {
   name: "d7_add_memory",
   description:
     "Save a native Dockyard 7 cloud memory (org-wide, project-scoped, or targeted to a specific user) with optional whenFiles globs. Automatically injects into matching threads.",
@@ -626,7 +646,7 @@ const addMemory: ThreadTool = {
   },
 };
 
-const updateMemory: ThreadTool = {
+const updateMemory: BoundThreadTool = {
   name: "d7_update_memory",
   description: "Update an existing Dockyard 7 cloud memory and append a revision.",
   annotations: { idempotentHint: true, destructiveHint: false },
@@ -698,7 +718,7 @@ const updateMemory: ThreadTool = {
   },
 };
 
-const archiveMemory: ThreadTool = {
+const archiveMemory: BoundThreadTool = {
   name: "d7_archive_memory",
   description: "Archive an obsolete Dockyard 7 cloud memory so it stops injecting into threads.",
   annotations: { idempotentHint: true, destructiveHint: false },
@@ -730,7 +750,7 @@ const archiveMemory: ThreadTool = {
   },
 };
 
-const restoreMemory: ThreadTool = {
+const restoreMemory: BoundThreadTool = {
   name: "d7_restore_memory",
   description: "Restore an archived Dockyard 7 cloud memory.",
   annotations: { idempotentHint: true, destructiveHint: false },
@@ -820,7 +840,7 @@ function reviewIdArg(args: Readonly<Record<string, unknown>>): string | number |
   return null;
 }
 
-const requestReviewTool: ThreadTool = {
+const requestReviewTool: BoundThreadTool = {
   name: "d7_review_request",
   description:
     "Create a native Dockyard 7 cloud code review for a change (base..head). Returns the review number/id and the organization's configured default reviewer (providerInstanceId and model) to delegate via delegate_task (role: 'review').",
@@ -900,7 +920,7 @@ const requestReviewTool: ThreadTool = {
   },
 };
 
-const listReviewsTool: ThreadTool = {
+const listReviewsTool: BoundThreadTool = {
   name: "d7_review_list",
   description:
     "List Dockyard 7 cloud code reviews in the organization, optionally filtered by projectId, threadId, repo, branch, workstreamId, or state.",
@@ -957,7 +977,7 @@ const listReviewsTool: ThreadTool = {
   },
 };
 
-const showReviewTool: ThreadTool = {
+const showReviewTool: BoundThreadTool = {
   name: "d7_review_show",
   description:
     "Read full details of a Dockyard 7 cloud review by id (rev_...) or review number, including reviewers, findings, locations, decisions, quick actions, responses, walkthrough, and event log.",
@@ -983,7 +1003,7 @@ const showReviewTool: ThreadTool = {
   },
 };
 
-const startReviewTool: ThreadTool = {
+const startReviewTool: BoundThreadTool = {
   name: "d7_review_start",
   description:
     "Claim or join a Dockyard 7 cloud review as a reviewer, recording your exact model ID and optional subagent label. Multiple reviewers may review the same review.",
@@ -1024,7 +1044,7 @@ const startReviewTool: ThreadTool = {
   },
 };
 
-const reportReviewFindingsTool: ThreadTool = {
+const reportReviewFindingsTool: BoundThreadTool = {
   name: "d7_review_findings",
   description:
     "Report structured findings for a Dockyard 7 cloud review. Pass findings: [] when no issues are found. Include code excerpts in locations so readers see context without opening files.",
@@ -1105,7 +1125,7 @@ const reportReviewFindingsTool: ThreadTool = {
   },
 };
 
-const finishReviewTool: ThreadTool = {
+const finishReviewTool: BoundThreadTool = {
   name: "d7_review_finish",
   description:
     "Finish (or fail) a reviewer's pass on a Dockyard 7 cloud review with a summary and optional full Markdown report. Auto-closes the review when all reviewers finish with no open/accepted findings.",
@@ -1162,7 +1182,7 @@ const finishReviewTool: ThreadTool = {
   },
 };
 
-const triageReviewTool: ThreadTool = {
+const triageReviewTool: BoundThreadTool = {
   name: "d7_review_triage",
   description:
     "Triage one or more findings on a Dockyard 7 cloud review: accept, fixed (with commit/where/notes), defer (auto-filed into workstream tasks on close), dismiss, wont_fix, invalid (with evidence), or reopen. Auto-closes when no open or accepted findings remain.",
@@ -1248,7 +1268,7 @@ const triageReviewTool: ThreadTool = {
   },
 };
 
-const lifecycleReviewTool: ThreadTool = {
+const lifecycleReviewTool: BoundThreadTool = {
   name: "d7_review_lifecycle",
   description:
     "Close, reopen, or cancel a Dockyard 7 cloud review. Closing submits any unfiled deferred findings as D7 workstream tasks.",
@@ -1295,7 +1315,7 @@ const lifecycleReviewTool: ThreadTool = {
   },
 };
 
-const respondReviewTool: ThreadTool = {
+const respondReviewTool: BoundThreadTool = {
   name: "d7_review_respond",
   description:
     "Post a comment on a Dockyard 7 cloud review (overall, on a finding, or on a walkthrough step/hunk/line), submit a batched review with verdict (comment|request_changes|approve), or read responses (mode: 'list').",
@@ -1410,7 +1430,7 @@ const respondReviewTool: ThreadTool = {
   },
 };
 
-const walkthroughReviewTool: ThreadTool = {
+const walkthroughReviewTool: BoundThreadTool = {
   name: "d7_review_walkthrough",
   description:
     "Attach or read a hunk-composed narrative walkthrough for a Dockyard 7 cloud review.",
@@ -1497,8 +1517,9 @@ const MOVE_ITEMS_ALLOWED_KEYS = new Set([
   "onDependencyConflict",
 ]);
 
-const moveWorkstreamItemsTool: ThreadTool = {
+const moveWorkstreamItemsTool: OrgThreadTool = {
   name: "d7_move_workstream_items",
+  allowWithoutThread: true,
   description:
     "Atomically move one or more tasks, checks, or notes from one workstream to another, preserving IDs, status, provenance, claims, and schedules. Cross-workstream task dependencies are rejected unless moved together in the same batch or onDependencyConflict is 'clear'.",
   annotations: { idempotentHint: false, destructiveHint: false },
@@ -1559,8 +1580,14 @@ const moveWorkstreamItemsTool: ThreadTool = {
       }
       onDependencyConflict = args.onDependencyConflict;
     }
-    const displayName = context?.displayName?.trim() || caller.login || caller.owner;
+    const userId = caller?.owner ?? context?.userId?.trim() ?? "";
+    if (!userId) {
+      return Response.json({ error: "Authenticated user is required." }, { status: 403 });
+    }
+    const login = caller?.login ?? context?.login?.trim() ?? undefined;
+    const displayName = context?.displayName?.trim() || login || userId;
     const avatarUrl = context?.avatarUrl ?? null;
+    const machineId = caller?.machine ?? context?.machineId ?? null;
     const result = await org.moveWorkstreamItems(
       sourceWorkstreamId,
       {
@@ -1569,19 +1596,19 @@ const moveWorkstreamItemsTool: ThreadTool = {
         ...(onDependencyConflict !== undefined ? { onDependencyConflict } : {}),
       },
       {
-        userId: caller.owner,
+        userId,
         displayName,
         avatarUrl,
         isAdmin: context?.isAdmin === true,
       },
       caller,
       {
-        userId: caller.owner,
+        userId,
         displayName,
         avatarUrl,
-        login: caller.login,
+        ...(login ? { login } : {}),
         environmentId: context?.environmentId ?? null,
-        machineId: caller.machine,
+        machineId,
       },
     );
     if (!result.ok) {
@@ -1604,8 +1631,9 @@ const REORDER_TASKS_ALLOWED_KEYS = new Set([
   "position",
 ]);
 
-const reorderWorkstreamTasksTool: ThreadTool = {
+const reorderWorkstreamTasksTool: OrgThreadTool = {
   name: "d7_reorder_workstream_tasks",
+  allowWithoutThread: true,
   description:
     "Force-order open tasks in a workstream. Pass `taskIds` in top-to-bottom rank order to pin them at the top (or list all open task ids for a total order), or use `beforeTaskId`, `afterTaskId`, or `position`.",
   annotations: { idempotentHint: true, destructiveHint: false },
@@ -1646,19 +1674,31 @@ const reorderWorkstreamTasksTool: ThreadTool = {
         { status: 400 },
       );
     }
-    if (
-      args.beforeTaskId !== undefined &&
-      args.beforeTaskId !== null &&
-      typeof args.beforeTaskId !== "string"
-    ) {
-      return Response.json({ error: "beforeTaskId must be a string or null." }, { status: 400 });
+    let beforeTaskId: string | null | undefined;
+    if (args.beforeTaskId !== undefined) {
+      if (args.beforeTaskId === null) {
+        beforeTaskId = null;
+      } else if (typeof args.beforeTaskId === "string" && args.beforeTaskId.trim().length > 0) {
+        beforeTaskId = args.beforeTaskId.trim();
+      } else {
+        return Response.json(
+          { error: "beforeTaskId must be a non-empty string or null." },
+          { status: 400 },
+        );
+      }
     }
-    if (
-      args.afterTaskId !== undefined &&
-      args.afterTaskId !== null &&
-      typeof args.afterTaskId !== "string"
-    ) {
-      return Response.json({ error: "afterTaskId must be a string or null." }, { status: 400 });
+    let afterTaskId: string | null | undefined;
+    if (args.afterTaskId !== undefined) {
+      if (args.afterTaskId === null) {
+        afterTaskId = null;
+      } else if (typeof args.afterTaskId === "string" && args.afterTaskId.trim().length > 0) {
+        afterTaskId = args.afterTaskId.trim();
+      } else {
+        return Response.json(
+          { error: "afterTaskId must be a non-empty string or null." },
+          { status: 400 },
+        );
+      }
     }
     if (
       args.position !== undefined &&
@@ -1668,31 +1708,33 @@ const reorderWorkstreamTasksTool: ThreadTool = {
     ) {
       return Response.json({ error: 'position must be "top" or "bottom".' }, { status: 400 });
     }
-    const displayName = context?.displayName?.trim() || caller.login || caller.owner;
+    const userId = caller?.owner ?? context?.userId?.trim() ?? "";
+    if (!userId) {
+      return Response.json({ error: "Authenticated user is required." }, { status: 403 });
+    }
+    const login = caller?.login ?? context?.login?.trim() ?? undefined;
+    const displayName = context?.displayName?.trim() || login || userId;
     const avatarUrl = context?.avatarUrl ?? null;
+    const machineId = caller?.machine ?? context?.machineId ?? null;
     const result = await org.reorderWorkstreamTasks(
       workstreamId,
       {
         taskIds: args.taskIds,
-        ...(args.beforeTaskId !== undefined
-          ? { beforeTaskId: args.beforeTaskId as string | null }
-          : {}),
-        ...(args.afterTaskId !== undefined
-          ? { afterTaskId: args.afterTaskId as string | null }
-          : {}),
+        ...(beforeTaskId !== undefined ? { beforeTaskId } : {}),
+        ...(afterTaskId !== undefined ? { afterTaskId } : {}),
         ...(args.position !== undefined
           ? { position: args.position as "top" | "bottom" | null }
           : {}),
       },
-      { userId: caller.owner, displayName, avatarUrl },
+      { userId, displayName, avatarUrl },
       caller,
       {
-        userId: caller.owner,
+        userId,
         displayName,
         avatarUrl,
-        login: caller.login,
+        ...(login ? { login } : {}),
         environmentId: context?.environmentId ?? null,
-        machineId: caller.machine,
+        machineId,
       },
     );
     if (!result.ok) {
@@ -1707,7 +1749,7 @@ const reorderWorkstreamTasksTool: ThreadTool = {
   },
 };
 
-const tools = [
+const tools: ReadonlyArray<ThreadTool> = [
   watch(true),
   watch(false),
   coordinator,
@@ -1736,11 +1778,16 @@ const tools = [
   respondReviewTool,
   walkthroughReviewTool,
 ];
-export const threadToolCatalog = tools.map(({ execute: _, ...tool }) => tool);
+export const threadToolCatalog: ReadonlyArray<DockyardThreadTool> = tools.map(
+  ({ execute: _, allowWithoutThread: __, ...tool }) => tool,
+);
+export const orgToolCatalog: ReadonlyArray<DockyardThreadTool> = tools
+  .filter((tool) => tool.allowWithoutThread === true)
+  .map(({ execute: _, allowWithoutThread: __, ...tool }) => tool);
 
 export function callThreadTool(
   org: ReturnType<typeof orgStub>,
-  caller: Watcher,
+  caller: Watcher | undefined,
   body: Record<string, unknown> | null,
   context?: ThreadToolContext,
 ) {
@@ -1749,5 +1796,11 @@ export function callThreadTool(
   const args = body?.arguments;
   if (!args || typeof args !== "object" || Array.isArray(args))
     return Response.json({ error: "Expected a tool arguments object." }, { status: 400 });
+  if (tool.allowWithoutThread) {
+    return tool.execute(org, caller, args as Record<string, unknown>, context);
+  }
+  if (!caller) {
+    return Response.json({ error: "An open thread is required for this tool." }, { status: 400 });
+  }
   return tool.execute(org, caller, args as Record<string, unknown>, context);
 }
