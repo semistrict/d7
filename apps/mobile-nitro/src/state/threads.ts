@@ -121,7 +121,7 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
 const NO_HIDDEN_TAGS = Atom.make<ReadonlyArray<string> | null>(null);
 
 /** When the app was last opened: null in the background, 0 since its launch. */
-const appOpenedAtAtom = Atom.make((get) => {
+export const appOpenedAtAtom = Atom.make((get) => {
   let openedAt = currentAppState() === "background" ? null : 0;
   get.addFinalizer(
     onAppStateChange((state) => {

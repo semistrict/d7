@@ -147,7 +147,7 @@ export interface DockyardSuggestTaskPayload {
   readonly priority?: WorkstreamTaskPriority | null | undefined;
   readonly tags?: ReadonlyArray<string> | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
-  readonly workstreamId?: string | undefined;
+  readonly workstreamId: string;
   readonly autoFileAfterMs: number;
   readonly schedule?: WorkstreamTaskScheduleInput | undefined;
   readonly provenance: WorkstreamTaskProvenance;

@@ -897,8 +897,7 @@ export function listOrgTasks(): Promise<
 }
 
 export function suggestOrgTask(input: {
-  readonly workstreamId?: string | null | undefined;
-  readonly workstreamTitle?: string | null | undefined;
+  readonly workstreamId: string;
   readonly title: string;
   readonly body?: string | undefined;
   readonly priority?: WorkstreamTaskPriority | null | undefined;

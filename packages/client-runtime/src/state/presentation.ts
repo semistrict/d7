@@ -296,6 +296,7 @@ export interface EnvironmentConnectionSummary {
    */
   readonly isExpectedOffline?: boolean;
   readonly awaitingApproval?: true;
+  readonly signInMissing?: true;
 }
 
 export function projectEnvironmentConnectionSummary(
@@ -317,6 +318,7 @@ export function projectEnvironmentConnectionSummary(
     connectionErrorTraceId: environment.connection.traceId,
     isExpectedOffline: isExpectedOffline(environment),
     ...(environment.connection.awaitingApproval ? { awaitingApproval: true } : {}),
+    ...(environment.connection.signInMissing ? { signInMissing: true } : {}),
   };
 }
 
@@ -384,6 +386,7 @@ export function createEnvironmentSummaryAtoms(input: {
         previous.connectionError === next.connectionError &&
         previous.connectionErrorTraceId === next.connectionErrorTraceId &&
         previous.awaitingApproval === next.awaitingApproval &&
+        previous.signInMissing === next.signInMissing &&
         previous.isExpectedOffline === next.isExpectedOffline
       )
         return previous;

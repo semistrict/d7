@@ -6464,7 +6464,7 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
     expect(sanitized?.relevantPaths).toHaveLength(20);
   });
 
-  it("keeps pending suggestions private until auto-filed by alarm(), supports hold/resume/file/dismiss, and resolves Team Backlog", async () => {
+  it("keeps pending suggestions private until auto-filed by alarm(), supports hold/resume/file/dismiss, and requires explicit workstreamId", async () => {
     const baseTime = Date.UTC(2026, 5, 15, 12, 0, 0);
     vi.useFakeTimers();
     vi.setSystemTime(baseTime);
@@ -6483,14 +6483,40 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
         displayName: bob.displayName,
       });
 
+      // Suggest without workstreamId -> rejected with 400 and creates no fallback workstream
+      const missingWsRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Verify canary metrics",
+            projectRepos: ["acme/app"],
+            autoFileAfterMs: 6000,
+          }),
+        }),
+        env,
+        alice,
+      );
+      expect(missingWsRes?.status).toBe(400);
+      const missingWsBody = (await missingWsRes!.json()) as { error: string };
+      expect(missingWsBody.error).toContain("d7_list_workstreams");
+      expect(missingWsBody.error).toContain("d7_create_workstream");
+      expect(await orgDo.listWorkstreams()).toHaveLength(0);
+
+      const ws = await orgDo.createWorkstream({
+        title: "App Reliability",
+        projectRepos: ["acme/app"],
+        createdByUserId: alice.userId,
+      });
       const bobInitialCount = bobSocket.sent.length;
 
-      // Suggest without workstreamId -> auto-creates "Team Backlog" and creates pending suggestion
+      // Suggest with explicit workstreamId -> creates pending suggestion privately for Alice
       const suggestRes = await handleDockyardRoutes(
         new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            workstreamId: ws.id,
             title: "Verify canary metrics",
             body: "Check error rates after deploy",
             prompt: "Inspect Cloudflare analytics and verify 5xx < 0.1%",
@@ -6537,7 +6563,8 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
         workstream: WorkstreamSummary;
         task: OrgPickupableTask;
       };
-      expect(suggested.workstream.title).toBe("Team Backlog");
+      expect(suggested.workstream.id).toBe(ws.id);
+      expect(suggested.workstream.title).toBe("App Reliability");
       expect(suggested.workstream.taskCount).toBe(0);
       expect(suggested.workstream.readyTaskCount).toBe(0);
       expect(suggested.item.filingState).toBe("pending");
@@ -6548,7 +6575,7 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       );
       expect(getScheduledAlarm()).toBe(baseTime + 6000);
 
-      // Alice got task.suggested; Bob got workstream.upserted for Team Backlog ONLY, never task.suggested or item.upserted
+      // Alice got task.suggested; Bob got no suggestion or item events
       expect(aliceSocket.sent.findLast((e) => e.type === "task.suggested")).toMatchObject({
         type: "task.suggested",
         task: { item: { id: suggested.item.id, filingState: "pending" } },
@@ -6701,13 +6728,14 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       expect(bobTasksAfter.tasks[0]?.item.id).toBe(suggested.item.id);
       expect(bobTasksAfter.pendingSuggestions).toHaveLength(0);
 
-      // Second suggestion reuses "Team Backlog" and dismissing it stays private from Bob
+      // Second suggestion into the same workstream and dismissing it stays private from Bob
       const bobCountBeforeDismissFlow = bobSocket.sent.length;
       const secondSuggestRes = await handleDockyardRoutes(
         new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            workstreamId: ws.id,
             title: "Throwaway draft",
             autoFileAfterMs: 6000,
           }),
@@ -7137,7 +7165,7 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
     }
   });
 
-  it("resolves suggestTask via linked thread workstream, supports manual file with schedule patch, atomic pending claim, and delete dependency cleanup", async () => {
+  it("never auto-selects linked thread workstream for suggestTask, and supports manual file with schedule patch, atomic pending claim, and delete dependency cleanup", async () => {
     const baseTime = Date.UTC(2026, 5, 15, 12, 0, 0);
     vi.useFakeTimers();
     vi.setSystemTime(baseTime);
@@ -7166,12 +7194,49 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
         ownerDisplayName: alice.displayName,
       });
 
-      // suggestTask with provenance.source.threadId resolves to linked active workstream
+      // Even with a linked active workstream, omitting workstreamId is rejected instead of auto-selecting
+      const omittedWsRes = await handleDockyardRoutes(
+        new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Run payment smoke test",
+            prompt: "Verify Stripe webhook replay",
+            autoFileAfterMs: 6000,
+            provenance: {
+              filedByKind: "agent",
+              source: {
+                threadId: "thr_checkout_1",
+                environmentId: "env_alice",
+                machineLabel: "Alice MacBook",
+                threadTitle: "Checkout fix",
+                turnId: "turn_1",
+              },
+            },
+          }),
+        }),
+        env,
+        alice,
+      );
+      expect(omittedWsRes?.status).toBe(400);
+      expect(await orgDo.listWorkstreams()).toHaveLength(1);
+
+      // Direct OrgDO.suggestTask call with blank workstreamId also rejects
+      await expect(
+        orgDo.suggestTask({
+          workstreamId: "   ",
+          title: "Blank workstream id",
+          author: { userId: alice.userId, displayName: alice.displayName, avatarUrl: null },
+        }),
+      ).rejects.toThrow("workstreamId is required");
+
+      // Suggest with explicit workstreamId targets that workstream
       const suggestRes = await handleDockyardRoutes(
         new Request("https://acme.d7.example/api/dockyard/tasks/suggest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            workstreamId: ws.id,
             title: "Run payment smoke test",
             prompt: "Verify Stripe webhook replay",
             autoFileAfterMs: 6000,
