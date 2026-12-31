@@ -992,7 +992,7 @@ const showReviewTool: BoundThreadTool = {
     type: "object",
     properties: {
       reviewId: {
-        type: "string",
+        type: ["string", "integer"],
         description: "Review id (rev_...).",
       },
     },
@@ -1017,7 +1017,7 @@ const startReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: "string", description: "Review id (rev_...)." },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       model: { type: "string", description: "Exact reviewer model ID." },
       subagent: {
         type: "string",
@@ -1058,7 +1058,7 @@ const reportReviewFindingsTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: "string", description: "Review id (rev_...)." },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       reviewerId: { type: "integer", minimum: 1 },
       model: { type: "string" },
       subagent: { type: "string" },
@@ -1139,7 +1139,7 @@ const finishReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: "string", description: "Review id (rev_...)." },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       reviewerId: { type: "integer", minimum: 1 },
       model: { type: "string" },
       subagent: { type: "string" },
@@ -1197,7 +1197,7 @@ const triageReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: "string", description: "Review id (rev_...)." },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       findingIds: {
         type: "array",
         items: { type: "integer", minimum: 1 },
@@ -1284,7 +1284,7 @@ const lifecycleReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: "string", description: "Review id (rev_...)." },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       action: { type: "string", enum: ["close", "reopen", "cancel"] },
       reason: { type: "string", maxLength: 2000 },
     },
@@ -1332,7 +1332,7 @@ const respondReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: "string", description: "Review id (rev_...)." },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       mode: {
         type: "string",
         enum: ["comment", "submit", "list"],
@@ -1447,7 +1447,7 @@ const walkthroughReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: "string", description: "Review id (rev_...)." },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       action: { type: "string", enum: ["get", "set"] },
       overview: { type: "string", maxLength: 4000 },
       otherSummary: { type: "string", maxLength: 4000 },

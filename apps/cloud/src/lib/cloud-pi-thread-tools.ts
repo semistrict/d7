@@ -1681,15 +1681,31 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
         args,
         async (conversationId) => {
           const threadId = host.getActiveThreadId(conversationId) ?? "cloud-thread";
-          const questionId = api?.callId
-            ? deriveStableUserQuestionId(`${threadId}:${api.callId}`)
-            : `uq_${randomToken(12)}`;
-          const existing = host.sql
-            .exec(
-              "SELECT status, answers_json FROM d7_cloud_do_user_questions WHERE question_id = ?",
-              questionId,
-            )
-            .toArray()[0] as { status?: string; answers_json?: string | null } | undefined;
+          const legacyQuestionId = api?.callId ? `uq-${api.callId}` : null;
+          const legacyRow = legacyQuestionId
+            ? (host.sql
+                .exec(
+                  "SELECT question_id, status, answers_json FROM d7_cloud_do_user_questions WHERE question_id = ? AND thread_id = ?",
+                  legacyQuestionId,
+                  threadId,
+                )
+                .toArray()[0] as
+                | { question_id?: string; status?: string; answers_json?: string | null }
+                | undefined)
+            : undefined;
+          const questionId =
+            legacyRow?.question_id ??
+            (api?.callId
+              ? deriveStableUserQuestionId(`${threadId}:${api.callId}`)
+              : `uq_${randomToken(12)}`);
+          const existing =
+            legacyRow ??
+            (host.sql
+              .exec(
+                "SELECT status, answers_json FROM d7_cloud_do_user_questions WHERE question_id = ?",
+                questionId,
+              )
+              .toArray()[0] as { status?: string; answers_json?: string | null } | undefined);
           if (existing?.status === "answered" && existing.answers_json) {
             try {
               const answers = JSON.parse(existing.answers_json) as ProviderUserInputAnswers;

@@ -122,7 +122,7 @@ describe("cloudReviews", () => {
       ],
     });
     const r2 = makeReview({
-      id: "rev_2abc1234",
+      id: "rev_2abc1234-",
       number: 2,
       requestedAt: 500_000,
       reviewers: [
@@ -136,7 +136,7 @@ describe("cloudReviews", () => {
       ],
     });
     expect(matchCloudReviewToSubagent([r1], "child-1", "Review pass")).toEqual(r1);
-    expect(matchCloudReviewToSubagent([r1, r2], "child-1", "D7 review rev_2abc1234")).toEqual(r2);
+    expect(matchCloudReviewToSubagent([r1, r2], "child-1", "D7 review rev_2abc1234-")).toEqual(r2);
     expect(matchCloudReviewToSubagent([r1, r2], "child-1", "D7 review #2")).toEqual(r2);
     expect(
       matchCloudReviewToSubagent([r1, r2], "child-1", "Second round", {

@@ -252,7 +252,8 @@ export function sortCloudReviews(reviews: ReadonlyArray<CloudReview>): ReadonlyA
   });
 }
 
-const REVIEW_ID_IN_TITLE_RE = /\b(rev_[A-Za-z0-9_-]{4,64})\b/;
+const REVIEW_ID_IN_TITLE_RE =
+  /(?:^|[^A-Za-z0-9_/:.\\-])(rev_[A-Za-z0-9_-]{4,64})(?=$|[^A-Za-z0-9_/\\.-]|\.(?![A-Za-z0-9_-]))/;
 const REVIEW_NUMBER_IN_TITLE_RE = /\breview\s+#(\d+)\b/i;
 const SUBAGENT_TIME_WINDOW_GRACE_MS = 60_000;
 
