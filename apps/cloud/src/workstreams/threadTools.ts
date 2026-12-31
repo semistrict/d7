@@ -829,6 +829,11 @@ function reviewActor(
   };
 }
 
+function stripReviewNumber<T extends { readonly number?: number }>(review: T): Omit<T, "number"> {
+  const { number: _number, ...rest } = review;
+  return rest;
+}
+
 function reviewIdArg(args: Readonly<Record<string, unknown>>): string | number | null {
   if (typeof args.reviewId === "string" && args.reviewId.trim()) return args.reviewId.trim();
   if (typeof args.reviewId === "number" && Number.isFinite(args.reviewId) && args.reviewId > 0) {
@@ -843,7 +848,7 @@ function reviewIdArg(args: Readonly<Record<string, unknown>>): string | number |
 const requestReviewTool: BoundThreadTool = {
   name: "d7_review_request",
   description:
-    "Create a native Dockyard 7 cloud code review for a change (base..head). Returns the review number/id and the organization's configured default reviewer (providerInstanceId and model) to delegate via delegate_task (role: 'review').",
+    "Create a native Dockyard 7 cloud code review for a change (base..head). Returns the review id (rev_...) and the organization's configured default reviewer (providerInstanceId and model) to delegate via delegate_task (role: 'review').",
   annotations: { idempotentHint: false, destructiveHint: false },
   inputSchema: {
     type: "object",
@@ -910,7 +915,8 @@ const requestReviewTool: BoundThreadTool = {
       return Response.json(
         {
           ...result,
-          guidance: `Delegate review #${result.review.number} (${result.review.id}) via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(targetSpec)}). Instruct the reviewer to inspect read-only and call d7_review_start, d7_review_findings, and d7_review_finish with reviewId "${result.review.id}". Limit to at most 4 review rounds.`,
+          review: stripReviewNumber(result.review),
+          guidance: `Delegate review ${result.review.id} via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(targetSpec)}). Instruct the reviewer to inspect read-only and call d7_review_start, d7_review_findings, and d7_review_finish with reviewId "${result.review.id}". Refer to this review by its id (${result.review.id}), never a #number. Limit to at most 4 review rounds.`,
         },
         { status: 201 },
       );
@@ -973,21 +979,21 @@ const listReviewsTool: BoundThreadTool = {
       },
       reviewViewer(caller),
     );
-    return Response.json({ reviews });
+    return Response.json({ reviews: reviews.map(stripReviewNumber) });
   },
 };
 
 const showReviewTool: BoundThreadTool = {
   name: "d7_review_show",
   description:
-    "Read full details of a Dockyard 7 cloud review by id (rev_...) or review number, including reviewers, findings, locations, decisions, quick actions, responses, walkthrough, and event log.",
+    "Read full details of a Dockyard 7 cloud review by id (rev_...), including reviewers, findings, locations, decisions, quick actions, responses, walkthrough, and event log.",
   annotations: { idempotentHint: true, destructiveHint: false },
   inputSchema: {
     type: "object",
     properties: {
       reviewId: {
         type: ["string", "integer"],
-        description: "Review id (rev_...) or sequential review number.",
+        description: "Review id (rev_...).",
       },
     },
     required: ["reviewId"],
@@ -998,7 +1004,7 @@ const showReviewTool: BoundThreadTool = {
     if (id === null) return Response.json({ error: "reviewId is required." }, { status: 400 });
     const review = await org.getCloudReviewDetail(id, reviewViewer(caller));
     return review
-      ? Response.json({ review })
+      ? Response.json({ review: stripReviewNumber(review) })
       : Response.json({ error: "Review not found." }, { status: 404 });
   },
 };
@@ -1011,7 +1017,7 @@ const startReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: ["string", "integer"] },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       model: { type: "string", description: "Exact reviewer model ID." },
       subagent: {
         type: "string",
@@ -1036,7 +1042,7 @@ const startReviewTool: BoundThreadTool = {
         reviewViewer(caller),
       );
       return result
-        ? Response.json(result)
+        ? Response.json({ ...result, review: stripReviewNumber(result.review) })
         : Response.json({ error: "Review not found." }, { status: 404 });
     } catch (error) {
       return reviewErrorResponse(error, "Could not start review.");
@@ -1052,7 +1058,7 @@ const reportReviewFindingsTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: ["string", "integer"] },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       reviewerId: { type: "integer", minimum: 1 },
       model: { type: "string" },
       subagent: { type: "string" },
@@ -1117,7 +1123,7 @@ const reportReviewFindingsTool: BoundThreadTool = {
         reviewViewer(caller),
       );
       return result
-        ? Response.json(result)
+        ? Response.json({ ...result, review: stripReviewNumber(result.review) })
         : Response.json({ error: "Review not found." }, { status: 404 });
     } catch (error) {
       return reviewErrorResponse(error, "Could not record findings.");
@@ -1133,7 +1139,7 @@ const finishReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: ["string", "integer"] },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       reviewerId: { type: "integer", minimum: 1 },
       model: { type: "string" },
       subagent: { type: "string" },
@@ -1170,6 +1176,7 @@ const finishReviewTool: BoundThreadTool = {
       if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
       return Response.json({
         ...result,
+        review: stripReviewNumber(result.review),
         ...(result.deferredFilingSkipped > 0
           ? {
               warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
@@ -1190,7 +1197,7 @@ const triageReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: ["string", "integer"] },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       findingIds: {
         type: "array",
         items: { type: "integer", minimum: 1 },
@@ -1256,6 +1263,7 @@ const triageReviewTool: BoundThreadTool = {
       if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
       return Response.json({
         ...result,
+        review: stripReviewNumber(result.review),
         ...(result.deferredFilingSkipped > 0
           ? {
               warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
@@ -1276,7 +1284,7 @@ const lifecycleReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: ["string", "integer"] },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       action: { type: "string", enum: ["close", "reopen", "cancel"] },
       reason: { type: "string", maxLength: 2000 },
     },
@@ -1303,6 +1311,7 @@ const lifecycleReviewTool: BoundThreadTool = {
       if (!result) return Response.json({ error: "Review not found." }, { status: 404 });
       return Response.json({
         ...result,
+        review: stripReviewNumber(result.review),
         ...(result.deferredFilingSkipped > 0
           ? {
               warning: `${result.deferredFilingSkipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
@@ -1323,7 +1332,7 @@ const respondReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: ["string", "integer"] },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       mode: {
         type: "string",
         enum: ["comment", "submit", "list"],
@@ -1379,7 +1388,7 @@ const respondReviewTool: BoundThreadTool = {
           viewer,
         );
         return result
-          ? Response.json(result)
+          ? Response.json({ ...result, review: stripReviewNumber(result.review) })
           : Response.json({ error: "Review not found." }, { status: 404 });
       }
       const actor = reviewActor(caller, context, args, { allowAsUser: true });
@@ -1403,7 +1412,7 @@ const respondReviewTool: BoundThreadTool = {
           viewer,
         );
         return result
-          ? Response.json(result)
+          ? Response.json({ ...result, review: stripReviewNumber(result.review) })
           : Response.json({ error: "Review not found." }, { status: 404 });
       }
       const body = typeof args.body === "string" ? args.body.trim() : "";
@@ -1422,7 +1431,7 @@ const respondReviewTool: BoundThreadTool = {
         viewer,
       );
       return result
-        ? Response.json(result)
+        ? Response.json({ ...result, review: stripReviewNumber(result.review) })
         : Response.json({ error: "Review not found." }, { status: 404 });
     } catch (error) {
       return reviewErrorResponse(error, "Could not respond to review.");
@@ -1438,7 +1447,7 @@ const walkthroughReviewTool: BoundThreadTool = {
   inputSchema: {
     type: "object",
     properties: {
-      reviewId: { type: ["string", "integer"] },
+      reviewId: { type: ["string", "integer"], description: "Review id (rev_...)." },
       action: { type: "string", enum: ["get", "set"] },
       overview: { type: "string", maxLength: 4000 },
       otherSummary: { type: "string", maxLength: 4000 },
@@ -1484,7 +1493,6 @@ const walkthroughReviewTool: BoundThreadTool = {
         return detail
           ? Response.json({
               reviewId: detail.id,
-              number: detail.number,
               walkthrough: detail.walkthrough,
             })
           : Response.json({ error: "Review not found." }, { status: 404 });
@@ -1502,7 +1510,7 @@ const walkthroughReviewTool: BoundThreadTool = {
         viewer,
       );
       return review
-        ? Response.json({ review })
+        ? Response.json({ review: stripReviewNumber(review) })
         : Response.json({ error: "Review not found." }, { status: 404 });
     } catch (error) {
       return reviewErrorResponse(error, "Could not update review walkthrough.");

@@ -252,6 +252,8 @@ export function sortCloudReviews(reviews: ReadonlyArray<CloudReview>): ReadonlyA
   });
 }
 
+const REVIEW_ID_IN_TITLE_RE =
+  /(?:^|[^A-Za-z0-9_/:.\\-])(rev_[A-Za-z0-9_-]{4,64})(?=$|[^A-Za-z0-9_/\\.-]|\.(?![A-Za-z0-9_-]))/;
 const REVIEW_NUMBER_IN_TITLE_RE = /\breview\s+#(\d+)\b/i;
 const SUBAGENT_TIME_WINDOW_GRACE_MS = 60_000;
 
@@ -267,7 +269,7 @@ function reviewTimestampForChild(review: CloudReview, childThreadId: string): nu
 
 /**
  * Matches a subagent timeline row to its D7 cloud review by reviewer thread ID,
- * disambiguating follow-up turns in the same thread by `#N` title or task timing.
+ * disambiguating follow-up turns in the same thread by `rev_...` ID, legacy `#N` title, or task timing.
  */
 export function matchCloudReviewToSubagent(
   reviews: ReadonlyArray<CloudReview>,
@@ -277,6 +279,8 @@ export function matchCloudReviewToSubagent(
 ): CloudReview | null {
   if (reviews.length === 0) return null;
   const trimmedChild = childThreadId?.trim() || undefined;
+  const titleIdMatch = subagentTitle ? REVIEW_ID_IN_TITLE_RE.exec(subagentTitle) : null;
+  const titleReviewId = titleIdMatch ? titleIdMatch[1]! : null;
   const titleMatch = subagentTitle ? REVIEW_NUMBER_IN_TITLE_RE.exec(subagentTitle) : null;
   const titleReviewNumber = titleMatch ? Number(titleMatch[1]) : null;
 
@@ -287,6 +291,9 @@ export function matchCloudReviewToSubagent(
     : [];
 
   if (childMatches.length > 0) {
+    if (titleReviewId !== null) {
+      return childMatches.find((review) => review.id === titleReviewId) ?? null;
+    }
     if (titleReviewNumber !== null) {
       return childMatches.find((review) => review.number === titleReviewNumber) ?? null;
     }
@@ -322,6 +329,17 @@ export function matchCloudReviewToSubagent(
       }
     }
     return null;
+  }
+
+  if (titleReviewId !== null) {
+    const byId = reviews.find(
+      (review) =>
+        review.id === titleReviewId &&
+        (trimmedChild === undefined ||
+          review.reviewers.length === 0 ||
+          review.reviewers.every((reviewer) => !reviewer.t3codeThreadId)),
+    );
+    if (byId) return byId;
   }
 
   if (titleReviewNumber !== null) {
@@ -485,7 +503,7 @@ const FINDING_ACTION_INSTRUCTIONS: Record<CloudFindingFeedbackAction, string> = 
 };
 
 export interface CloudFindingFeedbackInput {
-  readonly review: Pick<CloudReview, "number">;
+  readonly review: Pick<CloudReview, "id">;
   readonly finding: Pick<CloudReviewFinding, "id" | "title" | "locations">;
   readonly action?: CloudFindingFeedbackAction | null | undefined;
   readonly note?: string | null | undefined;
@@ -508,8 +526,8 @@ export function formatCloudFindingFeedbackPrompt(input: CloudFindingFeedbackInpu
     .filter((part): part is string => part !== null)
     .join(", ");
   const header = targetDetails
-    ? `Review #${input.review.number}, finding #${input.finding.id} (${targetDetails})`
-    : `Review #${input.review.number}, finding #${input.finding.id}`;
+    ? `Review ${input.review.id}, finding F${input.finding.id} (${targetDetails})`
+    : `Review ${input.review.id}, finding F${input.finding.id}`;
 
   if (action !== null) {
     const instruction = FINDING_ACTION_INSTRUCTIONS[action];
@@ -520,7 +538,7 @@ export function formatCloudFindingFeedbackPrompt(input: CloudFindingFeedbackInpu
   return `${header}: ${cleanNote}`;
 }
 
-const CLOUD_FINDING_LINE_PREFIX = /^Review #\d+, finding #\d+\b/;
+const CLOUD_FINDING_LINE_PREFIX = /^Review (?:rev_[A-Za-z0-9_-]+|#\d+), finding (?:F\d+|#\d+)\b/;
 
 /**
  * Appends a formatted finding feedback line to an existing composer prompt without duplicating

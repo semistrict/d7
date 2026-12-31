@@ -2106,6 +2106,11 @@ export function applyCloudMemoryUpserted(memory: CloudMemory): void {
   notifyListeners();
 }
 
+export function applyCloudReviewUpserted(review: CloudReview): void {
+  cloudReviewsCache.upsert(review);
+  notifyListeners();
+}
+
 function syncWorkstreamMetaOnTasks(
   list: ReadonlyArray<OrgPickupableTask>,
   workstream: WorkstreamSummary,
@@ -2659,6 +2664,19 @@ export function useCloudMemories(): ReadonlyArray<CloudMemory> {
     subscribeMultiplayerLiveStore,
     getCloudMemoriesSnapshot,
     () => EMPTY_CLOUD_MEMORIES,
+  );
+}
+
+function getCloudReviewByIdSnapshot(reviewId: string | null): CloudReview | null {
+  if (!reviewId) return null;
+  return cloudReviewsCache.list.find((review) => review.id === reviewId) ?? null;
+}
+
+export function useCloudReviewById(reviewId: string | null): CloudReview | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getCloudReviewByIdSnapshot(reviewId),
+    () => null,
   );
 }
 

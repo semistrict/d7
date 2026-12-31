@@ -434,6 +434,9 @@ function CloudReviewExpandedBody({
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-2 text-2xs text-muted-foreground">
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <span>{cloudReviewStateLabel(review.state, m)}</span>
+          <span dir="ltr" className="font-mono">
+            {review.id}
+          </span>
           {review.model ? <span dir="ltr">{review.model}</span> : null}
           {commitRange ? (
             <span dir="ltr" className="font-mono">
@@ -451,7 +454,7 @@ function CloudReviewExpandedBody({
         <Button
           size="xs"
           variant="ghost"
-          aria-label={gt`Inspect review #${{ id: review.number }}`}
+          aria-label={gt`Inspect review ${{ title: review.title || review.id }}`}
           onClick={onInspect}
         >
           <T>Open review</T>
@@ -510,12 +513,13 @@ export function CloudReviewInlineCard({
               aria-hidden
               className={cn("size-1.5 shrink-0 rounded-full", reviewStatusDotClass(review))}
             />
-            <span className="shrink-0 font-medium text-foreground/90">
-              <T>
-                Review #<Var>{review.number}</Var>
-              </T>
+            <span
+              className="min-w-0 truncate font-medium text-foreground/90"
+              dir={textDirection(review.title)}
+            >
+              {review.title || <T>Review</T>}
             </span>
-            <span className="min-w-0 truncate text-muted-foreground">{countsSummary}</span>
+            <span className="shrink-0 text-muted-foreground">{countsSummary}</span>
             {triageSummary ? (
               <span className="shrink-0 rounded bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
                 {triageSummary}
@@ -538,7 +542,7 @@ export function CloudReviewInlineCard({
               <Button
                 size="xs"
                 variant="ghost"
-                aria-label={gt`Inspect review #${{ id: review.number }}`}
+                aria-label={gt`Inspect review ${{ title: review.title || review.id }}`}
                 onClick={() => setDetailOpen(true)}
               >
                 <T>Inspect</T>
@@ -622,16 +626,11 @@ export function CloudReviewDetailsItem({
               />
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="flex min-w-0 items-baseline gap-1.5">
-                <span className="shrink-0 text-xs font-medium text-foreground/90">
-                  #{review.number}
-                </span>
-                <span
-                  className="min-w-0 flex-1 truncate text-xs text-foreground/80"
-                  dir={textDirection(review.title)}
-                >
-                  {review.title}
-                </span>
+              <span
+                className="min-w-0 truncate text-xs font-medium text-foreground/90"
+                dir={textDirection(review.title)}
+              >
+                {review.title}
               </span>
               <span className="line-clamp-2 text-2xs leading-3.5 text-muted-foreground">
                 {subtitle}
@@ -654,7 +653,7 @@ export function CloudReviewDetailsItem({
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt`Inspect review #${{ id: review.number }}`}
+                aria-label={gt`Inspect review ${{ title: review.title || review.id }}`}
                 onClick={() => setDetailOpen(true)}
               >
                 <PanelRightOpenIcon aria-hidden className="size-3" />

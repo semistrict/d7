@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha2";
 import { MessageId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import type { UserInputAttachmentAnswerPayload } from "@t3tools/contracts/providerPolicy";
@@ -7,7 +8,14 @@ import {
   type UserQuestionAnswerValue,
   type UserQuestionAssumption,
 } from "@t3tools/contracts/userQuestion";
+import * as Base64Url from "effect/encoding/Base64Url";
 import { composerContextProviderTextForDisplay } from "./composerContextReferences.ts";
+
+/** Derives a deterministic `uq_<16-char base64url>` id from an idempotency key. */
+export function deriveStableUserQuestionId(stableKey: string): UserQuestionId {
+  const token = Base64Url.encode(sha256(new TextEncoder().encode(stableKey)).subarray(0, 12));
+  return UserQuestionId.make(`uq_${token}`);
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)

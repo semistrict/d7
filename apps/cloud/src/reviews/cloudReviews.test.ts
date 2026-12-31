@@ -204,14 +204,17 @@ describe("Dockyard 7 Cloud reviews", () => {
     );
     expect(reqRes.status).toBe(201);
     const created = (await reqRes.json()) as {
-      review: { id: string; number: number; state: string; repo: string };
+      review: { id: string; number?: number; state: string; repo: string };
       defaultReviewer: { providerInstanceId: string; model: string };
       guidance: string;
     };
-    expect(created.review.number).toBe(1);
+    expect(created.review.id).toMatch(/^rev_[A-Za-z0-9_-]{16}$/);
+    expect(created.review.number).toBeUndefined();
     expect(created.review.state).toBe("requested");
     expect(created.review.repo).toBe("github.com/semistrict/d7");
     expect(created.defaultReviewer.model).toBe("claude-opus-5-5");
+    expect(created.guidance).toContain(created.review.id);
+    expect(created.guidance).not.toContain("#1");
     expect(created.guidance).toContain("d7_review_start");
 
     // 2. Reviewer subagent starts, reports findings, and finishes

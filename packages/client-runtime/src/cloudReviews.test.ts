@@ -122,7 +122,7 @@ describe("cloudReviews", () => {
       ],
     });
     const r2 = makeReview({
-      id: "rev_2",
+      id: "rev_2abc1234-",
       number: 2,
       requestedAt: 500_000,
       reviewers: [
@@ -136,6 +136,7 @@ describe("cloudReviews", () => {
       ],
     });
     expect(matchCloudReviewToSubagent([r1], "child-1", "Review pass")).toEqual(r1);
+    expect(matchCloudReviewToSubagent([r1, r2], "child-1", "D7 review rev_2abc1234-")).toEqual(r2);
     expect(matchCloudReviewToSubagent([r1, r2], "child-1", "D7 review #2")).toEqual(r2);
     expect(
       matchCloudReviewToSubagent([r1, r2], "child-1", "Second round", {
@@ -198,7 +199,7 @@ describe("cloudReviews", () => {
   });
 
   it("formats finding feedback combining standard action and freeform note", () => {
-    const review = { number: 2090 };
+    const review = { id: "rev_7sOS5e29C85MJYxn" };
     const finding = {
       id: 7,
       title: "  ReplaceNode wipes disk  ",
@@ -209,7 +210,7 @@ describe("cloudReviews", () => {
     expect(formatCloudFindingFeedbackPrompt({ review, finding, note: "   " })).toBeNull();
 
     expect(formatCloudFindingFeedbackPrompt({ review, finding, action: "wont_fix" })).toBe(
-      'Review #2090, finding #7 ("ReplaceNode wipes disk", crates/vmm/cluster.rs:10-20): Ignore / won\'t fix.',
+      'Review rev_7sOS5e29C85MJYxn, finding F7 ("ReplaceNode wipes disk", crates/vmm/cluster.rs:10-20): Ignore / won\'t fix.',
     );
 
     expect(
@@ -220,7 +221,7 @@ describe("cloudReviews", () => {
         note: "Intended behavior for tests.",
       }),
     ).toBe(
-      'Review #2090, finding #7 ("ReplaceNode wipes disk", crates/vmm/cluster.rs:10-20): Ignore / won\'t fix. Intended behavior for tests.',
+      'Review rev_7sOS5e29C85MJYxn, finding F7 ("ReplaceNode wipes disk", crates/vmm/cluster.rs:10-20): Ignore / won\'t fix. Intended behavior for tests.',
     );
 
     expect(
@@ -229,12 +230,12 @@ describe("cloudReviews", () => {
         finding: { id: 8, title: "Edge case", locations: [] },
         note: "Add a regression test too.",
       }),
-    ).toBe('Review #2090, finding #8 ("Edge case"): Add a regression test too.');
+    ).toBe('Review rev_7sOS5e29C85MJYxn, finding F8 ("Edge case"): Add a regression test too.');
   });
 
   it("appends finding feedback cleanly and deduplicates identical lines", () => {
-    const line1 = 'Review #2090, finding #1 ("A"): Ignore / won\'t fix.';
-    const line2 = 'Review #2090, finding #2 ("B"): Fix this finding.';
+    const line1 = 'Review rev_7sOS5e29C85MJYxn, finding F1 ("A"): Ignore / won\'t fix.';
+    const line2 = 'Review rev_7sOS5e29C85MJYxn, finding F2 ("B"): Fix this finding.';
 
     expect(appendCloudFindingFeedbackToDraft("", line1)).toBe(line1);
     expect(appendCloudFindingFeedbackToDraft(line1, line1)).toBe(line1);

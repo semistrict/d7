@@ -96,7 +96,7 @@ export function CloudReviewsSection({
     }
     if (normalizedQuery) {
       const hay =
-        `#${review.number}\n${review.title}\n${review.branch ?? ""}\n${review.summary ?? ""}\n${review.model ?? ""}`.toLowerCase();
+        `${review.id}\n${review.title}\n${review.branch ?? ""}\n${review.summary ?? ""}\n${review.model ?? ""}`.toLowerCase();
       if (!hay.includes(normalizedQuery)) return false;
     }
     return true;
@@ -213,9 +213,6 @@ export function CloudReviewsSection({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-xs text-muted-foreground">
-                            #{review.number}
-                          </span>
                           <span
                             className="truncate text-sm font-medium text-foreground"
                             dir={textDirection(review.title)}
@@ -224,6 +221,10 @@ export function CloudReviewsSection({
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+                          <span dir="ltr" className="font-mono">
+                            {review.id}
+                          </span>
+                          <span>·</span>
                           <span>{counts}</span>
                           {triage ? (
                             <>
