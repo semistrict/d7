@@ -52,6 +52,8 @@ import {
   getWorkstreamMergedIntoSnapshot,
   getWorkstreamPeersSnapshot,
   getWorkstreamsSnapshot,
+  getWorkstreamThreadIdsAuthoritativeSnapshot,
+  getWorkstreamThreadIdsByWorkstreamSnapshot,
   loadOrgTasks,
   loadPromptSuggestions,
   loadThreadPromptSuggestions,
@@ -851,9 +853,35 @@ describe("multiplayerLiveStore", () => {
       });
       expect(getThreadAccessSnapshot("thr_shared_new")?.linkedWorkstreams).toEqual([]);
 
+      // Fresh reconnect snapshot replaces workstreamThreadIds authoritatively, overriding stale details
+      ws1.emitEvent({
+        type: "snapshot",
+        workstreams: [{ ...makeWorkstream("ws_1", "Payments Revamp"), status: "completed" }],
+        workstreamThreadIds: { ws_1: ["thr_linked_offline"] },
+        peers: [],
+        threadAccess: [],
+      });
+      expect(getWorkstreamThreadIdsAuthoritativeSnapshot()).toBe(true);
+      expect([...(getWorkstreamThreadIdsByWorkstreamSnapshot().get("ws_1") ?? [])]).toEqual([
+        "thr_linked_offline",
+      ]);
+
+      // Empty snapshot entry clears membership even when a stale workstream detail remains cached
+      ws1.emitEvent({
+        type: "snapshot",
+        workstreams: [{ ...makeWorkstream("ws_1", "Payments Revamp"), status: "completed" }],
+        workstreamThreadIds: {},
+        peers: [],
+        threadAccess: [],
+      });
+      expect(getWorkstreamThreadIdsByWorkstreamSnapshot().size).toBe(0);
+      expect(getWorkstreamDetailSnapshot("ws_1")).toBeDefined();
+
       // Switching org clears everything
       activeContext = makeContext("org_beta", "beta", "usr_alice");
       await refreshDockyardContextNow();
+      expect(getWorkstreamThreadIdsAuthoritativeSnapshot()).toBe(false);
+      expect(getWorkstreamThreadIdsByWorkstreamSnapshot().size).toBe(0);
       expect(getOnlineOrgPeersSnapshot()).toHaveLength(0);
       expect(getSharedThreadsSnapshot()).toHaveLength(0);
       expect(getIncomingAccessRequestsSnapshot()).toHaveLength(0);

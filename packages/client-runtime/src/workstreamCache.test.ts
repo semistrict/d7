@@ -708,8 +708,8 @@ it("resolves all workstream thread ids across snapshot links, loaded details, co
       ],
     ]),
     workstreamThreadIdsByWorkstream: new Map([
-      // ws_1 has a loaded detail, so stale snapshot links for ws_1 are ignored in favor of detail.threads.
-      ["ws_1", new Set(["thr_stale_snapshot"])],
+      // Live map entries take precedence over stale cached details.
+      ["ws_1", new Set(["thr_live_ws1"])],
       ["ws_2", new Set(["thr_unloaded_private"])],
     ]),
     threadAccessList: [
@@ -723,9 +723,38 @@ it("resolves all workstream thread ids across snapshot links, loaded details, co
     "draft_ws",
     "thr_access_linked",
     "thr_coord_active",
-    "thr_loaded_detail",
+    "thr_live_ws1",
     "thr_unloaded_private",
   ]);
+
+  // When an authoritative snapshot replaces membership, stale cached details (including closed
+  // workstreams omitted from the snapshot) and stale access entries are ignored.
+  const authoritativeLinked = resolveAllWorkstreamThreadIds({
+    workstreams: [],
+    workstreamDetails: new Map([
+      [
+        "ws_closed",
+        {
+          detail: {
+            threads: [
+              {
+                threadId: "thr_unlinked_while_offline",
+                environmentId: "env_1",
+                title: "Stale",
+                branch: null,
+              },
+            ],
+          },
+        },
+      ],
+    ]),
+    workstreamThreadIdsByWorkstream: new Map([["ws_open", new Set(["thr_linked_while_offline"])]]),
+    workstreamThreadIdsAuthoritative: true,
+    threadAccessList: [{ threadId: "thr_stale_access", linkedWorkstreams: [{ id: "ws_closed" }] }],
+    pendingDraftWorkstreams: new Map([["draft_pending", { id: "ws_open" }]]),
+  });
+
+  expect([...authoritativeLinked].sort()).toEqual(["draft_pending", "thr_linked_while_offline"]);
 });
 
 it("filters workstream tasks by search, priority, and status and orders active tasks by priority", () => {

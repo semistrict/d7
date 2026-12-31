@@ -487,6 +487,77 @@ it("filters to threads without a workstream from the sidebar scope menu", async 
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
 });
 
+it("clears Show more on Settled under No workstream once all older settled pages are loaded", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+
+  const web = project("web");
+  const linkedSettled = makeThreadFixture({
+    environmentId: web.environmentId,
+    projectId: web.id,
+    id: ThreadId.make("settled-linked"),
+    title: "Linked settled thread",
+    settledOverride: "settled",
+    settledAt: "2026-01-01T00:00:00.000Z",
+  });
+  const unlinkedSettled = makeThreadFixture({
+    environmentId: web.environmentId,
+    projectId: web.id,
+    id: ThreadId.make("settled-unlinked"),
+    title: "Unlinked settled thread",
+    settledOverride: "settled",
+    settledAt: "2026-01-01T00:00:00.000Z",
+  });
+  applyWorkstreamThreadsUpdated(
+    "ws_alpha",
+    [
+      {
+        threadId: linkedSettled.id,
+        environmentId: linkedSettled.environmentId,
+        title: linkedSettled.title,
+        branch: null,
+      },
+    ],
+    {
+      id: "ws_alpha",
+      title: "Alpha launch",
+      goal: "Ship alpha",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      coordinator: null,
+    },
+  );
+  useUiStateStore.setState({ sidebarWorkstreamScopeId: NO_WORKSTREAM_SCOPE_ID });
+  vi.mocked(useProjects).mockReturnValue([web]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([linkedSettled, unlinkedSettled]);
+  using _configs = vi
+    .spyOn(await import("../state/entities"), "useServerConfigEnvironmentIds")
+    .mockReturnValue(new Set([web.environmentId]));
+
+  // Simulate 2 total older settled threads in the environment, both now loaded into `threads`.
+  const originalShelf = vi.mocked(shelfHooks.useOlderSettledShelf).getMockImplementation()!;
+  using _shelf = vi.spyOn(shelfHooks, "useOlderSettledShelf").mockImplementation((input) => ({
+    ...originalShelf(input),
+    isListed: () => true,
+    unloadedCount: (loaded) => Math.max(0, 2 - loaded.length),
+  }));
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  const shelf = screen.container.querySelector<HTMLElement>('[data-sidebar-row="shelf:settled"]')!;
+  if (shelf.getAttribute("aria-expanded") === "false") await act(() => shelf.click());
+  await expect.element(screen.getByText("Unlinked settled thread").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Linked settled thread")).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: /^Show \d+ more$/ }))
+    .not.toBeInTheDocument();
+});
+
 it("clears the workstream filter pill while staying on the workstream route", async () => {
   using stack = new DisposableStack();
   setupWorkstreamScopeTest(stack);

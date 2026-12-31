@@ -47,6 +47,7 @@ import {
 import {
   createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
+  filterVisibleThreadListThreads,
   partitionThreadList,
   separatePersistentAgents,
   PROJECT_FOLDER_PREVIEW_COUNT,
@@ -296,6 +297,7 @@ import {
   useWorkstreamMergedInto,
   useWorkstreams,
   useWorkstreamsHydrated,
+  useWorkstreamThreadIdsAuthoritative,
   useWorkstreamThreadIdsByWorkstream,
 } from "./cloud/multiplayer/multiplayerLiveStore";
 import {
@@ -734,6 +736,13 @@ function useSidebarThreads(input: {
     expanded: !hasWorkstreamScope && effectiveSettledShelfExpanded,
     visibleCount: settledVisibleCount,
   });
+  const olderSettledLoadedThreads =
+    excludedThreadIds === null
+      ? partition.visibleThreads
+      : filterVisibleThreadListThreads(threads, {
+          scopedProjectKeys,
+          delegatedUnderParent,
+        });
   const shelves = deriveThreadListShelves({
     workingThreads,
     snoozedThreads,
@@ -747,7 +756,7 @@ function useSidebarThreads(input: {
     isListedSettled: hasWorkstreamScope ? undefined : olderSettledShelf.isListed,
     unloadedSettledCount: hasWorkstreamScope
       ? 0
-      : olderSettledShelf.unloadedCount(partition.visibleThreads),
+      : olderSettledShelf.unloadedCount(olderSettledLoadedThreads),
   });
   const olderSettledFailed = useOlderSettledShelfGrowth(
     olderSettledShelf,
@@ -1325,13 +1334,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const workstreamsHydrated = useWorkstreamsHydrated();
   const workstreamDetailState = useWorkstreamDetail(resolvedWorkstreamLookupId);
   const allWorkstreamsForNoScope = useWorkstreams(rawIsNoWorkstreamScope);
-  const allWorkstreamDetailsForNoScope = useWorkstreamDetails(rawIsNoWorkstreamScope);
+  const workstreamThreadIdsAuthoritative =
+    useWorkstreamThreadIdsAuthoritative(rawIsNoWorkstreamScope);
+  const allWorkstreamDetailsForNoScope = useWorkstreamDetails(
+    rawIsNoWorkstreamScope && !workstreamThreadIdsAuthoritative,
+  );
   const workstreamThreadIdsByWorkstream = useWorkstreamThreadIdsByWorkstream(
     rawIsNoWorkstreamScope ||
       (resolvedWorkstreamLookupId !== null && workstreamDetailState.detail === null),
   );
   const threadAccessById = useThreadAccessById(
-    rawIsNoWorkstreamScope ||
+    (rawIsNoWorkstreamScope && !workstreamThreadIdsAuthoritative) ||
       (resolvedWorkstreamLookupId !== null && workstreamDetailState.detail === null),
   );
   const pendingDraftWorkstreams = usePendingDraftWorkstreams(
@@ -1518,6 +1531,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     : resolveAllWorkstreamThreadIds({
         workstreams: allWorkstreamsForNoScope,
         workstreamThreadIdsByWorkstream,
+        workstreamThreadIdsAuthoritative,
         workstreamDetails: allWorkstreamDetailsForNoScope,
         threadAccessList: threadAccessById.values(),
         pendingDraftWorkstreams,

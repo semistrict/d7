@@ -172,6 +172,7 @@ let workstreamThreadIdsByWorkstream: ReadonlyMap<
   string,
   ReadonlySet<string>
 > = EMPTY_WORKSTREAM_THREAD_IDS_MAP;
+let workstreamThreadIdsAuthoritative = false;
 let sharedThreadsSnapshot: ReadonlyArray<ThreadAccessSummary> = EMPTY_SHARED_THREADS;
 const threadAccessInFlight = new Set<string>();
 let followingUserId: string | null = null;
@@ -752,6 +753,7 @@ function clearCachedData(): void {
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
   workstreamThreadIdsByWorkstream = EMPTY_WORKSTREAM_THREAD_IDS_MAP;
+  workstreamThreadIdsAuthoritative = false;
   threadAccessInFlight.clear();
   followingUserId = null;
   mentions = EMPTY_MENTIONS;
@@ -828,6 +830,7 @@ function handleServerEvent(event: MultiplayerLiveServerEvent): void {
         }
         workstreamThreadIdsByWorkstream =
           nextThreadIds.size === 0 ? EMPTY_WORKSTREAM_THREAD_IDS_MAP : nextThreadIds;
+        workstreamThreadIdsAuthoritative = true;
       }
       if (event.mentions !== undefined) {
         mentions = event.mentions;
@@ -2607,6 +2610,17 @@ export function useWorkstreamDetails(enabled = true): ReadonlyMap<string, Workst
   );
 }
 
+export function getWorkstreamThreadIdsByWorkstreamSnapshot(): ReadonlyMap<
+  string,
+  ReadonlySet<string>
+> {
+  return workstreamThreadIdsByWorkstream;
+}
+
+export function getWorkstreamThreadIdsAuthoritativeSnapshot(): boolean {
+  return workstreamThreadIdsAuthoritative;
+}
+
 export function useWorkstreamThreadIdsByWorkstream(
   enabled = true,
 ): ReadonlyMap<string, ReadonlySet<string>> {
@@ -2614,6 +2628,14 @@ export function useWorkstreamThreadIdsByWorkstream(
     subscribeMultiplayerLiveStore,
     () => (enabled ? workstreamThreadIdsByWorkstream : EMPTY_WORKSTREAM_THREAD_IDS_MAP),
     () => EMPTY_WORKSTREAM_THREAD_IDS_MAP,
+  );
+}
+
+export function useWorkstreamThreadIdsAuthoritative(enabled = true): boolean {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => (enabled ? workstreamThreadIdsAuthoritative : false),
+    () => false,
   );
 }
 

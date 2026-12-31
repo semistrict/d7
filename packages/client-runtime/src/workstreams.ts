@@ -589,9 +589,8 @@ export function resolveWorkstreamThreadIds(input: {
 }
 
 /**
- * Resolves the set of all thread IDs associated with any workstream from known
- * workstreams, live snapshot links, loaded details, thread-access snapshots, and
- * pending drafts.
+ * When `workstreamThreadIdsAuthoritative` is true, `workstreamThreadIdsByWorkstream`
+ * overrides potentially stale cached workstream details and thread-access snapshots.
  */
 export function resolveAllWorkstreamThreadIds(input: {
   readonly workstreams?:
@@ -602,6 +601,7 @@ export function resolveAllWorkstreamThreadIds(input: {
     | ReadonlyMap<string, ReadonlySet<string>>
     | null
     | undefined;
+  readonly workstreamThreadIdsAuthoritative?: boolean | undefined;
   readonly workstreamDetails?:
     | ReadonlyMap<
         string,
@@ -626,7 +626,6 @@ export function resolveAllWorkstreamThreadIds(input: {
     | undefined;
 }): ReadonlySet<string> {
   const ids = new Set<string>();
-  const loadedDetailIds = new Set<string>();
 
   if (input.workstreams) {
     for (const workstream of input.workstreams) {
@@ -636,20 +635,36 @@ export function resolveAllWorkstreamThreadIds(input: {
       }
     }
   }
-  if (input.workstreamDetails) {
-    for (const [workstreamId, state] of input.workstreamDetails) {
-      if (!state.detail) continue;
-      loadedDetailIds.add(workstreamId);
-      for (const thread of state.detail.threads) {
-        ids.add(thread.threadId);
+  if (input.pendingDraftWorkstreams) {
+    for (const threadId of input.pendingDraftWorkstreams.keys()) {
+      ids.add(threadId);
+    }
+  }
+  if (input.workstreamThreadIdsAuthoritative) {
+    if (input.workstreamThreadIdsByWorkstream) {
+      for (const threadIds of input.workstreamThreadIdsByWorkstream.values()) {
+        for (const threadId of threadIds) {
+          ids.add(threadId);
+        }
+      }
+    }
+    return ids;
+  }
+
+  const liveWorkstreamIds = new Set<string>();
+  if (input.workstreamThreadIdsByWorkstream) {
+    for (const [workstreamId, threadIds] of input.workstreamThreadIdsByWorkstream) {
+      liveWorkstreamIds.add(workstreamId);
+      for (const threadId of threadIds) {
+        ids.add(threadId);
       }
     }
   }
-  if (input.workstreamThreadIdsByWorkstream) {
-    for (const [workstreamId, threadIds] of input.workstreamThreadIdsByWorkstream) {
-      if (loadedDetailIds.has(workstreamId)) continue;
-      for (const threadId of threadIds) {
-        ids.add(threadId);
+  if (input.workstreamDetails) {
+    for (const [workstreamId, state] of input.workstreamDetails) {
+      if (!state.detail || liveWorkstreamIds.has(workstreamId)) continue;
+      for (const thread of state.detail.threads) {
+        ids.add(thread.threadId);
       }
     }
   }
@@ -658,11 +673,6 @@ export function resolveAllWorkstreamThreadIds(input: {
       if (access?.linkedWorkstreams && access.linkedWorkstreams.length > 0) {
         ids.add(access.threadId);
       }
-    }
-  }
-  if (input.pendingDraftWorkstreams) {
-    for (const threadId of input.pendingDraftWorkstreams.keys()) {
-      ids.add(threadId);
     }
   }
   return ids;
