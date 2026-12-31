@@ -28,6 +28,8 @@ import {
   applyThreadAccessUpdated,
   clearComposerTyping,
   clearPendingDraftAccessMode,
+  clearPendingDraftWorkstream,
+  clearPendingDraftWorkstreamTask,
   getActiveClaimedTasksForThreadSnapshot,
   getFollowingPeerSnapshot,
   getFollowingUserIdSnapshot,
@@ -38,6 +40,7 @@ import {
   getOrgPickupTasksSnapshot,
   getOutgoingAccessRequestForThreadSnapshot,
   getPendingDraftAccessMode,
+  getPendingDraftWorkstreamTask,
   getPendingTaskSuggestionsSnapshot,
   getSharedThreadsSnapshot,
   getThreadAccessSnapshot,
@@ -58,6 +61,8 @@ import {
   reportComposerTyping,
   resetMultiplayerLiveStoreForTests,
   setPendingDraftAccessMode,
+  setPendingDraftWorkstream,
+  setPendingDraftWorkstreamTask,
   startFollowingPeer,
   stopFollowingPeer,
   subscribeAccessRequestCreated,
@@ -1560,6 +1565,46 @@ describe("multiplayerLiveStore", () => {
 
     clearPendingDraftAccessMode("thr_draft_1");
     expect(getPendingDraftAccessMode("thr_draft_1")).toBe("org_collaborate");
+  });
+
+  it("clears pending draft workstream task when clearing or switching the draft workstream", () => {
+    setPendingDraftWorkstream("thr_task_1", { id: "ws_1", title: "Alpha" });
+    setPendingDraftWorkstreamTask("thr_task_1", {
+      workstreamId: "ws_1",
+      itemId: "task_1",
+      title: "Fix crash",
+    });
+    expect(getPendingDraftWorkstreamTask("thr_task_1")).toEqual({
+      workstreamId: "ws_1",
+      itemId: "task_1",
+      title: "Fix crash",
+    });
+
+    // Re-setting the same workstream keeps the pending task intact.
+    setPendingDraftWorkstream("thr_task_1", { id: "ws_1", title: "Alpha" });
+    expect(getPendingDraftWorkstreamTask("thr_task_1")?.itemId).toBe("task_1");
+
+    // Switching to another workstream clears the mismatched pending task.
+    setPendingDraftWorkstream("thr_task_1", { id: "ws_2", title: "Beta" });
+    expect(getPendingDraftWorkstreamTask("thr_task_1")).toBeNull();
+
+    // Clearing the workstream also clears any pending task.
+    setPendingDraftWorkstreamTask("thr_task_1", {
+      workstreamId: "ws_2",
+      itemId: "task_2",
+      title: "Second task",
+    });
+    clearPendingDraftWorkstream("thr_task_1");
+    expect(getPendingDraftWorkstreamTask("thr_task_1")).toBeNull();
+
+    // Clearing the task directly works independently.
+    setPendingDraftWorkstreamTask("thr_task_2", {
+      workstreamId: "ws_2",
+      itemId: "task_3",
+      title: "Third task",
+    });
+    clearPendingDraftWorkstreamTask("thr_task_2");
+    expect(getPendingDraftWorkstreamTask("thr_task_2")).toBeNull();
   });
 
   it("prefers the workstream's remembered coordinator model and options over global settings", () => {

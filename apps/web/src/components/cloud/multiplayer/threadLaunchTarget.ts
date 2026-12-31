@@ -106,21 +106,6 @@ export function matchLocalProjectByRepoSlug(
   return null;
 }
 
-export function doesLocalProjectMatchRepoSlug(
-  project: EnvironmentProject,
-  repoSlug: string | null | undefined,
-): boolean {
-  const targetSlug = normalizeRepoSlug(repoSlug);
-  if (!targetSlug) return false;
-  if (projectRepoSlugs(project).has(targetSlug)) return true;
-  if (targetSlug.includes("/")) return false;
-  return (
-    workspaceBasename(project.workspaceRoot) === targetSlug ||
-    project.title.trim().toLowerCase() === targetSlug ||
-    project.repositoryIdentity?.name?.toLowerCase() === targetSlug
-  );
-}
-
 function workspaceBasename(workspaceRoot: string): string {
   const trimmed = workspaceRoot.replace(/[\\/]+$/, "");
   const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));

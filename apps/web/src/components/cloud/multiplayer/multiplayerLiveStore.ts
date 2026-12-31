@@ -2822,20 +2822,212 @@ export function useActiveClaimedTasksForThread(
   );
 }
 
+export interface PendingDraftWorkstreamTask {
+  readonly workstreamId: string;
+  readonly itemId: string;
+  readonly title: string;
+}
+
+const PENDING_DRAFT_MULTIPLAYER_STORAGE_KEY = "d7:pending-draft-multiplayer:v1";
+const MAX_PERSISTED_PENDING_DRAFTS = 50;
+
+function readBrowserLocalStorage(): Storage | null {
+  try {
+    if (
+      typeof localStorage !== "undefined" &&
+      typeof localStorage.getItem === "function" &&
+      typeof localStorage.setItem === "function" &&
+      typeof localStorage.removeItem === "function"
+    ) {
+      return localStorage;
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+  return null;
+}
+
+function isPersistedThreadAccessMode(value: unknown): value is ThreadAccessMode {
+  return value === "private" || value === "org_view" || value === "org_collaborate";
+}
+
+function trimMapToLimit<K, V>(map: Map<K, V>, limit: number): Map<K, V> {
+  if (map.size <= limit) return map;
+  const trimmed = new Map<K, V>();
+  for (const [k, v] of Array.from(map.entries()).slice(-limit)) {
+    trimmed.set(k, v);
+  }
+  return trimmed;
+}
+
+interface HydratedPendingDraftMultiplayer {
+  readonly workstreams: ReadonlyMap<string, { readonly id: string; readonly title: string }>;
+  readonly tasks: Map<string, PendingDraftWorkstreamTask>;
+  readonly accessModes: Map<string, ThreadAccessMode>;
+}
+
+function hydratePendingDraftMultiplayer(): HydratedPendingDraftMultiplayer {
+  const storage = readBrowserLocalStorage();
+  if (!storage) {
+    return {
+      workstreams: EMPTY_PENDING_DRAFT_WORKSTREAMS,
+      tasks: new Map(),
+      accessModes: new Map(),
+    };
+  }
+  try {
+    const raw = storage.getItem(PENDING_DRAFT_MULTIPLAYER_STORAGE_KEY);
+    if (!raw) {
+      return {
+        workstreams: EMPTY_PENDING_DRAFT_WORKSTREAMS,
+        tasks: new Map(),
+        accessModes: new Map(),
+      };
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        workstreams: EMPTY_PENDING_DRAFT_WORKSTREAMS,
+        tasks: new Map(),
+        accessModes: new Map(),
+      };
+    }
+    const record = parsed as Record<string, unknown>;
+    const workstreams = new Map<string, { readonly id: string; readonly title: string }>();
+    if (record.workstreams && typeof record.workstreams === "object") {
+      for (const [threadId, entry] of Object.entries(
+        record.workstreams as Record<string, unknown>,
+      )) {
+        if (
+          entry &&
+          typeof entry === "object" &&
+          typeof (entry as Record<string, unknown>).id === "string" &&
+          typeof (entry as Record<string, unknown>).title === "string"
+        ) {
+          workstreams.set(threadId, {
+            id: (entry as { id: string }).id,
+            title: (entry as { title: string }).title,
+          });
+        }
+      }
+    }
+    const tasks = new Map<string, PendingDraftWorkstreamTask>();
+    if (record.tasks && typeof record.tasks === "object") {
+      for (const [threadId, entry] of Object.entries(record.tasks as Record<string, unknown>)) {
+        if (
+          entry &&
+          typeof entry === "object" &&
+          typeof (entry as Record<string, unknown>).workstreamId === "string" &&
+          typeof (entry as Record<string, unknown>).itemId === "string" &&
+          typeof (entry as Record<string, unknown>).title === "string"
+        ) {
+          tasks.set(threadId, {
+            workstreamId: (entry as { workstreamId: string }).workstreamId,
+            itemId: (entry as { itemId: string }).itemId,
+            title: (entry as { title: string }).title,
+          });
+        }
+      }
+    }
+    const accessModes = new Map<string, ThreadAccessMode>();
+    if (record.accessModes && typeof record.accessModes === "object") {
+      for (const [threadId, mode] of Object.entries(
+        record.accessModes as Record<string, unknown>,
+      )) {
+        if (isPersistedThreadAccessMode(mode) && mode !== DEFAULT_THREAD_ACCESS_MODE) {
+          accessModes.set(threadId, mode);
+        }
+      }
+    }
+    return {
+      workstreams:
+        workstreams.size === 0
+          ? EMPTY_PENDING_DRAFT_WORKSTREAMS
+          : trimMapToLimit(workstreams, MAX_PERSISTED_PENDING_DRAFTS),
+      tasks: trimMapToLimit(tasks, MAX_PERSISTED_PENDING_DRAFTS),
+      accessModes: trimMapToLimit(accessModes, MAX_PERSISTED_PENDING_DRAFTS),
+    };
+  } catch {
+    return {
+      workstreams: EMPTY_PENDING_DRAFT_WORKSTREAMS,
+      tasks: new Map(),
+      accessModes: new Map(),
+    };
+  }
+}
+
+const initialPendingDraftMultiplayer = hydratePendingDraftMultiplayer();
+
 let pendingDraftWorkstreamByThreadId: ReadonlyMap<
   string,
   { readonly id: string; readonly title: string }
-> = EMPTY_PENDING_DRAFT_WORKSTREAMS;
+> = initialPendingDraftMultiplayer.workstreams;
+
+let pendingDraftWorkstreamTaskByThreadId = initialPendingDraftMultiplayer.tasks;
+
+let pendingDraftAccessModeByThreadId = initialPendingDraftMultiplayer.accessModes;
+
+function persistPendingDraftMultiplayer(): void {
+  const storage = readBrowserLocalStorage();
+  if (!storage) return;
+  try {
+    if (
+      pendingDraftWorkstreamByThreadId.size === 0 &&
+      pendingDraftWorkstreamTaskByThreadId.size === 0 &&
+      pendingDraftAccessModeByThreadId.size === 0
+    ) {
+      storage.removeItem(PENDING_DRAFT_MULTIPLAYER_STORAGE_KEY);
+      return;
+    }
+    storage.setItem(
+      PENDING_DRAFT_MULTIPLAYER_STORAGE_KEY,
+      JSON.stringify({
+        workstreams: Object.fromEntries(
+          Array.from(pendingDraftWorkstreamByThreadId.entries()).slice(
+            -MAX_PERSISTED_PENDING_DRAFTS,
+          ),
+        ),
+        tasks: Object.fromEntries(
+          Array.from(pendingDraftWorkstreamTaskByThreadId.entries()).slice(
+            -MAX_PERSISTED_PENDING_DRAFTS,
+          ),
+        ),
+        accessModes: Object.fromEntries(
+          Array.from(pendingDraftAccessModeByThreadId.entries()).slice(
+            -MAX_PERSISTED_PENDING_DRAFTS,
+          ),
+        ),
+      }),
+    );
+  } catch {
+    // Ignore storage quota or serialization errors.
+  }
+}
 
 export function setPendingDraftWorkstream(
   threadId: string,
   workstream: { readonly id: string; readonly title: string },
 ): void {
+  const existingTask = pendingDraftWorkstreamTaskByThreadId.get(threadId);
+  const clearedMismatchedTask =
+    existingTask !== undefined && existingTask.workstreamId !== workstream.id;
+  if (clearedMismatchedTask) {
+    pendingDraftWorkstreamTaskByThreadId.delete(threadId);
+  }
   const existing = pendingDraftWorkstreamByThreadId.get(threadId);
-  if (existing && existing.id === workstream.id && existing.title === workstream.title) return;
+  if (
+    !clearedMismatchedTask &&
+    existing &&
+    existing.id === workstream.id &&
+    existing.title === workstream.title
+  ) {
+    return;
+  }
   const next = new Map(pendingDraftWorkstreamByThreadId);
+  next.delete(threadId);
   next.set(threadId, workstream);
-  pendingDraftWorkstreamByThreadId = next;
+  pendingDraftWorkstreamByThreadId = trimMapToLimit(next, MAX_PERSISTED_PENDING_DRAFTS);
+  persistPendingDraftMultiplayer();
   notifyListeners();
 }
 
@@ -2847,10 +3039,51 @@ export function getPendingDraftWorkstream(
 }
 
 export function clearPendingDraftWorkstream(threadId: string): void {
-  if (!pendingDraftWorkstreamByThreadId.has(threadId)) return;
-  const next = new Map(pendingDraftWorkstreamByThreadId);
-  next.delete(threadId);
-  pendingDraftWorkstreamByThreadId = next.size === 0 ? EMPTY_PENDING_DRAFT_WORKSTREAMS : next;
+  const deletedTask = pendingDraftWorkstreamTaskByThreadId.delete(threadId);
+  const hadWorkstream = pendingDraftWorkstreamByThreadId.has(threadId);
+  if (!hadWorkstream && !deletedTask) return;
+  if (hadWorkstream) {
+    const next = new Map(pendingDraftWorkstreamByThreadId);
+    next.delete(threadId);
+    pendingDraftWorkstreamByThreadId = next.size === 0 ? EMPTY_PENDING_DRAFT_WORKSTREAMS : next;
+  }
+  persistPendingDraftMultiplayer();
+  notifyListeners();
+}
+
+export function setPendingDraftWorkstreamTask(
+  threadId: string,
+  task: PendingDraftWorkstreamTask,
+): void {
+  const existing = pendingDraftWorkstreamTaskByThreadId.get(threadId);
+  if (
+    existing &&
+    existing.workstreamId === task.workstreamId &&
+    existing.itemId === task.itemId &&
+    existing.title === task.title
+  ) {
+    return;
+  }
+  pendingDraftWorkstreamTaskByThreadId.delete(threadId);
+  pendingDraftWorkstreamTaskByThreadId.set(threadId, task);
+  pendingDraftWorkstreamTaskByThreadId = trimMapToLimit(
+    pendingDraftWorkstreamTaskByThreadId,
+    MAX_PERSISTED_PENDING_DRAFTS,
+  );
+  persistPendingDraftMultiplayer();
+  notifyListeners();
+}
+
+export function getPendingDraftWorkstreamTask(
+  threadId: string | null | undefined,
+): PendingDraftWorkstreamTask | null {
+  if (!threadId) return null;
+  return pendingDraftWorkstreamTaskByThreadId.get(threadId) ?? null;
+}
+
+export function clearPendingDraftWorkstreamTask(threadId: string): void {
+  if (!pendingDraftWorkstreamTaskByThreadId.delete(threadId)) return;
+  persistPendingDraftMultiplayer();
   notifyListeners();
 }
 
@@ -2874,15 +3107,19 @@ export function usePendingDraftWorkstreams(
   );
 }
 
-const pendingDraftAccessModeByThreadId = new Map<string, ThreadAccessMode>();
-
 export function setPendingDraftAccessMode(threadId: string, accessMode: ThreadAccessMode): void {
   if (accessMode === DEFAULT_THREAD_ACCESS_MODE) {
     if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
   } else {
     if (pendingDraftAccessModeByThreadId.get(threadId) === accessMode) return;
+    pendingDraftAccessModeByThreadId.delete(threadId);
     pendingDraftAccessModeByThreadId.set(threadId, accessMode);
+    pendingDraftAccessModeByThreadId = trimMapToLimit(
+      pendingDraftAccessModeByThreadId,
+      MAX_PERSISTED_PENDING_DRAFTS,
+    );
   }
+  persistPendingDraftMultiplayer();
   notifyListeners();
 }
 
@@ -2893,6 +3130,7 @@ export function getPendingDraftAccessMode(threadId: string | null | undefined): 
 
 export function clearPendingDraftAccessMode(threadId: string): void {
   if (!pendingDraftAccessModeByThreadId.delete(threadId)) return;
+  persistPendingDraftMultiplayer();
   notifyListeners();
 }
 
@@ -2918,7 +3156,9 @@ export function resetMultiplayerLiveStoreForTests(): void {
   promptSuggestionCreatedListeners.clear();
   taskDueListeners.clear();
   pendingDraftWorkstreamByThreadId = EMPTY_PENDING_DRAFT_WORKSTREAMS;
-  pendingDraftAccessModeByThreadId.clear();
+  pendingDraftWorkstreamTaskByThreadId = new Map();
+  pendingDraftAccessModeByThreadId = new Map();
+  persistPendingDraftMultiplayer();
   closeSocket();
   presenceStack.length = 0;
   clearComposerTyping();

@@ -82,19 +82,28 @@ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  claimWorkstreamTask,
   linkWorkstreamThread,
+  releaseWorkstreamTask,
   updateThreadAccess,
   type ThreadAccessMode,
 } from "../cloud/multiplayer/multiplayerApi";
 import {
+  applyTaskUpdated,
   applyThreadAccessUpdated,
+  applyWorkstreamItemUpserted,
   applyWorkstreamThreadsUpdated,
   clearPendingDraftAccessMode,
   clearPendingDraftWorkstream,
+  clearPendingDraftWorkstreamTask,
   getPendingDraftAccessMode,
   getPendingDraftWorkstream,
+  getPendingDraftWorkstreamTask,
+  loadOrgTasks,
   setPendingDraftAccessMode,
   setPendingDraftWorkstream,
+  setPendingDraftWorkstreamTask,
+  type PendingDraftWorkstreamTask,
 } from "../cloud/multiplayer/multiplayerLiveStore";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -1734,11 +1743,14 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     let pendingWorkstreamForSend: { readonly id: string; readonly title: string } | null = null;
+    let pendingTaskForSend: PendingDraftWorkstreamTask | null = null;
+    let claimedTaskForSend: PendingDraftWorkstreamTask | null = null;
     let draftAccessModeForSend: ThreadAccessMode | null = null;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       if (isLocalDraftThread) {
         const signedInToDockyard = getDockyardContextSnapshot() !== null;
         pendingWorkstreamForSend = getPendingDraftWorkstream(threadIdForSend);
+        pendingTaskForSend = getPendingDraftWorkstreamTask(threadIdForSend);
         if (signedInToDockyard) {
           draftAccessModeForSend = getPendingDraftAccessMode(threadIdForSend);
           clearPendingDraftAccessMode(threadIdForSend);
@@ -1779,6 +1791,65 @@ export function useComposerSend(input: ComposerSendInput) {
                 description: errorDetail,
               }),
             );
+          }
+        }
+        if (failure === null && signedInToDockyard && pendingTaskForSend) {
+          const taskToClaim = pendingTaskForSend;
+          clearPendingDraftWorkstreamTask(threadIdForSend);
+          const claimResult = await claimWorkstreamTask(
+            taskToClaim.workstreamId,
+            taskToClaim.itemId,
+            {
+              linkedThreadId: threadIdForSend,
+              linkedEnvironmentId: environmentId,
+            },
+          ).catch(() => null);
+          if (claimResult?.ok) {
+            claimedTaskForSend = taskToClaim;
+            applyTaskUpdated(claimResult.data.task);
+            applyWorkstreamItemUpserted(
+              taskToClaim.workstreamId,
+              claimResult.data.item,
+              claimResult.data.workstream,
+            );
+          } else {
+            const isConflict = Boolean(
+              claimResult && (claimResult.conflict || claimResult.status === 409),
+            );
+            const errorDetail =
+              claimResult && !claimResult.ok
+                ? claimResult.error
+                : m(msg("Could not claim workstream task."));
+            const claimFailure = await settlePromise(async () => {
+              throw new Error(errorDetail);
+            });
+            if (claimFailure._tag === "Failure") {
+              failure = claimFailure;
+            }
+            if (isConflict) {
+              // Drop the pending task link so sending again intentionally starts an unlinked thread.
+              pendingTaskForSend = null;
+              const claimer =
+                claimResult && !claimResult.ok ? claimResult.claim?.displayName : null;
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: claimer
+                    ? m(msg`Already claimed by ${{ name: claimer }}`)
+                    : m(msg("Task is already claimed")),
+                  description: errorDetail,
+                }),
+              );
+              void loadOrgTasks({ force: true });
+            } else {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: m(msg("Message not sent: could not claim task")),
+                  description: errorDetail,
+                }),
+              );
+            }
           }
         }
         if (failure === null && pendingWorkstreamForSend) {
@@ -1976,6 +2047,23 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
 
+    if (failure !== null && claimedTaskForSend !== null) {
+      const taskToRelease = claimedTaskForSend;
+      // Roll back the claim so a failed thread launch never leaves a permanent link to a nonexistent thread.
+      void releaseWorkstreamTask(taskToRelease.workstreamId, taskToRelease.itemId)
+        .then((releaseResult) => {
+          if (releaseResult.ok) {
+            applyTaskUpdated(releaseResult.data.task);
+            applyWorkstreamItemUpserted(
+              taskToRelease.workstreamId,
+              releaseResult.data.item,
+              releaseResult.data.workstream,
+            );
+          }
+        })
+        .catch(() => undefined);
+    }
+
     // A message can wait while its server is removed, which cleared the drafts of its threads.
     const serverRemoved = readEnvironmentPresentation(environmentId) === undefined;
     if (failure !== null && !serverRemoved) {
@@ -1988,6 +2076,9 @@ export function useComposerSend(input: ComposerSendInput) {
         restoreFailedDraftThread(draftId, draftThread, restoredThreadId);
         if (pendingWorkstreamForSend) {
           setPendingDraftWorkstream(restoredThreadId, pendingWorkstreamForSend);
+        }
+        if (pendingTaskForSend) {
+          setPendingDraftWorkstreamTask(restoredThreadId, pendingTaskForSend);
         }
         if (draftAccessModeForSend && draftAccessModeForSend !== DEFAULT_THREAD_ACCESS_MODE) {
           setPendingDraftAccessMode(restoredThreadId, draftAccessModeForSend);
