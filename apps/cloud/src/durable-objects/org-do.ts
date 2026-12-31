@@ -2100,9 +2100,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
     const mentionSnapshot = this.listMentionsSync(userId, { limit: 50 });
     const taskSnapshot = this.listOrgTasksSync(userId);
+    const workstreams = this.listWorkstreamsSync();
+    const threadAccess = this.listThreadAccessForViewerSync(userId, canWrite, userLogin);
+    const workstreamThreadIds = this.listWorkstreamThreadIdsForViewerSync(
+      userId,
+      userLogin,
+      workstreams,
+      threadAccess,
+    );
     const snapshot: MultiplayerLiveServerEvent = {
       type: "snapshot",
-      workstreams: this.listWorkstreamsSync(),
+      workstreams,
+      workstreamThreadIds,
       projects: this.projects.listSync(this.getOrgId(), userId),
       memories: this.memories.listSync(this.getOrgId()),
       reviews: this.reviews.listSync(this.getOrgId(), {
@@ -2112,7 +2121,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }),
       machineStatuses: this.listMachineStatusesSync(userId),
       peers: this.buildPeersForViewer(userId, userLogin, canWrite),
-      threadAccess: this.listThreadAccessForViewerSync(userId, canWrite, userLogin),
+      threadAccess,
       mentions: mentionSnapshot.mentions,
       unreadMentionCount: mentionSnapshot.unreadCount,
       accessRequests: this.listAccessRequestsSync(userId),
@@ -10270,6 +10279,65 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         viewerCanWrite,
       }) !== "none"
     );
+  }
+
+  private listWorkstreamThreadIdsForViewerSync(
+    viewerUserId: string,
+    viewerUserLogin: string | null | undefined,
+    workstreams: ReadonlyArray<WorkstreamSummary>,
+    visibleThreadAccess: ReadonlyArray<ThreadAccessSummary>,
+  ): Record<string, Array<string>> {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        workstream_id: string;
+        thread_id: string;
+        owner_user_id: string;
+        access_thread_id: string | null;
+      }>(
+        `SELECT wt.workstream_id, wt.thread_id, wt.owner_user_id, a.thread_id AS access_thread_id
+         FROM org_workstream_threads wt
+         INNER JOIN org_workstreams w ON w.id = wt.workstream_id
+         LEFT JOIN org_thread_access a ON a.thread_id = wt.thread_id`,
+      )
+      .toArray();
+    if (rows.length === 0) return {};
+
+    const visibleAccessThreadIds = new Set(visibleThreadAccess.map((access) => access.threadId));
+    const viewerTeamIds = this.getUserTeamIds(viewerUserId, viewerUserLogin);
+    const participantWorkstreamIds = new Set<string>();
+    for (const workstream of workstreams) {
+      if (
+        workstream.createdByUserId === viewerUserId ||
+        workstream.participantUserIds.includes(viewerUserId) ||
+        workstream.participantTeamIds.some((teamId) => viewerTeamIds.has(teamId))
+      ) {
+        participantWorkstreamIds.add(workstream.id);
+      }
+    }
+
+    const participantVisibleUnsharedThreadIds = new Set<string>();
+    for (const row of rows) {
+      if (row.access_thread_id === null && participantWorkstreamIds.has(row.workstream_id)) {
+        participantVisibleUnsharedThreadIds.add(row.thread_id);
+      }
+    }
+
+    const byWorkstream: Record<string, Array<string>> = {};
+    for (const row of rows) {
+      const visible =
+        row.access_thread_id !== null
+          ? visibleAccessThreadIds.has(row.thread_id)
+          : row.owner_user_id.trim() === viewerUserId ||
+            participantVisibleUnsharedThreadIds.has(row.thread_id);
+      if (!visible) continue;
+      let list = byWorkstream[row.workstream_id];
+      if (!list) {
+        list = [];
+        byWorkstream[row.workstream_id] = list;
+      }
+      list.push(row.thread_id);
+    }
+    return byWorkstream;
   }
 
   private listThreadAccessForViewerSync(

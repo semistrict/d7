@@ -523,13 +523,24 @@ export function createWorkstreamCoordinatorModelSaver<
 }
 
 /**
+ * Sentinel sidebar scope ID that filters to threads not linked to any workstream.
+ */
+export const NO_WORKSTREAM_SCOPE_ID = "__no_workstream__";
+
+export function isNoWorkstreamScopeId(workstreamId: string | null | undefined): boolean {
+  return workstreamId === NO_WORKSTREAM_SCOPE_ID;
+}
+
+/**
  * Resolves the set of thread IDs associated with a workstream from its detail,
- * coordinator, pending drafts, and (while detail is loading) thread-access snapshots.
+ * coordinator, pending drafts, and (while detail is loading) snapshot links or
+ * thread-access snapshots.
  */
 export function resolveWorkstreamThreadIds(input: {
   readonly workstreamId: string;
   readonly workstream?: Pick<WorkstreamSummary, "id" | "coordinator"> | null | undefined;
   readonly detail?: Pick<WorkstreamDetail, "threads"> | null | undefined;
+  readonly linkedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly threadAccessList?:
     | Iterable<
         | {
@@ -564,9 +575,104 @@ export function resolveWorkstreamThreadIds(input: {
     }
     return ids;
   }
+  if (input.linkedThreadIds) {
+    for (const threadId of input.linkedThreadIds) {
+      ids.add(threadId);
+    }
+  }
   if (input.threadAccessList) {
     for (const access of input.threadAccessList) {
       if (access?.linkedWorkstreams?.some((ws) => ws.id === input.workstreamId)) {
+        ids.add(access.threadId);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * When `workstreamThreadIdsAuthoritative` is true, `workstreamThreadIdsByWorkstream`
+ * overrides potentially stale cached workstream details and thread-access snapshots.
+ */
+export function resolveAllWorkstreamThreadIds(input: {
+  readonly workstreams?:
+    | ReadonlyArray<Pick<WorkstreamSummary, "id" | "coordinator">>
+    | null
+    | undefined;
+  readonly workstreamThreadIdsByWorkstream?:
+    | ReadonlyMap<string, ReadonlySet<string>>
+    | null
+    | undefined;
+  readonly workstreamThreadIdsAuthoritative?: boolean | undefined;
+  readonly workstreamDetails?:
+    | ReadonlyMap<
+        string,
+        { readonly detail?: Pick<WorkstreamDetail, "threads"> | null | undefined }
+      >
+    | null
+    | undefined;
+  readonly threadAccessList?:
+    | Iterable<
+        | {
+            readonly threadId: string;
+            readonly linkedWorkstreams?: ReadonlyArray<{ readonly id: string }> | undefined;
+          }
+        | null
+        | undefined
+      >
+    | null
+    | undefined;
+  readonly pendingDraftWorkstreams?:
+    | ReadonlyMap<string, { readonly id: string }>
+    | null
+    | undefined;
+}): ReadonlySet<string> {
+  const ids = new Set<string>();
+
+  if (input.workstreams) {
+    for (const workstream of input.workstreams) {
+      const coordinator = workstream.coordinator ?? null;
+      if (coordinator?.threadId && coordinator.leaseState !== "released") {
+        ids.add(coordinator.threadId);
+      }
+    }
+  }
+  if (input.pendingDraftWorkstreams) {
+    for (const threadId of input.pendingDraftWorkstreams.keys()) {
+      ids.add(threadId);
+    }
+  }
+  if (input.workstreamThreadIdsAuthoritative) {
+    if (input.workstreamThreadIdsByWorkstream) {
+      for (const threadIds of input.workstreamThreadIdsByWorkstream.values()) {
+        for (const threadId of threadIds) {
+          ids.add(threadId);
+        }
+      }
+    }
+    return ids;
+  }
+
+  const liveWorkstreamIds = new Set<string>();
+  if (input.workstreamThreadIdsByWorkstream) {
+    for (const [workstreamId, threadIds] of input.workstreamThreadIdsByWorkstream) {
+      liveWorkstreamIds.add(workstreamId);
+      for (const threadId of threadIds) {
+        ids.add(threadId);
+      }
+    }
+  }
+  if (input.workstreamDetails) {
+    for (const [workstreamId, state] of input.workstreamDetails) {
+      if (!state.detail || liveWorkstreamIds.has(workstreamId)) continue;
+      for (const thread of state.detail.threads) {
+        ids.add(thread.threadId);
+      }
+    }
+  }
+  if (input.threadAccessList) {
+    for (const access of input.threadAccessList) {
+      if (access?.linkedWorkstreams && access.linkedWorkstreams.length > 0) {
         ids.add(access.threadId);
       }
     }

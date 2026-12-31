@@ -53,6 +53,7 @@ export interface FilterVisibleThreadListOptions {
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
   readonly scopedThreadIds?: ReadonlySet<string> | null | undefined;
+  readonly excludedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
 }
 
@@ -143,6 +144,7 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
   const environmentId = options.environmentId ?? null;
   const scopedProjectKeys = options.scopedProjectKeys ?? null;
   const scopedThreadIds = options.scopedThreadIds ?? null;
+  const excludedThreadIds = options.excludedThreadIds ?? null;
   const listed = threads.filter(
     (thread) =>
       thread.archivedAt === null &&
@@ -154,7 +156,8 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
       (environmentId === null || thread.environmentId === environmentId) &&
       (scopedProjectKeys === null ||
         scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)) &&
-      (scopedThreadIds === null || scopedThreadIds.has(thread.id)),
+      (scopedThreadIds === null || scopedThreadIds.has(thread.id)) &&
+      (excludedThreadIds === null || !excludedThreadIds.has(thread.id)),
   );
   // Only a continuation the list shows hides its source; otherwise both would vanish.
   const movedCopies = movedThreadCopyKeys(listed);
@@ -230,6 +233,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
   readonly scopedThreadIds?: ReadonlySet<string> | null | undefined;
+  readonly excludedThreadIds?: ReadonlySet<string> | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
@@ -271,6 +275,7 @@ export function partitionThreadList<T extends PartitionableThread>(
     environmentId: input.environmentId,
     scopedProjectKeys: input.scopedProjectKeys,
     scopedThreadIds: input.scopedThreadIds,
+    excludedThreadIds: input.excludedThreadIds,
     delegatedUnderParent: input.delegatedUnderParent,
   });
   const workingShelfEnabled = input.workingShelfEnabled === true;
