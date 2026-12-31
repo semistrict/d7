@@ -11261,8 +11261,6 @@
   "ec7b0cdfbad3781b": "Búsquedas recientes",
   "864ca44018ff0359": "Borrar historial de búsqueda",
   "fb3e47fd490abb12": "Borrar búsqueda de hilos",
-  "dc86c8aff6df73a3": ["Nuevo hilo en el proyecto actual: Shift+clic (", ["shortcut"], ")"],
-  "632c589328065f7f": "Nuevo hilo en el proyecto actual: Shift+clic",
   "0470729a34dd357e": ["Usa ", ["usage"], " mientras esta máquina tiene poca memoria. Detenerlo ayuda al resto."],
   "1b5ae1eb8c0df5a5": ["Usa ", ["usage"], " mientras esta máquina está sobrecargada. Detenerlo ayuda al resto."],
   "1e873c0ae926ec7a": [["count", "plural", { "one": [["count"], " proceso de terminal en ejecución"], "other": [["count"], " procesos de terminal en ejecución"] }]],

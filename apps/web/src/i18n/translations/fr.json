@@ -11324,8 +11324,6 @@
   "ec7b0cdfbad3781b": "Recherches récentes",
   "864ca44018ff0359": "Effacer l'historique de recherche",
   "fb3e47fd490abb12": "Effacer la recherche de fils",
-  "dc86c8aff6df73a3": ["Nouveau fil dans le projet actuel : Shift+clic (", ["shortcut"], ")"],
-  "632c589328065f7f": "Nouveau fil dans le projet actuel : Shift+clic",
   "0470729a34dd357e": ["Utilise ", ["usage"], " alors que cette machine manque de mémoire. Arrêter cet agent aide les autres."],
   "1b5ae1eb8c0df5a5": ["Utilise ", ["usage"], " alors que cette machine est surchargée. L’arrêter aide les autres."],
   "1e873c0ae926ec7a": [["count", "plural", { "one": [["count"], " processus de terminal en cours"], "other": [["count"], " processus de terminal en cours"] }]],

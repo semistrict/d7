@@ -34,10 +34,10 @@ function project(id: string): Project {
 
 describe("new thread commands", () => {
   it.each([
-    { mode: "normal", count: 2, command: "chat.new", picker: true },
-    { mode: "boring", count: 1, command: "chat.new", picker: false },
-    { mode: "boring", count: 2, command: "chat.newLocal", picker: false },
-  ] as const)("$mode sidebar, $count projects, $command: picker=$picker", (scenario) => {
+    { mode: "normal", count: 2, command: "chat.new" },
+    { mode: "boring", count: 1, command: "chat.new" },
+    { mode: "boring", count: 2, command: "chat.newLocal" },
+  ] as const)("$mode sidebar, $count projects, $command: starts a draft directly", (scenario) => {
     using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
       ...DEFAULT_CLIENT_SETTINGS,
       boringSidebarEnabled: scenario.mode === "boring",
@@ -64,17 +64,12 @@ describe("new thread commands", () => {
     storedProject.mockReturnValue("local:idle");
     commands[scenario.command]!(event);
 
-    if (scenario.picker) {
-      expect(openPicker).toHaveBeenCalledWith({ open: "new-thread-in" });
-      expect(startLocal).not.toHaveBeenCalled();
-    } else {
-      expect(openPicker).not.toHaveBeenCalled();
-      expect(startLocal).toHaveBeenCalledOnce();
-      expect(startLocal.mock.calls[0]![0].defaultProjectRef).toEqual({
-        environmentId: "local",
-        projectId: scenario.count === 1 ? "active" : "idle",
-      });
-    }
+    expect(openPicker).not.toHaveBeenCalled();
+    expect(startLocal).toHaveBeenCalledOnce();
+    expect(startLocal.mock.calls[0]![0].defaultProjectRef).toEqual({
+      environmentId: "local",
+      projectId: scenario.count === 1 ? "active" : "idle",
+    });
   });
 
   it("starts in the project the sidebar is filtered to without opening the picker", () => {
