@@ -21,14 +21,18 @@ import {
   applyTaskUpdated,
   applyWorkstreamItemDeleted,
   applyWorkstreamItemUpserted,
+  getPendingTaskSuggestionsSnapshot,
   usePendingTaskSuggestions,
 } from "./multiplayerLiveStore";
 import {
   type CardRectSnapshot,
   type PointerPoint,
+  type SuggestedTaskHoldController,
   computeSuggestedTaskRemainingMs,
+  createSuggestedTaskHoldController,
   isLayoutShiftMouseLeave,
   isSuggestedTaskServerPaused,
+  shouldApplyPendingTaskHoldUpdate,
 } from "./suggestedTaskCountdown.logic";
 import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProjectPill, TaskTagPill } from "./TaskMetadataBadges";
@@ -99,11 +103,7 @@ function SuggestedTaskCard({
   const lastRectRef = useRef<CardRectSnapshot | null>(null);
   const deadlineRef = useRef<number | null>(null);
   const autoFileRetryAtRef = useRef<number>(0);
-  const confirmedHoldRef = useRef<boolean>(false);
-  const desiredHoldRef = useRef<boolean | null>(null);
-  const holdSyncInFlightRef = useRef<boolean>(false);
-  const holdRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const unmountedRef = useRef<boolean>(false);
+  const holdControllerRef = useRef<SuggestedTaskHoldController | null>(null);
   const autoFileFiredRef = useRef<boolean>(false);
 
   const serverPaused = isSuggestedTaskServerPaused(task.item.autoFileAt);
@@ -111,104 +111,42 @@ function SuggestedTaskCard({
     hovered || focused || scheduleOpen || layoutShiftHeld || busyAction !== null || isBeginning;
   const isPaused = isLocallyHeld || serverPaused;
 
-  const readHoldSyncState = useEffectEvent(() => ({
-    isLocallyHeld,
-    autoFileAt: task.item.autoFileAt,
-  }));
-
-  const flushServerHold = useEffectEvent(async () => {
-    if (holdSyncInFlightRef.current) return;
-    holdSyncInFlightRef.current = true;
-    while (desiredHoldRef.current !== null) {
-      const targetPaused = desiredHoldRef.current;
-      desiredHoldRef.current = null;
-      const liveState = readHoldSyncState();
-      if (targetPaused && confirmedHoldRef.current && liveState.autoFileAt === null) {
-        continue;
-      }
-      if (!targetPaused && !confirmedHoldRef.current) {
-        continue;
-      }
-      const result = await holdPendingTaskSuggestion(
-        task.workstreamId,
-        task.item.id,
-        targetPaused ? { paused: true } : { paused: false, resumeAfterMs: AUTO_FILE_WINDOW_MS },
-      );
-      if (result.ok) {
-        confirmedHoldRef.current = targetPaused;
-        applyTaskSuggested(result.data.task);
-        continue;
-      }
-      if (result.status === 404 || result.status === 409) {
-        confirmedHoldRef.current = false;
-        desiredHoldRef.current = null;
-        break;
-      }
-      if (targetPaused) {
-        confirmedHoldRef.current = false;
-        if (!unmountedRef.current) {
-          await new Promise<void>((resolve) => {
-            holdRetryTimerRef.current = setTimeout(() => {
-              holdRetryTimerRef.current = null;
-              resolve();
-            }, HOLD_RETRY_DELAY_MS);
-          });
-          if (
-            !unmountedRef.current &&
-            !autoFileFiredRef.current &&
-            desiredHoldRef.current === null &&
-            readHoldSyncState().isLocallyHeld
-          ) {
-            desiredHoldRef.current = true;
-          }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the serialized server-hold lifecycle and releases any active or in-flight hold on unmount
+  useEffect(() => {
+    const controller = createSuggestedTaskHoldController<OrgPickupableTask>({
+      retryDelayMs: HOLD_RETRY_DELAY_MS,
+      isFinalized: () => autoFileFiredRef.current,
+      sendHold: async (paused) => {
+        const result = await holdPendingTaskSuggestion(
+          task.workstreamId,
+          task.item.id,
+          paused ? { paused: true } : { paused: false, resumeAfterMs: AUTO_FILE_WINDOW_MS },
+        );
+        return result.ok
+          ? { ok: true, task: result.data.task }
+          : { ok: false, status: result.status };
+      },
+      onHoldConfirmed: (updatedTask) => {
+        if (shouldApplyPendingTaskHoldUpdate(getPendingTaskSuggestionsSnapshot(), updatedTask)) {
+          applyTaskSuggested(updatedTask);
         }
-      }
-    }
-    holdSyncInFlightRef.current = false;
-  });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- serializes pause/resume hold requests to the server and retries transient hold failures
-  useEffect(() => {
-    if (autoFileFiredRef.current) return;
-    if (isLocallyHeld) {
-      if (!confirmedHoldRef.current || task.item.autoFileAt !== null) {
-        desiredHoldRef.current = true;
-        void flushServerHold();
-      }
-      return;
-    }
-    if (
-      confirmedHoldRef.current ||
-      holdSyncInFlightRef.current ||
-      desiredHoldRef.current === true
-    ) {
-      desiredHoldRef.current = false;
-      void flushServerHold();
-    }
-  }, [isLocallyHeld, task.item.autoFileAt]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases an active server hold when the card unmounts without being filed or dismissed
-  useEffect(() => {
-    unmountedRef.current = false;
+      },
+    });
+    holdControllerRef.current = controller;
     return () => {
-      unmountedRef.current = true;
-      if (holdRetryTimerRef.current !== null) {
-        clearTimeout(holdRetryTimerRef.current);
-        holdRetryTimerRef.current = null;
-      }
-      if (
-        (confirmedHoldRef.current || desiredHoldRef.current === true) &&
-        !autoFileFiredRef.current
-      ) {
-        confirmedHoldRef.current = false;
-        desiredHoldRef.current = null;
-        void holdPendingTaskSuggestion(task.workstreamId, task.item.id, {
-          paused: false,
-          resumeAfterMs: AUTO_FILE_WINDOW_MS,
-        });
-      }
+      holdControllerRef.current = null;
+      controller.dispose();
     };
   }, [task.workstreamId, task.item.id]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local pause/resume state into the serialized hold controller
+  useEffect(() => {
+    if (autoFileFiredRef.current) return;
+    holdControllerRef.current?.sync({
+      isLocallyHeld,
+      serverAutoFileAt: task.item.autoFileAt,
+    });
+  }, [isLocallyHeld, task.item.autoFileAt]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases a layout-shift hold once the user interacts outside the card
   useEffect(() => {
@@ -263,6 +201,7 @@ function SuggestedTaskCard({
     }
     applyTaskUpdated(result.data.task);
     applyWorkstreamItemUpserted(task.workstreamId, result.data.item, result.data.workstream);
+    holdControllerRef.current?.markFinalized();
     toastManager.add({
       type: "success",
       title: gt`Filed "${{ title: result.data.item.title }}" to ${{ workstream: task.workstreamTitle }}`,
@@ -370,6 +309,7 @@ function SuggestedTaskCard({
     }
     applyTaskUpdated(result.data.task);
     applyWorkstreamItemUpserted(task.workstreamId, result.data.item, result.data.workstream);
+    holdControllerRef.current?.markFinalized();
     toastManager.add({
       type: "success",
       title: gt`Filed "${{ title: result.data.item.title }}"`,
@@ -400,6 +340,7 @@ function SuggestedTaskCard({
     setScheduleOpen(false);
     applyTaskUpdated(result.data.task);
     applyWorkstreamItemUpserted(task.workstreamId, result.data.item, result.data.workstream);
+    holdControllerRef.current?.markFinalized();
     toastManager.add({
       type: "success",
       title: gt`Scheduled "${{ title: result.data.item.title }}"`,
@@ -423,13 +364,16 @@ function SuggestedTaskCard({
     }
     applyTaskSuggestionRemoved(task.workstreamId, task.item.id);
     applyWorkstreamItemDeleted(task.workstreamId, task.item.id, result.data.workstream);
+    holdControllerRef.current?.markFinalized();
   };
 
   const handleBeginNow = async () => {
     if (busyAction !== null || isBeginningAny) return;
     autoFileFiredRef.current = true;
     const started = await onBegin(task);
-    if (!started) {
+    if (started) {
+      holdControllerRef.current?.markFinalized();
+    } else {
       autoFileFiredRef.current = false;
     }
   };
