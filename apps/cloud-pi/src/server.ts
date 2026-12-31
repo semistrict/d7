@@ -123,6 +123,11 @@ async function feedInput(io: PiProcess, stdin: NodeStream.PassThrough) {
 }
 
 export default class PiWorker extends WorkerEntrypoint<{ AI: Ai }> {
+  // Cloudflare requires a registered event handler even for an RPC-only Worker.
+  override fetch(): Response {
+    return new Response(null, { status: 404 });
+  }
+
   async run(io: PiProcess, turn?: PiTurn) {
     configurePi(turn);
     const lifetime = new AbortController();

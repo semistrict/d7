@@ -1301,9 +1301,8 @@ describe("CloudMachineDO", () => {
       {
         workstreamId: "ws_1",
         taskIds: ["item_2", "item_1"],
-      } as never,
-      {} as never,
-      {} as never,
+      },
+      { conversationId: "test", callId: "test" },
     );
     expect(reorderRes.isError).toBeUndefined();
     expect(JSON.parse(firstOutputText(reorderRes as never))).toMatchObject({
