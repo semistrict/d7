@@ -28,6 +28,17 @@ describe("resolveSendEnvMode", () => {
       resolveSendEnvMode({ requestedEnvMode: mode, isGitRepo: false, tracksGitRepositories: true }),
     ).toBe(mode);
   });
+
+  it("forces local when the environment does not support worktrees", () => {
+    expect(
+      resolveSendEnvMode({
+        requestedEnvMode: "worktree",
+        isGitRepo: true,
+        tracksGitRepositories: true,
+        supportsWorktrees: false,
+      }),
+    ).toBe("local");
+  });
 });
 
 describe("resolveProjectSettings", () => {
@@ -240,6 +251,16 @@ describe("resolveNewThreadEnvMode", () => {
       "worktree",
     );
     expect(resolveNewThreadEnvMode({ ...newProject, newProjectsRoot: undefined })).toBe("worktree");
+  });
+
+  it("forces local when the environment does not support worktrees", () => {
+    expect(
+      resolveNewThreadEnvMode({
+        ...newProject,
+        projectHasThreads: true,
+        supportsWorktrees: false,
+      }),
+    ).toBe("local");
   });
 });
 

@@ -6,6 +6,7 @@ import {
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import { environmentSupportsWorktrees } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
@@ -230,6 +231,9 @@ export function createNewThreadHandler(router: AnyRouter) {
         ),
         workspaceRoot: project?.workspaceRoot ?? null,
         newProjectsRoot: environmentServerConfigs.get(projectRef.environmentId)?.newProjectsRoot,
+        supportsWorktrees: environmentSupportsWorktrees(
+          environmentServerConfigs.get(projectRef.environmentId),
+        ),
         projectHasThreads:
           readThreadShells().some(
             (thread) =>

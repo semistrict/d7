@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import {
   isWorktreeChangeBlocked,
+  offersWorkspaceModes,
   resolveBranchSelectionTarget,
   resolveDraftEnvModeAfterBranchChange,
   resolveEnvironmentSelectionAfterBranchChange,
@@ -35,6 +36,27 @@ describe("resolveDraftEnvModeAfterBranchChange", () => {
         effectiveEnvMode: "local",
       }),
     ).toBe("worktree");
+  });
+});
+
+describe("offersWorkspaceModes", () => {
+  it("hides worktree mode selection when the environment does not support worktrees", () => {
+    expect(
+      offersWorkspaceModes({
+        isScratchProject: false,
+        isGitRepo: true,
+        tracksGitRepositories: true,
+        supportsWorktrees: false,
+      }),
+    ).toBe(false);
+    expect(
+      offersWorkspaceModes({
+        isScratchProject: false,
+        isGitRepo: true,
+        tracksGitRepositories: false,
+        supportsWorktrees: true,
+      }),
+    ).toBe(true);
   });
 });
 

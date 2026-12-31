@@ -117,10 +117,12 @@ const makeServerConfig = (
   supportsIssues = false,
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
+  machine?: "cloud" | "server" | "desktop",
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
       ...descriptor,
+      platform: machine ? { ...descriptor.platform, machine } : descriptor.platform,
       capabilities: { ...descriptor.capabilities, issues: supportsIssues },
     },
     auth,
@@ -632,6 +634,7 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    readonly machine?: "cloud" | "server" | "desktop";
     /** Groups the project with its copy on another machine. */
     readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
   },
@@ -643,6 +646,7 @@ export function installFakeEnvironment(
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
       options?.settings,
       options?.scratchWorkspaceRoot,
+      options?.machine,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };

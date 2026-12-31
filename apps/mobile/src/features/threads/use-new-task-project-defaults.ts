@@ -2,6 +2,7 @@ import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/files
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
+import { environmentSupportsWorktrees } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -66,6 +67,7 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
     t3ProjectFile,
   );
   const projectHasThreads = useProjectHasThreads(project);
+  const supportsWorktrees = environmentSupportsWorktrees(serverConfig);
   const defaultWorkspaceMode = isScratch
     ? "local"
     : resolveNewThreadEnvMode({
@@ -73,6 +75,7 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
         workspaceRoot: project?.workspaceRoot ?? null,
         newProjectsRoot: serverConfig?.newProjectsRoot,
         projectHasThreads,
+        supportsWorktrees,
       });
   // While t3.json loads, the environment default is provisional; t3.json may replace it.
   const defaultWorkspaceModeSettled =
@@ -86,6 +89,7 @@ export function useNewTaskProjectDefaults(project: EnvironmentProject | null) {
   return {
     serverConfig,
     isScratch,
+    supportsWorktrees,
     projectSettings,
     defaultWorkspaceMode,
     defaultWorkspaceModeSettled,

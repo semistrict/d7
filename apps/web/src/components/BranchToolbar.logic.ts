@@ -80,9 +80,14 @@ export function offersWorkspaceModes(input: {
   isScratchProject: boolean;
   isGitRepo: boolean;
   tracksGitRepositories: boolean;
+  supportsWorktrees?: boolean;
 }): boolean {
   // No project never has git, even while its status loads and isGitRepo still assumes it does.
-  return !input.isScratchProject && (input.isGitRepo || input.tracksGitRepositories);
+  return (
+    input.supportsWorktrees !== false &&
+    !input.isScratchProject &&
+    (input.isGitRepo || input.tracksGitRepositories)
+  );
 }
 
 export function shouldShowComposerContextStrip(input: {

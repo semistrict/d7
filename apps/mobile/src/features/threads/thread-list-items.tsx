@@ -1292,7 +1292,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   // Drafts only; the reads are shared per-project atoms, and queued rows skip them.
   const projectDefaults = useNewTaskProjectDefaults(isDraft ? props.project : null);
   const draftDefaults = {
-    canChooseWorkspace: !projectDefaults.isScratch,
+    canChooseWorkspace: !projectDefaults.isScratch && projectDefaults.supportsWorktrees,
     defaultMode: projectDefaults.defaultWorkspaceMode,
     defaultModeSettled: projectDefaults.defaultWorkspaceModeSettled,
   };

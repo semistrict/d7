@@ -17,7 +17,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   type RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
-import type { ServerConfig } from "@t3tools/contracts/server";
+import { environmentSupportsWorktrees, type ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   modelSelectionsEqual,
@@ -464,6 +464,7 @@ export const defaultWorkspaceModeAtom = Atom.family((environmentId: EnvironmentI
           workspaceRoot: project?.workspaceRoot ?? null,
           newProjectsRoot: config?.newProjectsRoot,
           projectHasThreads,
+          supportsWorktrees: environmentSupportsWorktrees(config),
         });
       const first = modeWhen(false);
       const later = modeWhen(true);
@@ -520,6 +521,7 @@ export async function startNewChat(input: {
       ? settings.runtimeMode
       : defaultNewThreadRuntimeMode(config, project);
   const canWorktree =
+    environmentSupportsWorktrees(config) &&
     !isScratchProject(project, config?.scratchWorkspaceRoot) &&
     (input.isGitRepo !== false || input.tracksGitRepositories);
   const workspaceMode = canWorktree

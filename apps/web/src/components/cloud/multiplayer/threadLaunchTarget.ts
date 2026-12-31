@@ -15,7 +15,11 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadLaunchInput } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
+import {
+  environmentSupportsWorktrees,
+  type ServerConfig,
+  type ServerProvider,
+} from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { isCoordinatorProviderUsable } from "@t3tools/shared/listedModels";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -319,6 +323,7 @@ export function useLaunchOnTarget() {
       threadDefaults?.startFromOrigin ?? projectSettings.newWorktreesStartFromOrigin;
     const strategies: Array<OrchestrationV2ThreadLaunchInput["workspaceStrategy"]> = [];
     if (
+      environmentSupportsWorktrees(serverConfig) &&
       workspaceMode !== "root" &&
       threadDefaults?.envMode !== "local" &&
       project?.repositoryIdentity != null

@@ -617,10 +617,22 @@ describe("CloudMachineDO", () => {
     );
     const configReply = JSON.parse(serverWs.sent.at(-1)!) as {
       _tag: string;
-      exit: { _tag: string; value: { environment: { environmentId: string }; cwd: string } };
+      exit: {
+        _tag: string;
+        value: {
+          environment: {
+            environmentId: string;
+            capabilities: { worktreeLaunchWithoutBaseRef?: boolean };
+          };
+          settings: { defaultThreadEnvMode?: string | null };
+          cwd: string;
+        };
+      };
     };
     expect(configReply.exit._tag).toBe("Success");
     expect(configReply.exit.value.environment.environmentId).toBe("env-cloud-3");
+    expect(configReply.exit.value.environment.capabilities.worktreeLaunchWithoutBaseRef).toBe(true);
+    expect(configReply.exit.value.settings.defaultThreadEnvMode).toBe("local");
     expect(configReply.exit.value.cwd).toBe("/home/agent/workspace");
 
     await machine.webSocketMessage(
@@ -641,6 +653,82 @@ describe("CloudMachineDO", () => {
     expect(shellReply).toMatchObject({ _tag: "Chunk", requestId: "3" });
     expect(shellReply.values.map((v) => v.kind)).toEqual(["snapshot", "synchronized"]);
     expect(shellReply.values[1]?.throughSequence).toBe(0);
+
+    // 5. Launch a thread without a worktree base ref, update branch metadata, and reuseExistingThread.
+    await machine.webSocketMessage(
+      serverWs as unknown as WebSocket,
+      JSON.stringify({
+        _tag: "Request",
+        id: "4",
+        tag: "orchestration.launchThread",
+        payload: {
+          commandId: "cmd-cloud-launch-1",
+          threadId: "thr-cloud-launch-1",
+          projectId: "cloud-do-workspace",
+          title: "Cloud thread",
+          modelSelection: { instanceId: "pi", model: "workers-ai/deepseek-v4.1-flash" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "worktree", baseRef: "main" },
+        },
+        headers: [],
+      }),
+    );
+    const launchReply = JSON.parse(serverWs.sent.at(-1)!) as {
+      exit: {
+        _tag: string;
+        value: { threadId: string; projection: { thread: { branch: string | null } } };
+      };
+    };
+    expect(launchReply.exit._tag).toBe("Success");
+    expect(launchReply.exit.value.threadId).toBe("thr-cloud-launch-1");
+    expect(launchReply.exit.value.projection.thread.branch).toBe("main");
+
+    await machine.webSocketMessage(
+      serverWs as unknown as WebSocket,
+      JSON.stringify({
+        _tag: "Request",
+        id: "5",
+        tag: "orchestration.dispatchCommand",
+        payload: {
+          type: "thread.metadata.update",
+          commandId: "cmd-cloud-branch-1",
+          threadId: "thr-cloud-launch-1",
+          branch: "feat/cloud",
+        },
+        headers: [],
+      }),
+    );
+    expect(JSON.parse(serverWs.sent.at(-1)!).exit._tag).toBe("Success");
+
+    await machine.webSocketMessage(
+      serverWs as unknown as WebSocket,
+      JSON.stringify({
+        _tag: "Request",
+        id: "6",
+        tag: "orchestration.launchThread",
+        payload: {
+          commandId: "cmd-cloud-reuse-1",
+          threadId: "thr-cloud-launch-1",
+          reuseExistingThread: true,
+          projectId: "cloud-do-workspace",
+          title: "Cloud thread",
+          modelSelection: { instanceId: "pi", model: "workers-ai/deepseek-v4.1-flash" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+        },
+        headers: [],
+      }),
+    );
+    const reuseReply = JSON.parse(serverWs.sent.at(-1)!) as {
+      exit: {
+        _tag: string;
+        value: { threadId: string; projection: { thread: { branch: string | null } } };
+      };
+    };
+    expect(reuseReply.exit._tag).toBe("Success");
+    expect(reuseReply.exit.value.projection.thread.branch).toBe("feat/cloud");
   });
 
   it("supports OpenAI Codex OAuth sign-in, encrypted storage, live config push, and sign-out", async () => {

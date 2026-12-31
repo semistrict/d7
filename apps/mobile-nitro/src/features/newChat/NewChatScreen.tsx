@@ -354,7 +354,13 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     if (cloning) return m(msg("Wait for the project clone to finish."));
     const ready = environmentId !== null && readEnvironmentReady(environmentId);
     // Without the branches the workspace mode would be a guess.
-    if (ready && branchList === null && project !== null && !isScratchDraft)
+    if (
+      ready &&
+      context.supportsWorktrees &&
+      branchList === null &&
+      project !== null &&
+      !isScratchDraft
+    )
       return branchesResult._tag === "Failure"
         ? formatQueryError(branchesResult.cause, m)
         : m(msg("Still reading the project's branches."));
@@ -545,7 +551,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         {/* The composer stacks this 6pt above the bar; apps/mobile leaves 4. */}
         <View layout={{ paddingLeft: 7, paddingRight: 7, marginBottom: -2 }}>
           {editing ? contextControls : null}
-          {isScratchDraft ? null : workspaceControls}
+          {isScratchDraft || !context.supportsWorktrees ? null : workspaceControls}
         </View>
       </>
     );

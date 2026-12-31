@@ -576,6 +576,7 @@ export function makeCloudDoEnvironmentDescriptor(
       projectCloneTracking: true,
       connectionProbe: true,
       accessTokenRenewal: true,
+      worktreeLaunchWithoutBaseRef: true,
     },
   };
 }
@@ -626,6 +627,7 @@ export function makeCloudDoServerConfig(
       : [makeDefaultCloudDoProvider()];
   const settings = options?.settings ?? {
     ...DEFAULT_SERVER_SETTINGS,
+    defaultThreadEnvMode: "local",
     addProjectBaseDirectory: "/home/agent/workspace",
     providerInstances: {
       ...DEFAULT_SERVER_SETTINGS.providerInstances,
@@ -2315,6 +2317,12 @@ async function handleDispatchCommand(
           if (typeof cmd.title === "string" && cmd.title.trim()) {
             nextThread = { ...nextThread, title: cmd.title.trim() };
           }
+          if (cmd.branch === null || (typeof cmd.branch === "string" && cmd.branch.trim())) {
+            nextThread = {
+              ...nextThread,
+              branch: cmd.branch === null ? null : (cmd.branch.trim() as never),
+            };
+          }
         } else if (type === "thread.persistent-identity.set") {
           eventType = "thread.metadata-updated";
           if (cmd.persistentIdentity === null) {
@@ -2608,12 +2616,32 @@ export async function handleDoWsRpcMessage(
             ? input.threadId.trim()
             : `thr-${shortRandomId()}`;
         const threadId = ThreadId.make(rawThreadId);
+        const existingThread =
+          input.reuseExistingThread === true && !resumed
+            ? await ctx.runtime.runPromise(
+                Effect.gen(function* () {
+                  const projections = yield* ProjectionStore.ProjectionStoreV2;
+                  return yield* projections.getThreadProjection(threadId);
+                }),
+              )
+            : null;
         const rawInit = input.initialMessage as { messageId?: string; text?: string } | undefined;
         const initText = typeof rawInit?.text === "string" ? rawInit.text : "";
         const rawTitle =
           typeof input.title === "string" && input.title.trim().length > 0
             ? input.title.trim()
             : initText.trim().slice(0, 64) || "New Thread";
+        const strategy = input.workspaceStrategy as
+          | { readonly branch?: unknown; readonly baseRef?: unknown }
+          | undefined;
+        const strategyBranch =
+          typeof strategy?.branch === "string" && strategy.branch.trim().length > 0
+            ? strategy.branch.trim()
+            : typeof strategy?.baseRef === "string" &&
+                strategy.baseRef.trim().length > 0 &&
+                strategy.baseRef.trim() !== "HEAD"
+              ? strategy.baseRef.trim()
+              : undefined;
         const createCmd: Record<string, unknown> = {
           type: "thread.create",
           commandId: createCommandId,
@@ -2626,10 +2654,18 @@ export async function handleDoWsRpcMessage(
           modelSelection: input.modelSelection,
           runtimeMode: input.runtimeMode,
           interactionMode: input.interactionMode,
+          ...(strategyBranch ? { branch: strategyBranch } : {}),
         };
         let lastSeq = Option.isSome(existingReceipt)
           ? existingReceipt.value.resultSequence
-          : (await handleDispatchCommand(ctx, createCmd)).sequence;
+          : existingThread !== null
+            ? await ctx.runtime.runPromise(
+                Effect.gen(function* () {
+                  const eventStore = yield* EventStore.EventStoreV2;
+                  return yield* eventStore.latestSequence();
+                }),
+              )
+            : (await handleDispatchCommand(ctx, createCmd)).sequence;
 
         if (rawInit && typeof rawInit.text === "string") {
           const dispatchRes = await handleDispatchCommand(ctx, {
