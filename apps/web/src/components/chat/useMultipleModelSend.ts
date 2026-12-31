@@ -22,6 +22,7 @@ import {
   applyWorkstreamThreadsUpdated,
   clearPendingDraftAccessMode,
   clearPendingDraftWorkstream,
+  clearPendingDraftWorkstreamTask,
   getPendingDraftAccessMode,
   getPendingDraftWorkstream,
   getPendingDraftWorkstreamTask,
@@ -184,9 +185,10 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       const draftAccessMode = getPendingDraftAccessMode(threadId);
       const pendingWorkstream = getPendingDraftWorkstream(threadId);
       const pendingTask = getPendingDraftWorkstreamTask(threadId);
+      let firstStartedThreadId: ThreadId | null = null;
       const starts = Promise.all(
-        targets.map(async (target, targetIndex) => {
-          const started = await startFanoutThread({
+        targets.map(async (target) => {
+          const startedThreadId = await startFanoutThread({
             retryKey: JSON.stringify([
               routeThreadKey,
               target.selection.instanceId,
@@ -197,58 +199,44 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             ]),
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
-            start: async (targetThreadId) => {
-              if (signedInToDockyard) {
-                await updateThreadAccess(targetThreadId, {
+            beforeStart: async (targetThreadId) => {
+              if (!signedInToDockyard) return;
+              // Persist visibility before workstream linking or turn start so a Private pick is never exposed.
+              const accessResult = await updateThreadAccess(targetThreadId, {
+                environmentId,
+                title,
+                accessMode: draftAccessMode,
+              }).catch(() => null);
+              if (accessResult?.ok) {
+                applyThreadAccessUpdated(accessResult.data.access);
+              } else if (draftAccessMode === "private") {
+                const errorDetail =
+                  accessResult && !accessResult.ok
+                    ? accessResult.error
+                    : m(msg("Could not save private thread visibility."));
+                throw new Error(errorDetail);
+              }
+              if (pendingWorkstream) {
+                await linkWorkstreamThread(pendingWorkstream.id, {
+                  threadId: targetThreadId,
                   environmentId,
                   title,
-                  accessMode: draftAccessMode,
+                  branch,
                 })
-                  .then((accessResult) => {
-                    if (accessResult.ok) {
-                      applyThreadAccessUpdated(accessResult.data.access);
+                  .then((linkResult) => {
+                    if (linkResult.ok) {
+                      applyWorkstreamThreadsUpdated(
+                        pendingWorkstream.id,
+                        linkResult.data.threads,
+                        linkResult.data.workstream,
+                      );
                     }
                   })
                   .catch(() => undefined);
-                if (pendingWorkstream) {
-                  await linkWorkstreamThread(pendingWorkstream.id, {
-                    threadId: targetThreadId,
-                    environmentId,
-                    title,
-                    branch,
-                  })
-                    .then((linkResult) => {
-                      if (linkResult.ok) {
-                        applyWorkstreamThreadsUpdated(
-                          pendingWorkstream.id,
-                          linkResult.data.threads,
-                          linkResult.data.workstream,
-                        );
-                      }
-                    })
-                    .catch(() => undefined);
-                }
-                if (pendingTask && targetIndex === 0) {
-                  await claimWorkstreamTask(pendingTask.workstreamId, pendingTask.itemId, {
-                    linkedThreadId: targetThreadId,
-                    linkedEnvironmentId: environmentId,
-                  })
-                    .then((claimResult) => {
-                      if (claimResult.ok) {
-                        applyTaskUpdated(claimResult.data.task);
-                        applyWorkstreamItemUpserted(
-                          pendingTask.workstreamId,
-                          claimResult.data.item,
-                          claimResult.data.workstream,
-                        );
-                      } else if (claimResult.conflict || claimResult.status === 409) {
-                        void loadOrgTasks({ force: true });
-                      }
-                    })
-                    .catch(() => undefined);
-                }
               }
-              return startThreadTurn({
+            },
+            start: async (targetThreadId) =>
+              startThreadTurn({
                 environmentId,
                 input: {
                   threadId: targetThreadId,
@@ -288,22 +276,57 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   },
                   createdAt: createdAt,
                 },
-              });
-            },
+              }),
             openThread: (threadId) =>
               void navigate({
                 to: "/$environmentId/$threadId",
                 params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
               }),
           });
-          if (started) startedCount += 1;
-          else failedSelections.push(target.selection);
+          if (startedThreadId !== null) {
+            startedCount += 1;
+            if (firstStartedThreadId === null) {
+              firstStartedThreadId = startedThreadId;
+            }
+          } else {
+            failedSelections.push(target.selection);
+          }
         }),
       );
       sendInFlightRef.current = false;
       resetLocalDispatch();
       releasedComposer = true;
       await starts;
+      if (signedInToDockyard && pendingTask && firstStartedThreadId !== null) {
+        clearPendingDraftWorkstreamTask(threadId);
+        await claimWorkstreamTask(pendingTask.workstreamId, pendingTask.itemId, {
+          linkedThreadId: firstStartedThreadId,
+          linkedEnvironmentId: environmentId,
+        })
+          .then((claimResult) => {
+            if (claimResult.ok) {
+              applyTaskUpdated(claimResult.data.task);
+              applyWorkstreamItemUpserted(
+                pendingTask.workstreamId,
+                claimResult.data.item,
+                claimResult.data.workstream,
+              );
+            } else if (claimResult.conflict || claimResult.status === 409) {
+              const claimer = claimResult.claim?.displayName;
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: claimer
+                    ? m(msg`Already claimed by ${{ name: claimer }}`)
+                    : m(msg("Task is already claimed")),
+                  description: claimResult.error,
+                }),
+              );
+              void loadOrgTasks({ force: true });
+            }
+          })
+          .catch(() => undefined);
+      }
       if (startedCount > 0) {
         toastManager.add(
           stackedThreadToast({

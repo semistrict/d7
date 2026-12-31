@@ -84,6 +84,7 @@ import {
   DEFAULT_THREAD_ACCESS_MODE,
   claimWorkstreamTask,
   linkWorkstreamThread,
+  releaseWorkstreamTask,
   updateThreadAccess,
   type ThreadAccessMode,
 } from "../cloud/multiplayer/multiplayerApi";
@@ -1743,6 +1744,7 @@ export function useComposerSend(input: ComposerSendInput) {
     let turnStartSucceeded = false;
     let pendingWorkstreamForSend: { readonly id: string; readonly title: string } | null = null;
     let pendingTaskForSend: PendingDraftWorkstreamTask | null = null;
+    let claimedTaskForSend: PendingDraftWorkstreamTask | null = null;
     let draftAccessModeForSend: ThreadAccessMode | null = null;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       if (isLocalDraftThread) {
@@ -1791,6 +1793,65 @@ export function useComposerSend(input: ComposerSendInput) {
             );
           }
         }
+        if (failure === null && signedInToDockyard && pendingTaskForSend) {
+          const taskToClaim = pendingTaskForSend;
+          clearPendingDraftWorkstreamTask(threadIdForSend);
+          const claimResult = await claimWorkstreamTask(
+            taskToClaim.workstreamId,
+            taskToClaim.itemId,
+            {
+              linkedThreadId: threadIdForSend,
+              linkedEnvironmentId: environmentId,
+            },
+          ).catch(() => null);
+          if (claimResult?.ok) {
+            claimedTaskForSend = taskToClaim;
+            applyTaskUpdated(claimResult.data.task);
+            applyWorkstreamItemUpserted(
+              taskToClaim.workstreamId,
+              claimResult.data.item,
+              claimResult.data.workstream,
+            );
+          } else {
+            const isConflict = Boolean(
+              claimResult && (claimResult.conflict || claimResult.status === 409),
+            );
+            const errorDetail =
+              claimResult && !claimResult.ok
+                ? claimResult.error
+                : m(msg("Could not claim workstream task."));
+            const claimFailure = await settlePromise(async () => {
+              throw new Error(errorDetail);
+            });
+            if (claimFailure._tag === "Failure") {
+              failure = claimFailure;
+            }
+            if (isConflict) {
+              // Drop the pending task link so sending again intentionally starts an unlinked thread.
+              pendingTaskForSend = null;
+              const claimer =
+                claimResult && !claimResult.ok ? claimResult.claim?.displayName : null;
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: claimer
+                    ? m(msg`Already claimed by ${{ name: claimer }}`)
+                    : m(msg("Task is already claimed")),
+                  description: errorDetail,
+                }),
+              );
+              void loadOrgTasks({ force: true });
+            } else {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: m(msg("Message not sent: could not claim task")),
+                  description: errorDetail,
+                }),
+              );
+            }
+          }
+        }
         if (failure === null && pendingWorkstreamForSend) {
           const workstreamToLink = pendingWorkstreamForSend;
           clearPendingDraftWorkstream(threadIdForSend);
@@ -1808,37 +1869,6 @@ export function useComposerSend(input: ComposerSendInput) {
                   linkResult.data.threads,
                   linkResult.data.workstream,
                 );
-              }
-            })
-            .catch(() => undefined);
-        }
-        if (failure === null && signedInToDockyard && pendingTaskForSend) {
-          const taskToClaim = pendingTaskForSend;
-          clearPendingDraftWorkstreamTask(threadIdForSend);
-          await claimWorkstreamTask(taskToClaim.workstreamId, taskToClaim.itemId, {
-            linkedThreadId: threadIdForSend,
-            linkedEnvironmentId: environmentId,
-          })
-            .then((claimResult) => {
-              if (claimResult.ok) {
-                applyTaskUpdated(claimResult.data.task);
-                applyWorkstreamItemUpserted(
-                  taskToClaim.workstreamId,
-                  claimResult.data.item,
-                  claimResult.data.workstream,
-                );
-              } else if (claimResult.conflict || claimResult.status === 409) {
-                const claimer = claimResult.claim?.displayName;
-                toastManager.add(
-                  stackedThreadToast({
-                    type: "warning",
-                    title: claimer
-                      ? m(msg`Already claimed by ${{ name: claimer }}`)
-                      : m(msg("Task is already claimed")),
-                    description: claimResult.error,
-                  }),
-                );
-                void loadOrgTasks({ force: true });
               }
             })
             .catch(() => undefined);
@@ -2015,6 +2045,23 @@ export function useComposerSend(input: ComposerSendInput) {
           });
         }
       }
+    }
+
+    if (failure !== null && claimedTaskForSend !== null) {
+      const taskToRelease = claimedTaskForSend;
+      // Roll back the claim so a failed thread launch never leaves a permanent link to a nonexistent thread.
+      void releaseWorkstreamTask(taskToRelease.workstreamId, taskToRelease.itemId)
+        .then((releaseResult) => {
+          if (releaseResult.ok) {
+            applyTaskUpdated(releaseResult.data.task);
+            applyWorkstreamItemUpserted(
+              taskToRelease.workstreamId,
+              releaseResult.data.item,
+              releaseResult.data.workstream,
+            );
+          }
+        })
+        .catch(() => undefined);
     }
 
     // A message can wait while its server is removed, which cleared the drafts of its threads.
