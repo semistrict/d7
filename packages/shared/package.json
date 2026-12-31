@@ -232,6 +232,8 @@
     "./persistentAgentAvatar": "./src/persistentAgentAvatar.ts",
     "./realtimeVoiceTools": "./src/realtimeVoiceTools.ts",
     "./realtimeVoiceWorkstreamTools": "./src/realtimeVoiceWorkstreamTools.ts",
+    "./workstreamLinks": "./src/workstreamLinks.ts",
+    "./workstreamTaskMentions": "./src/workstreamTaskMentions.ts",
     "./workstreamBrief": "./src/workstreamBrief.ts",
     "./orbOpenAi": "./src/orbOpenAi.ts"
   },

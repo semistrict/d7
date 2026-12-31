@@ -2292,7 +2292,7 @@ export function applyWorkstreamItemUpserted(
       pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, item.id);
     } else {
       pendingTaskSuggestions = removeOrgTaskFromList(pendingTaskSuggestions, workstreamId, item.id);
-      if (item.status === "done") {
+      if (item.status === "done" || isClosedWorkstreamStatus(workstream.status)) {
         pickupTasks = removeOrgTaskFromList(pickupTasks, workstreamId, item.id);
       } else {
         pickupTasks = sortPickupTasks(upsertOrgTaskInList(pickupTasks, orgTask));
@@ -2637,6 +2637,14 @@ function getWorkstreamItemsByIdSnapshot(): ReadonlyMap<string, ResolvedWorkstrea
 function getWorkstreamItemByIdSnapshot(itemId: string | null): ResolvedWorkstreamItem | null {
   if (!itemId) return null;
   return getWorkstreamItemsByIdSnapshot().get(itemId) ?? null;
+}
+
+export function useWorkstreamItems() {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    getWorkstreamItemsByIdSnapshot,
+    getWorkstreamItemsByIdSnapshot,
+  );
 }
 
 export function useWorkstreamItemById(itemId: string | null): ResolvedWorkstreamItem | null {

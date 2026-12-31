@@ -1320,6 +1320,15 @@ describe("multiplayerLiveStore", () => {
       expect(getOrgPickupTasksSnapshot().map((t) => t.item.id)).toEqual(["task_1"]);
       expect(getPendingTaskSuggestionsSnapshot().map((t) => t.item.id)).toEqual(["task_sug_1"]);
 
+      // A backlink update can arrive even when the linked workstream is closed.
+      ws1.emitEvent({
+        type: "workstream.item.upserted",
+        workstreamId: "ws_rollout",
+        item: initialPickup.item,
+        workstream: { ...makeWorkstream("ws_rollout", "Checkout Rollout"), status: "completed" },
+      });
+      expect(getOrgPickupTasksSnapshot()).toHaveLength(0);
+
       // Org switch clears both pickupTasks and pendingTaskSuggestions
       activeContext = makeContext("org_beta", "beta", "usr_alice");
       await refreshDockyardContextNow();

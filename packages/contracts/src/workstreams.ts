@@ -26,6 +26,48 @@ export const WORKSTREAM_WATCH_MAX_FILTER_THREADS = 50;
 export const WORKSTREAM_TASK_PRIORITIES = ["urgent", "high", "medium", "low"] as const;
 export type WorkstreamTaskPriority = (typeof WORKSTREAM_TASK_PRIORITIES)[number];
 
+export const TASK_RELATIONS = ["blocks", "blocked_by", "related"] as const;
+export type TaskRelation = (typeof TASK_RELATIONS)[number];
+
+export interface TaskLinkInput {
+  readonly taskId: string;
+  readonly otherTaskId: string;
+  readonly relation: TaskRelation;
+  readonly remove?: boolean;
+}
+
+export function parseTaskLinkInput(
+  input: Readonly<Record<string, unknown>> | null,
+): TaskLinkInput | null {
+  if (
+    !input ||
+    typeof input.taskId !== "string" ||
+    typeof input.otherTaskId !== "string" ||
+    (input.remove !== undefined && typeof input.remove !== "boolean")
+  )
+    return null;
+  const relation = TASK_RELATIONS.find((value) => value === input.relation);
+  if (!relation || !input.taskId.trim() || !input.otherTaskId.trim()) return null;
+  return {
+    taskId: input.taskId.trim(),
+    otherTaskId: input.otherTaskId.trim(),
+    relation,
+    remove: input.remove === true,
+  };
+}
+
+export interface WorkstreamTaskLink {
+  readonly relation: TaskRelation | "mentions" | "mentioned_by";
+  readonly taskId: string;
+  readonly workstreamId: string;
+  readonly title: string;
+  readonly done: boolean;
+}
+
+export function isTaskBlocked(item: { readonly links?: readonly WorkstreamTaskLink[] }) {
+  return item.links?.some((link) => link.relation === "blocked_by" && !link.done) ?? false;
+}
+
 export const MAX_WORKSTREAM_TASK_TAGS = 20;
 const MAX_WORKSTREAM_TASK_TAG_CHARS = 64;
 export const MAX_WORKSTREAM_TASK_PROJECT_REPOS = 12;

@@ -15,6 +15,8 @@ import {
 } from "@t3tools/contracts/dockyardProtocol";
 import {
   MAX_WORKSTREAM_ITEM_MOVE_IDS,
+  TASK_RELATIONS,
+  parseTaskLinkInput,
   MAX_WORKSTREAM_TASK_REORDER_IDS,
   WORKSTREAM_ITEM_MOVE_DEPENDENCY_MODES,
   WORKSTREAM_WATCH_EVENT_CATEGORIES,
@@ -1757,7 +1759,37 @@ const reorderWorkstreamTasksTool: OrgThreadTool = {
   },
 };
 
+const setTaskLinkTool: OrgThreadTool = {
+  name: "d7_set_task_link",
+  description:
+    "Link two filed workstream tasks. taskId blocks, is blocked by, or is related to otherTaskId. Set remove to unlink. Markdown links like [title](/workstreams/ws_…?item=wsi_…) create automatic backlinks.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  allowWithoutThread: true,
+  inputSchema: {
+    type: "object",
+    properties: {
+      taskId: { type: "string", minLength: 1 },
+      otherTaskId: { type: "string", minLength: 1 },
+      relation: { type: "string", enum: [...TASK_RELATIONS] },
+      remove: { type: "boolean" },
+    },
+    required: ["taskId", "otherTaskId", "relation"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const input = parseTaskLinkInput(args);
+    if (!input) return Response.json({ error: "Invalid task link." }, { status: 400 });
+    const result = await org.setTaskLink(input, caller);
+    return result.ok
+      ? Response.json({
+          tasks: result.updates.map(({ item }) => ({ taskId: item.id, links: item.links ?? [] })),
+        })
+      : Response.json({ error: result.error }, { status: 400 });
+  },
+};
+
 const tools: ReadonlyArray<ThreadTool> = [
+  setTaskLinkTool,
   watch(true),
   watch(false),
   coordinator,

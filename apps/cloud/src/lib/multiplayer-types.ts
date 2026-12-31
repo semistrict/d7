@@ -11,6 +11,7 @@ import type {
   WorkstreamPersistentAgent,
   WorkstreamRevision,
   WorkstreamTaskPriority,
+  WorkstreamTaskLink,
   WorkstreamThreadDefaults,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
@@ -169,6 +170,7 @@ export interface WorkstreamSummary extends WorkstreamRevision {
 }
 
 export interface WorkstreamItemRecord {
+  readonly links?: ReadonlyArray<WorkstreamTaskLink>;
   readonly id: string;
   readonly workstreamId: string;
   readonly kind: WorkstreamItemKind;

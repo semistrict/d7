@@ -15,6 +15,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   WORKSTREAM_TASK_PRIORITIES,
@@ -37,6 +38,8 @@ import {
   type WorkstreamTaskRelativeReorder,
 } from "@t3tools/client-runtime/workstreams";
 import {
+  isTaskBlocked,
+  type TaskRelation,
   isClosedWorkstreamStatus,
   isWorkstreamCoordinatorAvatarSeed,
   isWorkstreamCoordinatorThreadId,
@@ -59,6 +62,7 @@ import {
   CircleDashedIcon,
   CircleDotIcon,
   ClockIcon,
+  CopyIcon,
   EllipsisIcon,
   FolderGit2Icon,
   GripVerticalIcon,
@@ -85,6 +89,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import type { DockyardContext } from "~/lib/dockyardApi";
 import { useProjects, useQuietThreadShells } from "~/state/entities";
@@ -140,6 +145,7 @@ import {
   pauseWorkstreamTask,
   releaseWorkstreamTask,
   reorderWorkstreamTasks,
+  setTaskLink,
   snoozeWorkstreamTask,
   unlinkWorkstreamThread,
   updateWorkstream,
@@ -188,6 +194,7 @@ import {
   TaskTagPill,
   TaskTagsEditorPopover,
 } from "./TaskMetadataBadges";
+import { TaskLinkDialog, TaskLinks } from "./TaskLinks";
 import { TaskPriorityBadge, TaskPriorityIcon, TaskPriorityLabel } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
@@ -832,6 +839,7 @@ function WorkstreamParticipantsPopover({
 }
 
 interface WorkstreamTaskRowProps {
+  readonly focused: boolean;
   readonly workstream: WorkstreamSummary;
   readonly item: WorkstreamItemRecord;
   readonly allTasks: ReadonlyArray<WorkstreamItemRecord>;
@@ -856,6 +864,7 @@ interface WorkstreamTaskRowProps {
 }
 
 function WorkstreamTaskRow({
+  focused,
   workstream,
   item,
   allTasks,
@@ -880,6 +889,27 @@ function WorkstreamTaskRow({
 }: WorkstreamTaskRowProps) {
   const gt = useGT();
   const workstreamId = workstream.id;
+  const [linking, setLinking] = useState(false);
+  const { copyToClipboard } = useCopyToClipboard({
+    onCopy: () => toastManager.add({ type: "success", title: gt`Link copied` }),
+    onError: (error) => toastManager.add({ type: "error", title: error.message }),
+  });
+  const blocked = isTaskBlocked(item);
+  const changeLink = (otherTaskId: string, relation: TaskRelation, remove = false) =>
+    runItemMutation(item.id, async () => {
+      const result = await setTaskLink({ taskId: item.id, otherTaskId, relation, remove });
+      if (!result.ok) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not update task links`,
+          description: result.error,
+        });
+        return;
+      }
+      for (const update of result.data.updates)
+        applyWorkstreamItemUpserted(update.workstream.id, update.item, update.workstream);
+      setLinking(false);
+    });
   const isOptimistic = isOptimisticWorkstreamItemId(item.id);
   const canDrag = sortable && !isOptimistic && activeOrderCount > 1;
   const {
@@ -1261,8 +1291,9 @@ function WorkstreamTaskRow({
       data-task-dragging={isDragging ? "true" : undefined}
       className={cn(
         "group/task-row flex flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5",
-        schedule?.state === "ready" && !isDone ? "border-warning/40" : "border-border",
+        schedule?.state === "ready" && !isDone && !blocked ? "border-warning/40" : "border-border",
         isOptimistic && "opacity-80",
+        focused && "ring-1 ring-primary/50",
         isDragging && "relative z-10 shadow-md ring-1 ring-primary/40",
       )}
     >
@@ -1300,7 +1331,9 @@ function WorkstreamTaskRow({
               >
                 <WorkstreamMarkdown text={item.title} inline />
               </p>
-              <TaskScheduleBadge item={item} allTasks={allTasks} />
+              {!blocked || schedule?.state !== "ready" ? (
+                <TaskScheduleBadge item={item} allTasks={allTasks} />
+              ) : null}
               {item.prompt?.trim() ? (
                 <Badge variant="outline" size="sm">
                   <T>Runbook</T>
@@ -1324,6 +1357,13 @@ function WorkstreamTaskRow({
               <WorkstreamMarkdown
                 text={item.body}
                 className="text-xs leading-relaxed text-muted-foreground"
+              />
+            ) : null}
+            {item.links?.length ? (
+              <TaskLinks
+                links={item.links}
+                disabled={rowDisabled}
+                onRemove={(id, relation) => void changeLink(id, relation, true)}
               />
             ) : null}
             {itemProjectRepos.length > 0 || itemTags.length > 0 ? (
@@ -1389,7 +1429,7 @@ function WorkstreamTaskRow({
                   size="icon-xs"
                   variant={schedule?.state === "ready" ? "secondary" : "ghost-muted"}
                   data-task-begin-button={item.id}
-                  disabled={rowDisabled || isBeginningAny}
+                  disabled={rowDisabled || isBeginningAny || blocked}
                   aria-busy={isBeginning}
                   aria-label={gt`Start thread for "${{ title: item.title }}"`}
                   onClick={() => void onBeginTask(toOrgPickupableTask(workstream, item))}
@@ -1514,7 +1554,7 @@ function WorkstreamTaskRow({
                 <MenuRadioItem value="todo" closeOnClick>
                   <T>To do</T>
                 </MenuRadioItem>
-                <MenuRadioItem value="in_progress" closeOnClick>
+                <MenuRadioItem value="in_progress" disabled={blocked} closeOnClick>
                   <T>In progress</T>
                 </MenuRadioItem>
                 <MenuRadioItem value="review" closeOnClick>
@@ -1541,8 +1581,28 @@ function WorkstreamTaskRow({
               }
             />
             <MenuPopup align="end">
+              <MenuItem onClick={() => setLinking(true)}>
+                <Link2Icon />
+                <T>Link task</T>
+              </MenuItem>
+              <MenuItem
+                onClick={() =>
+                  copyToClipboard(
+                    formatWorkstreamMarkdownLink({
+                      workstreamId,
+                      itemId: item.id,
+                      title: item.title,
+                      origin: "",
+                    }),
+                  )
+                }
+              >
+                <CopyIcon />
+                <T>Copy Markdown link</T>
+              </MenuItem>
+              <MenuSeparator />
               {!isDone && !claim ? (
-                <MenuItem onClick={() => void handleClaim()}>
+                <MenuItem disabled={blocked} onClick={() => void handleClaim()}>
                   <HandIcon />
                   <T>Claim</T>
                 </MenuItem>
@@ -1613,6 +1673,14 @@ function WorkstreamTaskRow({
               </MenuItem>
             </MenuPopup>
           </Menu>
+          {linking ? (
+            <TaskLinkDialog
+              item={item}
+              disabled={rowDisabled}
+              onLink={(id, relation) => void changeLink(id, relation)}
+              onClose={() => setLinking(false)}
+            />
+          ) : null}
         </div>
       </div>
     </div>
@@ -1732,6 +1800,9 @@ export function WorkstreamWorkspaceView({
   const [expandedDoneWorkstreamId, setExpandedDoneWorkstreamId] = useState<string | null>(null);
   const showDoneTasks = expandedDoneWorkstreamId === workstreamId;
 
+  const [filtersState, setFiltersState] = useState<WorkstreamFilterState>(() =>
+    createEmptyWorkstreamFilters(workstreamId),
+  );
   const focusedItem = focusedItemId
     ? (detailState.detail?.items.find((entry) => entry.id === focusedItemId) ?? null)
     : null;
@@ -1739,6 +1810,7 @@ export function WorkstreamWorkspaceView({
   const [appliedFocusedItemKey, setAppliedFocusedItemKey] = useState<string | null>(null);
   if (focusedItemKey !== null && focusedItemKey !== appliedFocusedItemKey) {
     setAppliedFocusedItemKey(focusedItemKey);
+    if (focusedItem!.kind === "task") setFiltersState(createEmptyWorkstreamFilters(workstreamId));
     const targetTab: WorkstreamTab =
       focusedItem!.kind === "note" ? "notes" : focusedItem!.kind === "task" ? "tasks" : "home";
     if (activeTab !== targetTab) setActiveTab(targetTab);
@@ -1757,9 +1829,6 @@ export function WorkstreamWorkspaceView({
     ).find((element) => element.dataset.workstreamItemRow === focusedItemId);
     row?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [focusedItemKey, focusedItemId]);
-  const [filtersState, setFiltersState] = useState<WorkstreamFilterState>(() =>
-    createEmptyWorkstreamFilters(workstreamId),
-  );
   const currentFilters =
     filtersState.workstreamId === workstreamId
       ? filtersState
@@ -2017,7 +2086,9 @@ export function WorkstreamWorkspaceView({
   const allActiveTaskIds = allActiveTasks
     .filter((item) => !isOptimisticWorkstreamItemId(item.id))
     .map((item) => item.id);
-  const readyTasks = allActiveTasks.filter((item) => item.schedule?.state === "ready");
+  const readyTasks = allActiveTasks.filter(
+    (item) => item.schedule?.state === "ready" && !isTaskBlocked(item),
+  );
   const tagFacets = collectWorkstreamTaskTagFacets(tasks);
   const suggestedWorkstreamTags = tagFacets.allTags.map((entry) => entry.tag);
   const projectFacets = collectWorkstreamTaskProjectFacets(tasks, workstream?.projectRepos);
@@ -4189,6 +4260,7 @@ export function WorkstreamWorkspaceView({
                             <div className="flex flex-col gap-2" data-workstream-done-tasks="true">
                               {doneTasks.map((item) => (
                                 <WorkstreamTaskRow
+                                  focused={item.id === focusedItemId}
                                   key={item.id}
                                   workstream={workstream}
                                   item={item}
@@ -4239,6 +4311,7 @@ export function WorkstreamWorkspaceView({
                                         const orderIndex = visibleActiveIndexById.get(item.id);
                                         return (
                                           <WorkstreamTaskRow
+                                            focused={item.id === focusedItemId}
                                             key={item.id}
                                             workstream={workstream}
                                             item={item}
@@ -4336,6 +4409,7 @@ export function WorkstreamWorkspaceView({
                                     <div className="flex flex-col gap-2">
                                       {doneTasks.map((item) => (
                                         <WorkstreamTaskRow
+                                          focused={item.id === focusedItemId}
                                           key={item.id}
                                           workstream={workstream}
                                           item={item}

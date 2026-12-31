@@ -647,6 +647,30 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       ),
   });
 
+  const setTaskLink = defineTool({
+    name: "d7_set_task_link",
+    description:
+      "Link two filed tasks. taskId blocks, is blocked by, or is related to otherTaskId. Set remove to unlink.",
+    replay: "unsafe",
+    parameters: obj({
+      taskId: str(),
+      otherTaskId: str(),
+      relation: union([lit("blocks"), lit("blocked_by"), lit("related")]),
+      remove: opt(bool()),
+    }),
+    execute: (args, api) =>
+      runTool(
+        "d7_set_task_link",
+        args,
+        async (conversationId) => {
+          const caller = await resolveOrgCaller(host, conversationId);
+          requireWrite(caller);
+          return invokeCatalogTool(caller, "d7_set_task_link", args);
+        },
+        { conversationId: api?.conversationId, mutating: true },
+      ),
+  });
+
   const reorderWorkstreamTasks = defineTool({
     name: "d7_reorder_workstream_tasks",
     description:
@@ -1495,6 +1519,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       addWorkstreamItem,
       updateWorkstreamItem,
       moveWorkstreamItems,
+      setTaskLink,
       reorderWorkstreamTasks,
       deleteWorkstreamItem,
       linkWorkstreamThread,
