@@ -11972,8 +11972,6 @@
   "ec7b0cdfbad3781b": "Ostatnie wyszukiwania",
   "864ca44018ff0359": "Wyczyść historię wyszukiwania",
   "fb3e47fd490abb12": "Wyczyść wyszukiwanie wątków",
-  "dc86c8aff6df73a3": ["Nowy wątek w bieżącym projekcie: Shift+klik (", ["shortcut"], ")"],
-  "632c589328065f7f": "Nowy wątek w bieżącym projekcie: Shift+klik",
   "0470729a34dd357e": ["Zajmuje ", ["usage"], ", gdy tej maszynie brakuje pamięci. Zatrzymanie go pomoże pozostałym."],
   "1b5ae1eb8c0df5a5": ["Zajmuje ", ["usage"], ", gdy ta maszyna jest przeciążona. Zatrzymanie go pomoże pozostałym."],
   "1e873c0ae926ec7a": [["count", "plural", { "few": [["count"], " uruchomione procesy terminala"], "many": [["count"], " uruchomionych procesów terminala"], "one": [["count"], " uruchomiony proces terminala"], "other": [["count"], " uruchomionych procesów terminala"] }]],

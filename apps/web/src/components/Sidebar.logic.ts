@@ -1045,19 +1045,11 @@ export function isSidebarNestedLinkClick(target: EventTarget | null): boolean {
   return nodeClosest(parent, "a[href]") !== null;
 }
 
-/** An environment filter restricts automatic targets to the visible groups. */
-export function shouldCreateNewThreadInCurrentProject(
-  hasEnvironmentFilter: boolean,
-  openProjectGroupCount: number,
-  projectGroupCount: number,
-): boolean {
-  return !hasEnvironmentFilter && (openProjectGroupCount === 1 || projectGroupCount === 0);
-}
-
 /**
  * A sidebar filtered to one project already says where the next thread belongs,
- * so New skips the picker there. A project grouped across environments keeps the
- * viewed thread's environment when that thread belongs to the group.
+ * so New starts there instead of the viewed thread's project. A project grouped
+ * across environments keeps the viewed thread's environment when that thread
+ * belongs to the group.
  */
 export function resolveScopedNewThreadProjectRef<
   TRef extends { readonly environmentId: string; readonly projectId: string },

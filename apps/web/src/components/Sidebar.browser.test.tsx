@@ -117,9 +117,9 @@ function project(id: string): Project {
 
 describe("sidebar header new thread", () => {
   it.each([
-    { mode: "normal", count: 2, shift: false, picker: true },
-    { mode: "boring", count: 1, shift: false, picker: false },
-  ] as const)("$mode sidebar, $count projects, shift=$shift: picker=$picker", async (scenario) => {
+    { mode: "normal", count: 2 },
+    { mode: "boring", count: 1 },
+  ] as const)("$mode sidebar, $count projects: starts a draft directly", async (scenario) => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
@@ -150,17 +150,53 @@ describe("sidebar header new thread", () => {
       </SidebarProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }), {
-      modifiers: scenario.shift ? ["Shift"] : [],
-    });
+    await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }));
 
-    if (scenario.picker) {
-      expect(openCommandPalette).toHaveBeenCalledExactlyOnceWith({ open: "new-thread-in" });
-      expect(startThread).not.toHaveBeenCalled();
-    } else {
-      expect(openCommandPalette).not.toHaveBeenCalled();
-      expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef);
-    }
+    expect(openCommandPalette).not.toHaveBeenCalled();
+    expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef);
+  });
+
+  it("ignores excluded environments on click while Shift+click overrides to the viewed thread", async () => {
+    using stack = new DisposableStack();
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    const localProject = project("local-app");
+    const studioA = { ...project("studio-a"), environmentId: EnvironmentId.make("studio") };
+    const studioB = { ...project("studio-b"), environmentId: EnvironmentId.make("studio") };
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [],
+      sidebarExcludedEnvironmentIds: [localProject.environmentId],
+    });
+    const localThread = threadShell(localProject.id, 0);
+    const startThread = vi.fn().mockResolvedValue(null);
+    vi.mocked(useProjects).mockReturnValue([localProject, studioA, studioB]);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: localThread,
+      defaultProjectRef: scopeProjectRef(localProject.environmentId, localProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: startThread,
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    vi.mocked(openCommandPalette).mockClear();
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const newThreadButton = screen.getByRole("button", { name: "New thread", exact: true });
+    await userEvent.click(newThreadButton);
+    expect(openCommandPalette).not.toHaveBeenCalled();
+    expect(startThread).toHaveBeenLastCalledWith(
+      scopeProjectRef(studioA.environmentId, studioA.id),
+    );
+
+    await userEvent.click(newThreadButton, { modifiers: ["Shift"] });
+    expect(startThread).toHaveBeenLastCalledWith(
+      scopeProjectRef(localProject.environmentId, localProject.id),
+    );
   });
 });
 

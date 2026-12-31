@@ -11,12 +11,10 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { isBrowserSurfaceFocused, isPanelFindAvailable } from "../lib/previewFocus";
-import {
-  resolveScopedNewThreadProjectRef,
-  shouldCreateNewThreadInCurrentProject,
-} from "../components/Sidebar.logic";
+import { resolveScopedNewThreadProjectRef } from "../components/Sidebar.logic";
 import {
   createNewThreadHandler,
+  filterNewThreadContextForVisibleEnvironments,
   readLastUsedProjectKey,
   resolveDefaultProjectRef,
 } from "../hooks/useHandleNewThread";
@@ -85,7 +83,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       ? selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, threadRef) === "preview"
       : false;
   };
-  const readThreadContext = () => {
+  const readThreadContext = (excludedEnvironmentIds?: ReadonlySet<EnvironmentId>) => {
     const lastUsedProjectKey = readLastUsedProjectKey();
     const target = readRouteTarget();
     const drafts = useComposerDraftStore.getState();
@@ -95,16 +93,38 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
+    const projects = readProjects();
+    const projectOrder = useUiStateStore.getState().projectOrder;
+    const defaultProjectFallbackReady = appAtomRegistry.get(
+      defaultProjectFallbackReadyAtom(lastUsedProjectKey),
+    );
+    const groupingSettings = selectProjectGroupingSettings(getClientSettings());
+    const defaultProjectRef = resolveDefaultProjectRef(
+      projects,
+      projectOrder,
+      lastUsedProjectKey,
+      defaultProjectFallbackReady,
+      groupingSettings,
+    );
+    const filtered = excludedEnvironmentIds
+      ? filterNewThreadContextForVisibleEnvironments({
+          activeDraftThread,
+          activeThread: activeThread ?? undefined,
+          defaultProjectRef,
+          defaultProjectFallbackReady,
+          excludedEnvironmentIds,
+          projects,
+          projectOrder,
+          lastUsedProjectKey,
+          groupingSettings,
+        })
+      : {
+          activeDraftThread,
+          activeThread: activeThread ?? undefined,
+          defaultProjectRef,
+        };
     return {
-      activeDraftThread,
-      activeThread: activeThread ?? undefined,
-      defaultProjectRef: resolveDefaultProjectRef(
-        readProjects(),
-        useUiStateStore.getState().projectOrder,
-        lastUsedProjectKey,
-        appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
-        selectProjectGroupingSettings(getClientSettings()),
-      ),
+      ...filtered,
       handleNewThread: (ref: ScopedProjectRef) => handleNewThread(readNewThreadProjectRef(ref)),
     };
   };
@@ -129,13 +149,17 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     event.stopPropagation();
   };
 
-  const startNewLocal: CommandHandler = (event) => {
+  const startNewFromContext = (
+    event: KeyboardEvent,
+    excludedEnvironmentIds?: ReadonlySet<EnvironmentId>,
+  ) => {
     claim(event);
     // With no current or open project, such as when every project is archived, pick one.
-    void startNewThreadFromContext(readThreadContext()).then((started) => {
+    void startNewThreadFromContext(readThreadContext(excludedEnvironmentIds)).then((started) => {
       if (!started) openCommandPalette({ open: "new-thread-in" });
     });
   };
+  const startNewLocal: CommandHandler = (event) => startNewFromContext(event);
 
   const previewCommand =
     (action: PreviewAction): CommandHandler =>
@@ -196,18 +220,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
           void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
           return;
         }
-        if (
-          !shouldCreateNewThreadInCurrentProject(
-            hasEnvironmentFilter,
-            visibleGroups.length,
-            groups.length,
-          )
-        ) {
-          claim(event);
-          openCommandPalette({ open: "new-thread-in" });
-          return;
-        }
-        startNewLocal(event);
+        startNewFromContext(event, excludedEnvironmentIds);
       },
       "preview.toggle": (event) => {
         claim(event);

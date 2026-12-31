@@ -1,9 +1,10 @@
 import {
+  parseScopedProjectKey,
   scopedProjectKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -37,6 +38,7 @@ import {
   useQuietThreadShell,
 } from "../state/entities";
 import {
+  type ChatThreadActionContext,
   draftModelSelectionApplies,
   hasExplicitComposerModelSelection,
   resolveNewDraftStartFromOrigin,
@@ -493,6 +495,60 @@ export function resolveDefaultProjectRef(
     ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
+}
+
+/**
+ * Restricts automatic New-thread target selection to environments currently visible in the
+ * sidebar filter so hiding a machine never silently opens a draft on that hidden machine.
+ */
+export function filterNewThreadContextForVisibleEnvironments(input: {
+  readonly activeDraftThread: ChatThreadActionContext["activeDraftThread"];
+  readonly activeThread: ChatThreadActionContext["activeThread"];
+  readonly defaultProjectRef: ScopedProjectRef | null;
+  readonly defaultProjectFallbackReady: boolean;
+  readonly excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly projectOrder: readonly string[];
+  readonly lastUsedProjectKey: string | null;
+  readonly groupingSettings: ProjectGroupingSettings;
+}): Pick<ChatThreadActionContext, "activeDraftThread" | "activeThread" | "defaultProjectRef"> {
+  const { excludedEnvironmentIds } = input;
+  if (excludedEnvironmentIds.size === 0) {
+    return {
+      activeDraftThread: input.activeDraftThread,
+      activeThread: input.activeThread,
+      defaultProjectRef: input.defaultProjectRef,
+    };
+  }
+  const isVisible = (environmentId: EnvironmentId) => !excludedEnvironmentIds.has(environmentId);
+  const lastUsedEnvId =
+    input.lastUsedProjectKey === null
+      ? null
+      : (parseScopedProjectKey(input.lastUsedProjectKey)?.environmentId ?? null);
+  const visibleLastUsedKey =
+    lastUsedEnvId !== null && !isVisible(lastUsedEnvId) ? null : input.lastUsedProjectKey;
+  const fallbackReady = visibleLastUsedKey === null ? true : input.defaultProjectFallbackReady;
+  const defaultProjectRef =
+    input.defaultProjectRef !== null && isVisible(input.defaultProjectRef.environmentId)
+      ? input.defaultProjectRef
+      : resolveDefaultProjectRef(
+          input.projects.filter((project) => isVisible(project.environmentId)),
+          input.projectOrder,
+          visibleLastUsedKey,
+          fallbackReady,
+          input.groupingSettings,
+        );
+  return {
+    activeDraftThread:
+      input.activeDraftThread && isVisible(input.activeDraftThread.environmentId)
+        ? input.activeDraftThread
+        : null,
+    activeThread:
+      input.activeThread && isVisible(input.activeThread.environmentId)
+        ? input.activeThread
+        : undefined,
+    defaultProjectRef,
+  };
 }
 
 export function useHandleNewThread() {
