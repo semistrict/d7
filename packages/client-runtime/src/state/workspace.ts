@@ -213,7 +213,9 @@ export function createWorkspaceStatusDeadlineAtom(input: {
     if (!shouldShowWorkspaceConnectionStatus(state, get(input.quietSyncAtom))) return null;
     const reconnecting =
       (state.connectionState === "connecting" || state.connectionState === "reconnecting") &&
-      !state.connectingEnvironments.some((environment) => environment.awaitingApproval);
+      !state.connectingEnvironments.some(
+        (environment) => environment.awaitingApproval || environment.signInMissing,
+      );
     return reconnecting ? ENVIRONMENT_RECONNECT_WARNING_GRACE_MS : STATUS_SHOW_DELAY_MS;
   });
 
