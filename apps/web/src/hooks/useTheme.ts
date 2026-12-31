@@ -1,4 +1,5 @@
 import * as Function from "effect/Function";
+import type { CloudPreferences } from "@t3tools/contracts/settings";
 import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import * as Schema from "effect/Schema";
@@ -527,6 +528,43 @@ export function useRenderedAppearance() {
   return previewAppearance ?? resolvedTheme;
 }
 
+const themeWrites = new Set<() => void>();
+
+export function subscribeThemeWrites(listener: () => void) {
+  themeWrites.add(listener);
+  return () => themeWrites.delete(listener);
+}
+
+export function readCloudTheme(): Pick<CloudPreferences, "themeSelection"> {
+  const theme = window.localStorage.getItem(STORAGE_KEY);
+  if (
+    !theme &&
+    !window.localStorage.getItem(THEME_APPEARANCE_MODE_STORAGE_KEY) &&
+    !window.localStorage.getItem(THEME_HALVES_STORAGE_KEY)
+  )
+    return {};
+  return {
+    themeSelection: {
+      theme: theme ?? "system",
+      appearance: readAppearanceModePreference(theme ?? "system"),
+      ...readThemeHalvesRaw(),
+    },
+  };
+}
+
+export function applyCloudTheme(selection: NonNullable<CloudPreferences["themeSelection"]>) {
+  if (JSON.stringify(readCloudTheme().themeSelection) === JSON.stringify(selection)) return;
+  const { theme, appearance, ...halves } = selection;
+  writeThemePreference(theme);
+  writeAppearanceModePreference(appearance);
+  if (halves.light || halves.dark) {
+    window.localStorage.setItem(THEME_HALVES_STORAGE_KEY, JSON.stringify(halves));
+  } else {
+    window.localStorage.removeItem(THEME_HALVES_STORAGE_KEY);
+  }
+  refreshTheme();
+}
+
 export function setTheme(next: Theme): boolean {
   if (typeof window === "undefined") return false;
   try {
@@ -566,6 +604,7 @@ export function setTheme(next: Theme): boolean {
     suppressTransitions: true,
   });
   emitChange();
+  for (const listener of themeWrites) listener();
   return true;
 }
 
@@ -590,6 +629,7 @@ export function setAppearanceMode(nextAppearanceMode: ThemePreferenceMode): bool
   }
   applyTheme(readSnapshot(), { suppressTransitions: true });
   emitChange();
+  for (const listener of themeWrites) listener();
   return true;
 }
 
@@ -620,6 +660,7 @@ function setThemeHalf(appearance: ThemeAppearance, themeId: string | null): bool
   }
   applyTheme(readSnapshot(), { suppressTransitions: true });
   emitChange();
+  for (const listener of themeWrites) listener();
   return true;
 }
 
@@ -642,6 +683,7 @@ function clearThemeHalves(): boolean {
   }
   applyTheme(readSnapshot(), { suppressTransitions: true });
   emitChange();
+  for (const listener of themeWrites) listener();
   return true;
 }
 

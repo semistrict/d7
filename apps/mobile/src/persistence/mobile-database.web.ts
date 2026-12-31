@@ -1,3 +1,9 @@
+import {
+  mobileCloudPreferences,
+  mobilePreferencePatch,
+  queueCloudPreferences,
+  syncCloudPreferences,
+} from "@t3tools/client-runtime/cloud-preferences";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -21,7 +27,11 @@ export {
   type StoredPreferencesJson,
 };
 
-const PREFERENCES_STORAGE_KEY = "t3mobile:preferences:v2";
+const account = (globalThis as { __D7_RELAY__?: { accountId: string } }).__D7_RELAY__?.accountId;
+const LEGACY_PREFERENCES_KEY = "t3mobile:preferences:v2";
+const PREFERENCES_STORAGE_KEY = account
+  ? `d7:mobile:preferences:${account}`
+  : LEGACY_PREFERENCES_KEY;
 const CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
 
 const StoredPreferencesJsonCodec = Schema.fromJsonString(
@@ -30,8 +40,41 @@ const StoredPreferencesJsonCodec = Schema.fromJsonString(
     updatedAt: Schema.Number,
   }),
 );
+const encodePayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeStoredPreferences = Schema.decodeUnknownOption(StoredPreferencesJsonCodec);
 const encodeStoredPreferences = Schema.encodeUnknownOption(StoredPreferencesJsonCodec);
+
+function readPreferences() {
+  try {
+    const storage = globalThis.localStorage;
+    const raw = storage?.getItem(PREFERENCES_STORAGE_KEY);
+    if (account && raw === null) {
+      const legacy = storage.getItem(LEGACY_PREFERENCES_KEY);
+      if (legacy && Option.isSome(decodeStoredPreferences(legacy))) {
+        storage.setItem(PREFERENCES_STORAGE_KEY, legacy);
+        storage.removeItem(LEGACY_PREFERENCES_KEY);
+        return decodeStoredPreferences(legacy);
+      }
+    }
+    return decodeStoredPreferences(raw);
+  } catch {
+    return Option.none<StoredPreferencesJson>();
+  }
+}
+
+function parsePreferences(stored: Option.Option<StoredPreferencesJson>) {
+  return Option.isSome(stored) ? (JSON.parse(stored.value.payload) as Record<string, unknown>) : {};
+}
+
+function writePreferences(next: StoredPreferencesJson) {
+  const encoded = encodeStoredPreferences(next);
+  if (Option.isNone(encoded)) return;
+  try {
+    globalThis.localStorage?.setItem(PREFERENCES_STORAGE_KEY, encoded.value);
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 interface CacheEntry {
   readonly environmentId: EnvironmentId;
@@ -140,23 +183,44 @@ function makeWebDatabase() {
           : a.environmentId.localeCompare(b.environmentId),
       );
     }),
-    loadPreferencesJson: Effect.sync(() => {
+    loadPreferencesJson: Effect.promise(async () => {
+      const stored = readPreferences();
+      if (!account) return stored;
       try {
-        const raw = globalThis.localStorage?.getItem(PREFERENCES_STORAGE_KEY);
-        if (!raw) return Option.none();
-        return decodeStoredPreferences(raw);
+        const local = parsePreferences(stored);
+        const remote = await syncCloudPreferences(
+          account,
+          PREFERENCES_STORAGE_KEY,
+          mobileCloudPreferences(local),
+          true,
+        );
+        if (!remote) return readPreferences();
+        const next = {
+          payload: encodePayload({ ...local, ...mobilePreferencePatch(remote) }),
+          updatedAt: Option.getOrNull(stored)?.updatedAt ?? 0,
+        };
+        writePreferences(next);
+        return Option.some(next);
       } catch {
-        return Option.none();
+        return stored;
       }
     }),
     savePreferencesJson: Effect.fn("MobileDatabase.savePreferencesJson")((payload, updatedAt) =>
-      Effect.sync(() => {
-        const encoded = encodeStoredPreferences({ payload, updatedAt });
-        if (Option.isNone(encoded)) return;
+      Effect.promise(async () => {
+        const stored = readPreferences();
+        const next = { payload, updatedAt };
+        writePreferences(next);
+        if (!account) return;
         try {
-          globalThis.localStorage?.setItem(PREFERENCES_STORAGE_KEY, encoded.value);
+          const current = mobileCloudPreferences(parsePreferences(Option.some(next)));
+          queueCloudPreferences(
+            PREFERENCES_STORAGE_KEY,
+            current,
+            mobileCloudPreferences(parsePreferences(stored)),
+          );
+          await syncCloudPreferences(account, PREFERENCES_STORAGE_KEY, current, false);
         } catch {
-          // Ignore quota errors
+          // Storage may be unavailable in private browsing.
         }
       }),
     ),

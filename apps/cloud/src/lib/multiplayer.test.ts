@@ -8349,6 +8349,58 @@ it("does not reactivate removed members during forge sync, supports >100 members
   expect(removedCachedOrgs.some((entry) => entry.userId === "gh:domain_user")).toBe(false);
 });
 
+it("migrates account preferences once and keeps device and machine state out of browser sync", async () => {
+  const { UserProfileDO } = await import("../durable-objects/user-profile-do.ts");
+  const { alice } = await createTestOrgHarness();
+  const state = createDurableObjectState();
+  state.storage.sql.exec(
+    "CREATE TABLE client_preferences (name TEXT PRIMARY KEY, value_json TEXT NOT NULL)",
+  );
+  state.storage.sql.exec(
+    `INSERT INTO client_preferences VALUES ('wordWrap','false'), ('voiceMicrophone','"desk"'), ('cloud_machine_opt_out','true')`,
+  );
+  let ready = Promise.resolve();
+  Object.assign(state, {
+    blockConcurrencyWhile(fn: () => Promise<void>) {
+      ready = fn();
+      return ready;
+    },
+  });
+  const profile = new UserProfileDO(state, {} as AppEnv);
+  await ready;
+  const env = { USER_PROFILE_DO: { getByName: () => profile } } as unknown as AppEnv;
+  const request = (account: string) =>
+    new Request("https://d7.example/api/dockyard/preferences", {
+      method: "POST",
+      headers: { Origin: "https://d7.example", "X-D7-Account": account },
+      body: JSON.stringify({
+        seed: { wordWrap: true, language: "fr" },
+        voiceMicrophone: "other",
+        loadBalancingWeights: { pc: 3 },
+        cloud_machine_opt_out: false,
+        foldBackgroundUpdates: true,
+      }),
+    });
+  const session = { ...alice, sessionMethod: "browser-session-cookie" as const };
+  expect((await handleDockyardRoutes(request("other"), env, session))?.status).toBe(403);
+  expect((await handleDockyardRoutes(request(alice.userId), env, alice))?.status).toBe(403);
+  const response = await handleDockyardRoutes(request(alice.userId), env, session);
+  expect(await response?.json()).toEqual({
+    wordWrap: false,
+    language: "fr",
+    foldBackgroundUpdates: true,
+  });
+  await profile.clientPreferences({ wordWrap: true });
+  const reopened = new UserProfileDO(state, {} as AppEnv);
+  await ready;
+  expect(await reopened.clientPreferences({})).toEqual({
+    wordWrap: true,
+    language: "fr",
+    foldBackgroundUpdates: true,
+    cloud_machine_opt_out: true,
+  });
+});
+
 it("revokes logout sessions across all organizations and closes live WebSockets in every org", async () => {
   const { handleAuthRoutes } = await import("../http/auth-routes.ts");
   const { readSessionFromRequest, sealSessionCookie } = await import("./session.ts");

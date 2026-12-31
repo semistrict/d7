@@ -22,8 +22,10 @@ but its renderer follows the same boundary.
 
 ## Settings ownership
 
-Client preferences live in the current client; environment defaults and project overrides live on
-their owning server. An unavailable settings target must never fall back to another environment.
+Dockyard browser sessions sync portable preferences through the account's Lunora shard, across
+organizations. Device choices and pending edits stay in local storage. A linked machine has no
+access to account preferences. Environment defaults and project overrides live on their owning server.
+An unavailable settings target must never fall back to another environment.
 **All environments** is an explicit bulk edit of currently connected servers, not a durable global
 default or sync promise.
 

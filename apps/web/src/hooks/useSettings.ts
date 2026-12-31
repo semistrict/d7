@@ -49,7 +49,8 @@ import { environmentCatalog } from "~/connection/catalog";
 import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { useTheme } from "./useTheme";
+import { applyCloudTheme, readCloudTheme, subscribeThemeWrites, useTheme } from "./useTheme";
+import { dockyardRelay } from "~/cloud/publicConfig";
 import { type M, useMessages, msg } from "gt-react";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -122,6 +123,24 @@ export function subscribeClientSettingsHydration(listener: () => void): () => vo
   };
 }
 
+function applyPersistedSettings(settings: ClientSettings) {
+  if (settings.themeSelection && dockyardRelay()) applyCloudTheme(settings.themeSelection);
+  replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...settings });
+}
+
+function subscribeSettingsWrites() {
+  const unsubscribe = subscribeBrowserClientSettingsWrites(refreshClientSettingsFromOtherTab);
+  const unsubscribeTheme = dockyardRelay()
+    ? subscribeThemeWrites(() => {
+        void persistClientSettingsPatch(readCloudTheme());
+      })
+    : undefined;
+  return () => {
+    unsubscribeTheme?.();
+    unsubscribe();
+  };
+}
+
 async function hydrateClientSettings(): Promise<void> {
   if (clientSettingsHydrationStatus === "ready") {
     return;
@@ -143,11 +162,9 @@ async function hydrateClientSettings(): Promise<void> {
         return;
       }
       if (persistedSettings) {
-        replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+        applyPersistedSettings(persistedSettings);
       }
-      unsubscribeOtherTabClientSettings ??= subscribeBrowserClientSettingsWrites(
-        refreshClientSettingsFromOtherTab,
-      );
+      unsubscribeOtherTabClientSettings ??= subscribeSettingsWrites();
       setClientSettingsHydrationStatus("ready");
     } catch (error) {
       if (hydrationGeneration === clientSettingsHydrationGeneration) {
@@ -175,7 +192,7 @@ function refreshClientSettingsFromOtherTab(): void {
   void enqueueClientSettingsPersistence(async () => {
     const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
     if (persistedSettings) {
-      replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+      applyPersistedSettings(persistedSettings);
     }
   }).catch((error) => {
     console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} refresh failed`, {

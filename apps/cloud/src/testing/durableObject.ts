@@ -70,8 +70,23 @@ export function createDurableObjectState(): DurableObjectState & {
           const statement = db.prepare(query);
           const rows = statement.columns().length > 0 ? statement.all(...bindings) : [];
           if (statement.columns().length === 0) statement.run(...bindings);
-          return { toArray: () => rows };
+          return {
+            toArray: () => rows,
+            one: () => rows[0],
+            [Symbol.iterator]: () => rows[Symbol.iterator](),
+          };
         },
+      },
+      async transaction<A>(run: () => Promise<A>): Promise<A> {
+        db.exec("BEGIN");
+        try {
+          const result = await run();
+          db.exec("COMMIT");
+          return result;
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
       },
       transactionSync<A>(run: () => A): A {
         if (inTransaction) return run();

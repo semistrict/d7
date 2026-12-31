@@ -73,9 +73,20 @@ it("merges offline changes with D7 preferences without uploading other settings"
   const { syncBrowserPreferences } = await import("./clientPersistenceStorage");
   const first = await syncBrowserPreferences();
   expect(first?.loadBalancingEnabled).toBe(true);
-  await syncBrowserPreferences({ ...first!, loadBalancingEnabled: false });
+  await syncBrowserPreferences({
+    ...first!,
+    loadBalancingEnabled: false,
+    voiceMicrophone: "usb",
+    loadBalancingWeights: { local: 10 },
+    telemetryTier: "off",
+  });
   const merged = await syncBrowserPreferences();
-  expect(merged?.inAppNotificationsEnabled).toBe(false);
+  expect(merged).toMatchObject({
+    inAppNotificationsEnabled: false,
+    voiceMicrophone: "usb",
+    loadBalancingWeights: { local: 10 },
+    telemetryTier: "off",
+  });
   expect(fetchMock).toHaveBeenLastCalledWith(
     "/api/dockyard/preferences",
     expect.objectContaining({
