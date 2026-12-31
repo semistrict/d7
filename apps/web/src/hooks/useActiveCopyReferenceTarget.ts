@@ -24,6 +24,7 @@ import {
 import {
   ISSUES_PANEL_REF,
   PULL_REQUESTS_PANEL_REF,
+  WORKSTREAM_PANEL_ENVIRONMENT_ID,
   selectActiveRightPanelSurface,
   useRightPanelStore,
 } from "../rightPanelStore";
@@ -59,7 +60,8 @@ export interface UseActiveCopyReferenceTargetInput {
 function isSentinelPanelEnvironmentId(environmentId: EnvironmentId): boolean {
   return (
     environmentId === PULL_REQUESTS_PANEL_REF.environmentId ||
-    environmentId === ISSUES_PANEL_REF.environmentId
+    environmentId === ISSUES_PANEL_REF.environmentId ||
+    environmentId === WORKSTREAM_PANEL_ENVIRONMENT_ID
   );
 }
 

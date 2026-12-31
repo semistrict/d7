@@ -7,11 +7,13 @@ import { createMemoryStorage } from "./lib/storage";
 import {
   hostRightPanel,
   isPreviewFileSurface,
+  isWorkstreamPanelRef,
   migratePersistedRightPanelState,
   openPanelInPlace,
   pullRequestSurface,
   pullRequestSurfaceId,
   withPullRequestUrlHost,
+  workstreamPanelRef,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadPanelOpen,
@@ -1152,5 +1154,32 @@ describe("rightPanelStore", () => {
       "diff",
       "file:src/next.ts",
     ]);
+  });
+
+  it("keeps workstream inline PR panels scoped per workstream and session-only", async () => {
+    const wsA = workstreamPanelRef("ws-alpha");
+    const wsB = workstreamPanelRef("ws-beta");
+    expect(isWorkstreamPanelRef(wsA)).toBe(true);
+    expect(isWorkstreamPanelRef(refA)).toBe(false);
+
+    useRightPanelStore.getState().openPullRequest(wsA, {
+      environmentId: "env-1",
+      projectId: "project-a",
+      repository: "semistrict/d7",
+      number: 42,
+    });
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, wsA),
+    ).toMatchObject({ kind: "pull-request", number: 42 });
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, wsB),
+    ).toBeNull();
+
+    await reloadRightPanelStore();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, wsA)).toEqual({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
   });
 });

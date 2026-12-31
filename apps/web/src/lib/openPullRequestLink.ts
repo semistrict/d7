@@ -318,11 +318,16 @@ export function startDeferredChangeRequestLinkOpen(panel?: ScopedThreadRef): () 
   return () => isLatestOpen() && window.location.href === location && isPanelUnchanged();
 }
 
-export function useOpenPrLink(threadRef?: ScopedThreadRef) {
+export function useOpenPrLink(threadRef?: ScopedThreadRef, panelRef?: ScopedThreadRef) {
   const m = useMessages();
-  const openChangeRequest = useOpenChangeRequestLink(threadRef);
+  const openChangeRequest = useOpenChangeRequestLink(threadRef, panelRef);
   const openLink = useOpenLink(threadRef);
-  return (event: MouseEvent<HTMLElement>, prUrl: string, targetThreadRef?: ScopedThreadRef) => {
+  return (
+    event: MouseEvent<HTMLElement>,
+    prUrl: string,
+    targetThreadRef?: ScopedThreadRef,
+    targetEnvironmentId?: EnvironmentId,
+  ) => {
     if (event.button > 1) return false;
     event.stopPropagation();
     const openInBrowser = shouldOpenPullRequestExternally(event);
@@ -332,7 +337,8 @@ export function useOpenPrLink(threadRef?: ScopedThreadRef) {
     if (openInBrowser && isAnchor) return false;
 
     event.preventDefault();
-    if (!openInBrowser && openChangeRequest(event, prUrl, targetThreadRef)) return true;
+    if (!openInBrowser && openChangeRequest(event, prUrl, targetThreadRef, targetEnvironmentId))
+      return true;
 
     void openLink(prUrl, { event, threadRef: targetThreadRef }).catch((error: unknown) => {
       console.error(error);

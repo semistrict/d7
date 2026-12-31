@@ -165,14 +165,26 @@ export const ISSUES_PANEL_REF = scopeThreadRef(
   ThreadId.make("issues-panel"),
 );
 
+export const WORKSTREAM_PANEL_ENVIRONMENT_ID = EnvironmentId.make("workstream-panel");
+
+/** Per-workstream panel ref so each workstream keeps its own inline PR tabs for the session. */
+export function workstreamPanelRef(workstreamId: string): ScopedThreadRef {
+  return scopeThreadRef(WORKSTREAM_PANEL_ENVIRONMENT_ID, ThreadId.make(workstreamId));
+}
+
+export function isWorkstreamPanelRef(ref: ScopedThreadRef): boolean {
+  return ref.environmentId === WORKSTREAM_PANEL_ENVIRONMENT_ID;
+}
+
 /**
- * The pull-request, issues and workflows pages' shared panels are session
- * state: reopening the app should show the list, not last session's tabs and detail fetches.
+ * The pull-request, issues, workflows and workstream pages' shared panels are session
+ * state: reopening the app should show the page, not last session's tabs and detail fetches.
  */
 const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
   threadKey.endsWith(":issues-panel") ||
-  threadKey.endsWith(":workflows-panel");
+  threadKey.endsWith(":workflows-panel") ||
+  threadKey.startsWith(`${WORKSTREAM_PANEL_ENVIRONMENT_ID}:`);
 
 export interface ThreadRightPanelState {
   isOpen: boolean;

@@ -1,6 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { useContext } from "react";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import ChatMarkdown from "../../ChatMarkdown";
+import { WorkstreamPanelRefContext } from "./WorkstreamPullRequestPanel";
 
 const WORKSTREAM_MARKDOWN_EXTENSIONS: MarkdownExtensions = {
   userMessage: true,
@@ -25,12 +27,14 @@ export function WorkstreamMarkdown({
   readonly environmentId?: EnvironmentId | undefined;
   readonly className?: string | undefined;
 }) {
+  const workstreamPanelRef = useContext(WorkstreamPanelRefContext);
   if (!text) return null;
   return (
     <ChatMarkdown
       text={text}
       cwd={undefined}
       environmentId={environmentId}
+      pullRequestPanelRef={workstreamPanelRef ?? undefined}
       inline={inline}
       lineBreaks={!inline}
       parseRawHtml={false}

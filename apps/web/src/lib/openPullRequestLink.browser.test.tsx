@@ -39,9 +39,9 @@ vi.mock("../state/server", async (original) => {
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
-import { useRightPanelStore } from "../rightPanelStore";
+import { useRightPanelStore, workstreamPanelRef } from "../rightPanelStore";
 import { useDiffPanelStore } from "../diffPanelStore";
-import { useOpenChangeRequestLink } from "./openPullRequestLink";
+import { useOpenChangeRequestLink, useOpenPrLink } from "./openPullRequestLink";
 
 const environmentId = EnvironmentId.make("local");
 const threadRef = scopeThreadRef(environmentId, ThreadId.make("thread"));
@@ -83,6 +83,20 @@ function ThreadPullRequestLink() {
   return (
     <a href={pullRequestUrl} onClick={(event) => open(event, pullRequestUrl)}>
       Pull request
+    </a>
+  );
+}
+
+function WorkstreamPullRequestLink({ workstreamId }: { workstreamId: string }) {
+  const openPrLink = useOpenPrLink(undefined, workstreamPanelRef(workstreamId));
+  return (
+    <a
+      href={pullRequestUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(event) => openPrLink(event, pullRequestUrl)}
+    >
+      Workstream pull request
     </a>
   );
 }
@@ -158,6 +172,31 @@ it("opens a thread's pull request beside it when its project is a folder with no
   expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)]).toMatchObject({
     isOpen: true,
     surfaces: [{ kind: "pull-request", projectId: "project", number: 86 }],
+  });
+  expect(state.openLink).not.toHaveBeenCalled();
+});
+
+it("opens a workstream pull request link inline in that workstream's right panel", async () => {
+  setup();
+  const wsPanelRef = workstreamPanelRef("ws_123");
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <WorkstreamPullRequestLink workstreamId="ws_123" />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("link", { name: "Workstream pull request" }).click();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(wsPanelRef)]).toMatchObject({
+    isOpen: true,
+    surfaces: [
+      {
+        kind: "pull-request",
+        environmentId: "local",
+        projectId: "project",
+        repository: "effect-ts/effect",
+        number: 86,
+        url: pullRequestUrl,
+      },
+    ],
   });
   expect(state.openLink).not.toHaveBeenCalled();
 });

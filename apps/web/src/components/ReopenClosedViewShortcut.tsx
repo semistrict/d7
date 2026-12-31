@@ -33,6 +33,7 @@ import {
 import {
   ISSUES_PANEL_REF,
   PULL_REQUESTS_PANEL_REF,
+  isWorkstreamPanelRef,
   selectActiveRightPanel,
   selectSelectedRightPanelSurface,
   selectThreadRightPanelState,
@@ -181,7 +182,7 @@ export function ReopenClosedViewShortcut() {
           panel,
         };
       }
-      if (isGlobalPullRequests(ref) || isGlobalIssues(ref)) {
+      if (isGlobalPullRequests(ref) || isGlobalIssues(ref) || isWorkstreamPanelRef(ref)) {
         return {
           environmentKnown: true,
           catalogReady: true,
@@ -237,6 +238,7 @@ export function ReopenClosedViewShortcut() {
         if (
           isGlobalPullRequests(ref) ||
           isGlobalIssues(ref) ||
+          isWorkstreamPanelRef(ref) ||
           ownerFamilies.has(key) ||
           readThreadShell(ref) !== null ||
           useComposerDraftStore.getState().getDraftThreadByRef(ref) !== null
@@ -258,11 +260,15 @@ export function ReopenClosedViewShortcut() {
     const ref = restore.threadRef;
     const globalPullRequests = isGlobalPullRequests(ref);
     const globalIssues = isGlobalIssues(ref);
+    const workstreamPanel = isWorkstreamPanelRef(ref);
     const workflowRun =
       restore.kind === "panel-tab" && restore.surface.kind === "workflow-run"
         ? restore.surface
         : null;
-    const thread = globalPullRequests || globalIssues || workflowRun ? null : readThreadShell(ref);
+    const thread =
+      globalPullRequests || globalIssues || workstreamPanel || workflowRun
+        ? null
+        : readThreadShell(ref);
     if (!workflowRun) {
       const owner = thread ?? drafts.getDraftThreadByRef(ref) ?? familyRow(ownerFamilies, ref);
       const project = owner
@@ -286,6 +292,11 @@ export function ReopenClosedViewShortcut() {
       destination = linkOptions({
         to: "/workflows",
         search: { env: workflowRun.environmentId, run: workflowRun.runId },
+      });
+    } else if (workstreamPanel) {
+      destination = linkOptions({
+        to: "/workstreams/$workstreamId",
+        params: { workstreamId: ref.threadId },
       });
     } else if (globalPullRequests || globalIssues) {
       const selected = selectSelectedRightPanelSurface(

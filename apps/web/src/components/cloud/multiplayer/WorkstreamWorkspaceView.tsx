@@ -86,17 +86,32 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
+import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef, useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
+import { useRightPanelSheetLayout } from "~/hooks/useRightPanelSheetLayout";
+import { shortcutLabelForCommand } from "~/keybindings";
 import type { DockyardContext } from "~/lib/dockyardApi";
+import {
+  selectSelectedRightPanelSurface,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+  workstreamPanelRef,
+} from "~/rightPanelStore";
 import { useProjects, useQuietThreadShells } from "~/state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
+import {
+  useConnectedEnvironmentIds,
+  usePrimaryEnvironmentId,
+  usePullRequestsSupported,
+} from "~/state/environments";
 import { projectsEnsureScratchCommand } from "~/state/orchestration";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
+import { PanelLayoutControls } from "../../chat/PanelLayoutControls";
 import { DockyardMemberAvatar, formatDockyardMemberLabel } from "../DockyardMemberAvatar";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { DOCKYARD_SIGN_IN_TARGET, useDockyardSignInOffered } from "../DockyardSignInLink";
@@ -209,6 +224,10 @@ import { WorkstreamActionsMenu } from "./WorkstreamActionsMenu";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
 import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
+import {
+  WorkstreamPanelRefContext,
+  WorkstreamPullRequestPanel,
+} from "./WorkstreamPullRequestPanel";
 import {
   hasCustomWorkstreamThreadDefaults,
   WorkstreamThreadDefaultsDialog,
@@ -1908,6 +1927,60 @@ export function WorkstreamWorkspaceView({
   const handleNewThread = useNewThreadHandler();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const pullRequestsSupported = usePullRequestsSupported();
+  const useSheetLayout = useRightPanelSheetLayout();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const rightPanelRef = pullRequestsSupported ? workstreamPanelRef(workstreamId) : null;
+  const rightPanelState = useRightPanelStore((state) =>
+    selectThreadRightPanelState(state.byThreadKey, rightPanelRef),
+  );
+  const selectedRightPanelSurface = useRightPanelStore((state) =>
+    selectSelectedRightPanelSurface(state.byThreadKey, rightPanelRef),
+  );
+  const selectedPullRequestSurface =
+    selectedRightPanelSurface?.kind === "pull-request" ? selectedRightPanelSurface : null;
+  const rightPanelOpen = rightPanelState.isOpen && selectedPullRequestSurface !== null;
+  const [maximizedWorkstreamId, setMaximizedWorkstreamId] = useState<string | null>(null);
+  if (!rightPanelOpen && maximizedWorkstreamId !== null) setMaximizedWorkstreamId(null);
+  const rightPanelMaximized =
+    rightPanelOpen && !useSheetLayout && maximizedWorkstreamId === workstreamId;
+  const toggleRightPanel = () => {
+    if (rightPanelRef === null) return;
+    if (rightPanelState.isOpen) {
+      useRightPanelStore.getState().close(rightPanelRef);
+      return;
+    }
+    if (selectedPullRequestSurface === null) return;
+    useRightPanelStore.getState().show(rightPanelRef);
+  };
+  const toggleRightPanelMaximized = () => {
+    if (rightPanelOpen) {
+      setMaximizedWorkstreamId((current) => (current === workstreamId ? null : workstreamId));
+      return;
+    }
+    if (selectedPullRequestSurface === null || rightPanelRef === null) return;
+    useRightPanelStore.getState().show(rightPanelRef);
+    setMaximizedWorkstreamId(workstreamId);
+  };
+  const panelToggleControls = (
+    <PanelLayoutControls
+      showTerminalControl={false}
+      showThreadPanelControl={false}
+      terminalAvailable={false}
+      terminalOpen={false}
+      terminalShortcutLabel={null}
+      threadPanelOpen={false}
+      threadPanelPresentation="inline"
+      threadPanelShortcutLabel={null}
+      onToggleThreadPanel={() => undefined}
+      rightPanelAvailable={selectedPullRequestSurface !== null}
+      rightPanelOpen={rightPanelOpen}
+      rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
+      rightPanelUnavailableLabel={gt`Select a pull request first`}
+      onToggleTerminal={() => undefined}
+      onToggleRightPanel={toggleRightPanel}
+    />
+  );
   const runEnsureScratch = useAtomCommand(projectsEnsureScratchCommand, { reportFailure: false });
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -2801,1704 +2874,1805 @@ export function WorkstreamWorkspaceView({
   }
 
   return (
-    <SidebarInset className="flex h-dvh min-w-0 flex-col">
-      <WorkspacePageHeader
-        electron={isElectron}
-        className="@container/workstream-header border-b border-border/60"
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <WorkstreamAvatar
-            workstream={workstream ?? { id: workstreamId }}
-            size={18}
-            className="size-4.5"
-          />
-          {editingTitle && workstream ? (
-            <form
-              onSubmit={(event) => void handleSaveTitle(event)}
-              className="flex min-w-0 flex-1 items-center gap-1.5"
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      <WorkstreamPanelRefContext value={rightPanelRef}>
+        <div className="relative flex min-h-0 flex-1">
+          <div
+            inert={rightPanelMaximized}
+            className={cn(
+              "flex min-h-0 min-w-0 flex-col overflow-x-hidden bg-background",
+              rightPanelMaximized ? "w-0 flex-none" : "flex-1",
+            )}
+          >
+            <WorkspacePageHeader
+              electron={isElectron}
+              reserveNativeControls={!rightPanelOpen || useSheetLayout}
+              className="@container/workstream-header border-b border-border/60"
             >
-              <div className="min-w-0 max-w-sm flex-1">
-                <Input
-                  size="compact"
-                  autoFocus
-                  aria-label={gt`Workstream title`}
-                  value={titleDraft}
-                  onChange={(event) => setTitleDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setEditingTitle(false);
-                    }
-                  }}
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <WorkstreamAvatar
+                  workstream={workstream ?? { id: workstreamId }}
+                  size={18}
+                  className="size-4.5"
                 />
-              </div>
-              <Button
-                type="submit"
-                size="xs"
-                disabled={savingTitle || titleDraft.trim().length === 0}
-                aria-busy={savingTitle}
-              >
-                {savingTitle ? <Spinner size="xs" /> : <CheckIcon />}
-                <T>Save</T>
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={savingTitle}
-                onClick={() => setEditingTitle(false)}
-              >
-                <T>Cancel</T>
-              </Button>
-            </form>
-          ) : (
-            <>
-              <button
-                type="button"
-                disabled={!workstream}
-                onClick={() => {
-                  if (!workstream) return;
-                  setTitleDraft(workstream.title);
-                  setEditingTitle(true);
-                }}
-                className="group inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              >
-                <h1 className="min-w-0 truncate text-sm font-semibold text-foreground group-hover:underline">
-                  {workstream?.title ?? gt`Workstream`}
-                </h1>
-                {workstream ? (
-                  <PencilIcon
-                    aria-label={gt`Rename workstream`}
-                    className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-                  />
-                ) : null}
-              </button>
-              {workstream?.teamSlug ? (
-                <span className="hidden shrink-0 @[30rem]/workstream-header:inline-flex">
-                  <Badge variant="secondary" size="sm">
-                    @{workstream.teamSlug}
-                  </Badge>
-                </span>
-              ) : null}
-            </>
-          )}
-        </div>
-        <div
-          className={cn(
-            "flex shrink-0 items-center gap-1.5 @[34rem]/workstream-header:gap-2",
-            editingTitle && "hidden sm:flex",
-          )}
-        >
-          <span className="hidden @[34rem]/workstream-header:inline-flex">
-            <PeerAvatarStack peers={peers} size="sm" />
-          </span>
-          {context && workstream ? (
-            <WorkstreamParticipantsPopover
-              context={context}
-              workstream={workstream}
-              peers={peers}
-            />
-          ) : null}
-          {workstream ? (
-            <>
-              <div className="hidden w-28 @[34rem]/workstream-header:block">
-                <Select
-                  value={workstream.status}
-                  disabled={updatingStatus}
-                  onValueChange={(value) => {
-                    if (value) void handleWorkstreamStatusChange(value as WorkstreamStatus);
-                  }}
-                >
-                  <SelectTrigger size="xs">
-                    <SelectValue>
-                      {workstream.status === "active" ? (
-                        <T>Active</T>
-                      ) : workstream.status === "paused" ? (
-                        <T>Paused</T>
-                      ) : workstream.status === "completed" ? (
-                        <T>Completed</T>
-                      ) : (
-                        <T>Archived</T>
-                      )}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="active">
-                      <T>Active</T>
-                    </SelectItem>
-                    <SelectItem value="paused">
-                      <T>Paused</T>
-                    </SelectItem>
-                    <SelectItem value="completed">
-                      <T>Completed</T>
-                    </SelectItem>
-                    <SelectItem value="archived">
-                      <T>Archived</T>
-                    </SelectItem>
-                  </SelectPopup>
-                </Select>
-              </div>
-              <WorkstreamActionsMenu
-                workstream={workstream}
-                updatingStatus={updatingStatus}
-                onStatusChange={(next) => void handleWorkstreamStatusChange(next)}
-                onOpenThreadDefaults={() => setThreadDefaultsOpen(true)}
-                onOpenFullNewThread={() => void handleStartNewThread()}
-                onDelete={() => void handleDeleteWorkstream()}
-              />
-            </>
-          ) : null}
-        </div>
-      </WorkspacePageHeader>
-
-      {visibleWorkstream ? (
-        <div
-          data-workstream-controls-bar="true"
-          className="shrink-0 border-b border-border/60 bg-background"
-        >
-          <div className="mx-auto flex w-full max-w-4xl flex-col gap-2 px-3 pt-3 pb-2 sm:px-6">
-            <div data-workstream-search-bar="true" className="flex items-center gap-1.5">
-              <div className="min-w-0 flex-1">
-                <InputGroup>
-                  <InputGroupAddon align="inline-start">
-                    <SearchIcon aria-hidden="true" />
-                  </InputGroupAddon>
-                  <InputGroupInput
-                    size="compact"
-                    type="search"
-                    data-workstream-search="true"
-                    data-workstream-task-search="true"
-                    aria-label={gt`Search workstream`}
-                    placeholder={gt`Search workstream…`}
-                    value={searchQuery}
-                    onChange={(event) => updateFilters({ searchQuery: event.target.value })}
-                  />
-                  {showSearchClearAction ? (
-                    <InputGroupAddon align="inline-end">
-                      {activeTabMatchCounts ? (
-                        <span
-                          data-workstream-filter-count="true"
-                          className="whitespace-nowrap text-2xs text-muted-foreground tabular-nums"
-                        >
-                          <T>
-                            <Var>{activeTabMatchCounts.matched}</Var> of{" "}
-                            <Var>{activeTabMatchCounts.total}</Var>
-                          </T>
-                        </span>
-                      ) : null}
-                      <SharedTooltipTrigger
-                        label={searchQuery.length > 0 ? <T>Clear search</T> : <T>Clear filters</T>}
-                        render={
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            data-workstream-clear-search="true"
-                            aria-label={
-                              searchQuery.length > 0 ? gt`Clear search` : gt`Clear filters`
-                            }
-                            onClick={handleClearSearchOrFilters}
-                          >
-                            <XIcon />
-                          </Button>
-                        }
-                      />
-                    </InputGroupAddon>
-                  ) : null}
-                </InputGroup>
-              </div>
-              <Menu>
-                <SharedTooltipTrigger
-                  label={
-                    activeTabDropdownFilterCount > 0 ? (
-                      <T>
-                        Filters (<Var>{activeTabDropdownFilterCount}</Var> active)
-                      </T>
-                    ) : (
-                      <T>Filters</T>
-                    )
-                  }
-                  render={
-                    <MenuTrigger
-                      render={
-                        <Button
-                          type="button"
-                          size="icon-sm"
-                          variant={activeTabDropdownFilterCount > 0 ? "secondary" : "outline"}
-                          data-workstream-filter-trigger="true"
-                          aria-label={
-                            activeTabDropdownFilterCount > 0
-                              ? gt`Filters (${{ count: activeTabDropdownFilterCount }} active)`
-                              : gt`Filters`
+                {editingTitle && workstream ? (
+                  <form
+                    onSubmit={(event) => void handleSaveTitle(event)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5"
+                  >
+                    <div className="min-w-0 max-w-sm flex-1">
+                      <Input
+                        size="compact"
+                        autoFocus
+                        aria-label={gt`Workstream title`}
+                        value={titleDraft}
+                        onChange={(event) => setTitleDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            setEditingTitle(false);
                           }
+                        }}
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      size="xs"
+                      disabled={savingTitle || titleDraft.trim().length === 0}
+                      aria-busy={savingTitle}
+                    >
+                      {savingTitle ? <Spinner size="xs" /> : <CheckIcon />}
+                      <T>Save</T>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={savingTitle}
+                      onClick={() => setEditingTitle(false)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!workstream}
+                      onClick={() => {
+                        if (!workstream) return;
+                        setTitleDraft(workstream.title);
+                        setEditingTitle(true);
+                      }}
+                      className="group inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <h1 className="min-w-0 truncate text-sm font-semibold text-foreground group-hover:underline">
+                        {workstream?.title ?? gt`Workstream`}
+                      </h1>
+                      {workstream ? (
+                        <PencilIcon
+                          aria-label={gt`Rename workstream`}
+                          className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
                         />
-                      }
-                    />
-                  }
-                >
-                  <span className="relative flex shrink-0 items-center justify-center">
-                    <ListFilterIcon />
-                    {activeTabDropdownFilterCount > 0 ? (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute -top-1.5 -right-1.5 grid min-w-3.5 place-items-center rounded-full bg-primary px-0.5 text-3xs font-semibold leading-3.5 text-primary-foreground tabular-nums"
-                      >
-                        {activeTabDropdownFilterCount}
+                      ) : null}
+                    </button>
+                    {workstream?.teamSlug ? (
+                      <span className="hidden shrink-0 @[30rem]/workstream-header:inline-flex">
+                        <Badge variant="secondary" size="sm">
+                          @{workstream.teamSlug}
+                        </Badge>
                       </span>
                     ) : null}
-                  </span>
-                </SharedTooltipTrigger>
-                <MenuPopup align="end" data-workstream-filter-menu="true">
-                  {activeTab === "tasks" ? (
-                    <>
-                      <MenuSub>
-                        <MenuSubTrigger data-workstream-task-priority-filter="true">
-                          <TaskPriorityIcon
-                            priority={
-                              selectedTaskPriorityList.length === 1
-                                ? selectedTaskPriorityList[0]!
-                                : "none"
-                            }
-                          />
-                          <span className="flex-1">
-                            <T>Priority</T>
-                          </span>
-                          {selectedTaskPriorityList.length > 0 ? (
-                            <MenuItemDetail>
-                              {selectedTaskPriorityList.length === 1 ? (
-                                <TaskPriorityLabel priority={selectedTaskPriorityList[0]!} />
-                              ) : (
-                                selectedTaskPriorityList.length
-                              )}
-                            </MenuItemDetail>
-                          ) : null}
-                        </MenuSubTrigger>
-                        <MenuSubPopup>
-                          {WORKSTREAM_TASK_PRIORITY_FILTER_OPTIONS.map((option) => (
-                            <MenuCheckboxItem
-                              key={option}
-                              checked={selectedTaskPriorities.has(option)}
-                              onCheckedChange={() => toggleTaskPriorityFilter(option)}
-                            >
-                              <span className="flex items-center gap-2">
-                                <TaskPriorityIcon priority={option} />
-                                <span className="flex-1">
-                                  <TaskPriorityLabel priority={option} />
-                                </span>
-                                <MenuItemDetail>{taskPriorityCounts[option]}</MenuItemDetail>
-                              </span>
-                            </MenuCheckboxItem>
-                          ))}
-                          {selectedTaskPriorities.size > 0 ? (
-                            <>
-                              <MenuSeparator />
-                              <MenuItem onClick={() => updateFilters({ priorities: [] })}>
-                                <XIcon />
-                                <T>Clear priority filter</T>
-                              </MenuItem>
-                            </>
-                          ) : null}
-                        </MenuSubPopup>
-                      </MenuSub>
-
-                      <MenuSub>
-                        <MenuSubTrigger data-workstream-task-status-filter="true">
-                          <CircleDashedIcon />
-                          <span className="flex-1">
-                            <T>Status</T>
-                          </span>
-                          {selectedTaskStatusList.length > 0 ? (
-                            <MenuItemDetail>
-                              {selectedTaskStatusList.length === 1 ? (
-                                <TaskStatusLabel status={selectedTaskStatusList[0]!} />
-                              ) : (
-                                selectedTaskStatusList.length
-                              )}
-                            </MenuItemDetail>
-                          ) : null}
-                        </MenuSubTrigger>
-                        <MenuSubPopup>
-                          {WORKSTREAM_TASK_STATUS_OPTIONS.map((option) => (
-                            <MenuCheckboxItem
-                              key={option}
-                              checked={selectedTaskStatuses.has(option)}
-                              onCheckedChange={() => toggleTaskStatusFilter(option)}
-                            >
-                              <span className="flex items-center gap-2">
-                                <span className="flex-1">
-                                  <TaskStatusLabel status={option} />
-                                </span>
-                                <MenuItemDetail>{taskStatusCounts[option]}</MenuItemDetail>
-                              </span>
-                            </MenuCheckboxItem>
-                          ))}
-                          {selectedTaskStatuses.size > 0 ? (
-                            <>
-                              <MenuSeparator />
-                              <MenuItem onClick={() => updateFilters({ statuses: [] })}>
-                                <XIcon />
-                                <T>Clear status filter</T>
-                              </MenuItem>
-                            </>
-                          ) : null}
-                        </MenuSubPopup>
-                      </MenuSub>
-
-                      {hasAnyProjectOptions ? (
-                        <MenuSub>
-                          <MenuSubTrigger data-workstream-task-project-filter="true">
-                            <FolderGit2Icon />
-                            <span className="flex-1">
-                              <T>Project</T>
-                            </span>
-                            {selectedTaskProjectList.length > 0 ? (
-                              <MenuItemDetail>
-                                {selectedTaskProjectList.length === 1 ? (
-                                  selectedTaskProjectList[0] === "none" ? (
-                                    <T>No project</T>
-                                  ) : (
-                                    <span className="max-w-28 truncate font-mono">
-                                      {selectedTaskProjectList[0]}
-                                    </span>
-                                  )
-                                ) : (
-                                  selectedTaskProjectList.length
-                                )}
-                              </MenuItemDetail>
-                            ) : null}
-                          </MenuSubTrigger>
-                          <MenuSubPopup>
-                            {projectFacets.projects.map((facet) => (
-                              <MenuCheckboxItem
-                                key={facet.repo}
-                                checked={selectedTaskProjectsLower.has(facet.repo.toLowerCase())}
-                                onCheckedChange={() => toggleTaskProjectFilter(facet.repo)}
-                              >
-                                <span className="flex items-center gap-2">
-                                  <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                                  <span className="max-w-44 flex-1 truncate font-mono">
-                                    {facet.repo}
-                                  </span>
-                                  <MenuItemDetail>{facet.count}</MenuItemDetail>
-                                </span>
-                              </MenuCheckboxItem>
-                            ))}
-                            <MenuSeparator />
-                            <MenuCheckboxItem
-                              checked={selectedTaskProjectsLower.has("none")}
-                              onCheckedChange={() => toggleTaskProjectFilter("none")}
-                            >
-                              <span className="flex items-center gap-2">
-                                <span className="flex-1">
-                                  <T>No project</T>
-                                </span>
-                                <MenuItemDetail>{projectFacets.unassignedCount}</MenuItemDetail>
-                              </span>
-                            </MenuCheckboxItem>
-                            {selectedTaskProjectRepos.size > 0 ? (
-                              <>
-                                <MenuSeparator />
-                                <MenuItem onClick={() => updateFilters({ projectRepos: [] })}>
-                                  <XIcon />
-                                  <T>Clear project filter</T>
-                                </MenuItem>
-                              </>
-                            ) : null}
-                          </MenuSubPopup>
-                        </MenuSub>
-                      ) : null}
-
-                      {hasAnyTagOptions ? (
-                        <MenuSub>
-                          <MenuSubTrigger data-workstream-task-tag-filter="true">
-                            <TagIcon />
-                            <span className="flex-1">
-                              <T>Tags</T>
-                            </span>
-                            {selectedTaskTagList.length > 0 ? (
-                              <MenuItemDetail>
-                                {selectedTaskTagList.length === 1
-                                  ? selectedTaskTagList[0]
-                                  : selectedTaskTagList.length}
-                              </MenuItemDetail>
-                            ) : null}
-                          </MenuSubTrigger>
-                          <MenuSubPopup>
-                            {tagFacets.freeform.length > 0 ? (
-                              <MenuGroup>
-                                {tagFacets.keyGroups.length > 0 ? (
-                                  <MenuGroupLabel>
-                                    <T>Tags</T>
-                                  </MenuGroupLabel>
-                                ) : null}
-                                {tagFacets.freeform.map((facet) => (
-                                  <MenuCheckboxItem
-                                    key={facet.tag}
-                                    checked={selectedTaskTagsLower.has(facet.tag.toLowerCase())}
-                                    onCheckedChange={() => toggleTaskTagFilter(facet.tag)}
-                                  >
-                                    <span className="flex items-center gap-2">
-                                      <span className="max-w-44 flex-1 truncate">{facet.tag}</span>
-                                      <MenuItemDetail>{facet.count}</MenuItemDetail>
-                                    </span>
-                                  </MenuCheckboxItem>
-                                ))}
-                              </MenuGroup>
-                            ) : null}
-                            {tagFacets.keyGroups.map((group, groupIndex) => {
-                              const wildcardFilter = `${group.key}:*`;
-                              return (
-                                <MenuGroup key={group.key}>
-                                  {groupIndex > 0 || tagFacets.freeform.length > 0 ? (
-                                    <MenuSeparator />
-                                  ) : null}
-                                  <MenuGroupLabel>{group.key}</MenuGroupLabel>
-                                  {group.values.length > 1 ? (
-                                    <MenuCheckboxItem
-                                      checked={selectedTaskTagsLower.has(
-                                        wildcardFilter.toLowerCase(),
-                                      )}
-                                      onCheckedChange={() => toggleTaskTagFilter(wildcardFilter)}
-                                    >
-                                      <span className="flex items-center gap-2">
-                                        <span className="flex-1 text-muted-foreground">
-                                          <T>
-                                            Any <Var>{group.key}</Var>
-                                          </T>
-                                        </span>
-                                        <MenuItemDetail>{group.count}</MenuItemDetail>
-                                      </span>
-                                    </MenuCheckboxItem>
-                                  ) : null}
-                                  {group.values.map((entry) => (
-                                    <MenuCheckboxItem
-                                      key={entry.tag}
-                                      checked={selectedTaskTagsLower.has(entry.tag.toLowerCase())}
-                                      onCheckedChange={() => toggleTaskTagFilter(entry.tag)}
-                                    >
-                                      <span className="flex items-center gap-2">
-                                        <span className="max-w-44 flex-1 truncate">
-                                          {entry.value}
-                                        </span>
-                                        <MenuItemDetail>{entry.count}</MenuItemDetail>
-                                      </span>
-                                    </MenuCheckboxItem>
-                                  ))}
-                                </MenuGroup>
-                              );
-                            })}
-                            {selectedTaskTags.size > 0 ? (
-                              <>
-                                <MenuSeparator />
-                                <MenuItem onClick={() => updateFilters({ tags: [] })}>
-                                  <XIcon />
-                                  <T>Clear tag filter</T>
-                                </MenuItem>
-                              </>
-                            ) : null}
-                          </MenuSubPopup>
-                        </MenuSub>
-                      ) : null}
-
-                      {hasActiveTaskDropdownFilters ? (
-                        <>
-                          <MenuSeparator />
-                          <MenuItem onClick={clearTaskDropdownFilters}>
-                            <XIcon />
-                            <T>Clear filters</T>
-                          </MenuItem>
-                        </>
-                      ) : null}
-                    </>
-                  ) : activeTab === "home" ? (
-                    <>
-                      <MenuGroup>
-                        <MenuGroupLabel>
-                          <T>Summary</T>
-                        </MenuGroupLabel>
-                        {WORKSTREAM_HOME_SECTION_OPTIONS.map((section) => (
-                          <MenuCheckboxItem
-                            key={section}
-                            checked={selectedHomeSections.has(section)}
-                            onCheckedChange={() => toggleHomeSectionFilter(section)}
-                          >
-                            <span className="flex items-center gap-2">
-                              <HomeSectionFilterIcon section={section} />
-                              <span className="flex-1">
-                                <HomeSectionFilterLabel section={section} />
-                              </span>
-                              <MenuItemDetail>{homeSectionCounts[section]}</MenuItemDetail>
-                            </span>
-                          </MenuCheckboxItem>
-                        ))}
-                      </MenuGroup>
-                      {selectedHomeSections.size > 0 ? (
-                        <>
-                          <MenuSeparator />
-                          <MenuItem onClick={() => updateFilters({ homeSections: [] })}>
-                            <XIcon />
-                            <T>Clear filters</T>
-                          </MenuItem>
-                        </>
-                      ) : null}
-                    </>
-                  ) : (
-                    <>
-                      <MenuGroup>
-                        <MenuGroupLabel>
-                          <T>Sort notes</T>
-                        </MenuGroupLabel>
-                        <MenuRadioGroup
-                          value={noteSort}
-                          onValueChange={(value) => {
-                            if (value === "newest" || value === "oldest" || value === "title") {
-                              updateFilters({ noteSort: value });
-                            }
-                          }}
-                        >
-                          <MenuRadioItem value="newest">
-                            <T>Newest first</T>
-                          </MenuRadioItem>
-                          <MenuRadioItem value="oldest">
-                            <T>Oldest first</T>
-                          </MenuRadioItem>
-                          <MenuRadioItem value="title">
-                            <T>Title (A–Z)</T>
-                          </MenuRadioItem>
-                        </MenuRadioGroup>
-                      </MenuGroup>
-                      {hasMultipleNoteAuthors ? (
-                        <>
-                          <MenuSeparator />
-                          <MenuGroup>
-                            <MenuGroupLabel>
-                              <T>Author</T>
-                            </MenuGroupLabel>
-                            {noteAuthorFacets.map((author) => (
-                              <MenuCheckboxItem
-                                key={author.userId}
-                                checked={selectedNoteAuthors.has(author.userId)}
-                                onCheckedChange={() => toggleNoteAuthorFilter(author.userId)}
-                              >
-                                <span className="flex items-center gap-2">
-                                  <span className="max-w-44 flex-1 truncate">
-                                    {author.displayName}
-                                  </span>
-                                  <MenuItemDetail>{author.count}</MenuItemDetail>
-                                </span>
-                              </MenuCheckboxItem>
-                            ))}
-                          </MenuGroup>
-                        </>
-                      ) : null}
-                      {hasActiveNoteDropdownFilters ? (
-                        <>
-                          <MenuSeparator />
-                          <MenuItem
-                            onClick={() => updateFilters({ noteAuthors: [], noteSort: "newest" })}
-                          >
-                            <XIcon />
-                            <T>Reset filters</T>
-                          </MenuItem>
-                        </>
-                      ) : null}
-                    </>
-                  )}
-                </MenuPopup>
-              </Menu>
-            </div>
-
-            <div
-              data-workstream-tabs-bar="true"
-              className="flex flex-wrap items-center justify-between gap-3"
-            >
-              <div
-                role="tablist"
-                aria-label={gt`Workstream sections`}
-                className="flex flex-wrap items-center gap-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  data-workstream-tab="home"
-                  aria-selected={activeTab === "home"}
-                  onClick={() => selectTab("home")}
-                  className={cn(
-                    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
-                    activeTab === "home"
-                      ? "bg-secondary text-foreground"
-                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                  )}
-                >
-                  <span>
-                    <T>Home</T>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-workstream-tab="tasks"
-                  aria-selected={activeTab === "tasks"}
-                  onClick={() => selectTab("tasks")}
-                  className={cn(
-                    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
-                    activeTab === "tasks"
-                      ? "bg-secondary text-foreground"
-                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                  )}
-                >
-                  <span>
-                    <T>Tasks</T>
-                  </span>
-                  <Badge
-                    variant={
-                      hasActiveTaskFilters && tasks.length > 0
-                        ? filteredTasks.length > 0
-                          ? activeTab === "tasks"
-                            ? "outline"
-                            : "info"
-                          : "secondary"
-                        : readyTasks.length > 0 && activeTab !== "tasks"
-                          ? "warning"
-                          : activeTab === "tasks"
-                            ? "outline"
-                            : "secondary"
-                    }
-                    size="sm"
-                  >
-                    {hasActiveTaskFilters && tasks.length > 0
-                      ? `${filteredTasks.length}/${tasks.length}`
-                      : tasks.length}
-                  </Badge>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-workstream-tab="notes"
-                  aria-selected={activeTab === "notes"}
-                  onClick={() => selectTab("notes")}
-                  className={cn(
-                    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
-                    activeTab === "notes"
-                      ? "bg-secondary text-foreground"
-                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                  )}
-                >
-                  <span>
-                    <T>Skills &amp; Notes</T>
-                  </span>
-                  <Badge
-                    variant={
-                      hasActiveNoteFilters && notes.length > 0
-                        ? filteredNotes.length > 0
-                          ? activeTab === "notes"
-                            ? "outline"
-                            : "info"
-                          : "secondary"
-                        : activeTab === "notes"
-                          ? "outline"
-                          : "secondary"
-                    }
-                    size="sm"
-                  >
-                    {hasActiveNoteFilters && notes.length > 0
-                      ? `${filteredNotes.length}/${notes.length}`
-                      : notes.length}
-                  </Badge>
-                </button>
+                  </>
+                )}
               </div>
-              {activeItemTab !== null ? (
-                isComposerOpen ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost-muted"
-                    data-workstream-close-composer="true"
-                    onClick={() => {
-                      setDraft(createEmptyItemDraft(workstreamId, activeItemTab));
-                      setOpenComposerKey(null);
-                    }}
-                  >
-                    <XIcon />
-                    <T>Cancel</T>
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost-muted"
-                    data-workstream-open-composer="true"
-                    onClick={() => {
-                      setOpenComposerKey(composerKey);
-                      scrollContainerToTop(itemsContainerRef.current);
-                    }}
-                  >
-                    <PlusIcon />
-                    {activeItemTab === "tasks" ? <T>Add task</T> : <T>Add note</T>}
-                  </Button>
-                )
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      <ScrollArea key={workstreamId} className="min-h-0 flex-1">
-        <div
-          ref={itemsContainerRef}
-          className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-3 py-4 sm:gap-6 sm:px-6 sm:py-5"
-        >
-          {!context && signInOffered ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyTitle>
-                  <T>Sign in to Dockyard 7</T>
-                </EmptyTitle>
-                <EmptyDescription>
-                  <T>Workstreams keep your team's tasks, notes, and threads together.</T>
-                </EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent>
-                <Button size="sm" render={<Link {...DOCKYARD_SIGN_IN_TARGET} />}>
-                  <T>Sign in</T>
-                </Button>
-              </EmptyContent>
-            </Empty>
-          ) : detailState.loading && !detail ? (
-            <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">
-              <Spinner size="sm" tone="muted" />
-              <T>Loading workstream…</T>
-            </div>
-          ) : detailState.error && !detail ? (
-            <div className="flex flex-col items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
-              <p className="text-sm text-destructive">{detailState.error}</p>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void loadWorkstreamDetail(workstreamId, { force: true })}
-              >
-                <T>Retry</T>
-              </Button>
-            </div>
-          ) : workstream ? (
-            <>
-              {activeUninvitedCandidates.length > 0 ? (
-                <UninvitedMentionsBanner
-                  targetKind="workstream"
-                  candidates={activeUninvitedCandidates}
-                  busy={addingUninvited}
-                  onAddAll={(candidates) => void handleAddUninvitedParticipants(candidates)}
-                  onAddSingle={(candidate) => void handleAddUninvitedParticipants([candidate])}
-                  onDismiss={() => setUninvitedState(null)}
-                />
-              ) : null}
-
               <div
-                role="tabpanel"
-                data-workstream-tab-panel={activeTab}
-                className={cn("flex flex-col", activeTab === "home" ? "gap-6" : "gap-4")}
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 @[34rem]/workstream-header:gap-2",
+                  editingTitle && "hidden sm:flex",
+                )}
               >
-                {activeTab === "home" ? (
+                <span className="hidden @[34rem]/workstream-header:inline-flex">
+                  <PeerAvatarStack peers={peers} size="sm" />
+                </span>
+                {context && workstream ? (
+                  <WorkstreamParticipantsPopover
+                    context={context}
+                    workstream={workstream}
+                    peers={peers}
+                  />
+                ) : null}
+                {workstream ? (
                   <>
-                    {editingGoal ? (
-                      <form
-                        onSubmit={(event) => void handleSaveGoal(event)}
-                        className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+                    <div className="hidden w-28 @[34rem]/workstream-header:block">
+                      <Select
+                        value={workstream.status}
+                        disabled={updatingStatus}
+                        onValueChange={(value) => {
+                          if (value) void handleWorkstreamStatusChange(value as WorkstreamStatus);
+                        }}
                       >
-                        <MentionTextarea
-                          size="sm"
-                          rows={2}
-                          placeholder={gt`Describe the workstream goal and tag teammates with @…`}
-                          value={goalDraft}
-                          onValueChange={setGoalDraft}
-                        />
-                        <div className="flex items-center justify-end gap-1.5">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            disabled={savingGoal}
-                            onClick={() => setEditingGoal(false)}
-                          >
-                            <T>Cancel</T>
-                          </Button>
-                          <Button
-                            type="submit"
-                            size="xs"
-                            disabled={savingGoal}
-                            aria-busy={savingGoal}
-                          >
-                            {savingGoal ? <Spinner size="xs" /> : null}
-                            <T>Save goal</T>
-                          </Button>
-                        </div>
-                      </form>
-                    ) : (
-                      <div className="group flex items-start justify-between gap-2">
-                        {workstream.goal ? (
-                          <WorkstreamMarkdown
-                            text={workstream.goal}
-                            className="min-w-0 flex-1 text-sm leading-relaxed text-muted-foreground"
-                          />
-                        ) : (
-                          <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">
-                            <T>No goal yet.</T>
-                          </p>
-                        )}
-                        <div
-                          className={cn(
-                            "shrink-0 transition-opacity",
-                            workstream.goal &&
-                              "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
-                          )}
-                        >
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost-muted"
-                            aria-label={workstream.goal ? gt`Edit goal` : gt`Add goal`}
-                            onClick={() => {
-                              setGoalDraft(workstream.goal);
-                              setEditingGoal(true);
-                            }}
-                          >
-                            <PencilIcon />
-                            {workstream.goal ? <T>Edit goal</T> : <T>Add goal</T>}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-
-                    <div
-                      data-workstream-projects="true"
-                      className="flex flex-wrap items-center gap-1.5 text-xs"
-                    >
-                      <span className="mr-0.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        <T>Projects</T>
-                      </span>
-                      {workstreamProjectRepos.map((repo, index) => {
-                        const isPrimary = index === 0;
-                        return (
-                          <span
-                            key={repo}
-                            className={cn(
-                              "group/repo inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
-                              isPrimary
-                                ? "border-primary/30 bg-primary/5 text-foreground"
-                                : "border-border/70 bg-muted/30 text-muted-foreground",
+                        <SelectTrigger size="xs">
+                          <SelectValue>
+                            {workstream.status === "active" ? (
+                              <T>Active</T>
+                            ) : workstream.status === "paused" ? (
+                              <T>Paused</T>
+                            ) : workstream.status === "completed" ? (
+                              <T>Completed</T>
+                            ) : (
+                              <T>Archived</T>
                             )}
-                          >
-                            <button
-                              type="button"
-                              disabled={savingProjects || isPrimary}
-                              aria-label={
-                                isPrimary
-                                  ? gt`Primary project (default for new threads): ${{ repo }}`
-                                  : gt`Set ${{ repo }} as primary project`
-                              }
-                              onClick={() => void handleSetPrimaryProjectRepo(repo)}
-                              className={cn(
-                                "inline-flex min-w-0 flex-1 items-center gap-1 font-mono text-2xs",
-                                !isPrimary && "cursor-pointer hover:text-foreground",
-                              )}
-                            >
-                              {isPrimary ? (
-                                <StarIcon className="size-3 shrink-0 fill-primary text-primary" />
-                              ) : (
-                                <FolderGit2Icon className="size-3 shrink-0 text-muted-foreground" />
-                              )}
-                              <span className="truncate">{repo}</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingProjects}
-                              aria-label={gt`Remove project ${{ repo }}`}
-                              onClick={() => void handleRemoveProjectRepo(repo)}
-                              className="ml-0.5 shrink-0 cursor-pointer rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/repo:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
-                            >
-                              <XIcon className="size-3" />
-                            </button>
-                          </span>
-                        );
-                      })}
-                      <Popover open={projectPopoverOpen} onOpenChange={setProjectPopoverOpen}>
-                        <PopoverTrigger
-                          render={
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost-muted"
-                              disabled={savingProjects}
-                            >
-                              {savingProjects ? <Spinner size="xs" /> : <PlusIcon />}
-                              <T>Add project</T>
-                            </Button>
-                          }
-                        />
-                        <PopoverPopup align="start" width="md" padding="compact">
-                          <div className="flex flex-col gap-2">
-                            {addableLocalRepos.length > 0 ? (
-                              <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
-                                {addableLocalRepos.map((slug) => (
-                                  <button
-                                    key={slug}
-                                    type="button"
-                                    onClick={() => void handleAddProjectRepo(slug)}
-                                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:bg-accent"
-                                  >
-                                    <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                                    <span className="min-w-0 flex-1 truncate">{slug}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            ) : null}
-                            <form
-                              onSubmit={(event) => {
-                                event.preventDefault();
-                                void handleAddProjectRepo(customProjectInput);
-                              }}
-                              className="flex items-center gap-1.5"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <Input
-                                  size="compact"
-                                  placeholder={gt`owner/repo`}
-                                  value={customProjectInput}
-                                  onChange={(event) => setCustomProjectInput(event.target.value)}
-                                />
-                              </div>
-                              <Button
-                                type="submit"
-                                size="xs"
-                                disabled={customProjectInput.trim().length === 0 || savingProjects}
-                              >
-                                <T>Add</T>
-                              </Button>
-                            </form>
-                          </div>
-                        </PopoverPopup>
-                      </Popover>
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="active">
+                            <T>Active</T>
+                          </SelectItem>
+                          <SelectItem value="paused">
+                            <T>Paused</T>
+                          </SelectItem>
+                          <SelectItem value="completed">
+                            <T>Completed</T>
+                          </SelectItem>
+                          <SelectItem value="archived">
+                            <T>Archived</T>
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
                     </div>
-
-                    <WorkstreamCoordinatorCard
+                    <WorkstreamActionsMenu
                       workstream={workstream}
-                      coordinatorThread={coordinatorThread}
-                      currentUserId={userId ?? null}
-                      canWrite={Boolean(context)}
+                      updatingStatus={updatingStatus}
+                      onStatusChange={(next) => void handleWorkstreamStatusChange(next)}
+                      onOpenThreadDefaults={() => setThreadDefaultsOpen(true)}
+                      onOpenFullNewThread={() => void handleStartNewThread()}
+                      onDelete={() => void handleDeleteWorkstream()}
                     />
+                  </>
+                ) : null}
+                {!rightPanelOpen && selectedPullRequestSurface !== null
+                  ? panelToggleControls
+                  : null}
+              </div>
+            </WorkspacePageHeader>
 
-                    <WorkstreamBriefSections
-                      workstream={workstream}
-                      threads={memberThreads}
-                      items={items}
-                      homeData={homeData ?? undefined}
-                      onClearFilters={clearHomeFilters}
-                      canUnlinkThread={(thread) =>
-                        thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin)
-                      }
-                      unlinkingThreadId={linkingThreadId}
-                      onUnlinkThread={(threadId) => void handleUnlinkThread(threadId)}
-                      quickThreadComposer={
-                        !isClosedWorkstreamStatus(workstream.status) ? (
-                          <form
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              void handleStartNewThread(undefined, quickPrompt);
-                            }}
-                            data-workstream-quick-thread="true"
-                            className="flex items-center gap-1.5 border-b border-border/60 pb-3"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <Input
-                                size="sm"
-                                placeholder={gt`Start a thread in this workstream…`}
-                                value={quickPrompt}
-                                disabled={startingThread}
-                                onChange={(event) => setQuickPrompt(event.target.value)}
-                              />
-                            </div>
+            {visibleWorkstream ? (
+              <div
+                data-workstream-controls-bar="true"
+                className="shrink-0 border-b border-border/60 bg-background"
+              >
+                <div className="mx-auto flex w-full max-w-4xl flex-col gap-2 px-3 pt-3 pb-2 sm:px-6">
+                  <div data-workstream-search-bar="true" className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <InputGroup>
+                        <InputGroupAddon align="inline-start">
+                          <SearchIcon aria-hidden="true" />
+                        </InputGroupAddon>
+                        <InputGroupInput
+                          size="compact"
+                          type="search"
+                          data-workstream-search="true"
+                          data-workstream-task-search="true"
+                          aria-label={gt`Search workstream`}
+                          placeholder={gt`Search workstream…`}
+                          value={searchQuery}
+                          onChange={(event) => updateFilters({ searchQuery: event.target.value })}
+                        />
+                        {showSearchClearAction ? (
+                          <InputGroupAddon align="inline-end">
+                            {activeTabMatchCounts ? (
+                              <span
+                                data-workstream-filter-count="true"
+                                className="whitespace-nowrap text-2xs text-muted-foreground tabular-nums"
+                              >
+                                <T>
+                                  <Var>{activeTabMatchCounts.matched}</Var> of{" "}
+                                  <Var>{activeTabMatchCounts.total}</Var>
+                                </T>
+                              </span>
+                            ) : null}
                             <SharedTooltipTrigger
-                              label={<T>Workstream thread defaults</T>}
+                              label={
+                                searchQuery.length > 0 ? <T>Clear search</T> : <T>Clear filters</T>
+                              }
                               render={
                                 <Button
                                   type="button"
                                   size="icon-xs"
-                                  variant={
-                                    hasCustomWorkstreamThreadDefaults(workstream.threadDefaults)
-                                      ? "secondary"
-                                      : "ghost-muted"
+                                  variant="ghost-muted"
+                                  data-workstream-clear-search="true"
+                                  aria-label={
+                                    searchQuery.length > 0 ? gt`Clear search` : gt`Clear filters`
                                   }
-                                  data-workstream-thread-defaults-trigger="true"
-                                  aria-label={gt`Workstream thread defaults`}
-                                  onClick={() => setThreadDefaultsOpen(true)}
+                                  onClick={handleClearSearchOrFilters}
                                 >
-                                  <SlidersHorizontalIcon />
+                                  <XIcon />
                                 </Button>
                               }
                             />
-                            <SharedTooltipTrigger
-                              label={<T>Open full thread composer</T>}
-                              render={
-                                <Button
-                                  type="submit"
-                                  size="icon-xs"
-                                  variant="default"
-                                  data-workstream-new-thread="true"
-                                  disabled={startingThread}
-                                  aria-busy={startingThread}
-                                  aria-label={gt`Open full thread composer`}
-                                >
-                                  {startingThread ? <Spinner size="xs" /> : <ArrowRightIcon />}
-                                </Button>
-                              }
-                            />
-                          </form>
-                        ) : null
-                      }
-                      linkThreadControl={
-                        <Popover open={linkPopoverOpen} onOpenChange={setLinkPopoverOpen}>
-                          <PopoverTrigger
-                            render={
-                              <Button size="xs" variant="ghost-muted">
-                                <Link2Icon />
-                                <T>Link thread</T>
-                              </Button>
-                            }
-                          />
-                          <PopoverPopup align="end" width="md" padding="compact">
-                            <div className="flex flex-col gap-1.5">
-                              <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                                <T>Select a thread to link</T>
-                              </p>
-                              <p className="px-1.5 text-2xs text-muted-foreground">
-                                <T>
-                                  Linked threads are always shared with all workstream participants.
-                                </T>
-                              </p>
-                              {linkableThreads.length === 0 ? (
-                                <p className="px-1.5 py-3 text-center text-xs text-muted-foreground">
-                                  <T>No unlinked threads available.</T>
-                                </p>
-                              ) : (
-                                <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
-                                  {linkableThreads.map((thread) => (
-                                    <button
-                                      key={`${thread.environmentId}:${thread.id}`}
-                                      type="button"
-                                      disabled={linkingThreadId !== null}
-                                      onClick={() =>
-                                        void handleLinkThread({
-                                          id: thread.id,
-                                          environmentId: thread.environmentId,
-                                          title: thread.title,
-                                          branch: thread.branch,
-                                        })
-                                      }
-                                      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
-                                    >
-                                      <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                                      <span className="min-w-0 flex-1 truncate text-foreground">
-                                        {thread.title}
-                                      </span>
-                                      {thread.branch ? (
-                                        <span className="max-w-28 shrink-0 truncate font-mono text-3xs text-muted-foreground">
-                                          {thread.branch}
-                                        </span>
-                                      ) : null}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          </PopoverPopup>
-                        </Popover>
-                      }
-                    />
-                  </>
-                ) : (
-                  <>
-                    {activeTab === "notes" ? (
-                      <p className="text-xs text-muted-foreground">
-                        <T>
-                          Workstream notes act as workstream-scoped skills and are automatically
-                          loaded into every thread linked to this workstream.
-                        </T>
-                      </p>
-                    ) : null}
-                    {isComposerOpen ? (
-                      <form
-                        onSubmit={(event) => void handleAddItem(event)}
-                        className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <div className="min-w-0 basis-full sm:min-w-48 sm:basis-0 sm:flex-1">
-                            <MentionInput
-                              autoFocus
-                              size="sm"
-                              placeholder={
-                                activeTab === "tasks"
-                                  ? gt`Add a task…`
-                                  : gt`Note or decision title…`
-                              }
-                              value={newTitle}
-                              onValueChange={(value) => updateDraft({ title: value })}
-                            />
-                          </div>
-                          {activeTab === "tasks" ? (
-                            <div className="w-36">
-                              <Select
-                                value={newPriority ?? "none"}
-                                onValueChange={(value) => {
-                                  updateDraft({
-                                    priority: isWorkstreamTaskPriority(value) ? value : null,
-                                  });
-                                }}
-                              >
-                                <SelectTrigger
-                                  size="sm"
-                                  data-workstream-new-task-priority="true"
-                                  aria-label={gt`Task priority`}
-                                >
-                                  <SelectValue>
-                                    <span className="flex items-center gap-1.5">
-                                      <TaskPriorityIcon priority={newPriority ?? "none"} />
-                                      <TaskPriorityLabel priority={newPriority ?? "none"} />
-                                    </span>
-                                  </SelectValue>
-                                </SelectTrigger>
-                                <SelectPopup>
-                                  <SelectItem value="none">
-                                    <span className="flex items-center gap-1.5">
-                                      <TaskPriorityIcon priority="none" />
-                                      <TaskPriorityLabel priority="none" />
-                                    </span>
-                                  </SelectItem>
-                                  {WORKSTREAM_TASK_PRIORITIES.map((option) => (
-                                    <SelectItem key={option} value={option}>
-                                      <span className="flex items-center gap-1.5">
-                                        <TaskPriorityIcon priority={option} />
-                                        <TaskPriorityLabel priority={option} />
-                                      </span>
-                                    </SelectItem>
-                                  ))}
-                                </SelectPopup>
-                              </Select>
-                            </div>
-                          ) : null}
-                          <Button size="sm" type="submit" disabled={!canSubmitItem}>
-                            <PlusIcon />
-                            {activeTab === "tasks" ? <T>Add task</T> : <T>Post note</T>}
-                          </Button>
-                        </div>
-                        {activeTab === "notes" || newTitle.trim().length > 0 ? (
-                          <MentionTextarea
-                            size="sm"
-                            rows={activeTab === "notes" ? 2 : 1}
-                            placeholder={
-                              activeTab === "notes"
-                                ? gt`Share context, decisions, or handoff notes…`
-                                : gt`Optional details…`
-                            }
-                            value={newBody}
-                            onValueChange={(value) => updateDraft({ body: value })}
-                          />
+                          </InputGroupAddon>
                         ) : null}
-                        {activeTab === "tasks" ? (
-                          <div className="flex flex-col gap-2 pt-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <TaskProjectsEditorPopover
-                                projectRepos={newProjectRepos}
-                                workstreamProjectRepos={workstreamProjectRepos}
-                                localProjectRepos={localRepoSlugs}
-                                triggerLabel="full"
-                                triggerTestId="draft"
-                                onChange={(nextRepos) => updateDraft({ projectRepos: nextRepos })}
-                              />
-                              <TaskTagsEditorPopover
-                                tags={newTags}
-                                suggestedTags={suggestedWorkstreamTags}
-                                triggerLabel="full"
-                                triggerTestId="draft"
-                                onChange={(nextTags) => updateDraft({ tags: nextTags })}
-                              />
+                      </InputGroup>
+                    </div>
+                    <Menu>
+                      <SharedTooltipTrigger
+                        label={
+                          activeTabDropdownFilterCount > 0 ? (
+                            <T>
+                              Filters (<Var>{activeTabDropdownFilterCount}</Var> active)
+                            </T>
+                          ) : (
+                            <T>Filters</T>
+                          )
+                        }
+                        render={
+                          <MenuTrigger
+                            render={
                               <Button
                                 type="button"
-                                size="xs"
-                                variant="ghost-muted"
-                                data-toggle-task-schedule="true"
-                                onClick={() =>
-                                  updateDraft({ showScheduleOptions: !showScheduleOptions })
+                                size="icon-sm"
+                                variant={activeTabDropdownFilterCount > 0 ? "secondary" : "outline"}
+                                data-workstream-filter-trigger="true"
+                                aria-label={
+                                  activeTabDropdownFilterCount > 0
+                                    ? gt`Filters (${{ count: activeTabDropdownFilterCount }} active)`
+                                    : gt`Filters`
                                 }
-                              >
-                                {showScheduleOptions ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                                <CalendarClockIcon />
-                                <T>Runbook &amp; Schedule</T>
-                              </Button>
-                            </div>
-                            {newProjectRepos.length > 0 || newTags.length > 0 ? (
-                              <div className="flex flex-wrap items-center gap-1">
-                                {newProjectRepos.map((repo) => (
-                                  <TaskProjectPill
-                                    key={repo}
-                                    repo={repo}
-                                    onRemove={() =>
-                                      updateDraft({
-                                        projectRepos: newProjectRepos.filter(
-                                          (entry) => entry !== repo,
-                                        ),
-                                      })
-                                    }
-                                  />
+                              />
+                            }
+                          />
+                        }
+                      >
+                        <span className="relative flex shrink-0 items-center justify-center">
+                          <ListFilterIcon />
+                          {activeTabDropdownFilterCount > 0 ? (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -top-1.5 -right-1.5 grid min-w-3.5 place-items-center rounded-full bg-primary px-0.5 text-3xs font-semibold leading-3.5 text-primary-foreground tabular-nums"
+                            >
+                              {activeTabDropdownFilterCount}
+                            </span>
+                          ) : null}
+                        </span>
+                      </SharedTooltipTrigger>
+                      <MenuPopup align="end" data-workstream-filter-menu="true">
+                        {activeTab === "tasks" ? (
+                          <>
+                            <MenuSub>
+                              <MenuSubTrigger data-workstream-task-priority-filter="true">
+                                <TaskPriorityIcon
+                                  priority={
+                                    selectedTaskPriorityList.length === 1
+                                      ? selectedTaskPriorityList[0]!
+                                      : "none"
+                                  }
+                                />
+                                <span className="flex-1">
+                                  <T>Priority</T>
+                                </span>
+                                {selectedTaskPriorityList.length > 0 ? (
+                                  <MenuItemDetail>
+                                    {selectedTaskPriorityList.length === 1 ? (
+                                      <TaskPriorityLabel priority={selectedTaskPriorityList[0]!} />
+                                    ) : (
+                                      selectedTaskPriorityList.length
+                                    )}
+                                  </MenuItemDetail>
+                                ) : null}
+                              </MenuSubTrigger>
+                              <MenuSubPopup>
+                                {WORKSTREAM_TASK_PRIORITY_FILTER_OPTIONS.map((option) => (
+                                  <MenuCheckboxItem
+                                    key={option}
+                                    checked={selectedTaskPriorities.has(option)}
+                                    onCheckedChange={() => toggleTaskPriorityFilter(option)}
+                                  >
+                                    <span className="flex items-center gap-2">
+                                      <TaskPriorityIcon priority={option} />
+                                      <span className="flex-1">
+                                        <TaskPriorityLabel priority={option} />
+                                      </span>
+                                      <MenuItemDetail>{taskPriorityCounts[option]}</MenuItemDetail>
+                                    </span>
+                                  </MenuCheckboxItem>
                                 ))}
-                                {newTags.map((tag) => (
-                                  <TaskTagPill
-                                    key={tag}
-                                    tag={tag}
-                                    onRemove={() =>
-                                      updateDraft({
-                                        tags: newTags.filter((entry) => entry !== tag),
-                                      })
-                                    }
-                                  />
+                                {selectedTaskPriorities.size > 0 ? (
+                                  <>
+                                    <MenuSeparator />
+                                    <MenuItem onClick={() => updateFilters({ priorities: [] })}>
+                                      <XIcon />
+                                      <T>Clear priority filter</T>
+                                    </MenuItem>
+                                  </>
+                                ) : null}
+                              </MenuSubPopup>
+                            </MenuSub>
+
+                            <MenuSub>
+                              <MenuSubTrigger data-workstream-task-status-filter="true">
+                                <CircleDashedIcon />
+                                <span className="flex-1">
+                                  <T>Status</T>
+                                </span>
+                                {selectedTaskStatusList.length > 0 ? (
+                                  <MenuItemDetail>
+                                    {selectedTaskStatusList.length === 1 ? (
+                                      <TaskStatusLabel status={selectedTaskStatusList[0]!} />
+                                    ) : (
+                                      selectedTaskStatusList.length
+                                    )}
+                                  </MenuItemDetail>
+                                ) : null}
+                              </MenuSubTrigger>
+                              <MenuSubPopup>
+                                {WORKSTREAM_TASK_STATUS_OPTIONS.map((option) => (
+                                  <MenuCheckboxItem
+                                    key={option}
+                                    checked={selectedTaskStatuses.has(option)}
+                                    onCheckedChange={() => toggleTaskStatusFilter(option)}
+                                  >
+                                    <span className="flex items-center gap-2">
+                                      <span className="flex-1">
+                                        <TaskStatusLabel status={option} />
+                                      </span>
+                                      <MenuItemDetail>{taskStatusCounts[option]}</MenuItemDetail>
+                                    </span>
+                                  </MenuCheckboxItem>
                                 ))}
-                              </div>
+                                {selectedTaskStatuses.size > 0 ? (
+                                  <>
+                                    <MenuSeparator />
+                                    <MenuItem onClick={() => updateFilters({ statuses: [] })}>
+                                      <XIcon />
+                                      <T>Clear status filter</T>
+                                    </MenuItem>
+                                  </>
+                                ) : null}
+                              </MenuSubPopup>
+                            </MenuSub>
+
+                            {hasAnyProjectOptions ? (
+                              <MenuSub>
+                                <MenuSubTrigger data-workstream-task-project-filter="true">
+                                  <FolderGit2Icon />
+                                  <span className="flex-1">
+                                    <T>Project</T>
+                                  </span>
+                                  {selectedTaskProjectList.length > 0 ? (
+                                    <MenuItemDetail>
+                                      {selectedTaskProjectList.length === 1 ? (
+                                        selectedTaskProjectList[0] === "none" ? (
+                                          <T>No project</T>
+                                        ) : (
+                                          <span className="max-w-28 truncate font-mono">
+                                            {selectedTaskProjectList[0]}
+                                          </span>
+                                        )
+                                      ) : (
+                                        selectedTaskProjectList.length
+                                      )}
+                                    </MenuItemDetail>
+                                  ) : null}
+                                </MenuSubTrigger>
+                                <MenuSubPopup>
+                                  {projectFacets.projects.map((facet) => (
+                                    <MenuCheckboxItem
+                                      key={facet.repo}
+                                      checked={selectedTaskProjectsLower.has(
+                                        facet.repo.toLowerCase(),
+                                      )}
+                                      onCheckedChange={() => toggleTaskProjectFilter(facet.repo)}
+                                    >
+                                      <span className="flex items-center gap-2">
+                                        <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                                        <span className="max-w-44 flex-1 truncate font-mono">
+                                          {facet.repo}
+                                        </span>
+                                        <MenuItemDetail>{facet.count}</MenuItemDetail>
+                                      </span>
+                                    </MenuCheckboxItem>
+                                  ))}
+                                  <MenuSeparator />
+                                  <MenuCheckboxItem
+                                    checked={selectedTaskProjectsLower.has("none")}
+                                    onCheckedChange={() => toggleTaskProjectFilter("none")}
+                                  >
+                                    <span className="flex items-center gap-2">
+                                      <span className="flex-1">
+                                        <T>No project</T>
+                                      </span>
+                                      <MenuItemDetail>
+                                        {projectFacets.unassignedCount}
+                                      </MenuItemDetail>
+                                    </span>
+                                  </MenuCheckboxItem>
+                                  {selectedTaskProjectRepos.size > 0 ? (
+                                    <>
+                                      <MenuSeparator />
+                                      <MenuItem onClick={() => updateFilters({ projectRepos: [] })}>
+                                        <XIcon />
+                                        <T>Clear project filter</T>
+                                      </MenuItem>
+                                    </>
+                                  ) : null}
+                                </MenuSubPopup>
+                              </MenuSub>
                             ) : null}
 
-                            {showScheduleOptions ? (
-                              <div
-                                data-task-schedule-options="true"
-                                className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background/60 p-2.5 text-xs"
-                              >
-                                <div className="flex flex-col gap-1">
-                                  <span className="text-2xs font-medium text-muted-foreground">
-                                    <T>Prompt / Runbook</T>
+                            {hasAnyTagOptions ? (
+                              <MenuSub>
+                                <MenuSubTrigger data-workstream-task-tag-filter="true">
+                                  <TagIcon />
+                                  <span className="flex-1">
+                                    <T>Tags</T>
                                   </span>
-                                  <MentionTextarea
-                                    size="sm"
-                                    rows={2}
-                                    placeholder={gt`Optional agent prompt or step-by-step runbook…`}
-                                    value={newPrompt}
-                                    onValueChange={(value) => updateDraft({ prompt: value })}
-                                  />
-                                </div>
-
-                                <div className="flex flex-wrap items-end gap-2">
-                                  <div className="flex w-full min-w-0 flex-col gap-1 sm:w-44">
-                                    <span className="text-2xs font-medium text-muted-foreground">
-                                      <T>Trigger</T>
-                                    </span>
-                                    <Select
-                                      value={triggerKind}
-                                      onValueChange={(value) => {
-                                        if (value)
-                                          updateDraft({
-                                            triggerKind: value as WorkstreamTaskTriggerKind,
-                                          });
-                                      }}
-                                    >
-                                      <SelectTrigger size="xs">
-                                        <SelectValue>
-                                          {triggerKind === "at_time" ? (
-                                            <T>At date &amp; time</T>
-                                          ) : triggerKind === "after_task" ? (
-                                            <T>After task completes</T>
-                                          ) : (
-                                            <T>Immediate</T>
+                                  {selectedTaskTagList.length > 0 ? (
+                                    <MenuItemDetail>
+                                      {selectedTaskTagList.length === 1
+                                        ? selectedTaskTagList[0]
+                                        : selectedTaskTagList.length}
+                                    </MenuItemDetail>
+                                  ) : null}
+                                </MenuSubTrigger>
+                                <MenuSubPopup>
+                                  {tagFacets.freeform.length > 0 ? (
+                                    <MenuGroup>
+                                      {tagFacets.keyGroups.length > 0 ? (
+                                        <MenuGroupLabel>
+                                          <T>Tags</T>
+                                        </MenuGroupLabel>
+                                      ) : null}
+                                      {tagFacets.freeform.map((facet) => (
+                                        <MenuCheckboxItem
+                                          key={facet.tag}
+                                          checked={selectedTaskTagsLower.has(
+                                            facet.tag.toLowerCase(),
                                           )}
-                                        </SelectValue>
-                                      </SelectTrigger>
-                                      <SelectPopup>
-                                        <SelectItem value="immediate">
-                                          <T>Immediate</T>
-                                        </SelectItem>
-                                        <SelectItem value="at_time">
-                                          <T>At date &amp; time</T>
-                                        </SelectItem>
-                                        <SelectItem value="after_task">
-                                          <T>After task completes</T>
-                                        </SelectItem>
-                                      </SelectPopup>
-                                    </Select>
-                                  </div>
+                                          onCheckedChange={() => toggleTaskTagFilter(facet.tag)}
+                                        >
+                                          <span className="flex items-center gap-2">
+                                            <span className="max-w-44 flex-1 truncate">
+                                              {facet.tag}
+                                            </span>
+                                            <MenuItemDetail>{facet.count}</MenuItemDetail>
+                                          </span>
+                                        </MenuCheckboxItem>
+                                      ))}
+                                    </MenuGroup>
+                                  ) : null}
+                                  {tagFacets.keyGroups.map((group, groupIndex) => {
+                                    const wildcardFilter = `${group.key}:*`;
+                                    return (
+                                      <MenuGroup key={group.key}>
+                                        {groupIndex > 0 || tagFacets.freeform.length > 0 ? (
+                                          <MenuSeparator />
+                                        ) : null}
+                                        <MenuGroupLabel>{group.key}</MenuGroupLabel>
+                                        {group.values.length > 1 ? (
+                                          <MenuCheckboxItem
+                                            checked={selectedTaskTagsLower.has(
+                                              wildcardFilter.toLowerCase(),
+                                            )}
+                                            onCheckedChange={() =>
+                                              toggleTaskTagFilter(wildcardFilter)
+                                            }
+                                          >
+                                            <span className="flex items-center gap-2">
+                                              <span className="flex-1 text-muted-foreground">
+                                                <T>
+                                                  Any <Var>{group.key}</Var>
+                                                </T>
+                                              </span>
+                                              <MenuItemDetail>{group.count}</MenuItemDetail>
+                                            </span>
+                                          </MenuCheckboxItem>
+                                        ) : null}
+                                        {group.values.map((entry) => (
+                                          <MenuCheckboxItem
+                                            key={entry.tag}
+                                            checked={selectedTaskTagsLower.has(
+                                              entry.tag.toLowerCase(),
+                                            )}
+                                            onCheckedChange={() => toggleTaskTagFilter(entry.tag)}
+                                          >
+                                            <span className="flex items-center gap-2">
+                                              <span className="max-w-44 flex-1 truncate">
+                                                {entry.value}
+                                              </span>
+                                              <MenuItemDetail>{entry.count}</MenuItemDetail>
+                                            </span>
+                                          </MenuCheckboxItem>
+                                        ))}
+                                      </MenuGroup>
+                                    );
+                                  })}
+                                  {selectedTaskTags.size > 0 ? (
+                                    <>
+                                      <MenuSeparator />
+                                      <MenuItem onClick={() => updateFilters({ tags: [] })}>
+                                        <XIcon />
+                                        <T>Clear tag filter</T>
+                                      </MenuItem>
+                                    </>
+                                  ) : null}
+                                </MenuSubPopup>
+                              </MenuSub>
+                            ) : null}
 
-                                  {triggerKind === "at_time" ? (
-                                    <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-48 sm:basis-0 sm:flex-1">
-                                      <span className="text-2xs font-medium text-muted-foreground">
-                                        <T>Scheduled time</T>
+                            {hasActiveTaskDropdownFilters ? (
+                              <>
+                                <MenuSeparator />
+                                <MenuItem onClick={clearTaskDropdownFilters}>
+                                  <XIcon />
+                                  <T>Clear filters</T>
+                                </MenuItem>
+                              </>
+                            ) : null}
+                          </>
+                        ) : activeTab === "home" ? (
+                          <>
+                            <MenuGroup>
+                              <MenuGroupLabel>
+                                <T>Summary</T>
+                              </MenuGroupLabel>
+                              {WORKSTREAM_HOME_SECTION_OPTIONS.map((section) => (
+                                <MenuCheckboxItem
+                                  key={section}
+                                  checked={selectedHomeSections.has(section)}
+                                  onCheckedChange={() => toggleHomeSectionFilter(section)}
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <HomeSectionFilterIcon section={section} />
+                                    <span className="flex-1">
+                                      <HomeSectionFilterLabel section={section} />
+                                    </span>
+                                    <MenuItemDetail>{homeSectionCounts[section]}</MenuItemDetail>
+                                  </span>
+                                </MenuCheckboxItem>
+                              ))}
+                            </MenuGroup>
+                            {selectedHomeSections.size > 0 ? (
+                              <>
+                                <MenuSeparator />
+                                <MenuItem onClick={() => updateFilters({ homeSections: [] })}>
+                                  <XIcon />
+                                  <T>Clear filters</T>
+                                </MenuItem>
+                              </>
+                            ) : null}
+                          </>
+                        ) : (
+                          <>
+                            <MenuGroup>
+                              <MenuGroupLabel>
+                                <T>Sort notes</T>
+                              </MenuGroupLabel>
+                              <MenuRadioGroup
+                                value={noteSort}
+                                onValueChange={(value) => {
+                                  if (
+                                    value === "newest" ||
+                                    value === "oldest" ||
+                                    value === "title"
+                                  ) {
+                                    updateFilters({ noteSort: value });
+                                  }
+                                }}
+                              >
+                                <MenuRadioItem value="newest">
+                                  <T>Newest first</T>
+                                </MenuRadioItem>
+                                <MenuRadioItem value="oldest">
+                                  <T>Oldest first</T>
+                                </MenuRadioItem>
+                                <MenuRadioItem value="title">
+                                  <T>Title (A–Z)</T>
+                                </MenuRadioItem>
+                              </MenuRadioGroup>
+                            </MenuGroup>
+                            {hasMultipleNoteAuthors ? (
+                              <>
+                                <MenuSeparator />
+                                <MenuGroup>
+                                  <MenuGroupLabel>
+                                    <T>Author</T>
+                                  </MenuGroupLabel>
+                                  {noteAuthorFacets.map((author) => (
+                                    <MenuCheckboxItem
+                                      key={author.userId}
+                                      checked={selectedNoteAuthors.has(author.userId)}
+                                      onCheckedChange={() => toggleNoteAuthorFilter(author.userId)}
+                                    >
+                                      <span className="flex items-center gap-2">
+                                        <span className="max-w-44 flex-1 truncate">
+                                          {author.displayName}
+                                        </span>
+                                        <MenuItemDetail>{author.count}</MenuItemDetail>
                                       </span>
+                                    </MenuCheckboxItem>
+                                  ))}
+                                </MenuGroup>
+                              </>
+                            ) : null}
+                            {hasActiveNoteDropdownFilters ? (
+                              <>
+                                <MenuSeparator />
+                                <MenuItem
+                                  onClick={() =>
+                                    updateFilters({ noteAuthors: [], noteSort: "newest" })
+                                  }
+                                >
+                                  <XIcon />
+                                  <T>Reset filters</T>
+                                </MenuItem>
+                              </>
+                            ) : null}
+                          </>
+                        )}
+                      </MenuPopup>
+                    </Menu>
+                  </div>
+
+                  <div
+                    data-workstream-tabs-bar="true"
+                    className="flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div
+                      role="tablist"
+                      aria-label={gt`Workstream sections`}
+                      className="flex flex-wrap items-center gap-1"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        data-workstream-tab="home"
+                        aria-selected={activeTab === "home"}
+                        onClick={() => selectTab("home")}
+                        className={cn(
+                          "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
+                          activeTab === "home"
+                            ? "bg-secondary text-foreground"
+                            : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                        )}
+                      >
+                        <span>
+                          <T>Home</T>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        data-workstream-tab="tasks"
+                        aria-selected={activeTab === "tasks"}
+                        onClick={() => selectTab("tasks")}
+                        className={cn(
+                          "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
+                          activeTab === "tasks"
+                            ? "bg-secondary text-foreground"
+                            : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                        )}
+                      >
+                        <span>
+                          <T>Tasks</T>
+                        </span>
+                        <Badge
+                          variant={
+                            hasActiveTaskFilters && tasks.length > 0
+                              ? filteredTasks.length > 0
+                                ? activeTab === "tasks"
+                                  ? "outline"
+                                  : "info"
+                                : "secondary"
+                              : readyTasks.length > 0 && activeTab !== "tasks"
+                                ? "warning"
+                                : activeTab === "tasks"
+                                  ? "outline"
+                                  : "secondary"
+                          }
+                          size="sm"
+                        >
+                          {hasActiveTaskFilters && tasks.length > 0
+                            ? `${filteredTasks.length}/${tasks.length}`
+                            : tasks.length}
+                        </Badge>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        data-workstream-tab="notes"
+                        aria-selected={activeTab === "notes"}
+                        onClick={() => selectTab("notes")}
+                        className={cn(
+                          "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-3",
+                          activeTab === "notes"
+                            ? "bg-secondary text-foreground"
+                            : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                        )}
+                      >
+                        <span>
+                          <T>Skills &amp; Notes</T>
+                        </span>
+                        <Badge
+                          variant={
+                            hasActiveNoteFilters && notes.length > 0
+                              ? filteredNotes.length > 0
+                                ? activeTab === "notes"
+                                  ? "outline"
+                                  : "info"
+                                : "secondary"
+                              : activeTab === "notes"
+                                ? "outline"
+                                : "secondary"
+                          }
+                          size="sm"
+                        >
+                          {hasActiveNoteFilters && notes.length > 0
+                            ? `${filteredNotes.length}/${notes.length}`
+                            : notes.length}
+                        </Badge>
+                      </button>
+                    </div>
+                    {activeItemTab !== null ? (
+                      isComposerOpen ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost-muted"
+                          data-workstream-close-composer="true"
+                          onClick={() => {
+                            setDraft(createEmptyItemDraft(workstreamId, activeItemTab));
+                            setOpenComposerKey(null);
+                          }}
+                        >
+                          <XIcon />
+                          <T>Cancel</T>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost-muted"
+                          data-workstream-open-composer="true"
+                          onClick={() => {
+                            setOpenComposerKey(composerKey);
+                            scrollContainerToTop(itemsContainerRef.current);
+                          }}
+                        >
+                          <PlusIcon />
+                          {activeItemTab === "tasks" ? <T>Add task</T> : <T>Add note</T>}
+                        </Button>
+                      )
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            <ScrollArea key={workstreamId} className="min-h-0 flex-1">
+              <div
+                ref={itemsContainerRef}
+                className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-3 py-4 sm:gap-6 sm:px-6 sm:py-5"
+              >
+                {!context && signInOffered ? (
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>
+                        <T>Sign in to Dockyard 7</T>
+                      </EmptyTitle>
+                      <EmptyDescription>
+                        <T>Workstreams keep your team's tasks, notes, and threads together.</T>
+                      </EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                      <Button size="sm" render={<Link {...DOCKYARD_SIGN_IN_TARGET} />}>
+                        <T>Sign in</T>
+                      </Button>
+                    </EmptyContent>
+                  </Empty>
+                ) : detailState.loading && !detail ? (
+                  <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">
+                    <Spinner size="sm" tone="muted" />
+                    <T>Loading workstream…</T>
+                  </div>
+                ) : detailState.error && !detail ? (
+                  <div className="flex flex-col items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
+                    <p className="text-sm text-destructive">{detailState.error}</p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void loadWorkstreamDetail(workstreamId, { force: true })}
+                    >
+                      <T>Retry</T>
+                    </Button>
+                  </div>
+                ) : workstream ? (
+                  <>
+                    {activeUninvitedCandidates.length > 0 ? (
+                      <UninvitedMentionsBanner
+                        targetKind="workstream"
+                        candidates={activeUninvitedCandidates}
+                        busy={addingUninvited}
+                        onAddAll={(candidates) => void handleAddUninvitedParticipants(candidates)}
+                        onAddSingle={(candidate) =>
+                          void handleAddUninvitedParticipants([candidate])
+                        }
+                        onDismiss={() => setUninvitedState(null)}
+                      />
+                    ) : null}
+
+                    <div
+                      role="tabpanel"
+                      data-workstream-tab-panel={activeTab}
+                      className={cn("flex flex-col", activeTab === "home" ? "gap-6" : "gap-4")}
+                    >
+                      {activeTab === "home" ? (
+                        <>
+                          {editingGoal ? (
+                            <form
+                              onSubmit={(event) => void handleSaveGoal(event)}
+                              className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+                            >
+                              <MentionTextarea
+                                size="sm"
+                                rows={2}
+                                placeholder={gt`Describe the workstream goal and tag teammates with @…`}
+                                value={goalDraft}
+                                onValueChange={setGoalDraft}
+                              />
+                              <div className="flex items-center justify-end gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={savingGoal}
+                                  onClick={() => setEditingGoal(false)}
+                                >
+                                  <T>Cancel</T>
+                                </Button>
+                                <Button
+                                  type="submit"
+                                  size="xs"
+                                  disabled={savingGoal}
+                                  aria-busy={savingGoal}
+                                >
+                                  {savingGoal ? <Spinner size="xs" /> : null}
+                                  <T>Save goal</T>
+                                </Button>
+                              </div>
+                            </form>
+                          ) : (
+                            <div className="group flex items-start justify-between gap-2">
+                              {workstream.goal ? (
+                                <WorkstreamMarkdown
+                                  text={workstream.goal}
+                                  className="min-w-0 flex-1 text-sm leading-relaxed text-muted-foreground"
+                                />
+                              ) : (
+                                <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">
+                                  <T>No goal yet.</T>
+                                </p>
+                              )}
+                              <div
+                                className={cn(
+                                  "shrink-0 transition-opacity",
+                                  workstream.goal &&
+                                    "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
+                                )}
+                              >
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost-muted"
+                                  aria-label={workstream.goal ? gt`Edit goal` : gt`Add goal`}
+                                  onClick={() => {
+                                    setGoalDraft(workstream.goal);
+                                    setEditingGoal(true);
+                                  }}
+                                >
+                                  <PencilIcon />
+                                  {workstream.goal ? <T>Edit goal</T> : <T>Add goal</T>}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+
+                          <div
+                            data-workstream-projects="true"
+                            className="flex flex-wrap items-center gap-1.5 text-xs"
+                          >
+                            <span className="mr-0.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                              <T>Projects</T>
+                            </span>
+                            {workstreamProjectRepos.map((repo, index) => {
+                              const isPrimary = index === 0;
+                              return (
+                                <span
+                                  key={repo}
+                                  className={cn(
+                                    "group/repo inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
+                                    isPrimary
+                                      ? "border-primary/30 bg-primary/5 text-foreground"
+                                      : "border-border/70 bg-muted/30 text-muted-foreground",
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={savingProjects || isPrimary}
+                                    aria-label={
+                                      isPrimary
+                                        ? gt`Primary project (default for new threads): ${{ repo }}`
+                                        : gt`Set ${{ repo }} as primary project`
+                                    }
+                                    onClick={() => void handleSetPrimaryProjectRepo(repo)}
+                                    className={cn(
+                                      "inline-flex min-w-0 flex-1 items-center gap-1 font-mono text-2xs",
+                                      !isPrimary && "cursor-pointer hover:text-foreground",
+                                    )}
+                                  >
+                                    {isPrimary ? (
+                                      <StarIcon className="size-3 shrink-0 fill-primary text-primary" />
+                                    ) : (
+                                      <FolderGit2Icon className="size-3 shrink-0 text-muted-foreground" />
+                                    )}
+                                    <span className="truncate">{repo}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingProjects}
+                                    aria-label={gt`Remove project ${{ repo }}`}
+                                    onClick={() => void handleRemoveProjectRepo(repo)}
+                                    className="ml-0.5 shrink-0 cursor-pointer rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/repo:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
+                                  >
+                                    <XIcon className="size-3" />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                            <Popover open={projectPopoverOpen} onOpenChange={setProjectPopoverOpen}>
+                              <PopoverTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost-muted"
+                                    disabled={savingProjects}
+                                  >
+                                    {savingProjects ? <Spinner size="xs" /> : <PlusIcon />}
+                                    <T>Add project</T>
+                                  </Button>
+                                }
+                              />
+                              <PopoverPopup align="start" width="md" padding="compact">
+                                <div className="flex flex-col gap-2">
+                                  {addableLocalRepos.length > 0 ? (
+                                    <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
+                                      {addableLocalRepos.map((slug) => (
+                                        <button
+                                          key={slug}
+                                          type="button"
+                                          onClick={() => void handleAddProjectRepo(slug)}
+                                          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs text-foreground transition-colors hover:bg-accent"
+                                        >
+                                          <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                                          <span className="min-w-0 flex-1 truncate">{slug}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  ) : null}
+                                  <form
+                                    onSubmit={(event) => {
+                                      event.preventDefault();
+                                      void handleAddProjectRepo(customProjectInput);
+                                    }}
+                                    className="flex items-center gap-1.5"
+                                  >
+                                    <div className="min-w-0 flex-1">
                                       <Input
-                                        type="datetime-local"
                                         size="compact"
-                                        aria-label={gt`Scheduled date and time`}
-                                        value={scheduledAtInput}
+                                        placeholder={gt`owner/repo`}
+                                        value={customProjectInput}
                                         onChange={(event) =>
-                                          updateDraft({ scheduledAtInput: event.target.value })
+                                          setCustomProjectInput(event.target.value)
                                         }
                                       />
                                     </div>
-                                  ) : null}
-
-                                  {triggerKind === "after_task" ? (
-                                    <>
-                                      <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-44 sm:basis-0 sm:flex-1">
-                                        <span className="text-2xs font-medium text-muted-foreground">
-                                          <T>Upstream task</T>
-                                        </span>
-                                        <Select
-                                          value={dependsOnTaskId}
-                                          onValueChange={(value) =>
-                                            updateDraft({ dependsOnTaskId: value ?? "" })
-                                          }
-                                        >
-                                          <SelectTrigger size="xs">
-                                            <SelectValue placeholder={gt`Select upstream task…`}>
-                                              {selectableUpstreamTasks.find(
-                                                (candidate) => candidate.id === dependsOnTaskId,
-                                              )?.title ?? gt`Select upstream task…`}
-                                            </SelectValue>
-                                          </SelectTrigger>
-                                          <SelectPopup>
-                                            {selectableUpstreamTasks.map((candidate) => (
-                                              <SelectItem key={candidate.id} value={candidate.id}>
-                                                {candidate.title}
-                                              </SelectItem>
-                                            ))}
-                                          </SelectPopup>
-                                        </Select>
-                                      </div>
-                                      <div className="flex w-20 flex-col gap-1">
-                                        <span className="text-2xs font-medium text-muted-foreground">
-                                          <T>Delay</T>
-                                        </span>
-                                        <Input
-                                          type="number"
-                                          size="compact"
-                                          min={0}
-                                          aria-label={gt`Delay amount`}
-                                          value={delayAmount}
-                                          onChange={(event) =>
-                                            updateDraft({ delayAmount: event.target.value })
-                                          }
-                                        />
-                                      </div>
-                                      <div className="flex w-28 flex-col gap-1">
-                                        <span className="text-2xs font-medium text-muted-foreground">
-                                          <T>Unit</T>
-                                        </span>
-                                        <Select
-                                          value={delayUnit}
-                                          onValueChange={(value) => {
-                                            if (value)
-                                              updateDraft({ delayUnit: value as DelayUnit });
-                                          }}
-                                        >
-                                          <SelectTrigger size="xs">
-                                            <SelectValue>
-                                              {delayUnit === "days" ? <T>Days</T> : <T>Hours</T>}
-                                            </SelectValue>
-                                          </SelectTrigger>
-                                          <SelectPopup>
-                                            <SelectItem value="hours">
-                                              <T>Hours</T>
-                                            </SelectItem>
-                                            <SelectItem value="days">
-                                              <T>Days</T>
-                                            </SelectItem>
-                                          </SelectPopup>
-                                        </Select>
-                                      </div>
-                                    </>
-                                  ) : null}
-                                </div>
-
-                                {triggerKind === "after_task" || triggerKind === "at_time" ? (
-                                  <div className="flex flex-wrap items-center gap-4 pt-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => updateDraft({ avoidWeekends: !avoidWeekends })}
-                                      className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                                    <Button
+                                      type="submit"
+                                      size="xs"
+                                      disabled={
+                                        customProjectInput.trim().length === 0 || savingProjects
+                                      }
                                     >
-                                      <CheckboxMark checked={avoidWeekends} />
-                                      <span>
-                                        <T>Avoid weekends</T>
-                                      </span>
-                                    </button>
-                                  </div>
-                                ) : null}
-                              </div>
-                            ) : null}
+                                      <T>Add</T>
+                                    </Button>
+                                  </form>
+                                </div>
+                              </PopoverPopup>
+                            </Popover>
                           </div>
-                        ) : null}
-                      </form>
-                    ) : null}
 
-                    {activeTab === "tasks" ? (
-                      tasks.length === 0 ? (
-                        <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                          <T>No tasks yet. Click Add task to start tracking work together.</T>
-                        </p>
-                      ) : (
-                        <div className="flex flex-col gap-3">
-                          {filteredTasks.length === 0 ? (
-                            <div
-                              data-workstream-task-empty-filter="true"
-                              className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-6 text-center"
-                            >
-                              <p className="text-xs text-muted-foreground">
-                                <T>No tasks match the current filters.</T>
-                              </p>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                onClick={clearTaskFilters}
-                              >
-                                <T>Clear filters</T>
-                              </Button>
-                            </div>
-                          ) : isFilteringDoneOnly ? (
-                            <div className="flex flex-col gap-2" data-workstream-done-tasks="true">
-                              {doneTasks.map((item) => (
-                                <WorkstreamTaskRow
-                                  focused={item.id === focusedItemId}
-                                  key={item.id}
-                                  workstream={workstream}
-                                  item={item}
-                                  allTasks={tasks}
-                                  suggestedTags={suggestedWorkstreamTags}
-                                  localProjectRepos={localRepoSlugs}
-                                  activeFilterTagsLower={selectedTaskTagsLower}
-                                  activeFilterProjectsLower={selectedTaskProjectsLower}
-                                  onToggleTagFilter={toggleTaskTagFilter}
-                                  onToggleProjectFilter={toggleTaskProjectFilter}
-                                  currentUserId={context?.user.userId ?? null}
-                                  isAdmin={Boolean(context?.activeOrg.isAdmin)}
-                                  isMutating={inFlightItemIds.has(item.id)}
-                                  runItemMutation={runItemMutation}
-                                  beginningTaskKey={beginningTaskKey}
-                                  isBeginningAny={isBeginningAny}
-                                  onBeginTask={(task) =>
-                                    beginTask(task, {
-                                      workstreamGoal: workstream.goal,
-                                      workstreamProjectRepos: workstream.projectRepos,
-                                      workstreamThreadDefaults: workstream.threadDefaults,
-                                    })
-                                  }
-                                  onUninvitedMentions={(candidates) =>
-                                    setUninvitedState({ workstreamId, candidates })
+                          <WorkstreamCoordinatorCard
+                            workstream={workstream}
+                            coordinatorThread={coordinatorThread}
+                            currentUserId={userId ?? null}
+                            canWrite={Boolean(context)}
+                          />
+
+                          <WorkstreamBriefSections
+                            workstream={workstream}
+                            threads={memberThreads}
+                            items={items}
+                            homeData={homeData ?? undefined}
+                            onClearFilters={clearHomeFilters}
+                            canUnlinkThread={(thread) =>
+                              thread.myRole !== "none" || Boolean(context?.activeOrg.isAdmin)
+                            }
+                            unlinkingThreadId={linkingThreadId}
+                            onUnlinkThread={(threadId) => void handleUnlinkThread(threadId)}
+                            quickThreadComposer={
+                              !isClosedWorkstreamStatus(workstream.status) ? (
+                                <form
+                                  onSubmit={(event) => {
+                                    event.preventDefault();
+                                    void handleStartNewThread(undefined, quickPrompt);
+                                  }}
+                                  data-workstream-quick-thread="true"
+                                  className="flex items-center gap-1.5 border-b border-border/60 pb-3"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <Input
+                                      size="sm"
+                                      placeholder={gt`Start a thread in this workstream…`}
+                                      value={quickPrompt}
+                                      disabled={startingThread}
+                                      onChange={(event) => setQuickPrompt(event.target.value)}
+                                    />
+                                  </div>
+                                  <SharedTooltipTrigger
+                                    label={<T>Workstream thread defaults</T>}
+                                    render={
+                                      <Button
+                                        type="button"
+                                        size="icon-xs"
+                                        variant={
+                                          hasCustomWorkstreamThreadDefaults(
+                                            workstream.threadDefaults,
+                                          )
+                                            ? "secondary"
+                                            : "ghost-muted"
+                                        }
+                                        data-workstream-thread-defaults-trigger="true"
+                                        aria-label={gt`Workstream thread defaults`}
+                                        onClick={() => setThreadDefaultsOpen(true)}
+                                      >
+                                        <SlidersHorizontalIcon />
+                                      </Button>
+                                    }
+                                  />
+                                  <SharedTooltipTrigger
+                                    label={<T>Open full thread composer</T>}
+                                    render={
+                                      <Button
+                                        type="submit"
+                                        size="icon-xs"
+                                        variant="default"
+                                        data-workstream-new-thread="true"
+                                        disabled={startingThread}
+                                        aria-busy={startingThread}
+                                        aria-label={gt`Open full thread composer`}
+                                      >
+                                        {startingThread ? (
+                                          <Spinner size="xs" />
+                                        ) : (
+                                          <ArrowRightIcon />
+                                        )}
+                                      </Button>
+                                    }
+                                  />
+                                </form>
+                              ) : null
+                            }
+                            linkThreadControl={
+                              <Popover open={linkPopoverOpen} onOpenChange={setLinkPopoverOpen}>
+                                <PopoverTrigger
+                                  render={
+                                    <Button size="xs" variant="ghost-muted">
+                                      <Link2Icon />
+                                      <T>Link thread</T>
+                                    </Button>
                                   }
                                 />
-                              ))}
-                            </div>
-                          ) : (
-                            <>
-                              {activeTasks.length > 0 ? (
-                                <DndContext
-                                  sensors={taskDragSensors}
-                                  collisionDetection={closestCenter}
-                                  modifiers={[restrictToVerticalAxis, restrictToParentElement]}
-                                  onDragEnd={handleTaskDragEnd}
-                                >
-                                  <SortableContext
-                                    items={visibleActiveTaskIds}
-                                    strategy={verticalListSortingStrategy}
-                                  >
-                                    <div
-                                      className="flex flex-col gap-2"
-                                      data-workstream-active-tasks="true"
-                                    >
-                                      {activeTasks.map((item) => {
-                                        const orderIndex = visibleActiveIndexById.get(item.id);
-                                        return (
-                                          <WorkstreamTaskRow
-                                            focused={item.id === focusedItemId}
-                                            key={item.id}
-                                            workstream={workstream}
-                                            item={item}
-                                            allTasks={tasks}
-                                            suggestedTags={suggestedWorkstreamTags}
-                                            localProjectRepos={localRepoSlugs}
-                                            activeFilterTagsLower={selectedTaskTagsLower}
-                                            activeFilterProjectsLower={selectedTaskProjectsLower}
-                                            onToggleTagFilter={toggleTaskTagFilter}
-                                            onToggleProjectFilter={toggleTaskProjectFilter}
-                                            sortable
-                                            activeOrderIndex={orderIndex}
-                                            activeOrderCount={visibleActiveTaskIds.length}
-                                            onMoveOrder={
-                                              orderIndex !== undefined
-                                                ? (target) =>
-                                                    void handleReorderActiveTasks(
-                                                      planRelativeTaskMenuMove(
-                                                        visibleActiveTaskIds,
-                                                        item.id,
-                                                        target,
-                                                        hasActiveTaskFilters,
-                                                      ),
-                                                    )
-                                                : undefined
-                                            }
-                                            currentUserId={context?.user.userId ?? null}
-                                            isAdmin={Boolean(context?.activeOrg.isAdmin)}
-                                            isMutating={inFlightItemIds.has(item.id)}
-                                            runItemMutation={runItemMutation}
-                                            beginningTaskKey={beginningTaskKey}
-                                            isBeginningAny={isBeginningAny}
-                                            onBeginTask={(task) =>
-                                              beginTask(task, {
-                                                workstreamGoal: workstream.goal,
-                                                workstreamProjectRepos: workstream.projectRepos,
-                                                workstreamThreadDefaults: workstream.threadDefaults,
+                                <PopoverPopup align="end" width="md" padding="compact">
+                                  <div className="flex flex-col gap-1.5">
+                                    <p className="px-1.5 py-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                      <T>Select a thread to link</T>
+                                    </p>
+                                    <p className="px-1.5 text-2xs text-muted-foreground">
+                                      <T>
+                                        Linked threads are always shared with all workstream
+                                        participants.
+                                      </T>
+                                    </p>
+                                    {linkableThreads.length === 0 ? (
+                                      <p className="px-1.5 py-3 text-center text-xs text-muted-foreground">
+                                        <T>No unlinked threads available.</T>
+                                      </p>
+                                    ) : (
+                                      <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
+                                        {linkableThreads.map((thread) => (
+                                          <button
+                                            key={`${thread.environmentId}:${thread.id}`}
+                                            type="button"
+                                            disabled={linkingThreadId !== null}
+                                            onClick={() =>
+                                              void handleLinkThread({
+                                                id: thread.id,
+                                                environmentId: thread.environmentId,
+                                                title: thread.title,
+                                                branch: thread.branch,
                                               })
                                             }
-                                            onUninvitedMentions={(candidates) =>
-                                              setUninvitedState({ workstreamId, candidates })
-                                            }
-                                          />
-                                        );
-                                      })}
-                                    </div>
-                                  </SortableContext>
-                                </DndContext>
-                              ) : null}
-
-                              {doneTasks.length > 0 ? (
-                                <div
-                                  className="flex flex-col gap-2 pt-1"
-                                  data-workstream-done-tasks="true"
-                                >
-                                  {hasActiveTaskFilters ? (
-                                    <div className="flex w-fit items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                                      <CircleCheckIcon
-                                        aria-hidden="true"
-                                        className="size-3.5 text-success-foreground"
-                                      />
-                                      <T>Done</T>
-                                      <span className="text-2xs tabular-nums">
-                                        {doneTasks.length}
-                                      </span>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      aria-expanded={doneTasksExpanded}
-                                      data-workstream-done-tasks-toggle="true"
-                                      onClick={() =>
-                                        setExpandedDoneWorkstreamId((current) =>
-                                          current === workstreamId ? null : workstreamId,
-                                        )
-                                      }
-                                      className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                            className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
+                                          >
+                                            <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                                            <span className="min-w-0 flex-1 truncate text-foreground">
+                                              {thread.title}
+                                            </span>
+                                            {thread.branch ? (
+                                              <span className="max-w-28 shrink-0 truncate font-mono text-3xs text-muted-foreground">
+                                                {thread.branch}
+                                              </span>
+                                            ) : null}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </PopoverPopup>
+                              </Popover>
+                            }
+                          />
+                        </>
+                      ) : (
+                        <>
+                          {activeTab === "notes" ? (
+                            <p className="text-xs text-muted-foreground">
+                              <T>
+                                Workstream notes act as workstream-scoped skills and are
+                                automatically loaded into every thread linked to this workstream.
+                              </T>
+                            </p>
+                          ) : null}
+                          {isComposerOpen ? (
+                            <form
+                              onSubmit={(event) => void handleAddItem(event)}
+                              className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <div className="min-w-0 basis-full sm:min-w-48 sm:basis-0 sm:flex-1">
+                                  <MentionInput
+                                    autoFocus
+                                    size="sm"
+                                    placeholder={
+                                      activeTab === "tasks"
+                                        ? gt`Add a task…`
+                                        : gt`Note or decision title…`
+                                    }
+                                    value={newTitle}
+                                    onValueChange={(value) => updateDraft({ title: value })}
+                                  />
+                                </div>
+                                {activeTab === "tasks" ? (
+                                  <div className="w-36">
+                                    <Select
+                                      value={newPriority ?? "none"}
+                                      onValueChange={(value) => {
+                                        updateDraft({
+                                          priority: isWorkstreamTaskPriority(value) ? value : null,
+                                        });
+                                      }}
                                     >
-                                      <CircleCheckIcon
-                                        aria-hidden="true"
-                                        className="size-3.5 text-success-foreground"
-                                      />
-                                      <T>Done</T>
-                                      <span className="text-2xs tabular-nums">
-                                        {doneTasks.length}
-                                      </span>
-                                      {doneTasksExpanded ? (
-                                        <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                                      <SelectTrigger
+                                        size="sm"
+                                        data-workstream-new-task-priority="true"
+                                        aria-label={gt`Task priority`}
+                                      >
+                                        <SelectValue>
+                                          <span className="flex items-center gap-1.5">
+                                            <TaskPriorityIcon priority={newPriority ?? "none"} />
+                                            <TaskPriorityLabel priority={newPriority ?? "none"} />
+                                          </span>
+                                        </SelectValue>
+                                      </SelectTrigger>
+                                      <SelectPopup>
+                                        <SelectItem value="none">
+                                          <span className="flex items-center gap-1.5">
+                                            <TaskPriorityIcon priority="none" />
+                                            <TaskPriorityLabel priority="none" />
+                                          </span>
+                                        </SelectItem>
+                                        {WORKSTREAM_TASK_PRIORITIES.map((option) => (
+                                          <SelectItem key={option} value={option}>
+                                            <span className="flex items-center gap-1.5">
+                                              <TaskPriorityIcon priority={option} />
+                                              <TaskPriorityLabel priority={option} />
+                                            </span>
+                                          </SelectItem>
+                                        ))}
+                                      </SelectPopup>
+                                    </Select>
+                                  </div>
+                                ) : null}
+                                <Button size="sm" type="submit" disabled={!canSubmitItem}>
+                                  <PlusIcon />
+                                  {activeTab === "tasks" ? <T>Add task</T> : <T>Post note</T>}
+                                </Button>
+                              </div>
+                              {activeTab === "notes" || newTitle.trim().length > 0 ? (
+                                <MentionTextarea
+                                  size="sm"
+                                  rows={activeTab === "notes" ? 2 : 1}
+                                  placeholder={
+                                    activeTab === "notes"
+                                      ? gt`Share context, decisions, or handoff notes…`
+                                      : gt`Optional details…`
+                                  }
+                                  value={newBody}
+                                  onValueChange={(value) => updateDraft({ body: value })}
+                                />
+                              ) : null}
+                              {activeTab === "tasks" ? (
+                                <div className="flex flex-col gap-2 pt-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <TaskProjectsEditorPopover
+                                      projectRepos={newProjectRepos}
+                                      workstreamProjectRepos={workstreamProjectRepos}
+                                      localProjectRepos={localRepoSlugs}
+                                      triggerLabel="full"
+                                      triggerTestId="draft"
+                                      onChange={(nextRepos) =>
+                                        updateDraft({ projectRepos: nextRepos })
+                                      }
+                                    />
+                                    <TaskTagsEditorPopover
+                                      tags={newTags}
+                                      suggestedTags={suggestedWorkstreamTags}
+                                      triggerLabel="full"
+                                      triggerTestId="draft"
+                                      onChange={(nextTags) => updateDraft({ tags: nextTags })}
+                                    />
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="ghost-muted"
+                                      data-toggle-task-schedule="true"
+                                      onClick={() =>
+                                        updateDraft({ showScheduleOptions: !showScheduleOptions })
+                                      }
+                                    >
+                                      {showScheduleOptions ? (
+                                        <ChevronDownIcon />
                                       ) : (
-                                        <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+                                        <ChevronRightIcon />
                                       )}
-                                    </button>
-                                  )}
-                                  {doneTasksExpanded ? (
-                                    <div className="flex flex-col gap-2">
-                                      {doneTasks.map((item) => (
-                                        <WorkstreamTaskRow
-                                          focused={item.id === focusedItemId}
-                                          key={item.id}
-                                          workstream={workstream}
-                                          item={item}
-                                          allTasks={tasks}
-                                          suggestedTags={suggestedWorkstreamTags}
-                                          localProjectRepos={localRepoSlugs}
-                                          activeFilterTagsLower={selectedTaskTagsLower}
-                                          activeFilterProjectsLower={selectedTaskProjectsLower}
-                                          onToggleTagFilter={toggleTaskTagFilter}
-                                          onToggleProjectFilter={toggleTaskProjectFilter}
-                                          currentUserId={context?.user.userId ?? null}
-                                          isAdmin={Boolean(context?.activeOrg.isAdmin)}
-                                          isMutating={inFlightItemIds.has(item.id)}
-                                          runItemMutation={runItemMutation}
-                                          beginningTaskKey={beginningTaskKey}
-                                          isBeginningAny={isBeginningAny}
-                                          onBeginTask={(task) =>
-                                            beginTask(task, {
-                                              workstreamGoal: workstream.goal,
-                                              workstreamProjectRepos: workstream.projectRepos,
-                                              workstreamThreadDefaults: workstream.threadDefaults,
+                                      <CalendarClockIcon />
+                                      <T>Runbook &amp; Schedule</T>
+                                    </Button>
+                                  </div>
+                                  {newProjectRepos.length > 0 || newTags.length > 0 ? (
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {newProjectRepos.map((repo) => (
+                                        <TaskProjectPill
+                                          key={repo}
+                                          repo={repo}
+                                          onRemove={() =>
+                                            updateDraft({
+                                              projectRepos: newProjectRepos.filter(
+                                                (entry) => entry !== repo,
+                                              ),
                                             })
                                           }
-                                          onUninvitedMentions={(candidates) =>
-                                            setUninvitedState({ workstreamId, candidates })
+                                        />
+                                      ))}
+                                      {newTags.map((tag) => (
+                                        <TaskTagPill
+                                          key={tag}
+                                          tag={tag}
+                                          onRemove={() =>
+                                            updateDraft({
+                                              tags: newTags.filter((entry) => entry !== tag),
+                                            })
                                           }
                                         />
                                       ))}
                                     </div>
                                   ) : null}
+
+                                  {showScheduleOptions ? (
+                                    <div
+                                      data-task-schedule-options="true"
+                                      className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background/60 p-2.5 text-xs"
+                                    >
+                                      <div className="flex flex-col gap-1">
+                                        <span className="text-2xs font-medium text-muted-foreground">
+                                          <T>Prompt / Runbook</T>
+                                        </span>
+                                        <MentionTextarea
+                                          size="sm"
+                                          rows={2}
+                                          placeholder={gt`Optional agent prompt or step-by-step runbook…`}
+                                          value={newPrompt}
+                                          onValueChange={(value) => updateDraft({ prompt: value })}
+                                        />
+                                      </div>
+
+                                      <div className="flex flex-wrap items-end gap-2">
+                                        <div className="flex w-full min-w-0 flex-col gap-1 sm:w-44">
+                                          <span className="text-2xs font-medium text-muted-foreground">
+                                            <T>Trigger</T>
+                                          </span>
+                                          <Select
+                                            value={triggerKind}
+                                            onValueChange={(value) => {
+                                              if (value)
+                                                updateDraft({
+                                                  triggerKind: value as WorkstreamTaskTriggerKind,
+                                                });
+                                            }}
+                                          >
+                                            <SelectTrigger size="xs">
+                                              <SelectValue>
+                                                {triggerKind === "at_time" ? (
+                                                  <T>At date &amp; time</T>
+                                                ) : triggerKind === "after_task" ? (
+                                                  <T>After task completes</T>
+                                                ) : (
+                                                  <T>Immediate</T>
+                                                )}
+                                              </SelectValue>
+                                            </SelectTrigger>
+                                            <SelectPopup>
+                                              <SelectItem value="immediate">
+                                                <T>Immediate</T>
+                                              </SelectItem>
+                                              <SelectItem value="at_time">
+                                                <T>At date &amp; time</T>
+                                              </SelectItem>
+                                              <SelectItem value="after_task">
+                                                <T>After task completes</T>
+                                              </SelectItem>
+                                            </SelectPopup>
+                                          </Select>
+                                        </div>
+
+                                        {triggerKind === "at_time" ? (
+                                          <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-48 sm:basis-0 sm:flex-1">
+                                            <span className="text-2xs font-medium text-muted-foreground">
+                                              <T>Scheduled time</T>
+                                            </span>
+                                            <Input
+                                              type="datetime-local"
+                                              size="compact"
+                                              aria-label={gt`Scheduled date and time`}
+                                              value={scheduledAtInput}
+                                              onChange={(event) =>
+                                                updateDraft({
+                                                  scheduledAtInput: event.target.value,
+                                                })
+                                              }
+                                            />
+                                          </div>
+                                        ) : null}
+
+                                        {triggerKind === "after_task" ? (
+                                          <>
+                                            <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-44 sm:basis-0 sm:flex-1">
+                                              <span className="text-2xs font-medium text-muted-foreground">
+                                                <T>Upstream task</T>
+                                              </span>
+                                              <Select
+                                                value={dependsOnTaskId}
+                                                onValueChange={(value) =>
+                                                  updateDraft({ dependsOnTaskId: value ?? "" })
+                                                }
+                                              >
+                                                <SelectTrigger size="xs">
+                                                  <SelectValue
+                                                    placeholder={gt`Select upstream task…`}
+                                                  >
+                                                    {selectableUpstreamTasks.find(
+                                                      (candidate) =>
+                                                        candidate.id === dependsOnTaskId,
+                                                    )?.title ?? gt`Select upstream task…`}
+                                                  </SelectValue>
+                                                </SelectTrigger>
+                                                <SelectPopup>
+                                                  {selectableUpstreamTasks.map((candidate) => (
+                                                    <SelectItem
+                                                      key={candidate.id}
+                                                      value={candidate.id}
+                                                    >
+                                                      {candidate.title}
+                                                    </SelectItem>
+                                                  ))}
+                                                </SelectPopup>
+                                              </Select>
+                                            </div>
+                                            <div className="flex w-20 flex-col gap-1">
+                                              <span className="text-2xs font-medium text-muted-foreground">
+                                                <T>Delay</T>
+                                              </span>
+                                              <Input
+                                                type="number"
+                                                size="compact"
+                                                min={0}
+                                                aria-label={gt`Delay amount`}
+                                                value={delayAmount}
+                                                onChange={(event) =>
+                                                  updateDraft({ delayAmount: event.target.value })
+                                                }
+                                              />
+                                            </div>
+                                            <div className="flex w-28 flex-col gap-1">
+                                              <span className="text-2xs font-medium text-muted-foreground">
+                                                <T>Unit</T>
+                                              </span>
+                                              <Select
+                                                value={delayUnit}
+                                                onValueChange={(value) => {
+                                                  if (value)
+                                                    updateDraft({ delayUnit: value as DelayUnit });
+                                                }}
+                                              >
+                                                <SelectTrigger size="xs">
+                                                  <SelectValue>
+                                                    {delayUnit === "days" ? (
+                                                      <T>Days</T>
+                                                    ) : (
+                                                      <T>Hours</T>
+                                                    )}
+                                                  </SelectValue>
+                                                </SelectTrigger>
+                                                <SelectPopup>
+                                                  <SelectItem value="hours">
+                                                    <T>Hours</T>
+                                                  </SelectItem>
+                                                  <SelectItem value="days">
+                                                    <T>Days</T>
+                                                  </SelectItem>
+                                                </SelectPopup>
+                                              </Select>
+                                            </div>
+                                          </>
+                                        ) : null}
+                                      </div>
+
+                                      {triggerKind === "after_task" || triggerKind === "at_time" ? (
+                                        <div className="flex flex-wrap items-center gap-4 pt-0.5">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateDraft({ avoidWeekends: !avoidWeekends })
+                                            }
+                                            className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                                          >
+                                            <CheckboxMark checked={avoidWeekends} />
+                                            <span>
+                                              <T>Avoid weekends</T>
+                                            </span>
+                                          </button>
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  ) : null}
                                 </div>
                               ) : null}
-                            </>
-                          )}
-                        </div>
-                      )
-                    ) : notes.length === 0 ? (
-                      <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                        <T>No notes or decisions yet. Post handoffs and decisions here.</T>
-                      </p>
-                    ) : filteredNotes.length === 0 ? (
-                      <div
-                        data-workstream-note-empty-filter="true"
-                        className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-6 text-center"
-                      >
-                        <p className="text-xs text-muted-foreground">
-                          <T>No notes match the current search or filters.</T>
-                        </p>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          onClick={clearNoteFilters}
-                        >
-                          <T>Clear filters</T>
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col gap-2.5" data-workstream-notes="true">
-                        {filteredNotes.map((item) => (
-                          <WorkstreamNoteRow
-                            key={item.id}
-                            workstreamId={workstreamId}
-                            item={item}
-                            isMutating={inFlightItemIds.has(item.id)}
-                            runItemMutation={runItemMutation}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
+                            </form>
+                          ) : null}
 
-              <WorkstreamThreadDefaultsDialog
-                open={threadDefaultsOpen}
-                workstream={workstream}
-                environmentId={(() => {
-                  const target = resolveWorkstreamLaunchTarget();
-                  return target?.kind === "project"
-                    ? target.project.environmentId
-                    : (target?.environmentId ?? primaryEnvironmentId);
-                })()}
-                onClose={() => setThreadDefaultsOpen(false)}
-              />
-            </>
+                          {activeTab === "tasks" ? (
+                            tasks.length === 0 ? (
+                              <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                                <T>No tasks yet. Click Add task to start tracking work together.</T>
+                              </p>
+                            ) : (
+                              <div className="flex flex-col gap-3">
+                                {filteredTasks.length === 0 ? (
+                                  <div
+                                    data-workstream-task-empty-filter="true"
+                                    className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-6 text-center"
+                                  >
+                                    <p className="text-xs text-muted-foreground">
+                                      <T>No tasks match the current filters.</T>
+                                    </p>
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={clearTaskFilters}
+                                    >
+                                      <T>Clear filters</T>
+                                    </Button>
+                                  </div>
+                                ) : isFilteringDoneOnly ? (
+                                  <div
+                                    className="flex flex-col gap-2"
+                                    data-workstream-done-tasks="true"
+                                  >
+                                    {doneTasks.map((item) => (
+                                      <WorkstreamTaskRow
+                                        focused={item.id === focusedItemId}
+                                        key={item.id}
+                                        workstream={workstream}
+                                        item={item}
+                                        allTasks={tasks}
+                                        suggestedTags={suggestedWorkstreamTags}
+                                        localProjectRepos={localRepoSlugs}
+                                        activeFilterTagsLower={selectedTaskTagsLower}
+                                        activeFilterProjectsLower={selectedTaskProjectsLower}
+                                        onToggleTagFilter={toggleTaskTagFilter}
+                                        onToggleProjectFilter={toggleTaskProjectFilter}
+                                        currentUserId={context?.user.userId ?? null}
+                                        isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                                        isMutating={inFlightItemIds.has(item.id)}
+                                        runItemMutation={runItemMutation}
+                                        beginningTaskKey={beginningTaskKey}
+                                        isBeginningAny={isBeginningAny}
+                                        onBeginTask={(task) =>
+                                          beginTask(task, {
+                                            workstreamGoal: workstream.goal,
+                                            workstreamProjectRepos: workstream.projectRepos,
+                                            workstreamThreadDefaults: workstream.threadDefaults,
+                                          })
+                                        }
+                                        onUninvitedMentions={(candidates) =>
+                                          setUninvitedState({ workstreamId, candidates })
+                                        }
+                                      />
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <>
+                                    {activeTasks.length > 0 ? (
+                                      <DndContext
+                                        sensors={taskDragSensors}
+                                        collisionDetection={closestCenter}
+                                        modifiers={[
+                                          restrictToVerticalAxis,
+                                          restrictToParentElement,
+                                        ]}
+                                        onDragEnd={handleTaskDragEnd}
+                                      >
+                                        <SortableContext
+                                          items={visibleActiveTaskIds}
+                                          strategy={verticalListSortingStrategy}
+                                        >
+                                          <div
+                                            className="flex flex-col gap-2"
+                                            data-workstream-active-tasks="true"
+                                          >
+                                            {activeTasks.map((item) => {
+                                              const orderIndex = visibleActiveIndexById.get(
+                                                item.id,
+                                              );
+                                              return (
+                                                <WorkstreamTaskRow
+                                                  focused={item.id === focusedItemId}
+                                                  key={item.id}
+                                                  workstream={workstream}
+                                                  item={item}
+                                                  allTasks={tasks}
+                                                  suggestedTags={suggestedWorkstreamTags}
+                                                  localProjectRepos={localRepoSlugs}
+                                                  activeFilterTagsLower={selectedTaskTagsLower}
+                                                  activeFilterProjectsLower={
+                                                    selectedTaskProjectsLower
+                                                  }
+                                                  onToggleTagFilter={toggleTaskTagFilter}
+                                                  onToggleProjectFilter={toggleTaskProjectFilter}
+                                                  sortable
+                                                  activeOrderIndex={orderIndex}
+                                                  activeOrderCount={visibleActiveTaskIds.length}
+                                                  onMoveOrder={
+                                                    orderIndex !== undefined
+                                                      ? (target) =>
+                                                          void handleReorderActiveTasks(
+                                                            planRelativeTaskMenuMove(
+                                                              visibleActiveTaskIds,
+                                                              item.id,
+                                                              target,
+                                                              hasActiveTaskFilters,
+                                                            ),
+                                                          )
+                                                      : undefined
+                                                  }
+                                                  currentUserId={context?.user.userId ?? null}
+                                                  isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                                                  isMutating={inFlightItemIds.has(item.id)}
+                                                  runItemMutation={runItemMutation}
+                                                  beginningTaskKey={beginningTaskKey}
+                                                  isBeginningAny={isBeginningAny}
+                                                  onBeginTask={(task) =>
+                                                    beginTask(task, {
+                                                      workstreamGoal: workstream.goal,
+                                                      workstreamProjectRepos:
+                                                        workstream.projectRepos,
+                                                      workstreamThreadDefaults:
+                                                        workstream.threadDefaults,
+                                                    })
+                                                  }
+                                                  onUninvitedMentions={(candidates) =>
+                                                    setUninvitedState({ workstreamId, candidates })
+                                                  }
+                                                />
+                                              );
+                                            })}
+                                          </div>
+                                        </SortableContext>
+                                      </DndContext>
+                                    ) : null}
+
+                                    {doneTasks.length > 0 ? (
+                                      <div
+                                        className="flex flex-col gap-2 pt-1"
+                                        data-workstream-done-tasks="true"
+                                      >
+                                        {hasActiveTaskFilters ? (
+                                          <div className="flex w-fit items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                                            <CircleCheckIcon
+                                              aria-hidden="true"
+                                              className="size-3.5 text-success-foreground"
+                                            />
+                                            <T>Done</T>
+                                            <span className="text-2xs tabular-nums">
+                                              {doneTasks.length}
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            aria-expanded={doneTasksExpanded}
+                                            data-workstream-done-tasks-toggle="true"
+                                            onClick={() =>
+                                              setExpandedDoneWorkstreamId((current) =>
+                                                current === workstreamId ? null : workstreamId,
+                                              )
+                                            }
+                                            className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                          >
+                                            <CircleCheckIcon
+                                              aria-hidden="true"
+                                              className="size-3.5 text-success-foreground"
+                                            />
+                                            <T>Done</T>
+                                            <span className="text-2xs tabular-nums">
+                                              {doneTasks.length}
+                                            </span>
+                                            {doneTasksExpanded ? (
+                                              <ChevronDownIcon
+                                                aria-hidden="true"
+                                                className="size-3.5"
+                                              />
+                                            ) : (
+                                              <ChevronRightIcon
+                                                aria-hidden="true"
+                                                className="size-3.5"
+                                              />
+                                            )}
+                                          </button>
+                                        )}
+                                        {doneTasksExpanded ? (
+                                          <div className="flex flex-col gap-2">
+                                            {doneTasks.map((item) => (
+                                              <WorkstreamTaskRow
+                                                focused={item.id === focusedItemId}
+                                                key={item.id}
+                                                workstream={workstream}
+                                                item={item}
+                                                allTasks={tasks}
+                                                suggestedTags={suggestedWorkstreamTags}
+                                                localProjectRepos={localRepoSlugs}
+                                                activeFilterTagsLower={selectedTaskTagsLower}
+                                                activeFilterProjectsLower={
+                                                  selectedTaskProjectsLower
+                                                }
+                                                onToggleTagFilter={toggleTaskTagFilter}
+                                                onToggleProjectFilter={toggleTaskProjectFilter}
+                                                currentUserId={context?.user.userId ?? null}
+                                                isAdmin={Boolean(context?.activeOrg.isAdmin)}
+                                                isMutating={inFlightItemIds.has(item.id)}
+                                                runItemMutation={runItemMutation}
+                                                beginningTaskKey={beginningTaskKey}
+                                                isBeginningAny={isBeginningAny}
+                                                onBeginTask={(task) =>
+                                                  beginTask(task, {
+                                                    workstreamGoal: workstream.goal,
+                                                    workstreamProjectRepos: workstream.projectRepos,
+                                                    workstreamThreadDefaults:
+                                                      workstream.threadDefaults,
+                                                  })
+                                                }
+                                                onUninvitedMentions={(candidates) =>
+                                                  setUninvitedState({ workstreamId, candidates })
+                                                }
+                                              />
+                                            ))}
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+                                  </>
+                                )}
+                              </div>
+                            )
+                          ) : notes.length === 0 ? (
+                            <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                              <T>No notes or decisions yet. Post handoffs and decisions here.</T>
+                            </p>
+                          ) : filteredNotes.length === 0 ? (
+                            <div
+                              data-workstream-note-empty-filter="true"
+                              className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-6 text-center"
+                            >
+                              <p className="text-xs text-muted-foreground">
+                                <T>No notes match the current search or filters.</T>
+                              </p>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                onClick={clearNoteFilters}
+                              >
+                                <T>Clear filters</T>
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-2.5" data-workstream-notes="true">
+                              {filteredNotes.map((item) => (
+                                <WorkstreamNoteRow
+                                  key={item.id}
+                                  workstreamId={workstreamId}
+                                  item={item}
+                                  isMutating={inFlightItemIds.has(item.id)}
+                                  runItemMutation={runItemMutation}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    <WorkstreamThreadDefaultsDialog
+                      open={threadDefaultsOpen}
+                      workstream={workstream}
+                      environmentId={(() => {
+                        const target = resolveWorkstreamLaunchTarget();
+                        return target?.kind === "project"
+                          ? target.project.environmentId
+                          : (target?.environmentId ?? primaryEnvironmentId);
+                      })()}
+                      onClose={() => setThreadDefaultsOpen(false)}
+                    />
+                  </>
+                ) : null}
+              </div>
+            </ScrollArea>
+          </div>
+          {rightPanelRef !== null ? (
+            <WorkstreamPullRequestPanel
+              key={workstreamId}
+              rightPanelRef={rightPanelRef}
+              maximized={rightPanelMaximized}
+              onToggleMaximized={toggleRightPanelMaximized}
+              onMaximize={() => setMaximizedWorkstreamId(workstreamId)}
+              onToggleRightPanel={toggleRightPanel}
+              panelToggleControls={panelToggleControls}
+            />
           ) : null}
         </div>
-      </ScrollArea>
+      </WorkstreamPanelRefContext>
     </SidebarInset>
   );
 }
