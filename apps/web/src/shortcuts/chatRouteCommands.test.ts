@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type { AnyRouter } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -121,4 +121,74 @@ describe("new thread commands", () => {
       projectId: "remote",
     });
   });
+
+  it.each([
+    { mode: "normal", activeExcluded: true },
+    { mode: "normal", activeExcluded: false },
+    { mode: "boring", activeExcluded: false },
+  ] as const)(
+    "$mode sidebar with excluded environment (activeExcluded=$activeExcluded) targets a visible environment",
+    ({ mode, activeExcluded }) => {
+      using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
+        ...DEFAULT_CLIENT_SETTINGS,
+        boringSidebarEnabled: mode === "boring",
+      });
+      const localProject = project("local-app");
+      const studioA = { ...project("studio-a"), environmentId: EnvironmentId.make("studio") };
+      const studioB = { ...project("studio-b"), environmentId: EnvironmentId.make("studio") };
+      using _projects = vi
+        .spyOn(entities, "readProjects")
+        .mockReturnValue([localProject, studioA, studioB]);
+      using _thread = vi.spyOn(entities, "readThreadShell").mockReturnValue(
+        activeExcluded
+          ? ({
+              environmentId: localProject.environmentId,
+              id: ThreadId.make("local-thread"),
+              projectId: localProject.id,
+            } as never)
+          : null,
+      );
+      using _ready = vi
+        .spyOn(projectsState, "defaultProjectFallbackReadyAtom")
+        .mockReturnValue(Atom.make(false));
+      using _storedProject = vi
+        .spyOn(storage, "getLocalStorageItem")
+        .mockReturnValue("local:local-app");
+      using openPicker = vi
+        .spyOn(commandPalette, "openCommandPalette")
+        .mockImplementation(() => {});
+      using startLocal = vi
+        .spyOn(threadActions, "startNewThreadFromContext")
+        .mockResolvedValue(true);
+      using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+      const router = {
+        state: {
+          matches: activeExcluded
+            ? [{ params: { environmentId: "local", threadId: "local-thread" } }]
+            : [],
+        },
+      } as unknown as AnyRouter;
+      using stack = new DisposableStack();
+      const previous = useUiStateStore.getState();
+      stack.defer(() => useUiStateStore.setState(previous, true));
+      useUiStateStore.setState({
+        sidebarProjectScopeKeys: [],
+        sidebarExcludedEnvironmentIds: [EnvironmentId.make("local")],
+      });
+      stack.defer(installChatRouteCommands(router));
+
+      register.mock.calls[0]![0]["chat.new"]!({
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as KeyboardEvent);
+
+      expect(openPicker).not.toHaveBeenCalled();
+      expect(startLocal).toHaveBeenCalledOnce();
+      expect(startLocal.mock.calls[0]![0]).toMatchObject({
+        activeThread: undefined,
+        activeDraftThread: null,
+        defaultProjectRef: { environmentId: "studio", projectId: "studio-a" },
+      });
+    },
+  );
 });

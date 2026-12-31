@@ -150,7 +150,11 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useRestartPersistentAgent } from "../hooks/useRestartPersistentAgent";
-import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import {
+  filterNewThreadContextForVisibleEnvironments,
+  readLastUsedProjectKey,
+  useHandleNewThread,
+} from "../hooks/useHandleNewThread";
 import { newThreadOnBranch } from "../hooks/useThreadActionMenu";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -4164,10 +4168,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return;
     }
     // With no current or open project, such as when every project is archived, pick one.
+    const targetContext = event?.shiftKey
+      ? {
+          activeDraftThread: newThreadContext.activeDraftThread,
+          activeThread: newThreadContext.activeThread ?? undefined,
+          defaultProjectRef: newThreadContext.defaultProjectRef,
+        }
+      : filterNewThreadContextForVisibleEnvironments({
+          activeDraftThread: newThreadContext.activeDraftThread,
+          activeThread: newThreadContext.activeThread ?? undefined,
+          defaultProjectRef: newThreadContext.defaultProjectRef,
+          defaultProjectFallbackReady: newThreadContext.defaultProjectFallbackReady,
+          excludedEnvironmentIds,
+          projects,
+          projectOrder: useUiStateStore.getState().projectOrder,
+          lastUsedProjectKey: readLastUsedProjectKey(),
+          groupingSettings: projectGroupingSettings,
+        });
     void startNewThreadFromContext({
-      activeDraftThread: newThreadContext.activeDraftThread,
-      activeThread: newThreadContext.activeThread ?? undefined,
-      defaultProjectRef: newThreadContext.defaultProjectRef,
+      ...targetContext,
       handleNewThread: (ref) => handleNewThread(readNewThreadProjectRef(ref)),
     }).then((started) => {
       if (!started) openCommandPalette({ open: "new-thread-in" });
