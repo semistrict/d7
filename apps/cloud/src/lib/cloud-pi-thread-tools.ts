@@ -957,10 +957,49 @@ export async function runDueCloudScheduledTasks(input: {
   return nextCloudScheduledTaskWake(input.sql);
 }
 
+const MAX_RESULT_CHARS = 24_000;
+const MAX_MESSAGE_CHARS = 8_000;
+/** Leaves room in a result for the thread's own fields and the indentation of its messages. */
+const MAX_MESSAGE_PAGE_CHARS = 18_000;
+
 function formatJson(value: unknown): string {
   const text = JSON.stringify(value, null, 2);
-  if (text.length <= 24_000) return text;
-  return `${text.slice(0, 24_000)}\n... [truncated ${text.length - 24_000} chars]`;
+  if (text.length <= MAX_RESULT_CHARS) return text;
+  return `${text.slice(0, MAX_RESULT_CHARS)}\n... [truncated ${text.length - MAX_RESULT_CHARS} chars]`;
+}
+
+/**
+ * The newest messages before `beforePosition`, oldest first, that fit a tool result uncut.
+ * `earlierPosition` is the `beforePosition` of the page before this one.
+ */
+function messagePage(
+  messages: ReadonlyArray<{
+    readonly id: string;
+    readonly role: string;
+    readonly text: string;
+    readonly createdAt: string | number;
+  }>,
+  limit: number,
+  beforePosition = messages.length,
+) {
+  const end = Math.min(beforePosition, messages.length);
+  const page = [];
+  let size = 0;
+  let start = end;
+  for (; start > 0 && page.length < limit; start -= 1) {
+    const { id, role, text, createdAt } = messages[start - 1]!;
+    const message = {
+      id,
+      role,
+      text: text.slice(0, MAX_MESSAGE_CHARS),
+      ...(text.length > MAX_MESSAGE_CHARS ? { textTruncated: true } : {}),
+      createdAt,
+    };
+    size += JSON.stringify(message, null, 2).length;
+    if (size > MAX_MESSAGE_PAGE_CHARS && page.length > 0) break;
+    page.unshift(message);
+  }
+  return { ...(start > 0 ? { earlierPosition: start } : {}), messages: page };
 }
 
 async function listOwnerMachines(env: AppEnv, owner: string) {
@@ -1169,6 +1208,12 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
       threadId: str({ description: "Thread ID to read." }),
       environmentId: opt(str({ description: "The thread's environment ID, when not this one." })),
       limit: opt(int({ minimum: 1, maximum: 100 })),
+      beforePosition: opt(
+        int({
+          minimum: 0,
+          description: "Read the messages before this: pass a result's `earlierPosition`.",
+        }),
+      ),
     }),
     execute: (args, api) =>
       runTool(
@@ -1188,10 +1233,10 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               }),
             );
             if (!proj) throw new Error(`Thread ${args.threadId} not found.`);
-            const messages = proj.messages.slice(-limit).map((m) => ({
+            const messages = proj.messages.map((m) => ({
               id: String(m.id),
               role: m.role,
-              text: m.text.slice(0, 8000),
+              text: m.text,
               createdAt: m.createdAt.epochMilliseconds,
             }));
             return {
@@ -1199,7 +1244,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               environmentId: info.environmentId,
               title: proj.thread.title,
               link: `t3-thread://v2/${info.environmentId}/${args.threadId}`,
-              messages,
+              ...messagePage(messages, limit, args.beforePosition),
             };
           }
 
@@ -1231,17 +1276,11 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             environmentId: targetEnvId,
             title: thread.title,
             link: `t3-thread://v2/${targetEnvId}/${args.threadId}`,
-            // Before the messages, which a long result cuts short.
             savedCopy: orchestratorMcpSavedThreadCopy({
               partial: saved.hasMoreHistory === true,
               asOf: updatedAt,
             }),
-            messages: messages.slice(-limit).map(({ id, role, text, createdAt }) => ({
-              id,
-              role,
-              text: text.slice(0, 8000),
-              createdAt,
-            })),
+            ...messagePage(messages, limit, args.beforePosition),
           };
         },
         { conversationId: api?.conversationId },

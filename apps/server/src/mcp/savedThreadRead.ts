@@ -9,6 +9,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { CallingThread } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import { selectTimelinePage } from "../orchestration-v2/timelinePage.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -119,8 +120,9 @@ export const readSavedThread = Effect.fn("savedThreadRead.readSavedThread")(func
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const client = yield* Effect.serviceOption(DockyardTaskClient.DockyardTaskClient);
   if (Option.isNone(client)) return yield* unreachable;
-  const saved = yield* client.value
-    .getSavedThread(input.threadId, environmentId)
-    .pipe(Effect.orElseSucceed(() => null));
+  const saved = yield* client.value.getSavedThread(input.threadId, environmentId).pipe(
+    Effect.provideService(CallingThread, scope.thread?.threadId),
+    Effect.orElseSucceed(() => null),
+  );
   return saved === null ? yield* unreachable : readPage(scope, environmentId, input, saved);
 });

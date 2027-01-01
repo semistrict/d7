@@ -2413,14 +2413,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     threadId: string,
     viewerUserId: string,
     viewerTeamIds: ReadonlySet<string>,
+    exceptWorkstreamId: string | null = null,
   ): boolean {
     const rows = this.ctx.storage.sql
       .exec<WorkstreamRow>(
         `SELECT w.*
          FROM org_workstream_threads wt
          INNER JOIN org_workstreams w ON w.id = wt.workstream_id
-         WHERE wt.thread_id = ?`,
+         WHERE wt.thread_id = ? AND wt.workstream_id IS NOT ?`,
         threadId,
+        exceptWorkstreamId,
       )
       .toArray();
     for (const wsRow of rows) {
@@ -2442,6 +2444,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly viewerTeamIds: ReadonlySet<string>;
       readonly viewerCanWrite: boolean;
     },
+    exceptWorkstreamId: string | null = null,
   ): ThreadAccessRole {
     const directRole = resolveThreadAccessRole(record, viewer);
     if (directRole === "owner" || directRole === "collaborate") return directRole;
@@ -2450,6 +2453,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         record.threadId,
         viewer.viewerUserId,
         viewer.viewerTeamIds,
+        exceptWorkstreamId,
       )
     ) {
       return viewer.viewerCanWrite ? "collaborate" : "view";
@@ -3285,36 +3289,39 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const disconnectedMidTurn = previousStatus === "working";
 
     let canReadPreviousThread = false;
+    let previousEnvironmentId: string | null = null;
     if (previousThreadId && viewer) {
       const link = this.threadLinksSync(previousThreadId).find((l) => l.workstream_id === wsId);
-      if (link) {
-        const viewerTeams = this.getUserTeamIds(viewer.userId, viewer.userLogin);
-        canReadPreviousThread = this.linkedThreadSync(link, viewer, viewerTeams).myRole !== "none";
-      } else if (previousOwnerUserId === viewer.userId) {
-        canReadPreviousThread = true;
-      } else {
-        const access = this.readThreadAccessRowSync(previousThreadId);
-        if (access) {
-          const viewerTeams = this.getUserTeamIds(viewer.userId, viewer.userLogin);
-          canReadPreviousThread =
-            this.resolveEffectiveThreadRoleSync(access, {
+      const access = this.readThreadAccessRowSync(previousThreadId);
+      const viewerTeams = this.getUserTeamIds(viewer.userId, viewer.userLogin);
+      const canReadWithout = (exceptWorkstreamId: string | null) =>
+        previousOwnerUserId === viewer.userId ||
+        (access !== null &&
+          this.resolveEffectiveThreadRoleSync(
+            access,
+            {
               viewerUserId: viewer.userId,
               viewerTeamIds: viewerTeams,
               viewerCanWrite: viewer.canWrite,
-            }) !== "none";
-        }
+            },
+            exceptWorkstreamId,
+          ) !== "none");
+      canReadPreviousThread = link
+        ? this.linkedThreadSync(link, viewer, viewerTeams).myRole !== "none"
+        : canReadWithout(null);
+      // The takeover drops a coordinator-only link, and with it any access that link gave.
+      if (canReadWithout(link && this.isCoordinatorOnlyThreadRow(link) ? wsId : null)) {
+        // A coordinator released by an older version kept its environment only in these rows.
+        previousEnvironmentId =
+          previous?.environmentId ??
+          previous?.previousEnvironmentId ??
+          link?.environment_id ??
+          access?.environmentId ??
+          null;
       }
     }
 
     const recap = canReadPreviousThread ? (report?.recap ?? null) : null;
-    // A coordinator released before the environment was kept has it only in its access row.
-    const previousEnvironmentId =
-      canReadPreviousThread && previousThreadId
-        ? (previous?.environmentId ??
-          previous?.previousEnvironmentId ??
-          this.readThreadAccessRowSync(previousThreadId)?.environmentId ??
-          null)
-        : null;
 
     const unreadEvents =
       latestEventSeq > lastAckedEventSeq && previous !== null

@@ -5001,6 +5001,74 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     ).toBe(false);
   });
 
+  it("points the next coordinator at the previous thread only if it can still open it", async () => {
+    const { orgDo, alice, bob } = await createTestOrgHarness();
+    const startCoordinator = async (wsId: string, threadId: string, by: typeof alice) =>
+      orgDo.setWorkstreamCoordinator(
+        wsId,
+        {
+          threadId,
+          environmentId: `env_${threadId}`,
+          ownerUserId: by.userId,
+          ownerDisplayName: by.displayName,
+          ownerAvatarUrl: null,
+          ownerLogin: by.githubLogin,
+          machineId: null,
+        },
+        { userId: by.userId, userLogin: by.githubLogin, canWrite: true },
+      );
+
+    // Bob can open Alice's private thread only while it coordinates a workstream he is in.
+    const shared = await orgDo.createWorkstream({
+      title: "Shared",
+      goal: "Ship it.",
+      createdByUserId: alice.userId,
+      participantUserIds: [bob.userId],
+    });
+    await orgDo.updateThreadAccess({
+      threadId: "private-1",
+      environmentId: "env_private-1",
+      actingUserId: alice.userId,
+      actingDisplayName: alice.displayName,
+      actingCanWrite: true,
+      accessMode: "private",
+    });
+    await startCoordinator(shared.id, "private-1", alice);
+    const bobsRole = async () =>
+      (await orgDo.getThreadAccess("private-1", bob.userId, true, bob.githubLogin))?.myRole;
+    expect(await bobsRole()).toBe("collaborate");
+    const takeover = await startCoordinator(shared.id, "bob-1", bob);
+    expect(await bobsRole()).toBe("none");
+    expect(takeover?.handoff).toMatchObject({
+      previousThreadId: "private-1",
+      previousEnvironmentId: null,
+    });
+
+    // A coordinator an older version released names its environment only in its workstream link.
+    const own = await orgDo.createWorkstream({
+      title: "Own",
+      goal: "Ship it.",
+      createdByUserId: alice.userId,
+    });
+    await startCoordinator(own.id, "alice-1", alice);
+    const released = {
+      avatarSeed: "seed",
+      leaseState: "released",
+      leaseGeneration: 2,
+      previousThreadId: "alice-1",
+      previousMachineId: "m_alice",
+      previousOwnerUserId: alice.userId,
+      previousOwnerDisplayName: alice.displayName,
+    };
+    await orgDo["workstreams"].write((store) =>
+      store.patch("workstreams", own.id, { coordinator_json: JSON.stringify(released) }),
+    );
+    expect((await startCoordinator(own.id, "alice-2", alice))?.handoff).toMatchObject({
+      previousThreadId: "alice-1",
+      previousEnvironmentId: "env_alice-1",
+    });
+  });
+
   it("shows what machines report of linked threads only to people who can open them, and merges workstreams", async () => {
     const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
     const request = (path: string, viewer: typeof alice, body?: unknown) =>

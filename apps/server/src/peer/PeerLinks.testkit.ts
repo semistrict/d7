@@ -224,7 +224,11 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
       const saved = /^\/api\/dockyard\/threads\/([^/]+)\/fork-source$/.exec(parsed.pathname);
       if (saved) {
         const key = `${parsed.searchParams.get("environmentId")}/${decodeURIComponent(saved[1]!)}`;
-        const snapshot = (yield* Ref.get(savedThreads)).get(key);
+        // Dockyard 7 looks in the calling thread's organization, so a request must name it.
+        const snapshot =
+          request.headers["x-d7-thread-id"] === undefined
+            ? undefined
+            : (yield* Ref.get(savedThreads)).get(key);
         return snapshot === undefined
           ? HttpServerResponse.jsonUnsafe({ error: "Thread not found." }, { status: 404 })
           : HttpServerResponse.jsonUnsafe({ repository: null, snapshot });

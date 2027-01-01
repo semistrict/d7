@@ -1375,14 +1375,12 @@ describe("CloudMachineDO", () => {
     const bobThread = {
       projection: {
         thread: { title: "Release Coordinator" },
-        messages: [
-          {
-            id: "m1",
-            role: "assistant",
-            text: "Next: publish.",
-            createdAt: "2026-12-31T09:59:00Z",
-          },
-        ],
+        messages: Array.from({ length: 12 }, (_, index) => ({
+          id: `m${index}`,
+          role: "assistant",
+          text: `Step ${index}. ${"Checked the build. ".repeat(160)}`,
+          createdAt: "2026-12-31T09:59:00Z",
+        })),
         updatedAt: "2026-12-31T10:00:00.000Z",
       },
       hasMoreHistory: true,
@@ -1581,15 +1579,35 @@ describe("CloudMachineDO", () => {
 
     // A teammate's shared thread on an offline machine comes from the saved copy, marked as one.
     const readTool = threadExt.tools!.find((t) => t.name === "t3_thread_read")!;
-    const readRes = await readTool.execute(
-      { threadId: "thr_bob", environmentId: "env_bob" },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(JSON.parse(firstOutputText(readRes as never))).toMatchObject({
-      title: "Release Coordinator",
-      savedCopy: { partial: true, asOf: "2026-12-31T10:00:00.000Z" },
-      messages: [{ text: "Next: publish." }],
-    });
+    const readPage = async (beforePosition?: number) => {
+      const page = JSON.parse(
+        firstOutputText(
+          (await readTool.execute(
+            {
+              threadId: "thr_bob",
+              environmentId: "env_bob",
+              ...(beforePosition === undefined ? {} : { beforePosition }),
+            },
+            { conversationId: "test", callId: "test" },
+          )) as never,
+        ),
+      ) as { messages: Array<{ id: string }>; earlierPosition?: number };
+      expect(page).toMatchObject({
+        title: "Release Coordinator",
+        savedCopy: { partial: true, asOf: "2026-12-31T10:00:00.000Z" },
+      });
+      return page;
+    };
+    // The newest messages come first, and paging back reaches every older one.
+    let page = await readPage();
+    const read = page.messages.map(({ id }) => id);
+    expect(read.at(-1)).toBe("m11");
+    expect(read.length).toBeLessThan(12);
+    while (page.earlierPosition !== undefined) {
+      page = await readPage(page.earlierPosition);
+      read.unshift(...page.messages.map(({ id }) => id));
+    }
+    expect(read).toEqual(bobThread.projection.messages.map(({ id }) => id));
     const unsharedRes = await readTool.execute(
       { threadId: "thr_private", environmentId: "env_bob" },
       { conversationId: "test", callId: "test" },
