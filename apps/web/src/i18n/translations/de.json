@@ -13394,6 +13394,7 @@
   "1dde89e420eea552": "D7 einrichten",
   "1e0fd85b75cbb82f": "Status unbekannt",
   "d2c934267265518d": "Workstream geschlossen",
+  "84d7d3d964172890": [["count", "plural", { "one": [["count"], " Thread auf einem anderen oder älteren Gerät konnte nicht automatisch erledigt werden."], "other": [["count"], " Threads auf anderen oder älteren Geräten konnten nicht automatisch erledigt werden."] }]],
   "da35d06a31c67e15": "Workstream schließen",
   "e5594ac7530296f1": ["Kann noch nicht geschlossen werden: noch ", ["tasks", "plural", { "one": [["tasks"], " offene Aufgabe"], "other": [["tasks"], " offene Aufgaben"] }], " und ", ["threads", "plural", { "one": [["threads"], " aktiver Thread"], "other": [["threads"], " aktive Threads"] }], "."],
   "79c1557e040af91b": ["Kann noch nicht geschlossen werden: noch ", ["count", "plural", { "one": [["count"], " offene Aufgabe"], "other": [["count"], " offene Aufgaben"] }], "."],

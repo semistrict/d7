@@ -283,6 +283,8 @@ export const SettleThread = Schema.Struct({
   id: DeliveryId,
   threadId: ThreadId,
   workstreamId: TrimmedNonEmptyString,
+  /** When workstream close was requested; machines skip settling if newer work started after this timestamp. */
+  requestedAt: Schema.optional(IsoDateTime),
 });
 export type SettleThread = typeof SettleThread.Type;
 

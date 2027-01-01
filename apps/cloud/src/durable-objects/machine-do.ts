@@ -638,16 +638,27 @@ export class MachineDO extends DurableObject<AppEnv> {
     });
   }
 
-  settleWorkstreamThread(owner: string, threadId: string, workstreamId: string) {
-    if (this.machine?.owner !== owner) return;
-    if ((this.link.protocol ?? 0) < 5) return;
+  settleWorkstreamThread(
+    owner: string,
+    threadId: string,
+    workstreamId: string,
+    options?: { readonly requestedAt?: string },
+  ): { readonly queued: boolean; readonly reason?: string } {
+    if (this.machine?.owner !== owner) {
+      return { queued: false, reason: "owner_mismatch" };
+    }
+    if ((this.link.protocol ?? 0) < 5) {
+      return { queued: false, reason: "protocol_lt_5" };
+    }
     this.recallWorkstreamNotice(owner, threadId, workstreamId);
     this.link.deliver({
       type: "settle-thread",
       id: "settle-thread:" + randomToken(),
       threadId: ThreadId.make(threadId),
       workstreamId: TrimmedNonEmptyString.make(workstreamId),
+      ...(options?.requestedAt ? { requestedAt: options.requestedAt } : {}),
     });
+    return { queued: true };
   }
 
   startWorkstreamCoordinator(

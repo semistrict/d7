@@ -11517,7 +11517,7 @@ it("keeps task links reciprocal across workstreams and gates pickup on every unf
 });
 
 it("enforces task and thread preconditions for d7_suggest_close_workstream and closes workstream while settling all open threads", async () => {
-  const { orgDo, orgEnv, env, alice, bob } = await createTestOrgHarness();
+  const { orgDo, orgEnv, env, alice, bob, carol } = await createTestOrgHarness();
   const settledCalls: Array<{
     readonly machineId: string;
     readonly owner: string;
@@ -11537,7 +11537,11 @@ it("enforces task and thread preconditions for d7_suggest_close_workstream and c
         retiredCalls.push({ machineId, owner, threadId, workstreamId });
       },
       settleWorkstreamThread: (owner: string, threadId: string, workstreamId: string) => {
+        if (machineId === "m_v4") {
+          return { queued: false, reason: "protocol_lt_5" };
+        }
         settledCalls.push({ machineId, owner, threadId, workstreamId });
+        return { queued: true };
       },
     }),
   };
@@ -11549,6 +11553,10 @@ it("enforces task and thread preconditions for d7_suggest_close_workstream and c
   await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob", true, {
     environmentId: "env_bob",
     label: "Bob Linux",
+  });
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_v4", true, {
+    environmentId: "env_v4",
+    label: "Old Desktop",
   });
 
   const ws = await orgDo.createWorkstream({
@@ -11704,12 +11712,84 @@ it("enforces task and thread preconditions for d7_suggest_close_workstream and c
   };
   expect(blockedCloseBody.workingThreads?.map((t) => t.threadId)).toEqual(["coord-1"]);
 
-  // Once coord-1 goes idle, closing succeeds, marks workstream completed, retires coordinator,
-  // and settles all open non-coordinator linked threads across machines (skipping already-settled).
+  // Once coord-1 goes idle, verify private blocker redaction & per-thread permissions for a
+  // non-participant org member with threads:write (carol).
   await orgDo.recordWorkstreamThread(alice.userId, "coord-1", {
     status: "idle",
     finishedAt: null,
   });
+  await orgDo.updateThreadAccess({
+    threadId: "bob-private",
+    environmentId: "env_bob",
+    title: "Secret Salary Fix",
+    actingUserId: bob.userId,
+    actingDisplayName: bob.displayName,
+    actingAvatarUrl: bob.avatarUrl,
+    actingCanWrite: true,
+    accessMode: "private",
+  });
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "bob-private",
+    environmentId: "env_bob",
+    title: "Secret Salary Fix",
+    ownerUserId: bob.userId,
+    ownerDisplayName: bob.displayName,
+  });
+  await orgDo.recordWorkstreamThread(bob.userId, "bob-private", {
+    status: "working",
+    finishedAt: null,
+  });
+  const carolCaller = {
+    machine: "m_carol",
+    watcher: "carol-thread",
+    owner: carol.userId,
+    login: carol.githubLogin,
+  };
+  const redactedSuggest = await orgDo.suggestCloseWorkstream(ws.id, {}, carolCaller);
+  expect(redactedSuggest.ok).toBe(false);
+  if (!redactedSuggest.ok) {
+    expect(redactedSuggest.status).toBe(409);
+    expect(redactedSuggest.workingThreads).toEqual([]);
+    expect(redactedSuggest.hiddenWorkingThreadCount).toBe(1);
+    expect(redactedSuggest.error).not.toContain("Secret Salary Fix");
+    expect(redactedSuggest.error).not.toContain("bob-private");
+  }
+
+  // Once bob-private goes idle, carol STILL cannot close (403) because she lacks permission on bob-private.
+  await orgDo.recordWorkstreamThread(bob.userId, "bob-private", {
+    status: "idle",
+    finishedAt: null,
+  });
+  const unpermittedCloseRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/close`, {
+      method: "POST",
+    }),
+    env,
+    carol,
+  );
+  expect(unpermittedCloseRes?.status).toBe(403);
+  expect((await orgDo.getWorkstream(ws.id))?.workstream.status).toBe("active");
+
+  // Unlink bob-private and link an open thread on an older v4 machine to verify partial-settlement reporting.
+  await orgDo.unlinkWorkstreamThread(ws.id, "bob-private", {
+    userId: bob.userId,
+    userLogin: bob.githubLogin,
+    canWrite: true,
+  });
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "worker-v4",
+    environmentId: "env_v4",
+    title: "Old Desktop Worker",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.recordWorkstreamThread(alice.userId, "worker-v4", {
+    status: "idle",
+    finishedAt: null,
+  });
+
+  // Closing succeeds, marks workstream completed, retires coordinator, explicitly settles volunteer coord-1
+  // and open v5 threads, skips already-settled threads, and reports the v4 thread in unsettledThreads.
   const closeRes = await handleDockyardMultiplayerRoutes(
     new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/close`, {
       method: "POST",
@@ -11721,13 +11801,20 @@ it("enforces task and thread preconditions for d7_suggest_close_workstream and c
   const closed = (await closeRes!.json()) as {
     workstream: WorkstreamSummary;
     settledThreadIds: string[];
+    unsettledThreads: Array<{ threadId: string; environmentId: string | null; reason: string }>;
+    threadsToSettle: Array<{ threadId: string; environmentId: string | null }>;
   };
   expect(closed.workstream.status).toBe("completed");
   expect(closed.settledThreadIds.sort()).toEqual(["coord-1", "worker-bob", "worker-open"]);
+  expect(closed.unsettledThreads).toEqual([
+    { threadId: "worker-v4", environmentId: "env_v4", reason: "protocol_lt_5" },
+  ]);
+  expect(closed.threadsToSettle).toEqual([{ threadId: "worker-v4", environmentId: "env_v4" }]);
   expect(retiredCalls).toEqual([
     { machineId: "m_alice", owner: alice.userId, threadId: "coord-1", workstreamId: ws.id },
   ]);
   expect(settledCalls).toEqual([
+    { machineId: "m_alice", owner: alice.userId, threadId: "coord-1", workstreamId: ws.id },
     { machineId: "m_alice", owner: alice.userId, threadId: "worker-open", workstreamId: ws.id },
     { machineId: "m_bob", owner: bob.userId, threadId: "worker-bob", workstreamId: ws.id },
   ]);
@@ -11735,6 +11822,10 @@ it("enforces task and thread preconditions for d7_suggest_close_workstream and c
   // Suggesting or closing an already-closed workstream returns 409.
   const afterCloseSuggest = await orgDo.suggestCloseWorkstream(ws.id, {}, coordCaller);
   expect(afterCloseSuggest.ok).toBe(false);
-  const afterCloseApply = await orgDo.closeWorkstream(ws.id);
+  const afterCloseApply = await orgDo.closeWorkstream(ws.id, {
+    userId: alice.userId,
+    userLogin: alice.githubLogin,
+    canWrite: true,
+  });
   expect(afterCloseApply.ok).toBe(false);
 });

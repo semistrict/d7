@@ -1540,13 +1540,20 @@ export async function handleDockyardMultiplayerRoutes(
     if (method !== "POST") return json({ error: "Method not allowed." }, 405);
     if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
     const wsId = decodeURIComponent(wsCloseMatch[1]);
-    const result = await orgDo.closeWorkstream(wsId, source);
+    const result = await orgDo.closeWorkstream(
+      wsId,
+      { userId: session.userId, userLogin: session.githubLogin, canWrite },
+      source,
+    );
     if (!result.ok) {
       return json(
         {
           error: result.error,
           ...(result.incompleteTasks ? { incompleteTasks: result.incompleteTasks } : {}),
           ...(result.workingThreads ? { workingThreads: result.workingThreads } : {}),
+          ...(result.hiddenWorkingThreadCount
+            ? { hiddenWorkingThreadCount: result.hiddenWorkingThreadCount }
+            : {}),
         },
         result.status,
       );
@@ -1555,6 +1562,7 @@ export async function handleDockyardMultiplayerRoutes(
       {
         workstream: result.workstream,
         settledThreadIds: result.settledThreadIds,
+        unsettledThreads: result.unsettledThreads,
         threadsToSettle: result.threadsToSettle,
       },
       200,

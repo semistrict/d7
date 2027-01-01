@@ -13224,6 +13224,7 @@
   "1dde89e420eea552": "Configurer D7",
   "1e0fd85b75cbb82f": "Statut inconnu",
   "d2c934267265518d": "Workstream clos",
+  "84d7d3d964172890": [["count", "plural", { "one": [["count"], " fil sur une autre machine ou une ancienne version n’a pas pu être clos automatiquement."], "other": [["count"], " fils sur d’autres machines ou d’anciennes versions n’ont pas pu être clos automatiquement."] }]],
   "da35d06a31c67e15": "Clore le workstream",
   "e5594ac7530296f1": ["Impossible de clore pour le moment : il reste ", ["tasks", "plural", { "one": [["tasks"], " tâche inachevée"], "other": [["tasks"], " tâches inachevées"] }], " et ", ["threads", "plural", { "one": [["threads"], " fil en cours"], "other": [["threads"], " fils en cours"] }], "."],
   "79c1557e040af91b": ["Impossible de clore pour le moment : il reste ", ["count", "plural", { "one": [["count"], " tâche inachevée"], "other": [["count"], " tâches inachevées"] }], "."],

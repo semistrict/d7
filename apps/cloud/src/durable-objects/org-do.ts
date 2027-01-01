@@ -5809,6 +5809,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
 
   private evaluateWorkstreamCloseReadinessSync(
     workstreamId: string,
+    viewer?: WorkstreamThreadViewer,
     options?: { readonly excludeThreadId?: string | undefined },
   ) {
     const ws = this.getWorkstreamRowSync(workstreamId);
@@ -5840,15 +5841,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
+    const viewerTeamIds = viewer ? this.getUserTeamIds(viewer.userId, viewer.userLogin) : null;
     const linkedRows = this.ctx.storage.sql
-      .exec<{
-        thread_id: string;
-        title: string;
-        owner_user_id: string;
-        environment_id: string | null;
-        role: string | null;
-      }>(
-        "SELECT thread_id, title, owner_user_id, environment_id, role FROM org_workstream_threads WHERE workstream_id = ?",
+      .exec<WorkstreamThreadRow>(
+        "SELECT * FROM org_workstream_threads WHERE workstream_id = ?",
         workstreamId,
       )
       .toArray();
@@ -5860,16 +5856,24 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       readonly ownerUserId: string;
       readonly environmentId: string | null;
       readonly isCoordinator: boolean;
+      readonly isVisible: boolean;
+      readonly canSettle: boolean;
     }> = [];
     for (const row of linkedRows) {
       seenThreadIds.add(row.thread_id);
       const access = this.readThreadAccessRowSync(row.thread_id);
+      const linked = this.linkedThreadSync(row, viewer, viewerTeamIds);
+      const isVisible = viewer === undefined || linked.myRole !== "none";
+      const canSettle =
+        viewer === undefined || linked.myRole === "owner" || linked.myRole === "collaborate";
       allThreads.push({
         threadId: row.thread_id,
         title: row.title || "Untitled thread",
         ownerUserId: row.owner_user_id,
         environmentId: row.environment_id ?? access?.environmentId ?? null,
         isCoordinator: row.role === "coordinator" || coord?.threadId === row.thread_id,
+        isVisible,
+        canSettle,
       });
     }
     if (
@@ -5877,26 +5881,50 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       !isUnassignedLeaseState(coord.leaseState) &&
       !seenThreadIds.has(coord.threadId)
     ) {
+      const coordOwnerUserId = coord.ownerUserId ?? ws.created_by_user_id;
+      const access = this.readThreadAccessRowSync(coord.threadId);
+      const coordRole =
+        viewer === undefined
+          ? "owner"
+          : coordOwnerUserId === viewer.userId
+            ? "owner"
+            : access
+              ? this.resolveEffectiveThreadRoleSync(access, {
+                  viewerUserId: viewer.userId,
+                  viewerTeamIds: viewerTeamIds ?? new Set<string>(),
+                  viewerCanWrite: viewer.canWrite,
+                })
+              : "none";
       allThreads.push({
         threadId: coord.threadId,
         title: formatWorkstreamCoordinatorName(ws.title),
-        ownerUserId: coord.ownerUserId ?? ws.created_by_user_id,
+        ownerUserId: coordOwnerUserId,
         environmentId: coord.environmentId,
         isCoordinator: true,
+        isVisible: coordRole !== "none",
+        canSettle: coordRole === "owner" || coordRole === "collaborate",
       });
     }
 
     const workingThreads: WorkstreamCloseBlockerThread[] = [];
+    let hiddenWorkingThreadCount = 0;
+    let unpermittedOpenThreadCount = 0;
     const openThreads: Array<{
       readonly threadId: string;
       readonly ownerUserId: string;
       readonly environmentId: string | null;
       readonly isCoordinator: boolean;
+      readonly isVisible: boolean;
+      readonly canSettle: boolean;
     }> = [];
     for (const thread of allThreads) {
       const reportStatus = this.threadReports.get(thread.threadId)?.status ?? null;
       if (reportStatus === "working" && thread.threadId !== options?.excludeThreadId) {
-        workingThreads.push({ threadId: thread.threadId, title: thread.title });
+        if (thread.isVisible) {
+          workingThreads.push({ threadId: thread.threadId, title: thread.title });
+        } else {
+          hiddenWorkingThreadCount += 1;
+        }
       }
       if (!isWorkstreamThreadClosedStatus(reportStatus)) {
         openThreads.push({
@@ -5904,7 +5932,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
           ownerUserId: thread.ownerUserId,
           environmentId: thread.environmentId,
           isCoordinator: thread.isCoordinator,
+          isVisible: thread.isVisible,
+          canSettle: thread.canSettle,
         });
+        if (!thread.canSettle) {
+          unpermittedOpenThreadCount += 1;
+        }
       }
     }
 
@@ -5914,8 +5947,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       completedTaskCount,
       incompleteTasks,
       workingThreads,
+      hiddenWorkingThreadCount,
+      unpermittedOpenThreadCount,
       openThreads,
-      ready: !alreadyClosed && incompleteTasks.length === 0 && workingThreads.length === 0,
+      ready:
+        !alreadyClosed &&
+        incompleteTasks.length === 0 &&
+        workingThreads.length === 0 &&
+        hiddenWorkingThreadCount === 0,
     };
   }
 
@@ -5924,6 +5963,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly ws: WorkstreamRow;
     readonly incompleteTasks: ReadonlyArray<WorkstreamCloseBlockerTask>;
     readonly workingThreads: ReadonlyArray<WorkstreamCloseBlockerThread>;
+    readonly hiddenWorkingThreadCount: number;
   }): string {
     if (readiness.alreadyClosed) {
       return `Workstream "${readiness.ws.title}" is already ${readiness.ws.status}.`;
@@ -5942,18 +5982,27 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         `${readiness.incompleteTasks.length} incomplete ${readiness.incompleteTasks.length === 1 ? "task" : "tasks"} (${sample}${extra})`,
       );
     }
-    if (readiness.workingThreads.length > 0) {
-      const sample = readiness.workingThreads
-        .slice(0, 3)
-        .map((thread) => `"${thread.title}"`)
-        .join(", ");
-      const extra =
-        readiness.workingThreads.length > 3
-          ? `, and ${readiness.workingThreads.length - 3} more`
-          : "";
-      reasons.push(
-        `${readiness.workingThreads.length} working ${readiness.workingThreads.length === 1 ? "thread" : "threads"} (${sample}${extra})`,
-      );
+    const totalWorking = readiness.workingThreads.length + readiness.hiddenWorkingThreadCount;
+    if (totalWorking > 0) {
+      if (readiness.workingThreads.length === 0) {
+        reasons.push(`${totalWorking} working ${totalWorking === 1 ? "thread" : "threads"}`);
+      } else {
+        const sample = readiness.workingThreads
+          .slice(0, 3)
+          .map((thread) => `"${thread.title}"`)
+          .join(", ");
+        const omittedVisible = Math.max(0, readiness.workingThreads.length - 3);
+        const hiddenCount = readiness.hiddenWorkingThreadCount;
+        const extraParts: string[] = [];
+        if (omittedVisible > 0) extraParts.push(`${omittedVisible} more`);
+        if (hiddenCount > 0) {
+          extraParts.push(`${hiddenCount} private ${hiddenCount === 1 ? "thread" : "threads"}`);
+        }
+        const extra = extraParts.length > 0 ? `, and ${extraParts.join(" and ")}` : "";
+        reasons.push(
+          `${totalWorking} working ${totalWorking === 1 ? "thread" : "threads"} (${sample}${extra})`,
+        );
+      }
     }
     return `Cannot close workstream "${readiness.ws.title}": ${reasons.join(" and ")} still remain.`;
   }
@@ -5973,9 +6022,13 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         readonly error: string;
         readonly incompleteTasks?: ReadonlyArray<WorkstreamCloseBlockerTask>;
         readonly workingThreads?: ReadonlyArray<WorkstreamCloseBlockerThread>;
+        readonly hiddenWorkingThreadCount?: number;
       }
   > {
-    const readiness = this.evaluateWorkstreamCloseReadinessSync(workstreamId, {
+    const viewer: WorkstreamThreadViewer | undefined = caller
+      ? { userId: caller.owner, userLogin: caller.login, canWrite: true }
+      : undefined;
+    const readiness = this.evaluateWorkstreamCloseReadinessSync(workstreamId, viewer, {
       excludeThreadId: caller?.watcher,
     });
     if (!readiness) {
@@ -5988,12 +6041,16 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         error: this.formatWorkstreamCloseBlockedError(readiness),
         incompleteTasks: readiness.incompleteTasks,
         workingThreads: readiness.workingThreads,
+        ...(readiness.hiddenWorkingThreadCount > 0
+          ? { hiddenWorkingThreadCount: readiness.hiddenWorkingThreadCount }
+          : {}),
       };
     }
     const trimmedSummary =
       typeof input.summary === "string" && input.summary.trim().length > 0
         ? input.summary.trim().slice(0, 2_000)
         : undefined;
+    const visibleOpenThreadCount = readiness.openThreads.filter((t) => t.isVisible).length;
     return {
       ok: true,
       suggestion: {
@@ -6001,19 +6058,25 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         title: readiness.ws.title,
         ...(trimmedSummary !== undefined ? { summary: trimmedSummary } : {}),
         completedTaskCount: readiness.completedTaskCount,
-        openThreadCount: readiness.openThreads.length,
+        openThreadCount: visibleOpenThreadCount,
       },
     };
   }
 
   async closeWorkstream(
     workstreamId: string,
+    viewer?: WorkstreamThreadViewer,
     source?: Watcher,
   ): Promise<
     | {
         readonly ok: true;
         readonly workstream: WorkstreamSummary;
         readonly settledThreadIds: ReadonlyArray<string>;
+        readonly unsettledThreads: ReadonlyArray<{
+          readonly threadId: string;
+          readonly environmentId: string | null;
+          readonly reason: string;
+        }>;
         readonly threadsToSettle: ReadonlyArray<{
           readonly threadId: string;
           readonly environmentId: string | null;
@@ -6025,9 +6088,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         readonly error: string;
         readonly incompleteTasks?: ReadonlyArray<WorkstreamCloseBlockerTask>;
         readonly workingThreads?: ReadonlyArray<WorkstreamCloseBlockerThread>;
+        readonly hiddenWorkingThreadCount?: number;
       }
   > {
-    const readiness = this.evaluateWorkstreamCloseReadinessSync(workstreamId);
+    const readiness = this.evaluateWorkstreamCloseReadinessSync(workstreamId, viewer);
     if (!readiness) {
       return { ok: false, status: 404, error: "Workstream not found." };
     }
@@ -6038,30 +6102,51 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         error: this.formatWorkstreamCloseBlockedError(readiness),
         incompleteTasks: readiness.incompleteTasks,
         workingThreads: readiness.workingThreads,
+        ...(readiness.hiddenWorkingThreadCount > 0
+          ? { hiddenWorkingThreadCount: readiness.hiddenWorkingThreadCount }
+          : {}),
+      };
+    }
+    if (readiness.unpermittedOpenThreadCount > 0) {
+      const n = readiness.unpermittedOpenThreadCount;
+      return {
+        ok: false,
+        status: 403,
+        error: `Cannot close workstream "${readiness.ws.title}": ${n} open ${n === 1 ? "thread" : "threads"} cannot be settled with your permissions.`,
       };
     }
 
     const prevCoord = parseStoredCoordinator(readiness.ws.coordinator_json);
-    const retiredCoordinatorThreadId =
-      prevCoord?.threadId && !isUnassignedLeaseState(prevCoord.leaseState)
+    // retire-coordinator only settles generated coordinator threads (matching the generated avatarSeed);
+    // volunteer coordinators keep their own identity and must also receive explicit settle-thread.
+    const autoRetiredCoordinatorThreadId =
+      prevCoord?.threadId &&
+      !isUnassignedLeaseState(prevCoord.leaseState) &&
+      isWorkstreamCoordinatorThreadId(prevCoord.threadId)
         ? prevCoord.threadId
         : null;
 
+    const requestedAt = new Date(Date.now()).toISOString();
     const updated = await this.updateWorkstream(workstreamId, { status: "completed" }, source);
     if (!updated) {
       return { ok: false, status: 404, error: "Workstream not found." };
     }
 
     const settledThreadIds: string[] = [];
+    const unsettledThreads: Array<{
+      readonly threadId: string;
+      readonly environmentId: string | null;
+      readonly reason: string;
+    }> = [];
     const threadsToSettle: Array<{
       readonly threadId: string;
       readonly environmentId: string | null;
     }> = [];
     for (const thread of readiness.openThreads) {
-      settledThreadIds.push(thread.threadId);
-      threadsToSettle.push({ threadId: thread.threadId, environmentId: thread.environmentId });
-      // The active coordinator is already retired and settled by updateWorkstream(status: "completed").
-      if (thread.threadId === retiredCoordinatorThreadId) continue;
+      if (thread.threadId === autoRetiredCoordinatorThreadId) {
+        settledThreadIds.push(thread.threadId);
+        continue;
+      }
       const targetMachineIds = thread.environmentId
         ? this.ctx.storage.sql
             .exec<{ machine_id: string }>(
@@ -6078,20 +6163,47 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             )
             .toArray()
             .map((row) => row.machine_id);
+
+      let queued = false;
+      let failureReason = targetMachineIds.length === 0 ? "machine_not_found" : "unavailable";
       for (const machineId of targetMachineIds) {
         const machine = machineStub(this.env, machineId) as unknown as {
           settleWorkstreamThread?: (
             owner: string,
             threadId: string,
             workstreamId: string,
-          ) => void | Promise<void>;
+            options?: { readonly requestedAt?: string },
+          ) =>
+            | { readonly queued: boolean; readonly reason?: string }
+            | Promise<{ readonly queued: boolean; readonly reason?: string }>;
         };
-        if (typeof machine.settleWorkstreamThread !== "function") continue;
-        await Promise.resolve()
+        if (typeof machine.settleWorkstreamThread !== "function") {
+          failureReason = "unsupported";
+          continue;
+        }
+        const outcome = await Promise.resolve()
           .then(() =>
-            machine.settleWorkstreamThread!(thread.ownerUserId, thread.threadId, workstreamId),
+            machine.settleWorkstreamThread!(thread.ownerUserId, thread.threadId, workstreamId, {
+              requestedAt,
+            }),
           )
-          .catch(() => undefined);
+          .catch(() => ({ queued: false as const, reason: "rpc_failed" }));
+        if (outcome.queued) {
+          queued = true;
+          break;
+        }
+        if (outcome.reason) failureReason = outcome.reason;
+      }
+
+      if (queued) {
+        settledThreadIds.push(thread.threadId);
+      } else {
+        unsettledThreads.push({
+          threadId: thread.threadId,
+          environmentId: thread.environmentId,
+          reason: failureReason,
+        });
+        threadsToSettle.push({ threadId: thread.threadId, environmentId: thread.environmentId });
       }
     }
 
@@ -6099,6 +6211,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       ok: true,
       workstream: updated,
       settledThreadIds,
+      unsettledThreads,
       threadsToSettle,
     };
   }

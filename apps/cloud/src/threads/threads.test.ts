@@ -559,10 +559,18 @@ describe("threads in workstreams", () => {
     const v5 = await cloud.link("a");
     await v5.connect(5);
     v5.disconnect();
-    v5.record.settleWorkstreamThread(OWNER, "worker-1", "ws_rollout");
+    expect(
+      v5.record.settleWorkstreamThread(OWNER, "worker-1", "ws_rollout", {
+        requestedAt: "2026-12-25T12:00:00.000Z",
+      }),
+    ).toEqual({ queued: true });
     await v5.connect(5);
     const settleFrame = v5.frames().find((frame) => frame.type === "settle-thread");
-    expect(settleFrame).toMatchObject({ threadId: "worker-1", workstreamId: "ws_rollout" });
+    expect(settleFrame).toMatchObject({
+      threadId: "worker-1",
+      workstreamId: "ws_rollout",
+      requestedAt: "2026-12-25T12:00:00.000Z",
+    });
     expect(v5.deliveries()).toEqual([]);
     v5.say({
       type: "delivered",
@@ -575,7 +583,10 @@ describe("threads in workstreams", () => {
 
     const v4 = await cloud.link("b");
     await v4.connect(4);
-    v4.record.settleWorkstreamThread(OWNER, "worker-2", "ws_rollout");
+    expect(v4.record.settleWorkstreamThread(OWNER, "worker-2", "ws_rollout")).toEqual({
+      queued: false,
+      reason: "protocol_lt_5",
+    });
     expect(v4.frames().some((frame) => frame.type === "settle-thread")).toBe(false);
   });
 

@@ -14021,6 +14021,7 @@
   "1dde89e420eea552": "Skonfiguruj D7",
   "1e0fd85b75cbb82f": "Nieznany status",
   "d2c934267265518d": "Zamknięto workstream",
+  "84d7d3d964172890": [["count", "plural", { "one": [["count"], " wątek na innym lub starszym urządzeniu nie mógł zostać automatycznie zakończony."], "other": [["count"], " wątki na innych lub starszych urządzeniach nie mogły zostać automatycznie zakończone."] }]],
   "da35d06a31c67e15": "Zamknij workstream",
   "e5594ac7530296f1": ["Nie można jeszcze zamknąć: pozostało ", ["tasks", "plural", { "one": [["tasks"], " nieukończone zadanie"], "other": [["tasks"], " nieukończonych zadań"] }], " i ", ["threads", "plural", { "one": [["threads"], " pracujący wątek"], "other": [["threads"], " pracujących wątków"] }], "."],
   "79c1557e040af91b": ["Nie można jeszcze zamknąć: pozostało ", ["count", "plural", { "one": [["count"], " nieukończone zadanie"], "other": [["count"], " nieukończonych zadań"] }], "."],

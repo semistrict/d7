@@ -13167,6 +13167,7 @@
   "1dde89e420eea552": "Configurar D7",
   "1e0fd85b75cbb82f": "Estado desconocido",
   "d2c934267265518d": "Workstream cerrado",
+  "84d7d3d964172890": [["count", "plural", { "one": [["count"], " hilo en otra máquina o versión anterior no pudo resolverse automáticamente."], "other": [["count"], " hilos en otras máquinas o versiones anteriores no pudieron resolverse automáticamente."] }]],
   "da35d06a31c67e15": "Cerrar workstream",
   "e5594ac7530296f1": ["Aún no se puede cerrar: quedan ", ["tasks", "plural", { "one": [["tasks"], " tarea incompleta"], "other": [["tasks"], " tareas incompletas"] }], " y ", ["threads", "plural", { "one": [["threads"], " hilo en curso"], "other": [["threads"], " hilos en curso"] }], "."],
   "79c1557e040af91b": ["Aún no se puede cerrar: quedan ", ["count", "plural", { "one": [["count"], " tarea incompleta"], "other": [["count"], " tareas incompletas"] }], "."],

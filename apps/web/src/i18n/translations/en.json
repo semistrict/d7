@@ -12656,6 +12656,7 @@
   "1dde89e420eea552": "Set up D7",
   "1e0fd85b75cbb82f": "Status unknown",
   "d2c934267265518d": "Closed workstream",
+  "84d7d3d964172890": [["count", "plural", { "one": [["count"], " thread on another or older machine could not be settled automatically."], "other": [["count"], " threads on other or older machines could not be settled automatically."] }]],
   "da35d06a31c67e15": "Close workstream",
   "e5594ac7530296f1": ["Cannot close yet: ", ["tasks", "plural", { "one": [["tasks"], " incomplete task"], "other": [["tasks"], " incomplete tasks"] }], " and ", ["threads", "plural", { "one": [["threads"], " working thread"], "other": [["threads"], " working threads"] }], " remaining."],
   "79c1557e040af91b": ["Cannot close yet: ", ["count", "plural", { "one": [["count"], " incomplete task"], "other": [["count"], " incomplete tasks"] }], " remaining."],

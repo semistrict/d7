@@ -1283,15 +1283,55 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     owner: string,
     threadId: string,
     _workstreamId: string,
-  ): Promise<void> {
+    options?: { readonly requestedAt?: string },
+  ): Promise<{ readonly queued: boolean; readonly reason?: string }> {
     const machine = this.#machine;
-    if (!machine || machine.owner !== owner) return;
-    const rpcCtx = this.#makeRpcContext(machine);
-    await dispatchCloudDoCommand(rpcCtx, {
-      type: "thread.settle",
-      commandId: `cmd-close-ws-settle-${crypto.randomUUID().slice(0, 12)}`,
-      threadId,
-    }).catch(() => {});
+    if (!machine || machine.owner !== owner) {
+      return { queued: false, reason: "owner_mismatch" };
+    }
+    try {
+      const runtime = this.#ensureServerRuntime();
+      const shell = await runtime.runPromise(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          return yield* projections.getThreadShell(ThreadId.make(threadId));
+        }),
+      );
+      if (
+        !shell ||
+        shell.deletedAt !== null ||
+        shell.archivedAt !== null ||
+        shell.settledAt !== null
+      ) {
+        return { queued: true };
+      }
+      if (shell.activeRunId !== null) {
+        return { queued: false, reason: "thread_working" };
+      }
+      const requestedAtMs =
+        options?.requestedAt !== undefined ? Date.parse(options.requestedAt) : Number.NaN;
+      if (Number.isFinite(requestedAtMs)) {
+        const latestActivityMs = Math.max(
+          shell.latestRunRequestedAt?.epochMilliseconds ?? 0,
+          shell.latestRunStartedAt?.epochMilliseconds ?? 0,
+          shell.latestRunCompletedAt?.epochMilliseconds ?? 0,
+          shell.latestUserMessageAt?.epochMilliseconds ?? 0,
+          shell.unsettledAt?.epochMilliseconds ?? 0,
+        );
+        if (latestActivityMs > requestedAtMs) {
+          return { queued: false, reason: "thread_resumed" };
+        }
+      }
+      const rpcCtx = this.#makeRpcContext(machine);
+      await dispatchCloudDoCommand(rpcCtx, {
+        type: "thread.settle",
+        commandId: `cmd-close-ws-settle-${crypto.randomUUID().slice(0, 12)}`,
+        threadId,
+      });
+      return { queued: true };
+    } catch {
+      return { queued: false, reason: "dispatch_failed" };
+    }
   }
 
   async startWorkstreamCoordinator(

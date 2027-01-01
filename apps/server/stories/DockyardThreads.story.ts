@@ -63,17 +63,41 @@ describe("Spec: Dockyard 7 And Threads", () => {
     ),
   );
 
-  it.effect("settles an open thread when cloud sends settle-thread on workstream close", () =>
-    story(
-      Story.when(Thread.create(other)),
-      Story.cloudSettlesThread(other, "ws_rollout"),
-      Story.cloudHears({
-        type: "delivered",
-        deliveryId: `settle:ws_rollout:${other}`,
-        outcome: { type: "accepted" },
-      }),
-      Story.projection(other, ({ thread }) => assert.equal(thread.settledOverride, "settled")),
-    ),
+  it.effect(
+    "settles an idle thread on settle-thread but skips one that is running or resumed later",
+    () =>
+      story(
+        Story.when(Thread.create(other)),
+        Story.cloudSettlesThread(other, "ws_rollout"),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: `settle:ws_rollout:${other}`,
+          outcome: { type: "accepted" },
+        }),
+        Story.projection(other, ({ thread }) => assert.equal(thread.settledOverride, "settled")),
+        // Running thread must NOT be deferred-settled when a delayed settle-thread arrives.
+        Story.advance("1 minute"),
+        Story.runningTurn(asker, "Resumed new work"),
+        Story.cloudSettlesThread(asker, "ws_rollout", { id: "settle:ws_rollout:running" }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "settle:ws_rollout:running",
+          outcome: { type: "accepted" },
+        }),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.projection(asker, ({ thread }) => assert.notEqual(thread.settledOverride, "settled")),
+        // Idle thread whose run happened AFTER requestedAt must also stay open.
+        Story.cloudSettlesThread(asker, "ws_rollout", {
+          id: "settle:ws_rollout:stale",
+          requestedAt: "1970-01-01T00:00:10.000Z",
+        }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "settle:ws_rollout:stale",
+          outcome: { type: "accepted" },
+        }),
+        Story.projection(asker, ({ thread }) => assert.notEqual(thread.settledOverride, "settled")),
+      ),
   );
 
   it.effect(

@@ -446,6 +446,11 @@ export function closeWorkstream(workstreamId: string): Promise<
   DockyardApiResult<{
     readonly workstream: WorkstreamSummary;
     readonly settledThreadIds: ReadonlyArray<string>;
+    readonly unsettledThreads: ReadonlyArray<{
+      readonly threadId: string;
+      readonly environmentId: string | null;
+      readonly reason: string;
+    }>;
     readonly threadsToSettle: ReadonlyArray<{
       readonly threadId: string;
       readonly environmentId: string | null;

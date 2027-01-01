@@ -13109,6 +13109,7 @@
   "1dde89e420eea552": "Configurar o D7",
   "1e0fd85b75cbb82f": "Status desconhecido",
   "d2c934267265518d": "Workstream fechado",
+  "84d7d3d964172890": [["count", "plural", { "one": [["count"], " thread em outra máquina ou versão antiga não pôde ser concluída automaticamente."], "other": [["count"], " threads em outras máquinas ou versões antigas não puderam ser concluídas automaticamente."] }]],
   "da35d06a31c67e15": "Fechar workstream",
   "e5594ac7530296f1": ["Ainda não é possível fechar: restam ", ["tasks", "plural", { "one": [["tasks"], " tarefa incompleta"], "other": [["tasks"], " tarefas incompletas"] }], " e ", ["threads", "plural", { "one": [["threads"], " thread em execução"], "other": [["threads"], " threads em execução"] }], "."],
   "79c1557e040af91b": ["Ainda não é possível fechar: restam ", ["count", "plural", { "one": [["count"], " tarefa incompleta"], "other": [["count"], " tarefas incompletas"] }], "."],

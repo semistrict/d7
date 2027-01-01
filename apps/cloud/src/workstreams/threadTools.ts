@@ -1822,6 +1822,9 @@ const suggestCloseWorkstreamTool: BoundThreadTool = {
           error: result.error,
           ...(result.incompleteTasks ? { incompleteTasks: result.incompleteTasks } : {}),
           ...(result.workingThreads ? { workingThreads: result.workingThreads } : {}),
+          ...(result.hiddenWorkingThreadCount
+            ? { hiddenWorkingThreadCount: result.hiddenWorkingThreadCount }
+            : {}),
         },
         { status: result.status },
       );

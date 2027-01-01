@@ -131,6 +131,7 @@ export function WorkstreamCloseSuggestionCard({
     }
     applyWorkstreamUpserted(result.data.workstream);
     void loadWorkstreamDetail(suggestion.workstreamId, { force: true });
+    let remainingUnsettled = 0;
     for (const target of result.data.threadsToSettle) {
       const local = localShells.find(
         (shell) =>
@@ -138,18 +139,46 @@ export function WorkstreamCloseSuggestionCard({
           (target.environmentId === null || shell.environmentId === target.environmentId) &&
           connectedEnvironmentIdSet.has(shell.environmentId),
       );
-      if (local && local.archivedAt === null && local.settledOverride !== "settled") {
+      const runtimeStatus = local?.runtime?.status;
+      const isLocalWorking =
+        runtimeStatus === "preparing" ||
+        runtimeStatus === "starting" ||
+        runtimeStatus === "running" ||
+        runtimeStatus === "waiting" ||
+        runtimeStatus === "queued";
+      if (
+        local &&
+        !isLocalWorking &&
+        local.archivedAt === null &&
+        local.settledOverride !== "settled"
+      ) {
         void settleThread({
           environmentId: local.environmentId,
           input: { threadId: local.id },
         });
+      } else if (!local || isLocalWorking) {
+        remainingUnsettled += 1;
       }
     }
-    toastManager.add({
-      type: "success",
-      title: gt`Closed workstream`,
-      description: result.data.workstream.title,
-    });
+    if (remainingUnsettled > 0) {
+      toastManager.add({
+        type: "warning",
+        title: gt`Closed workstream`,
+        description: gt`${plural(
+          { count: remainingUnsettled },
+          {
+            one: part`${{ count: remainingUnsettled }} thread on another or older machine could not be settled automatically.`,
+            other: part`${{ count: remainingUnsettled }} threads on other or older machines could not be settled automatically.`,
+          },
+        )}`,
+      });
+    } else {
+      toastManager.add({
+        type: "success",
+        title: gt`Closed workstream`,
+        description: result.data.workstream.title,
+      });
+    }
   };
 
   return (
