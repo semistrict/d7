@@ -210,8 +210,7 @@ function makeSubcommandEntries(
     },
     {
       name: "environment",
-      description:
-        "Name this environment, or list other environments on your Dockyard 7 account.",
+      description: "Name this environment, or list other environments on your Dockyard 7 account.",
       load: () => import("./cli/environment.ts").then((m) => m.environmentCommand),
     },
     {

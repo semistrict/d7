@@ -272,8 +272,7 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
         if (
           typeof value === "string" &&
           lower !== "transfer-encoding" &&
-          lower !== "content-length" &&
-          lower !== "content-encoding"
+          lower !== "content-length"
         ) {
           responseHeaders[key] = value;
         }

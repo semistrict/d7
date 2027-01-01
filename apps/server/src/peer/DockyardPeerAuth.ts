@@ -80,9 +80,7 @@ export class DockyardPeerAuth extends Context.Service<
   }
 >()("t3/peer/DockyardPeerAuth") {}
 
-const make = Effect.fn("DockyardPeerAuth.make")(function* (options?: {
-  readonly secret?: string;
-}) {
+const make = Effect.fn("DockyardPeerAuth.make")(function* (options?: { readonly secret?: string }) {
   const random = yield* SecureRandom.SecureRandom;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const secret = options?.secret ?? Hex.encode(yield* random.randomBytes(32).pipe(Effect.orDie));
