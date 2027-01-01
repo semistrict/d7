@@ -277,7 +277,13 @@ export async function handleLocalBrowserAuth(
     });
   }
 
-  if (!(await host.enroll(session.userId))) {
+  if (
+    !(await host.enroll(session.userId, {
+      environmentId: grant.environmentId,
+      label: grant.label,
+      machineId: grant.id,
+    }))
+  ) {
     return renderLocalBrowserErrorPage({
       title: "Could not connect computer",
       message: "Return to your local Dockyard 7 tab and try signing in again.",
@@ -296,6 +302,7 @@ export async function handleLocalBrowserAuth(
         "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
     });
   }
+  await Promise.resolve(host.announceEnrolled(session.userId, grant.id)).catch(() => undefined);
   return issueReceiptRedirect(session.userId);
 }
 
@@ -333,6 +340,64 @@ async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
   );
 }
 
+type DescribedMachineEntry = Awaited<ReturnType<typeof machines>>[number];
+
+function pickPreferredMachine(
+  current: DescribedMachineEntry,
+  candidate: DescribedMachineEntry,
+): DescribedMachineEntry {
+  if (current.online !== candidate.online) {
+    return candidate.online ? candidate : current;
+  }
+  // Online machines report the current timestamp as lastSeenAt on every describe(), so use
+  // stable linkedAt + id tie-breaking to keep /v1/environments, /status, and /connect aligned.
+  if (current.online) {
+    if (candidate.linkedAt !== current.linkedAt) {
+      return candidate.linkedAt > current.linkedAt ? candidate : current;
+    }
+    return candidate.id > current.id ? candidate : current;
+  }
+  const currentSeen = current.lastSeenAt ?? current.linkedAt;
+  const candidateSeen = candidate.lastSeenAt ?? candidate.linkedAt;
+  if (candidateSeen !== currentSeen) {
+    return candidateSeen > currentSeen ? candidate : current;
+  }
+  if (candidate.linkedAt !== current.linkedAt) {
+    return candidate.linkedAt > current.linkedAt ? candidate : current;
+  }
+  return candidate.id > current.id ? candidate : current;
+}
+
+function selectMachineForEnvironment(
+  list: ReadonlyArray<DescribedMachineEntry>,
+  environmentId: string | null,
+): DescribedMachineEntry | undefined {
+  if (!environmentId) return undefined;
+  let best: DescribedMachineEntry | undefined;
+  for (const item of list) {
+    if (item.environmentId !== environmentId) continue;
+    best = best === undefined ? item : pickPreferredMachine(best, item);
+  }
+  return best;
+}
+
+function dedupeRelayEnvironments(list: ReadonlyArray<DescribedMachineEntry>) {
+  const byEnvironmentId = new Map<string, DescribedMachineEntry>();
+  for (const item of list) {
+    if (!item.environmentId) continue;
+    const existing = byEnvironmentId.get(item.environmentId);
+    byEnvironmentId.set(
+      item.environmentId,
+      existing === undefined ? item : pickPreferredMachine(existing, item),
+    );
+  }
+  return [...byEnvironmentId.values()].map((item) => ({
+    ...item,
+    environmentId: item.environmentId!,
+    label: item.label?.trim() || item.environmentId!,
+  }));
+}
+
 export async function machineAccount(request: Request, env: AppEnv, owner: string) {
   const url = new URL(request.url);
   if (
@@ -359,10 +424,10 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     isCloudMachineId(id) ? env.CLOUD_MACHINE_DO.getByName(id) : env.MACHINE_DO.getByName(id);
   const profile = userProfileStub(env, owner);
   if (url.pathname.endsWith("/history")) {
-    const matching = (await machines(env, owner, url)).filter(
-      (item) => item.environmentId === url.searchParams.get("environment"),
+    const machine = selectMachineForEnvironment(
+      await machines(env, owner, url),
+      url.searchParams.get("environment"),
     );
-    const machine = matching.find((item) => item.online) ?? matching[0];
     if (!machine) return missing();
     const thread = url.searchParams.get("thread");
     const data = await machineStub(machine.id).history(
@@ -380,16 +445,17 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     const token = await request.text();
     const grant = await decryptJson<{
       id: string;
+      environmentId?: string;
       label: string;
       expires: number;
       challenge?: string;
     }>(env.SESSION_SECRET, "d7-device", token);
     if (!grant || grant.expires <= DateTime.nowUnsafe().epochMilliseconds) return denied();
-    const { id, label, challenge } = grant;
+    const { id, environmentId, label, challenge } = grant;
     if (action === "inspect") return json({ label, code: (challenge ?? id).slice(0, 8) });
     const host = env.MACHINE_DO.getByName(id);
     if (challenge) return (await host.resume(owner, challenge)) ? json({ ok: true }) : denied();
-    if (!(await host.enroll(owner))) return denied();
+    if (!(await host.enroll(owner, { environmentId, label, machineId: id }))) return denied();
     if (!(await profile.addMachine(id))) {
       await host.revoke(owner);
       return Response.json(
@@ -400,6 +466,7 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
         { status: 409 },
       );
     }
+    await Promise.resolve(host.announceEnrolled(owner, id)).catch(() => undefined);
     return json({ ok: true });
   }
   if (action === "create-cloud") {
@@ -1322,9 +1389,7 @@ async function relayInner(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   if (list && request.method === "GET" && header.startsWith("Bearer ") && !grant.proof) {
-    const environments = (await machines(env, grant.owner, url)).filter(
-      (item) => item.environmentId,
-    );
+    const environments = dedupeRelayEnvironments(await machines(env, grant.owner, url));
     return json({ environments });
   }
   if (request.method !== "POST") return denied();
@@ -1373,10 +1438,7 @@ async function relayInner(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   const environmentId = decodeURIComponent(match[1]!);
-  const matching = (await machines(env, grant.owner, url)).filter(
-    (m) => m.environmentId === environmentId,
-  );
-  const machine = matching.find((m) => m.online) ?? matching[0];
+  const machine = selectMachineForEnvironment(await machines(env, grant.owner, url), environmentId);
   if (!machine) return missing();
   const endpoint = machine.endpoint;
   if (match[2] === "status")
@@ -1749,6 +1811,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       const token = await encryptJson(env.SESSION_SECRET, "d7-device", {
         challenge,
         id,
+        environmentId,
         label,
         expires: DateTime.nowUnsafe().epochMilliseconds + 600000,
       });
@@ -1783,7 +1846,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     }
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       return machine.fetch("https://host.internal/" + url.search, {
-        headers: { Upgrade: "websocket" },
+        headers: { Upgrade: "websocket", "X-D7-Machine-Id": id },
       });
     }
     if (request.method === "GET") return json(await machine.revisions(environmentId));

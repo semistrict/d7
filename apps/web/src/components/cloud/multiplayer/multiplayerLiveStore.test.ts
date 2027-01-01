@@ -61,6 +61,7 @@ import {
   loadPromptSuggestions,
   loadThreadPromptSuggestions,
   loadWorkstreamDetail,
+  onOwnOrgMachineDirectoryChanged,
   popActivePresence,
   pushActivePresence,
   reportComposerTyping,
@@ -2079,6 +2080,114 @@ describe("multiplayerLiveStore", () => {
       expect(draftHighlight?.threadIds.has("thr_draft")).toBe(true);
     } finally {
       unsub();
+    }
+  });
+
+  it("notifies listeners when own machines are added or removed via live machine events", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/dockyard/context")) {
+          return Response.json(makeContext("org_acme", "acme", "usr_alice"));
+        }
+        return Response.json({ workstreams: [] });
+      }),
+    );
+
+    await refreshDockyardContextNow();
+    const changes: Array<{
+      readonly added: ReadonlyArray<string>;
+      readonly removed: ReadonlyArray<string>;
+    }> = [];
+    const unsubStore = subscribeMultiplayerLiveStore(() => {});
+    const unsubDir = onOwnOrgMachineDirectoryChanged((change) => {
+      changes.push(change);
+    });
+
+    try {
+      const ws = MockWebSocket.instances[0]!;
+      ws.emitOpen();
+      ws.emitEvent({
+        type: "snapshot",
+        workstreams: [],
+        peers: [],
+        threadAccess: [],
+        machineStatuses: [
+          {
+            environmentId: "env_mac",
+            machineId: "m_mac",
+            ownerUserId: "usr_alice",
+            label: "MacBook",
+            online: true,
+            updatedAt: 1,
+          },
+          {
+            environmentId: "env_bob",
+            machineId: "m_bob",
+            ownerUserId: "usr_bob",
+            label: "Bob's Mac",
+            online: true,
+            updatedAt: 1,
+          },
+        ],
+      });
+      expect(changes).toEqual([{ added: ["env_mac"], removed: [] }]);
+
+      // Another machine on Alice's account signs in: emits added.
+      ws.emitEvent({
+        type: "machine.status",
+        machine: {
+          environmentId: "env_linux",
+          machineId: "m_linux",
+          ownerUserId: "usr_alice",
+          label: "Linux Box",
+          online: true,
+          updatedAt: 2,
+        },
+      });
+      expect(changes).toEqual([
+        { added: ["env_mac"], removed: [] },
+        { added: ["env_linux"], removed: [] },
+      ]);
+
+      // Status flip of an existing machine does not re-emit directory add/remove.
+      ws.emitEvent({
+        type: "machine.status",
+        machine: {
+          environmentId: "env_linux",
+          machineId: "m_linux",
+          ownerUserId: "usr_alice",
+          label: "Linux Box",
+          online: false,
+          updatedAt: 3,
+        },
+      });
+      expect(changes).toHaveLength(2);
+
+      // Unlinking Alice's machine emits removed; Bob's removal is ignored.
+      ws.emitEvent({
+        type: "machine.removed",
+        ownerUserId: "usr_bob",
+        machineId: "m_bob",
+        environmentId: "env_bob",
+      });
+      expect(changes).toHaveLength(2);
+
+      ws.emitEvent({
+        type: "machine.removed",
+        ownerUserId: "usr_alice",
+        machineId: "m_linux",
+        environmentId: "env_linux",
+      });
+      expect(changes).toEqual([
+        { added: ["env_mac"], removed: [] },
+        { added: ["env_linux"], removed: [] },
+        { added: [], removed: ["env_linux"] },
+      ]);
+    } finally {
+      unsubDir();
+      unsubStore();
     }
   });
 });

@@ -356,9 +356,11 @@ export function setLocalDockyardLinkState(
       void refreshDockyardContextNow();
       if (!isDockyardCloud()) {
         void import("~/cloud/dockyardRelay").then(
-          ({ startDesktopDockyardRelay, stopDesktopDockyardRelay }) => {
+          async ({ startDesktopDockyardRelay, stopDesktopDockyardRelay }) => {
             if (accountChanged) {
-              stopDesktopDockyardRelay();
+              // If cleanup fails, the previous owner marker stays in storage so
+              // startDesktopDockyardRelay retries cleanup before activating the new account.
+              await stopDesktopDockyardRelay().catch(() => undefined);
             }
             return startDesktopDockyardRelay();
           },
@@ -372,9 +374,14 @@ export function setLocalDockyardLinkState(
     state?.status === "waiting"
   ) {
     clearDockyardContext();
-    if (!isDockyardCloud() && previous?.status === "linked") {
-      void import("~/cloud/dockyardRelay").then(({ stopDesktopDockyardRelay }) =>
-        stopDesktopDockyardRelay(),
+    if (!isDockyardCloud()) {
+      void import("~/cloud/dockyardRelay").then(
+        ({ hasStoredDesktopDockyardRelayOwner, stopDesktopDockyardRelay }) => {
+          if (previous?.status === "linked" || hasStoredDesktopDockyardRelayOwner()) {
+            return stopDesktopDockyardRelay().catch(() => undefined);
+          }
+          return undefined;
+        },
       );
     }
   }
