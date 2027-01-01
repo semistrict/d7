@@ -662,12 +662,12 @@ function parseT3McpToolName(value: string): string | null {
     return server !== undefined && tool !== undefined && isT3McpServerName(server) ? tool : null;
   }
 
-  const namespaceMatch =
-    /^(?<server>t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:_[0-9a-f]{8})?(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
-      label,
-    );
+  const namespaceMatch = /^(?<server>[^\s.:/]+)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(label);
   if (namespaceMatch?.groups) {
-    return namespaceMatch.groups.tool ?? null;
+    const { server, tool } = namespaceMatch.groups;
+    if (server !== undefined && tool !== undefined && isT3McpServerName(server)) {
+      return tool;
+    }
   }
 
   const prefixed =

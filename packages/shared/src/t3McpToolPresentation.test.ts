@@ -40,6 +40,7 @@ describe("resolveT3McpToolPresentation", () => {
       resolveT3McpToolPresentation("tool_search"),
     );
     expect(resolveT3McpToolPresentation("Run mcp_t3-code_0699cb74_not_a_tool")).toBeNull();
+    expect(resolveT3McpToolPresentation("t3-code-direct_0699cb74.delegate_task")).toBeNull();
     expect(isT3McpServerName("t3-code_0699cb74")).toBe(true);
     expect(isT3McpServerName("t3-code_nothex00")).toBe(false);
   });
