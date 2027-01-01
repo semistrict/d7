@@ -639,7 +639,7 @@ const setupLinked = (access: AuthMcpClientAccess = "auto") =>
     const b = yield* serveBox(seen, linkSession);
     const a = yield* makeLaptop;
     yield* linkTo(a.links, b, access);
-    yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+    yield* Ref.set(linkSession, `d7-peer:${laptop.environmentId}`);
     return { a, b, seen };
   });
 
@@ -779,7 +779,7 @@ it.effect(
         const b = yield* serveBox(seen, linkSession);
         const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
         yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
-        yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+        yield* Ref.set(linkSession, `d7-peer:${laptop.environmentId}`);
 
         const readThread = Effect.gen(function* () {
           const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -830,11 +830,7 @@ it.effect(
         const links = yield* Context.get(locked, PeerLinks.PeerLinks).list;
         const message = managedPolicyDeniedMessage(policy.organization, "linked environments");
         expect.soft(read).toMatchObject({ _tag: "Failure", failure: { message } });
-        expect
-          .soft(links)
-          .toMatchObject([
-            { environmentId: box.environmentId, status: "unreachable", lastError: message },
-          ]);
+        expect.soft(links).toEqual([]);
         expect.soft(yield* Ref.get(b.probes)).toBe(0);
         expect(yield* Ref.get(b.bearers)).toHaveLength(0);
       }),

@@ -84,7 +84,6 @@ test(
 
       await stubIssueDetail(browser);
       await t3.open("/settings/connections");
-      await screen.getByRole("button", "List", { exact: true }).tap();
       await screen.getByRole("button", "Add environment").tap();
       const pairing = screen.getByRole("dialog");
       await pairing.getByPlaceholder("backend.example.com").fill(host);

@@ -12,12 +12,11 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as DockyardLink from "../cloud/DockyardLink.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
-import * as PeerNameLookup from "../peer/PeerNameLookup.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 
@@ -53,15 +52,8 @@ const peerLinksLayer = (disabledByOrg?: string) => {
     Layer.provide(node),
   );
   return PeerLinks.layer.pipe(
-    Layer.provide(
-      Layer.succeed(PeerNameLookup.Resolver, {
-        lookup: () => Promise.resolve([]),
-        concurrent: 1,
-      }),
-    ),
+    Layer.provide(DockyardLink.layerTest(null)),
     Layer.provide(settings),
-    Layer.provide(SqlitePersistence.layerMemory),
-    Layer.provide(secrets),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(environment),
     Layer.provide(node),

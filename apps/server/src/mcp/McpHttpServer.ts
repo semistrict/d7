@@ -105,6 +105,7 @@ import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import * as DockyardLink from "../cloud/DockyardLink.ts";
+import * as DockyardPeerAuth from "../peer/DockyardPeerAuth.ts";
 import * as FlamingoClient from "../cloud/FlamingoClient.ts";
 import * as ThreadFlamingo from "../sidePanels/ThreadFlamingo.ts";
 import { CallingThread } from "../cloud/dockyardApi.ts";
@@ -403,6 +404,7 @@ const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
+  const dockyardPeerAuth = yield* Effect.serviceOption(DockyardPeerAuth.DockyardPeerAuth);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
@@ -552,29 +554,67 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
-    const authorization = request.headers.authorization;
-    const token = parseBearerToken(request) ?? "";
-    const invocation =
-      (yield* registry.resolve(token)) ??
-      (Option.isSome(clients) && token.length > 0
-        ? yield* clients.value.authenticate(request)
-        : undefined);
-    if (!invocation) {
-      yield* Effect.logWarning("rejected MCP request with an unusable credential", {
-        reason:
-          authorization === undefined
-            ? "missing_authorization_header"
-            : authorization.split(" ", 1)[0]?.toLowerCase() !== "bearer"
-              ? "unsupported_scheme"
-              : token.length === 0
-                ? "missing_bearer_token"
-                : "unknown_or_expired_token",
-      });
-      return unauthorized({
-        request,
-        presentedToken: token.length > 0,
-        offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
-      });
+    let invocation: McpInvocationContext.McpInvocationScope | undefined;
+    if (Option.isSome(dockyardPeerAuth) && dockyardPeerAuth.value.isPeerRequest(request)) {
+      const peerAuth = yield* dockyardPeerAuth.value.authenticate(request);
+      if (peerAuth.kind === "disabled") {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "linked_environments_off", message: peerAuth.message },
+          { status: 403, headers: { "cache-control": "no-store" } },
+        );
+      }
+      if (peerAuth.kind === "authenticated" && Option.isSome(environment)) {
+        const selfEnvId = yield* environment.value.getEnvironmentId;
+        const issuedAt = yield* Clock.currentTimeMillis;
+        invocation = {
+          environmentId: selfEnvId,
+          requestNamespace: `client:${peerAuth.sessionId}`,
+          thread: undefined,
+          client: {
+            sessionId: peerAuth.sessionId,
+            label: peerAuth.label,
+            access: peerAuth.access,
+            linked: true,
+          },
+          capabilities: new Set<McpInvocationContext.McpCapability>([
+            "orchestration",
+            "worktree",
+            "pull-requests",
+          ]),
+          issuedAt,
+        };
+      } else {
+        return unauthorized({
+          request,
+          presentedToken: true,
+          offerOAuth: false,
+        });
+      }
+    } else {
+      const authorization = request.headers.authorization;
+      const token = parseBearerToken(request) ?? "";
+      invocation =
+        (yield* registry.resolve(token)) ??
+        (Option.isSome(clients) && token.length > 0
+          ? yield* clients.value.authenticate(request)
+          : undefined);
+      if (!invocation) {
+        yield* Effect.logWarning("rejected MCP request with an unusable credential", {
+          reason:
+            authorization === undefined
+              ? "missing_authorization_header"
+              : authorization.split(" ", 1)[0]?.toLowerCase() !== "bearer"
+                ? "unsupported_scheme"
+                : token.length === 0
+                  ? "missing_bearer_token"
+                  : "unknown_or_expired_token",
+        });
+        return unauthorized({
+          request,
+          presentedToken: token.length > 0,
+          offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
+        });
+      }
     }
     const asked = withModeLimit(
       withLinkLabel(yield* withReceiverLabel(withSenderThread(invocation, request)), request),

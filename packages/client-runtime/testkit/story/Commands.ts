@@ -6,7 +6,6 @@ import type {
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
-  PeerLink,
   PeerLinkSummary,
   type PeerLinkSummary as PeerLinkSummaryType,
 } from "@t3tools/contracts/peerLink";
@@ -17,7 +16,6 @@ import {
 } from "@t3tools/contracts/project";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { expect } from "@effect/vitest";
-import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -53,7 +51,6 @@ import {
   type StoryStep,
 } from "./Runner.ts";
 
-const encodePeerLink = Schema.encodeSync(PeerLink);
 const encodePeerLinksList = Schema.encodeSync(
   Schema.Struct({ links: Schema.Array(PeerLinkSummary) }),
 );
@@ -387,26 +384,16 @@ export const Commands = {
   servePeerLinks: (hostRef: HostRef, linkedPeer: PeerLinkSummaryType): StoryStep =>
     step(`serve peerLinks RPCs on ${hostRef.environmentId}`, (state, ctx) => {
       const host = state.host(hostRef);
-      const hostState: PeerLinksHost = { links: [], linkPayloads: [], unlinkPayloads: [] };
+      const hostState: PeerLinksHost = {
+        links: [linkedPeer],
+        linkPayloads: [],
+        unlinkPayloads: [],
+      };
       ctx.peerLinksHosts.set(hostRef.environmentId, hostState);
       host.setRpcHandler(WS_METHODS.peerLinksList, ({ socket, request }) =>
         Effect.sync(() =>
           socket.sendExitSuccess(request.id, encodePeerLinksList({ links: hostState.links })),
         ),
-      );
-      host.setRpcHandler(WS_METHODS.peerLinksLink, ({ socket, request }) =>
-        Effect.sync(() => {
-          hostState.linkPayloads.push(request.payload);
-          hostState.links = [linkedPeer];
-          socket.sendExitSuccess(request.id, encodePeerLink(linkedPeer));
-        }),
-      );
-      host.setRpcHandler(WS_METHODS.peerLinksUnlink, ({ socket, request }) =>
-        Effect.sync(() => {
-          hostState.unlinkPayloads.push(request.payload);
-          hostState.links = [];
-          socket.sendExitSuccess(request.id, { removed: true });
-        }),
       );
     }),
 
@@ -416,60 +403,6 @@ export const Commands = {
   ): StoryStep =>
     check(`peerLinks list on ${hostRef.environmentId}`, (state, ctx) =>
       expectPeerLinksList(state, ctx, hostRef, expectedLinks),
-    ),
-
-  peerLink: (
-    hostRef: HostRef,
-    request:
-      | {
-          readonly action: "link";
-          readonly input: EnvironmentRpcInput<typeof WS_METHODS.peerLinksLink>;
-        }
-      | { readonly action: "unlink"; readonly environmentId: EnvironmentId },
-    options?: {
-      readonly denied?: AuthEnvironmentScope;
-      readonly expectLinks?: ReadonlyArray<PeerLinkSummaryType>;
-    },
-  ): StoryStep =>
-    step(`peerLinks.${request.action} on ${hostRef.environmentId}`, (state, ctx) =>
-      Effect.gen(function* () {
-        const hostState = requireEntry(ctx.peerLinksHosts, hostRef.environmentId, "No peerLinks");
-        const environmentId = hostRef.environmentId;
-        const { link, unlink } = ctx.runtime.peerLinks;
-        const isLink = request.action === "link";
-        const method = isLink ? WS_METHODS.peerLinksLink : WS_METHODS.peerLinksUnlink;
-        const payloads = isLink ? hostState.linkPayloads : hostState.unlinkPayloads;
-        const payload = isLink ? request.input : { environmentId: request.environmentId };
-        const atom = isLink
-          ? link.permissionAtom(environmentId)
-          : unlink.permissionAtom(environmentId);
-        expect(state.atomRegistry.get(atom)).toBe(options?.denied === undefined);
-        const exit = yield* isLink
-          ? Effect.exit(link.run(state.atomRegistry, { environmentId, input: request.input }))
-          : Effect.exit(
-              unlink.run(state.atomRegistry, {
-                environmentId,
-                input: { environmentId: request.environmentId },
-              }),
-            );
-        if (options?.denied !== undefined) {
-          expect(exit._tag).toBe("Failure");
-          if (exit._tag === "Failure") {
-            expect(Cause.squash(exit.cause)).toMatchObject({
-              _tag: "EnvironmentAuthorizationError",
-              requiredPermission: options.denied,
-            });
-          }
-          expect(payloads).toHaveLength(0);
-          expect(state.host(hostRef).sockets[0]!.sentRequests(method)).toHaveLength(0);
-        } else {
-          expect(exit._tag).toBe("Success");
-          expect(payloads).toEqual([payload]);
-        }
-        if (options?.expectLinks !== undefined) {
-          yield* expectPeerLinksList(state, ctx, hostRef, options.expectLinks);
-        }
-      }),
     ),
 
   expectUnguardedRejected<TTag extends EnvironmentUnaryRpcTag | EnvironmentStreamCommandRpcTag>(

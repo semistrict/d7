@@ -22,6 +22,7 @@ import {
   totalThreadHistoryChunks,
 } from "../lib/machine-history.ts";
 import { createDurableObjectState, upgradeSocket } from "../testing/durableObject.ts";
+import { sha256Hex } from "../lib/crypto.ts";
 import { machineAccount, machineTransport } from "./machines.ts";
 
 const MACHINE_ID = "a".repeat(48);
@@ -421,6 +422,449 @@ describe("machine lastSeenAt tracking", () => {
           lastSeenAt: "2026-12-29T10:08:30.000Z",
         }),
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("D7 Cloud peer discovery and proxy (/_d7/peers)", () => {
+  it("lists same-account peers excluding self and cloud machines, tracks peerAccess, and proxies peer-http", async () => {
+    const callerKey = "A".repeat(43);
+    const targetKey = "B".repeat(43);
+    const otherKey = "C".repeat(43);
+    const callerMachineId = (await sha256Hex(callerKey)).slice(0, 48);
+    const targetMachineId = (await sha256Hex(targetKey)).slice(0, 48);
+    const otherMachineId = (await sha256Hex(otherKey)).slice(0, 48);
+    const cloudMachineId = `cloud-${"f".repeat(42)}`;
+
+    const envStub = { BASE_DOMAIN: "d7.semistrict.com" } as unknown as AppEnv;
+    const callerDo = new MachineDO(createDurableObjectState(), envStub);
+    const targetDo = new MachineDO(createDurableObjectState(), envStub);
+    const otherDo = new MachineDO(createDurableObjectState(), envStub);
+    callerDo.enroll("gh:1");
+    targetDo.enroll("gh:1");
+    otherDo.enroll("gh:2");
+
+    await upgradeSocket(() =>
+      callerDo.fetch(
+        new Request("https://host.internal/?id=env-laptop&label=Laptop&peerAccess=full-access", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    const targetSocket = await upgradeSocket(() =>
+      targetDo.fetch(
+        new Request("https://host.internal/?id=env-box&label=Build%20Box&peerAccess=auto", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    await upgradeSocket(() =>
+      otherDo.fetch(
+        new Request("https://host.internal/?id=env-other&label=Other%20User", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    const machinesById = new Map<string, MachineDO>([
+      [callerMachineId, callerDo],
+      [targetMachineId, targetDo],
+      [otherMachineId, otherDo],
+    ]);
+
+    const env = {
+      BASE_DOMAIN: "d7.semistrict.com",
+      USER_PROFILE_DO: {
+        getByName: (owner: string) => ({
+          machineList: async () =>
+            owner === "gh:1"
+              ? [
+                  { id: callerMachineId, linked_at: "2026-12-20T00:00:00.000Z" },
+                  { id: targetMachineId, linked_at: "2026-12-21T00:00:00.000Z" },
+                  { id: cloudMachineId, linked_at: "2026-12-22T00:00:00.000Z" },
+                ]
+              : [{ id: otherMachineId, linked_at: "2026-12-20T00:00:00.000Z" }],
+        }),
+      },
+      MACHINE_DO: {
+        getByName: (id: string) => {
+          const found = machinesById.get(id);
+          if (!found) throw new Error(`unexpected machine ${id}`);
+          return found;
+        },
+      },
+    } as unknown as AppEnv;
+
+    // 1. Discover peers as Laptop: sees Build Box with access=auto, excludes self and cloud DO.
+    const listUrl = new URL("https://d7.semistrict.com/_d7/peers");
+    const listRes = await machineTransport(
+      new Request(listUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+        },
+      }),
+      env,
+      listUrl,
+    );
+    expect(listRes?.status).toBe(200);
+    const listed = (await listRes!.json()) as {
+      peers: Array<{ environmentId: string; label: string; online: boolean; access: string }>;
+    };
+    expect(listed.peers).toEqual([
+      expect.objectContaining({
+        environmentId: "env-box",
+        label: "Build Box",
+        online: true,
+        access: "auto",
+      }),
+    ]);
+
+    // 2. Peer-access live update from target host updates discovery immediately.
+    await targetDo.webSocketMessage(
+      targetSocket as unknown as WebSocket,
+      JSON.stringify(["peer-access", "", "read-only"]),
+    );
+    expect(targetDo.describe("gh:1")?.peerAccess).toBe("read-only");
+
+    // 3. Cross-account isolation: gh:1 cannot proxy to gh:2's env-other.
+    const crossUrl = new URL(
+      "https://d7.semistrict.com/_d7/peers/env-other/.well-known/t3/environment",
+    );
+    const crossRes = await machineTransport(
+      new Request(crossUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+        },
+      }),
+      env,
+      crossUrl,
+    );
+    expect(crossRes?.status).toBe(404);
+
+    // 4. Self-call rejection.
+    const selfUrl = new URL(
+      "https://d7.semistrict.com/_d7/peers/env-laptop/.well-known/t3/environment",
+    );
+    const selfRes = await machineTransport(
+      new Request(selfUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+        },
+      }),
+      env,
+      selfUrl,
+    );
+    expect(selfRes?.status).toBe(400);
+
+    // 5. Same-account peer-http proxy forwards over target's host WS and returns response.
+    const seenPeerCalls: Array<{ op: string; payload: Record<string, unknown> }> = [];
+    const originalSend = targetSocket.send.bind(targetSocket);
+    targetSocket.send = (data: string | ArrayBuffer) => {
+      originalSend(data);
+      const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+      const [op, id, payload] = JSON.parse(raw) as [string, string, Record<string, unknown>];
+      if (op === "peer-http") {
+        seenPeerCalls.push({ op, payload });
+        queueMicrotask(() => {
+          void targetDo.webSocketMessage(
+            targetSocket as unknown as WebSocket,
+            JSON.stringify([
+              "reply",
+              id,
+              JSON.stringify({
+                status: 200,
+                headers: { "content-type": "application/json", "mcp-session-id": "sess-1" },
+                body: btoa(JSON.stringify({ ok: true })),
+              }),
+            ]),
+          );
+        });
+      }
+    };
+
+    const proxyUrl = new URL("https://d7.semistrict.com/_d7/peers/env-box/mcp");
+    const proxyRes = await machineTransport(
+      new Request(proxyUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+          "Content-Type": "application/json",
+          "T3-Mode-Limit": "auto/default",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      }),
+      env,
+      proxyUrl,
+    );
+    expect(proxyRes?.status).toBe(200);
+    expect(proxyRes?.headers.get("mcp-session-id")).toBe("sess-1");
+    expect(await proxyRes!.json()).toEqual({ ok: true });
+    expect(seenPeerCalls).toHaveLength(1);
+    expect(seenPeerCalls[0]?.payload).toMatchObject({
+      method: "POST",
+      path: "/mcp",
+      callerEnvironmentId: "env-laptop",
+      callerLabel: "Laptop",
+    });
+  });
+
+  it("streams handoff uploads above 32 MiB in bounded 512 KiB chunks and rejects > 64 MiB with 413", async () => {
+    const targetDo = new MachineDO(createDurableObjectState(), {
+      BASE_DOMAIN: "d7.semistrict.com",
+    } as unknown as AppEnv);
+    targetDo.enroll("gh:1");
+    const targetSocket = await upgradeSocket(() =>
+      targetDo.fetch(
+        new Request("https://host.internal/?id=env-box&label=Box&peerAccess=full-access", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    const chunksById = new Map<string, Array<number>>();
+    let totalBytesReceived = 0;
+    let maxChunkBytes = 0;
+    const originalSend = targetSocket.send.bind(targetSocket);
+    targetSocket.send = (data: string | ArrayBuffer) => {
+      originalSend(data);
+      const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+      const [op, id, payload] = JSON.parse(raw) as [string, string, unknown];
+      if (op === "peer-http-start") {
+        chunksById.set(id, []);
+      } else if (op === "peer-http-chunk" && typeof payload === "string") {
+        const bytes = Buffer.from(payload, "base64").byteLength;
+        chunksById.get(id)?.push(bytes);
+        totalBytesReceived += bytes;
+        maxChunkBytes = Math.max(maxChunkBytes, bytes);
+      } else if (op === "peer-http-end") {
+        queueMicrotask(() => {
+          void targetDo.webSocketMessage(
+            targetSocket as unknown as WebSocket,
+            JSON.stringify([
+              "reply",
+              id,
+              JSON.stringify({
+                status: 200,
+                headers: { "content-type": "application/json" },
+                body: btoa(JSON.stringify({ received: totalBytesReceived })),
+              }),
+            ]),
+          );
+        });
+      }
+    };
+
+    // 34 MiB exceeds the old 32 MiB cap while staying well within HandoffGit's 50 MiB budget.
+    const bundleBytes = 34 * 1024 * 1024;
+    const oneMiB = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= bundleBytes) {
+          controller.close();
+          return;
+        }
+        sent += oneMiB.byteLength;
+        controller.enqueue(oneMiB);
+      },
+    });
+    const init: RequestInit & { duplex: "half" } = {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-D7-Owner-User-Id": "gh:1",
+        "X-D7-Peer-Environment-Id": "env-laptop",
+        "X-D7-Peer-Label": "Laptop",
+      },
+      body: stream,
+      duplex: "half",
+    };
+    const res = await targetDo.fetch(
+      new Request("https://peer.internal/api/attachments/upload/bundle-1", init),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: bundleBytes });
+    expect(maxChunkBytes).toBeLessThanOrEqual(512 * 1024);
+    expect(totalBytesReceived).toBe(bundleBytes);
+
+    // Declared Content-Length above 64 MiB is rejected immediately with 413.
+    const tooLarge = await targetDo.fetch(
+      new Request("https://peer.internal/api/attachments/upload/bundle-2", {
+        method: "POST",
+        headers: {
+          "Content-Length": String(65 * 1024 * 1024),
+          "X-D7-Owner-User-Id": "gh:1",
+          "X-D7-Peer-Environment-Id": "env-laptop",
+          "X-D7-Peer-Label": "Laptop",
+        },
+      }),
+    );
+    expect(tooLarge.status).toBe(413);
+  });
+
+  it("closes both ends of a linked-thread stream when a slow reader exceeds the 2 MiB queue budget", async () => {
+    const targetDo = new MachineDO(createDurableObjectState(), {
+      BASE_DOMAIN: "d7.semistrict.com",
+    } as unknown as AppEnv);
+    targetDo.enroll("gh:1");
+    const targetSocket = await upgradeSocket(() =>
+      targetDo.fetch(
+        new Request("https://host.internal/?id=env-box&label=Box&peerAccess=full-access", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    let openedStreamId = "";
+    const closedStreamIds: Array<string> = [];
+    const originalSend = targetSocket.send.bind(targetSocket);
+    targetSocket.send = (data: string | ArrayBuffer) => {
+      originalSend(data);
+      const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+      const [op, id] = JSON.parse(raw) as [string, string];
+      if (op === "peer-stream-open") {
+        openedStreamId = id;
+        queueMicrotask(() => {
+          void targetDo.webSocketMessage(
+            targetSocket as unknown as WebSocket,
+            JSON.stringify([
+              "peer-stream-head",
+              id,
+              JSON.stringify({ status: 200, headers: { "content-type": "text/event-stream" } }),
+            ]),
+          );
+        });
+      } else if (op === "peer-stream-close") {
+        closedStreamIds.push(id);
+      }
+    };
+
+    const res = await targetDo.fetch(
+      new Request("https://peer.internal/api/links/thread/stream?thread=t-1", {
+        method: "GET",
+        headers: {
+          "X-D7-Owner-User-Id": "gh:1",
+          "X-D7-Peer-Environment-Id": "env-laptop",
+          "X-D7-Peer-Label": "Laptop",
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(openedStreamId).not.toBe("");
+
+    // Push 5 × 512 KiB chunks without reading so the 2 MiB budget trips.
+    const chunk512k = Buffer.alloc(512 * 1024, 0x61).toString("base64");
+    for (let i = 0; i < 5; i++) {
+      await targetDo.webSocketMessage(
+        targetSocket as unknown as WebSocket,
+        JSON.stringify(["peer-stream-chunk", openedStreamId, chunk512k]),
+      );
+    }
+    expect(closedStreamIds).toContain(openedStreamId);
+    const reader = res.body!.getReader();
+    await expect(
+      (async () => {
+        while (true) {
+          const next = await reader.read();
+          if (next.done) break;
+        }
+      })(),
+    ).rejects.toThrow(/backpressure/);
+  });
+
+  it("allows long-running /mcp calls past 65s and forwards peer-http-cancel on caller abort", async () => {
+    vi.useFakeTimers();
+    try {
+      const targetDo = new MachineDO(createDurableObjectState(), {
+        BASE_DOMAIN: "d7.semistrict.com",
+      } as unknown as AppEnv);
+      targetDo.enroll("gh:1");
+      const targetSocket = await upgradeSocket(() =>
+        targetDo.fetch(
+          new Request("https://host.internal/?id=env-box&label=Box&peerAccess=full-access", {
+            headers: { Upgrade: "websocket" },
+          }),
+        ),
+      );
+
+      const seenIds: Array<{ op: string; id: string; timeoutMs?: number }> = [];
+      const cancelledIds: Array<string> = [];
+      const originalSend = targetSocket.send.bind(targetSocket);
+      targetSocket.send = (data: string | ArrayBuffer) => {
+        originalSend(data);
+        const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+        const [op, id, payload] = JSON.parse(raw) as [string, string, { timeoutMs?: number }];
+        if (op === "peer-http") {
+          seenIds.push({ op, id, ...(payload?.timeoutMs ? { timeoutMs: payload.timeoutMs } : {}) });
+        } else if (op === "peer-http-cancel") {
+          cancelledIds.push(id);
+        }
+      };
+
+      // 1. Long-running /mcp call survives past 65s (120s) and returns its result cleanly.
+      const longCall = targetDo.fetch(
+        new Request("https://peer.internal/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-D7-Owner-User-Id": "gh:1",
+            "X-D7-Peer-Environment-Id": "env-laptop",
+            "X-D7-Peer-Label": "Laptop",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(seenIds).toHaveLength(1);
+      expect(seenIds[0]?.timeoutMs).toBe(300_000);
+      await targetDo.webSocketMessage(
+        targetSocket as unknown as WebSocket,
+        JSON.stringify([
+          "reply",
+          seenIds[0]!.id,
+          JSON.stringify({
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: btoa(JSON.stringify({ result: "done-after-120s" })),
+          }),
+        ]),
+      );
+      const longRes = await longCall;
+      expect(longRes.status).toBe(200);
+      expect(await longRes.json()).toEqual({ result: "done-after-120s" });
+
+      // 2. Caller disconnect aborts in-flight call and notifies host with peer-http-cancel.
+      const abortController = new AbortController();
+      const abortedCall = targetDo.fetch(
+        new Request("https://peer.internal/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-D7-Owner-User-Id": "gh:1",
+            "X-D7-Peer-Environment-Id": "env-laptop",
+            "X-D7-Peer-Label": "Laptop",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call" }),
+          signal: abortController.signal,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(10);
+      expect(seenIds).toHaveLength(2);
+      abortController.abort();
+      const abortedRes = await abortedCall;
+      expect(abortedRes.status).toBe(499);
+      expect(cancelledIds).toContain(seenIds[1]!.id);
     } finally {
       vi.useRealTimers();
     }

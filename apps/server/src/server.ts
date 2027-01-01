@@ -138,11 +138,9 @@ import * as TerminalLayoutBroker from "./terminal/TerminalLayoutBroker.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as LaunchNotices from "./mcp/LaunchNotices.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
+import * as DockyardPeerAuth from "./peer/DockyardPeerAuth.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
-import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
-import * as PeerClientPairingHttp from "./peer/http.ts";
-import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
@@ -1105,7 +1103,6 @@ const layerMakeRoutes = Layer.mergeAll(
         ),
       ),
       Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer))),
-      Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
       Layer.provide(CloudHttp.layer),
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(PullRequestHttp.layer),
@@ -1198,11 +1195,27 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(OrbOpenAi.layer),
     ),
   ),
-  // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
-  // Share a single DockyardMachine instance across CloudHttp, DockyardProxy, CloudReviews, and McpHttpServer.
+  // Moving a thread to a linked environment, from Settings, menus and agents,
+  // and applying one moved here (t3_thread_import).
   Layer.provide(
-    Layer.mergeAll(PeerLinkRequests.layer, CloudReviews.layer, ThreadQuestions.layer).pipe(
+    Layer.merge(
+      ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+      HandoffImport.layer,
+    ).pipe(Layer.provideMerge(HandoffGit.layer)),
+  ),
+  // Share a single DockyardMachine, DockyardPeerAuth, and PeerLinks instance across
+  // CloudHttp, DockyardProxy, CloudReviews, McpHttpServer, LinkThreadHttp, ThreadHandoff, and WS.
+  Layer.provide(
+    Layer.mergeAll(
+      CloudReviews.layer,
+      ThreadQuestions.layer,
+      PeerForwarding.layer,
+      PeerThreadRelay.layer,
+    ).pipe(
+      Layer.provideMerge(PeerMcpClient.layer),
+      Layer.provideMerge(PeerLinks.layer),
       Layer.provideMerge(DockyardMachine.layer),
+      Layer.provideMerge(DockyardPeerAuth.layer),
       Layer.provideMerge(
         DockyardThreads.layer.pipe(
           Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),
@@ -1211,14 +1224,6 @@ const layerMakeRoutes = Layer.mergeAll(
         ),
       ),
     ),
-  ),
-  // Moving a thread to a linked environment, from Settings, menus and agents,
-  // and applying one moved here (t3_thread_import).
-  Layer.provide(
-    Layer.merge(
-      ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-      HandoffImport.layer,
-    ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),
@@ -1231,13 +1236,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(PreviewBrowser.layer),
-  // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
-  Layer.provide(
-    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-      Layer.provideMerge(PeerMcpClient.layer),
-      Layer.provideMerge(PeerLinks.layer),
-    ),
-  ),
   // Grouped because `.pipe` is only typed up to 20 steps.
   Layer.provide(
     SpeechSynthesisStreams.layer.pipe(

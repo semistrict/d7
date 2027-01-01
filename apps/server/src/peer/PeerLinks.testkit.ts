@@ -1,46 +1,54 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DOCKYARD_PEERS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import type { CloudPeerAccess } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import type * as HttpClient from "effect/http/HttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpMethod from "effect/http/HttpMethod";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../auth/http.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
 import * as McpOAuthHttp from "../auth/mcpOAuthHttp.ts";
-import type * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as DockyardLink from "../cloud/DockyardLink.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
-import * as PeerHttp from "./http.ts";
-import * as PeerClientPairing from "./PeerClientPairing.ts";
-import * as PeerLinks from "./PeerLinks.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as DockyardPeerAuth from "./DockyardPeerAuth.ts";
+import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 
 class PeerTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.metadata)
-  .add(EnvironmentHttpApi.groups.mcpOAuth)
-  .add(EnvironmentHttpApi.groups.peerLink) {}
+  .add(EnvironmentHttpApi.groups.mcpOAuth) {}
 
 export const descriptorOf = (
   environmentId: string,
@@ -59,9 +67,8 @@ export const descriptorOf = (
   },
 });
 
-/** An environment's own sessions and pairing links, on a database and secret store of its own. */
-export const layerEnvironmentAuth = (prefix: string) =>
-  EnvironmentAuth.layer.pipe(
+const layerEnvironmentAuth = (prefix: string) =>
+  Layer.mergeAll(EnvironmentAuth.layer, DockyardPeerAuth.layer).pipe(
     Layer.provideMerge(ManagedPolicy.layerTest()),
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provide(Sqlite.layerMemory),
@@ -73,15 +80,12 @@ export const layerEnvironmentAuth = (prefix: string) =>
   );
 
 /**
- * The environment a link points at, as it runs: its descriptor, MCP OAuth,
- * and `/mcp` with `tools` behind the real client authenticator, on a real
- * socket. The descriptor can be swapped, as when its address comes to answer
- * as another environment, and every bearer it receives is recorded.
+ * The target environment, served locally with real `DockyardPeerAuth`, `/mcp`, descriptor,
+ * and optional routes (such as `LinkThreadHttp` or upload routes).
  */
 export const servePeer = <E, R, E2 = never, R2 = never>(
   initial: ExecutionEnvironmentDescriptor,
   tools: Layer.Layer<never, E, R>,
-  /** More of its HTTP routes, whose handlers get the same auth and settings. */
   routes: Layer.Layer<never, E2, R2> = Layer.empty,
 ) =>
   Effect.gen(function* () {
@@ -89,6 +93,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     const bearers = yield* Ref.make<ReadonlyArray<string>>([]);
     const probes = yield* Ref.make(0);
     const asleep = yield* Ref.make(false);
+    const online = yield* Ref.make(true);
     const unanswered = yield* Queue.unbounded<void>();
     const wake = yield* Deferred.make<void>();
     const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -96,7 +101,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       getDescriptor: Ref.get(descriptor),
     });
     const authContext = yield* Layer.build(layerEnvironmentAuth("t3-peer-link-peer-"));
-    const layerRecordBearers = HttpRouter.middleware(
+    const layerRecordRequests = HttpRouter.middleware(
       (httpEffect) =>
         Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;
@@ -108,9 +113,9 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
               return yield* Effect.die("the peer was closed while asleep");
             }
           }
-          const authorization = request.headers.authorization;
-          if (authorization !== undefined) {
-            yield* Ref.update(bearers, (seen) => [...seen, authorization]);
+          const secret = request.headers[DockyardPeerAuth.DOCKYARD_PEER_SECRET_HEADER];
+          if (secret !== undefined && !request.url.startsWith("/.well-known/")) {
+            yield* Ref.update(bearers, (seen) => [...seen, secret]);
           }
           return yield* httpEffect;
         }),
@@ -123,7 +128,6 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
             Layer.provide(McpOAuth.layer),
           ),
         ),
-        Layer.provide(PeerHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
         Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
         Layer.provide(AuthHttp.layerAuthenticatedAuth),
       ),
@@ -133,51 +137,192 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       ),
       routes,
     ).pipe(
-      Layer.provide(layerRecordBearers),
+      Layer.provide(layerRecordRequests),
       Layer.provide(layerEnvironment),
       Layer.provide(Layer.succeedContext(authContext)),
     );
-    // Fresh, so the peer never shares a toolkit or MCP server with the
-    // environment that links to it in the same test.
     yield* HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provide(Layer.succeedContext(authContext)),
       Layer.fresh,
       Layer.build,
     );
-    // An unanswered request would hold the server open past the test.
     yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
     const address = (yield* HttpServer.HttpServer).address;
     if (address._tag === "UnixPathAddress") return yield* Effect.die("expected a TCP address");
     const url = `http://127.0.0.1:${address.port}`;
     const auth = Context.get(authContext, EnvironmentAuth.EnvironmentAuth);
+    const peerAuth = Context.get(authContext, DockyardPeerAuth.DockyardPeerAuth);
+    const settings = Context.get(authContext, ServerSettings.ServerSettingsService);
     return {
       url,
       auth,
-      settings: Context.get(authContext, ServerSettings.ServerSettingsService),
+      peerAuth,
+      settings,
       descriptor,
       bearers,
-      /** How often its descriptor was asked for, as a probe of whether it answers. */
       probes,
-      /** While set, its descriptor never answers, as a machine that is asleep. */
       asleep,
-      /** One entry per descriptor request it left unanswered while asleep. */
+      online,
       unanswered,
-      /** The sessions linking created there, which its Connections lists. */
-      linkedSessions: auth
-        .listSessions()
-        .pipe(
-          Effect.map((sessions) =>
-            sessions.filter((session) => session.client.label?.startsWith("D7 · ")),
-          ),
-        ),
+      setAccess: (access: CloudPeerAccess) =>
+        settings.updateSettings({ cloudPeerAccess: access }).pipe(Effect.asVoid),
     };
   });
 
 export type ServedPeer = Effect.Success<ReturnType<typeof servePeer>>;
 
+/** In-process test hub mimicking D7 Cloud's `/_d7/peers` discovery and proxy endpoints. */
+export class TestCloudPeerHub extends Context.Service<
+  TestCloudPeerHub,
+  {
+    readonly origin: string;
+    readonly register: (peer: ServedPeer, access?: CloudPeerAccess) => Effect.Effect<void>;
+    readonly unregister: (environmentId: EnvironmentId) => Effect.Effect<void>;
+  }
+>()("t3/peer/PeerLinks.testkit/TestCloudPeerHub") {}
+
+const TEST_D7_KEY = "test-d7-machine-key-0123456789abcdef0123456";
+
+const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
+  Effect.gen(function* () {
+    const httpClient = yield* HttpClient.HttpClient;
+    const registered = yield* Ref.make<ReadonlyMap<EnvironmentId, ServedPeer>>(new Map());
+    const proxyHandler = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const auth = request.headers.authorization;
+      const callerEnvId = request.headers["x-d7-environment-id"];
+      if (auth !== `D7-Machine ${TEST_D7_KEY}` || callerEnvId !== selfDescriptor.environmentId) {
+        return HttpServerResponse.empty({ status: 403 });
+      }
+      const parsed = new URL(request.url, "http://127.0.0.1");
+      if (parsed.pathname === DOCKYARD_PEERS_PATH && request.method === "GET") {
+        const peersMap = yield* Ref.get(registered);
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const peers = yield* Effect.forEach([...peersMap.values()], (peer) =>
+          Effect.gen(function* () {
+            const desc = yield* Ref.get(peer.descriptor);
+            const isOnline = yield* Ref.get(peer.online);
+            const access = yield* peer.peerAuth.effectiveAccess;
+            return {
+              environmentId: desc.environmentId,
+              label: desc.label,
+              online: isOnline,
+              access,
+              linkedAt: "2026-10-01T12:00:00.000Z",
+              lastSeenAt: isOnline ? nowIso : null,
+            };
+          }),
+        );
+        return HttpServerResponse.jsonUnsafe({ peers });
+      }
+      const match = /^\/_d7\/peers\/([^/]+)(\/.*)$/.exec(parsed.pathname);
+      if (!match) return HttpServerResponse.empty({ status: 404 });
+      const targetEnvId = decodeURIComponent(match[1]!);
+      const subpath = match[2]!;
+      const peersMap = yield* Ref.get(registered);
+      const target = peersMap.get(EnvironmentId.make(targetEnvId));
+      if (!target) {
+        return HttpServerResponse.jsonUnsafe({ error: "peer_not_found" }, { status: 404 });
+      }
+      if (!(yield* Ref.get(target.online))) {
+        return HttpServerResponse.jsonUnsafe({ error: "peer_offline" }, { status: 503 });
+      }
+      const forwardHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(request.headers)) {
+        const lower = k.toLowerCase();
+        if (
+          typeof v === "string" &&
+          lower !== "host" &&
+          lower !== "authorization" &&
+          lower !== "x-d7-environment-id" &&
+          lower !== "content-length"
+        ) {
+          forwardHeaders[lower] = v;
+        }
+      }
+      forwardHeaders[DockyardPeerAuth.DOCKYARD_PEER_SECRET_HEADER] = target.peerAuth.secret;
+      forwardHeaders[DockyardPeerAuth.DOCKYARD_PEER_ENV_ID_HEADER] = selfDescriptor.environmentId;
+      forwardHeaders[DockyardPeerAuth.DOCKYARD_PEER_LABEL_HEADER] = encodeURIComponent(
+        selfDescriptor.label,
+      );
+      const targetUrl = `${target.url}${subpath}${parsed.search}`;
+      const bodyBytes =
+        request.method === "GET" || request.method === "HEAD"
+          ? undefined
+          : yield* request.arrayBuffer;
+      const upstreamReq = HttpClientRequest.make(request.method as HttpMethod.HttpMethod)(
+        targetUrl,
+      ).pipe(HttpClientRequest.setHeaders(forwardHeaders), (req) =>
+        bodyBytes !== undefined
+          ? HttpClientRequest.setBody(
+              req,
+              HttpBody.uint8Array(new Uint8Array(bodyBytes), forwardHeaders["content-type"]),
+            )
+          : req,
+      );
+      const upstream = yield* httpClient
+        .execute(upstreamReq)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (upstream === null) {
+        return HttpServerResponse.jsonUnsafe({ error: "peer_offline" }, { status: 503 });
+      }
+      const responseHeaders: Record<string, string> = {};
+      for (const [key, value] of Object.entries(upstream.headers)) {
+        const lower = key.toLowerCase();
+        if (
+          typeof value === "string" &&
+          lower !== "transfer-encoding" &&
+          lower !== "content-length"
+        ) {
+          responseHeaders[key] = value;
+        }
+      }
+      if (upstream.headers["content-type"]?.includes("text/event-stream")) {
+        return HttpServerResponse.stream(upstream.stream, {
+          status: upstream.status,
+          headers: responseHeaders,
+        });
+      }
+      const data = yield* upstream.arrayBuffer.pipe(Effect.orElseSucceed(() => new ArrayBuffer(0)));
+      return HttpServerResponse.uint8Array(new Uint8Array(data), {
+        status: upstream.status,
+        headers: responseHeaders,
+      });
+    });
+
+    const route = HttpRouter.add("*", "/*", proxyHandler);
+    const serverContext = yield* HttpRouter.serve(route, {
+      disableListenLog: true,
+      disableLogger: true,
+    }).pipe(Layer.provideMerge(Layer.fresh(NodeHttpServer.layerTest)), Layer.build);
+    const address = Context.get(serverContext, HttpServer.HttpServer).address;
+    if (address._tag === "UnixPathAddress") return yield* Effect.die("expected TCP address");
+    const origin = `http://127.0.0.1:${address.port}`;
+    return TestCloudPeerHub.of({
+      origin,
+      register: (peer, access) =>
+        Effect.gen(function* () {
+          if (access !== undefined) {
+            yield* peer.setAccess(access).pipe(Effect.orDie);
+          }
+          const desc = yield* Ref.get(peer.descriptor);
+          yield* Ref.update(registered, (current) =>
+            new Map(current).set(desc.environmentId, peer),
+          );
+        }),
+      unregister: (environmentId) =>
+        Ref.update(registered, (current) => {
+          const next = new Map(current);
+          next.delete(environmentId);
+          return next;
+        }),
+    });
+  });
+
+const hubsByPeerLinks = new WeakMap<PeerLinks.PeerLinks["Service"], TestCloudPeerHub["Service"]>();
+
 /**
- * The environment that links: its own database and secret store, reaching
- * peers over plain HTTP. Provide it to anything built on its links.
+ * The calling environment signed into an in-process D7 Cloud peer hub.
  */
 export const layerLinkingEnvironment = <E = never>(
   descriptor: ExecutionEnvironmentDescriptor,
@@ -188,16 +333,35 @@ export const layerLinkingEnvironment = <E = never>(
   > = Sqlite.layerMemory,
   settings = ServerSettings.layerTest(),
   httpClient: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer,
-) =>
-  PeerMcpClient.layer.pipe(
-    Layer.provideMerge(PeerLinks.layer),
+) => {
+  const hubLayer = Layer.effect(TestCloudPeerHub, makeTestCloudPeerHub(descriptor)).pipe(
+    Layer.provide(NodeHttpClient.layerUndici),
+  );
+  const dockyardLinkLayer = Layer.unwrap(
+    Effect.map(TestCloudPeerHub, (hub) =>
+      DockyardLink.layerTest({
+        origin: hub.origin,
+        key: TEST_D7_KEY,
+        environmentId: descriptor.environmentId,
+      }),
+    ),
+  ).pipe(Layer.provideMerge(hubLayer));
+
+  const peerLinksWithHub = PeerLinks.layer.pipe(
+    Layer.tap((ctx) =>
+      Effect.map(TestCloudPeerHub, (hub) => {
+        hubsByPeerLinks.set(Context.get(ctx, PeerLinks.PeerLinks), hub);
+      }),
+    ),
+  );
+
+  return PeerMcpClient.layer.pipe(
+    Layer.provideMerge(peerLinksWithHub),
+    Layer.provideMerge(dockyardLinkLayer),
     Layer.provideMerge(settings),
     Layer.provideMerge(database),
     Layer.provideMerge(secrets),
     Layer.provide(httpClient),
-    // Peers here are served on 127.0.0.1, so only `localhost` stands for this machine.
-    Layer.provide(Layer.succeed(PeerLinks.LoopbackHost, (host) => host === "localhost")),
-    // Services that act for this environment, such as delegation, name it too.
     Layer.provideMerge(
       Layer.succeed(ServerEnvironment.ServerEnvironment, {
         getEnvironmentId: Effect.succeed(descriptor.environmentId),
@@ -208,17 +372,28 @@ export const layerLinkingEnvironment = <E = never>(
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.fresh,
   );
+};
 
-/** Links `links` to `peer` with a fresh pairing code from it. */
+/** Registers `peer` on the same D7 Cloud account hub with the given inbound access ceiling. */
 export const linkTo = (
   links: PeerLinks.PeerLinks["Service"],
   peer: ServedPeer,
   access: AuthMcpClientAccess = "auto",
 ) =>
-  peer.auth
-    .issuePairingCredential()
-    .pipe(
-      Effect.flatMap((pairing) =>
-        links.link({ url: peer.url, pairingCode: pairing.credential, access }),
-      ),
-    );
+  Effect.suspend(() => {
+    const hub = hubsByPeerLinks.get(links);
+    if (!hub) {
+      return Effect.die("linkTo requires a PeerLinks built with layerLinkingEnvironment");
+    }
+    return hub.register(peer, access);
+  });
+
+/** Removes `environmentId` from the same D7 Cloud account hub (simulates signing out of D7 Cloud). */
+export const unlinkFrom = (links: PeerLinks.PeerLinks["Service"], environmentId: EnvironmentId) =>
+  Effect.suspend(() => {
+    const hub = hubsByPeerLinks.get(links);
+    if (!hub) {
+      return Effect.die("unlinkFrom requires a PeerLinks built with layerLinkingEnvironment");
+    }
+    return hub.unregister(environmentId);
+  });

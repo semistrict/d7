@@ -35,7 +35,6 @@ const SETTINGS_ROW_TARGET: Readonly<
 > = {
   SettingsEnvironmentDetail: "SettingsEnvironments",
   SettingsEnvironmentNew: "SettingsEnvironments",
-  SettingsLinkEnvironment: "SettingsEnvironments",
   SettingsLinkedEnvironments: "SettingsEnvironments",
   SettingsEnvironmentRoute: "SettingsEnvironments",
   SettingsEnvironmentDiagnosis: "SettingsEnvironments",

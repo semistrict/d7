@@ -1,11 +1,6 @@
 import { useGT, useMessages } from "gt-react-native";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import {
-  type LinkDraft,
-  peerLinkStatusText,
-  renewLinkDraft,
-} from "@t3tools/client-runtime/link-form";
-import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
+import { RegistryContext } from "@effect/atom-react";
+import { offersLinkedEnvironments, peerLinkStatusText } from "@t3tools/client-runtime/link-request";
 import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import {
   atomCommandFailureMessage,
@@ -13,9 +8,10 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { LegendList } from "@legendapp/list/react-native";
 import { useFocusEffect } from "@react-navigation/native";
-import { AuthAccessReadScope } from "@t3tools/contracts/auth";
+import { AuthAccessReadScope, AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
+import { type CloudPeerAccess, DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import { useCallback, useContext, useState } from "react";
 import { AppState, StyleSheet, View } from "react-native";
@@ -27,27 +23,34 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRow } from "../../components/ui/ListRow";
 import { LIST_SECTION_RADIUS } from "../../components/ui/ListSection";
 import { useScreenScrollBottomInset } from "../../components/ui/ScreenScrollView";
-import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { ProblemRow } from "../settings/components/ProblemRow";
+import { SettingsSelectRow } from "../settings/components/SettingsSelectRow";
 import { accessLabel, LINK_SYMBOL } from "../threads/LinkRequestCard";
 
+const CLOUD_PEER_ACCESS_OPTIONS: ReadonlyArray<CloudPeerAccess> = [
+  "full-access",
+  "auto",
+  "approval-required",
+  "read-only",
+  "off",
+];
+
 type ListItem =
-  | { readonly kind: "add" | "loading" }
+  | { readonly kind: "access" | "loading" | "empty" }
   | { readonly kind: "problem"; readonly reason: string }
   | { readonly kind: "link"; readonly link: PeerLinkSummary };
 
-/** The machines `environmentId`'s agents can work on, with what each link needs. */
+/** Other machines on this environment's Dockyard 7 account, plus its inbound peer access level. */
 export function LinkedEnvironmentsList(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
-  /** Opens the link form, on a link to renew or empty. */
-  readonly onLink: (draft: LinkDraft | null) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -55,14 +58,18 @@ export function LinkedEnvironmentsList(props: {
   const screenInset = useScreenScrollBottomInset();
   const config = useEnvironmentServerConfig(props.environmentId);
   const canRead = useEnvironmentScope(props.environmentId, AuthAccessReadScope);
+  const canEditAccess = useEnvironmentScope(props.environmentId, AuthAccessWriteScope);
   const supported = canRead && offersLinkedEnvironments(config);
   const listAtom = supported
     ? peerLinkEnvironment.list({ environmentId: props.environmentId, input: {} })
     : null;
   const links = useEnvironmentQuery(listAtom);
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "update D7 peer access",
+    reportFailure: false,
+  });
+  const [savingAccess, setSavingAccess] = useState(false);
   const registry = useContext(RegistryContext);
-  // Links change outside this client, and the shared list only revalidates when built, so
-  // showing the screen and bringing the app back ask again.
   useFocusEffect(
     useCallback(() => {
       if (listAtom === null) return;
@@ -93,77 +100,41 @@ export function LinkedEnvironmentsList(props: {
       };
     }, [hasLinks]),
   );
-  const canLink = useAtomValue(peerLinkEnvironment.link.permissionAtom(props.environmentId));
-  const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(props.environmentId));
-  const unlink = useAtomCommand(peerLinkEnvironment.unlink, {
-    label: "unlink environment",
-    reportFailure: false,
-  });
-  const [forgetting, setForgetting] = useState<ReadonlySet<EnvironmentId>>(new Set());
-  const known = useAtomValue(environmentCatalog.catalogValueAtom).entries;
   if (!supported) return null;
   const now = DateTime.makeUnsafe(nowMs);
+  const currentAccess: CloudPeerAccess =
+    config?.settings.cloudPeerAccess ?? DEFAULT_CLOUD_PEER_ACCESS;
 
-  const forget = async (link: PeerLinkSummary) => {
-    setForgetting((ids) => new Set(ids).add(link.environmentId));
-    const result = await unlink({
+  const accessOptionLabel = (access: CloudPeerAccess) =>
+    access === "off" ? gt`Off` : accessLabel(access, m);
+
+  const changeAccess = async (next: CloudPeerAccess) => {
+    if (next === currentAccess || savingAccess) return;
+    setSavingAccess(true);
+    const result = await updateSettings({
       environmentId: props.environmentId,
-      input: { environmentId: link.environmentId },
+      input: { patch: { cloudPeerAccess: next } },
     });
-    setForgetting((ids) => new Set([...ids].filter((id) => id !== link.environmentId)));
-    if (result._tag === "Success") {
-      if (result.value.removed && result.value.endedThere !== true) {
-        Dialog.alert(
-          gt`${{ label: link.label }} did not answer`,
-          gt`Revoke "D7 · …" in ${{ label: link.label }}'s Sharing & access to end the session there too.`,
-        );
-      }
-    } else if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(gt`Could not forget the link`, atomCommandFailureMessage(result, m));
+    setSavingAccess(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        gt`Could not update Dockyard 7 peer access`,
+        atomCommandFailureMessage(result, m),
+      );
     }
   };
-  const confirmForget = (link: PeerLinkSummary) =>
-    void Dialog.confirm({
-      title: gt`Forget ${{ label: link.label }}?`,
-      message: gt`Agents on ${{ environment: props.environmentLabel }} stop working there.`,
-      confirmText: gt`Forget`,
-      destructive: true,
-      onConfirm: () => void forget(link),
-    });
-  const open = (link: PeerLinkSummary, status: string) =>
-    Dialog.alert(
-      link.label,
-      [`${accessLabel(link.access, m)} · ${status}`, ...link.urls].join("\n"),
-      [
-        { text: gt`Close`, style: "cancel" },
-        ...(canLink
-          ? [
-              {
-                text: gt`Link again`,
-                onPress: () => props.onLink(renewLinkDraft(link, known.has(link.environmentId))),
-              },
-            ]
-          : []),
-        ...(canUnlink
-          ? [
-              {
-                text: gt`Forget`,
-                style: "destructive" as const,
-                onPress: () => confirmForget(link),
-              },
-            ]
-          : []),
-      ],
-    );
 
   const items: ReadonlyArray<ListItem> = [
-    ...(canLink ? [{ kind: "add" } as const] : []),
+    { kind: "access" },
     ...(links.error
       ? [{ kind: "problem", reason: links.error } as const]
       : links.data === null
         ? [{ kind: "loading" } as const]
-        : links.data.links.map((link) => ({ kind: "link", link }) as const)),
+        : links.data.links.length === 0
+          ? [{ kind: "empty" } as const]
+          : links.data.links.map((link) => ({ kind: "link", link }) as const)),
   ];
+
   const renderItem = ({ item, index }: { readonly item: ListItem; readonly index: number }) => (
     <View
       className="overflow-hidden border-continuous bg-grouped-card"
@@ -180,11 +151,22 @@ export function LinkedEnvironmentsList(props: {
       {row(item)}
     </View>
   );
+
   const row = (item: ListItem) => {
     switch (item.kind) {
-      case "add":
+      case "access":
         return (
-          <ListRow icon="plus" label={gt`Link an environment`} onPress={() => props.onLink(null)} />
+          <SettingsSelectRow
+            label={gt`Access from other D7 machines`}
+            value={accessOptionLabel(currentAccess)}
+            disabled={!canEditAccess || savingAccess}
+            actions={CLOUD_PEER_ACCESS_OPTIONS.map((option) => ({
+              id: option,
+              title: accessOptionLabel(option),
+              state: option === currentAccess ? "on" : "off",
+            }))}
+            onSelect={(id) => void changeAccess(id as CloudPeerAccess)}
+          />
         );
       case "problem":
         return <ProblemRow title={gt`Could not load linked environments`} reason={item.reason} />;
@@ -196,26 +178,37 @@ export function LinkedEnvironmentsList(props: {
             onPress={() => undefined}
           />
         );
+      case "empty":
+        return (
+          <ListRow
+            icon={LINK_SYMBOL}
+            label={gt`No other Dockyard 7 environments`}
+            description={gt`Sign another machine into the same Dockyard 7 account and it connects automatically.`}
+            disabled
+            onPress={() => undefined}
+          />
+        );
       case "link": {
         const { link } = item;
         const health = peerLinkHealth(link, now);
         const status = peerLinkStatusText(health, m);
-        const healthy = health.kind === "reachable" && health.expiresInDays === null;
+        const healthy = health.kind === "reachable";
         return (
           <ListRow
             icon={LINK_SYMBOL}
             label={link.label}
             oneLine
-            disabled={forgetting.has(link.environmentId)}
-            {...(healthy ? { description: status } : { problem: status })}
-            onPress={() => open(link, status)}
+            disabled
+            onPress={() => undefined}
+            {...(healthy
+              ? { description: `${accessLabel(link.access, m)} · ${status}` }
+              : { problem: `${accessLabel(link.access, m)} · ${status}` })}
           />
         );
       }
     }
   };
 
-  // A machine that links to its short-lived VMs has thousands of links.
   return (
     <LegendList
       renderScrollComponent={NativeScrollView}
@@ -228,14 +221,14 @@ export function LinkedEnvironmentsList(props: {
         paddingBottom: Math.max(insets.bottom, 18) + 18 + screenInset,
       }}
       data={items}
-      extraData={{ nowMs, forgetting, count: items.length }}
+      extraData={{ nowMs, currentAccess, savingAccess, count: items.length }}
       estimatedItemSize={66}
       recycleItems
       keyExtractor={(item) => (item.kind === "link" ? item.link.environmentId : item.kind)}
       renderItem={renderItem}
       ListFooterComponent={
         <Text textRole="footnote" className="px-4 pt-2 text-foreground-muted">
-          {gt`Agents on ${{ environment: props.environmentLabel }} can work with threads there.`}
+          {gt`Machines signed into the same Dockyard 7 account connect automatically through D7 Cloud.`}
         </Text>
       }
     />

@@ -1,8 +1,6 @@
 /**
- * One-use pairing codes minted on an environment with the user's own session there: a code
- * for linking, so a link card can be answered without fetching a code by hand, and a code
- * that approves one app's sign-in at a set level. Each carries exactly what an agent
- * sign-in with the chosen access needs.
+ * One-use approval codes minted on an environment with the user's own session there,
+ * for approving an outside MCP app's sign-in at a chosen access level.
  */
 import type {
   AuthCreatePairingCredentialInput,
@@ -25,10 +23,8 @@ import { executeAuthenticatedEnvironmentHttpRequest } from "./environmentHttpAut
 import { createEnvironmentCommand } from "./runtime.ts";
 
 const MINT_TIMEOUT_MS = 8_000;
-const PEER_PAIRING_CODE_LABEL = "D7 link";
 const MCP_APPROVAL_CODE_LABEL = "App sign-in";
 
-/** Minting failed; the user can still paste a code from the other environment. */
 export class PeerPairingCodeError extends Schema.TaggedError<PeerPairingCodeError>()(
   "PeerPairingCodeError",
   {
@@ -38,8 +34,8 @@ export class PeerPairingCodeError extends Schema.TaggedError<PeerPairingCodeErro
 ) {
   override get message(): string {
     return this.reason === "not_allowed"
-      ? "Your session there cannot create pairing codes. Paste a code from there instead."
-      : "Could not get a pairing code from there. Paste a code from there instead.";
+      ? "Your session there cannot create approval codes."
+      : "Could not get an approval code from there.";
   }
 }
 
@@ -51,7 +47,7 @@ const mintPairingCredential = Effect.fn("clientRuntime.state.mintPairingCredenti
   const remoteAuthorization = yield* Effect.serviceOption(
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
   );
-  const minted = yield* executeAuthenticatedEnvironmentHttpRequest({
+  return yield* executeAuthenticatedEnvironmentHttpRequest({
     prepared,
     signer,
     remoteAuthorization,
@@ -73,10 +69,8 @@ const mintPairingCredential = Effect.fn("clientRuntime.state.mintPairingCredenti
         }),
     ),
   );
-  return minted;
 });
 
-// Untraced: mintPairingCredential owns the span.
 const mintOnEnvironment = Effect.fnUntraced(function* (payload: AuthCreatePairingCredentialInput) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
@@ -86,45 +80,8 @@ const mintOnEnvironment = Effect.fnUntraced(function* (payload: AuthCreatePairin
       cause: "The environment is not connected.",
     });
   }
-  if (
-    payload.purpose === "peer-link" &&
-    prepared.value.descriptor?.capabilities.peerLinkPairingCodes !== true
-  ) {
-    return yield* new PeerPairingCodeError({
-      reason: "unavailable",
-      cause: "The environment does not support peer-link pairing codes.",
-    });
-  }
   return yield* mintPairingCredential(prepared.value, payload);
 });
-
-/**
- * Mints a code on the environment it runs in. Each run mints its own: a code
- * is one-use, so two overlapping answers must never share one.
- */
-export function createPeerPairingCodeCommand<R, E>(
-  runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
-) {
-  return createEnvironmentCommand(runtime, {
-    label: "environment-data:peer-pairing-code:mint",
-    execute: (access: AuthMcpClientAccess) =>
-      mintOnEnvironment({
-        label: PEER_PAIRING_CODE_LABEL,
-        access,
-        purpose: "peer-link",
-      }).pipe(
-        Effect.filterOrFail(
-          (minted) => minted.purpose === "peer-link" && minted.access === access,
-          () =>
-            new PeerPairingCodeError({
-              reason: "unavailable",
-              cause: "The environment did not issue a peer-link code.",
-            }),
-        ),
-        Effect.map((minted) => minted.credential),
-      ),
-  });
-}
 
 /**
  * Mints a hidden code that approves one app's sign-in at `access`, and only that. Servers

@@ -7,6 +7,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -54,6 +55,30 @@ export function hotbedControllerForDockyardOrigin(dockyardOrigin: string): strin
     return undefined;
   }
 }
+
+export const makeCredentialsResolver = Effect.gen(function* () {
+  const link = yield* Effect.serviceOption(DockyardLink);
+  const secrets = yield* Effect.serviceOption(ServerSecretStore);
+  const environment = yield* Effect.serviceOption(ServerEnvironment);
+  return Effect.fn("DockyardLink.resolveCredentials")(
+    function* (): Effect.fn.Return<DockyardMachineCredentials | null> {
+      if (Option.isSome(link)) {
+        return yield* link.value.credentials;
+      }
+      if (Option.isNone(secrets) || Option.isNone(environment)) return null;
+      const saved = yield* secrets.value
+        .get(secretName)
+        .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
+      if (Option.isNone(saved) || saved.value.byteLength !== 32) return null;
+      const environmentId = yield* environment.value.getEnvironmentId;
+      return {
+        origin,
+        key: Buffer.from(saved.value).toString("base64url"),
+        environmentId,
+      };
+    },
+  );
+});
 
 export const makeLinkedHotbedControllerResolver = Effect.gen(function* () {
   const link = yield* Effect.serviceOption(DockyardLink);
@@ -104,6 +129,22 @@ export class DockyardLink extends Context.Service<
     }) => Effect.Effect<DockyardLinkState, LinkFailure>;
   }
 >()("t3/cloud/DockyardLink") {}
+
+/** Narrow read-only DockyardLink seam for tests that only exercise D7 Cloud credentials. */
+export const layerTest = (credentials: DockyardMachineCredentials | null) =>
+  Layer.succeed(
+    DockyardLink,
+    DockyardLink.of({
+      command: Effect.fn("DockyardLink.testCommand")(() =>
+        Effect.succeed({ status: credentials ? "linked" : "idle", origin }),
+      ),
+      prepareBrowserLogin: Effect.succeed(null),
+      completeBrowserLogin: Effect.fn("DockyardLink.testCompleteBrowserLogin")(() =>
+        Effect.succeed({ status: "linked", origin }),
+      ),
+      credentials: Effect.succeed(credentials),
+    }),
+  );
 
 export const makeLink = Effect.fn("DockyardLink.make")(function* (
   serve: (key: string) => Effect.Effect<void>,

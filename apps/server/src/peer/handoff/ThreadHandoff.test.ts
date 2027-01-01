@@ -1761,7 +1761,7 @@ it.live("a stalled upload does not block another thread's accepted move", () =>
     const fetch: typeof nativeFetch = (input, init) => {
       if (
         !stalled &&
-        new URL(String(input)).pathname.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`)
+        new URL(String(input)).pathname.includes(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`)
       ) {
         stalled = true;
         uploadStarted.resolve();

@@ -4,10 +4,8 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -97,13 +95,13 @@ const MAY_HAVE_RUN = "The call may still have run there.";
 const diagnose = (loss: TransportLoss) => {
   switch (loss.kind) {
     case "unreachable":
-      return `${PeerLinks.didNotAnswer(loss)} It may be offline or asleep, or its address may have changed, and the call did not run there.`;
+      return `${PeerLinks.didNotAnswer(loss)} It may be offline or asleep, and the call did not run there.`;
     case "sessionNotStarted":
       return `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOT_RUN}`;
     case "replyLost":
       return `The connection to the linked environment dropped before its reply arrived. ${MAY_HAVE_RUN}`;
     case "gateway":
-      return `The linked environment's address answered HTTP ${loss.status} instead of D7. That is usually a tunnel or proxy in front of it reporting that D7 there is down, restarting, or took too long. ${loss.toolRequestSent ? MAY_HAVE_RUN : NOT_RUN}`;
+      return `Dockyard 7 answered HTTP ${loss.status} while reaching the linked environment. It may be offline, restarting, or took too long. ${loss.toolRequestSent ? MAY_HAVE_RUN : NOT_RUN}`;
   }
 };
 
@@ -177,7 +175,9 @@ const fromLinkError = (error: PeerLinkError) =>
           code:
             error.reason === "unknown_link"
               ? "invalid_request"
-              : error.reason === "expired" || error.reason === "incompatible"
+              : error.reason === "expired" ||
+                  error.reason === "incompatible" ||
+                  error.reason === "disabled"
                 ? "capability_denied"
                 : "orchestration_error",
           message: error.message,
@@ -185,10 +185,14 @@ const fromLinkError = (error: PeerLinkError) =>
         "discovery",
       );
 
-/** A peer whose links are off, by policy or an older one's Labs beta. Not final: a task there resumes once they are on. */
-const linkedEnvironmentsOffThere = ToolFailures.orchestrationFailure(
+/** A peer whose inbound peer access is off, by policy or in Settings → Environments. */
+const linkedEnvironmentsOffThere = ToolFailures.atStage(
+  new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message:
+      "The target environment has access from other Dockyard 7 machines turned off (in Settings → Environments or by its organization's policy).",
+  }),
   "peer_refusal",
-  "The linked environment has linked environments turned off, by its organization's policy or, on an older version, in its Settings → Labs.",
 );
 
 /** The body of an MCP response: JSON, or a single server-sent event carrying JSON. */
@@ -209,45 +213,31 @@ const make = Effect.gen(function* () {
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
-  const post = (url: string, token: string, body: unknown, headers: Record<string, string>) =>
+  const post = (
+    url: string,
+    authHeaders: Readonly<Record<string, string>>,
+    body: unknown,
+    headers: Record<string, string>,
+  ) =>
     httpClient.execute(
       HttpClientRequest.post(`${url}/mcp`).pipe(
         HttpClientRequest.setHeaders({
           accept: "application/json, text/event-stream",
-          authorization: `Bearer ${token}`,
+          ...authHeaders,
           ...headers,
         }),
         HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
       ),
     );
 
-  // A peer that renews a used link says when it now ends; one that does not sends nothing.
-  const recordLinkExpiry = (
-    link: PeerLinks.ResolvedPeerLink["link"],
-    headers: Readonly<Record<string, string>>,
-  ) =>
-    Option.match(
-      Option.filter(
-        Option.flatMap(
-          Option.fromNullishOr(headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
-          DateTime.make,
-        ),
-        (expiresAt) => !DateTime.Equivalence(expiresAt, link.expiresAt),
-      ),
-      {
-        onNone: () => Effect.void,
-        onSome: (expiresAt) => links.recordExpiry(link.environmentId, expiresAt),
-      },
-    );
-
   const openSession = Effect.fn("PeerMcpClient.openSession")(
     function* (
-      { link, url, token }: PeerLinks.ResolvedPeerLink,
+      { url, headers: authHeaders }: PeerLinks.ResolvedPeerLink,
       limitHeader: Record<string, string>,
     ) {
       const initialized = yield* post(
         url,
-        token,
+        authHeaders,
         {
           jsonrpc: "2.0",
           id: 0,
@@ -271,16 +261,15 @@ const make = Effect.gen(function* () {
             code: initialized.status === 401 ? "capability_denied" : "orchestration_error",
             message:
               initialized.status === 401
-                ? "The linked environment no longer accepts this link. It may have been revoked there; link it again."
+                ? "The target environment did not accept this Dockyard 7 peer request. Check that both machines are signed into the same Dockyard 7 account."
                 : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
           }),
           "handshake",
         );
       }
-      yield* recordLinkExpiry(link, initialized.headers);
       const notified = yield* post(
         url,
-        token,
+        authHeaders,
         { jsonrpc: "2.0", method: "notifications/initialized" },
         { ...limitHeader, "mcp-session-id": sessionId, "mcp-protocol-version": PROTOCOL_VERSION },
       );
@@ -330,7 +319,7 @@ const make = Effect.gen(function* () {
       const callOnce = (sessionId: string) =>
         post(
           resolved.url,
-          resolved.token,
+          resolved.headers,
           {
             jsonrpc: "2.0",
             id: 1,
@@ -364,7 +353,7 @@ const make = Effect.gen(function* () {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
-            "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
+            "The target environment did not accept this Dockyard 7 peer request. Check that both machines are signed into the same Dockyard 7 account.",
         });
       }
       if (response.status === 403) return yield* linkedEnvironmentsOffThere;
@@ -377,7 +366,6 @@ const make = Effect.gen(function* () {
           `The linked environment answered HTTP ${response.status}.`,
         );
       }
-      yield* recordLinkExpiry(resolved.link, response.headers);
       const body = yield* decodeToolCallResponse(
         responseJson(response.headers["content-type"], yield* response.text),
       ).pipe(

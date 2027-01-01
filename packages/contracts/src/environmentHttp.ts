@@ -61,8 +61,6 @@ import {
   EnvironmentConnectMintCredentialEndpoint,
   EnvironmentHttpCloudErrors,
   EnvironmentHttpForbiddenError,
-  EnvironmentHttpInternalServerError,
-  EnvironmentHttpUnauthorizedError,
   EnvironmentScopeRequiredError,
 } from "./environmentConnectHttp.ts";
 import {
@@ -120,7 +118,6 @@ import {
   RealtimeVoiceToolRequest,
   RealtimeVoiceToolResult,
 } from "./realtimeVoice.ts";
-import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
   OrchestrationV2ShellHttpSnapshot,
@@ -1337,23 +1334,6 @@ class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")
   .add(EnvironmentConnectHealthEndpoint)
   .add(EnvironmentConnectMintCredentialEndpoint) {}
 
-/**
- * What a linking environment asks of this one over its link, outside `/mcp`. The handler accepts
- * only a peer link's own session, so no agent's tool list ever carries it.
- */
-class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink").add(
-  HttpApiEndpoint.post("clientPairing", "/api/peer-link/client-pairing", {
-    headers: OptionalBearerHeaders,
-    payload: PeerLinkClientPairingRequest,
-    success: PeerLinkClientPairingCredential,
-    error: [
-      EnvironmentHttpUnauthorizedError,
-      EnvironmentHttpForbiddenError,
-      EnvironmentHttpInternalServerError,
-    ],
-  }),
-) {}
-
 // Path tokens and optional body signatures authenticate webhooks; read raw bytes to verify signatures.
 const WebhookParams = Schema.Struct({
   hookId: TrimmedNonEmptyString,
@@ -1386,5 +1366,4 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentRealtimeVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
-  .add(EnvironmentWebhooksHttpApi)
-  .add(EnvironmentPeerLinkHttpApi) {}
+  .add(EnvironmentWebhooksHttpApi) {}

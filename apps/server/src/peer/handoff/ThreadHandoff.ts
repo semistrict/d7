@@ -736,6 +736,7 @@ const make = Effect.gen(function* () {
     const response = yield* httpClient
       .execute(
         HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+          HttpClientRequest.setHeaders(resolved.headers),
           HttpClientRequest.setBody(HttpBody.uint8Array(bytes, mimeType)),
         ),
       )

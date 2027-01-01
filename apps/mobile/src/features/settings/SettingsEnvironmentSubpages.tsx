@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import type { StaticScreenProps } from "@react-navigation/native";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
 import { linkedEnvironmentsUnavailable } from "@t3tools/client-runtime/link-request";
 import { AuthAccessReadScope } from "@t3tools/contracts/auth";
@@ -14,9 +14,7 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironmentServerConfig } from "../../state/entities";
-import { linkDraftAtom } from "../../state/linkDraft";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope } from "../../state/session";
 import { useConnectionDiagnosis } from "../connection/ConnectionDiagnosisDetails";
@@ -58,7 +56,6 @@ export function SettingsPullRequestRoutingRouteScreen() {
 /** The machines an environment's agents can work on. */
 export function SettingsLinkedEnvironmentsRouteScreen({ route }: EnvironmentProps) {
   const gt = useGT();
-  const navigation = useNavigation();
   const { environmentId } = route.params;
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
   const unavailable = linkedEnvironmentsUnavailable(
@@ -82,10 +79,6 @@ export function SettingsLinkedEnvironmentsRouteScreen({ route }: EnvironmentProp
       <LinkedEnvironmentsList
         environmentId={environmentId}
         environmentLabel={presentation.entry.target.label}
-        onLink={(draft) => {
-          if (draft !== null) appAtomRegistry.set(linkDraftAtom(environmentId), draft);
-          navigation.navigate("SettingsLinkEnvironment", { environmentId });
-        }}
       />
     </SettingsScreen>
   );

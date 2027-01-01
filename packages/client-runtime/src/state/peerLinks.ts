@@ -54,7 +54,6 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   const list = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:peer-links:list",
     tag: WS_METHODS.peerLinksList,
-    // Listing probes every linked environment, so a list stays fresh briefly.
     staleTimeMs: 10_000,
   });
   // Names only, for opening linked threads with thread read access; it probes nothing.
@@ -63,11 +62,6 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     tag: WS_METHODS.peerLinksNames,
     staleTimeMs: 10_000,
   });
-  const refreshLinks = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
-    Effect.sync(() => {
-      registry.refresh(list({ environmentId, input: {} }));
-      registry.refresh(names({ environmentId, input: {} }));
-    });
   /**
    * What a view of the thread last showed. It outlives the subscription for a while, so coming
    * back to the view shows the thread at once while the stream starts again.
@@ -139,21 +133,6 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
       if (wanted.every((id) => known.has(id))) return;
       registry.refresh(atom);
     },
-    link: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:peer-links:link",
-      tag: WS_METHODS.peerLinksLink,
-      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
-    }),
-    // Leaves the list alone: a batch refreshes it once, when it ends (`runLinkBatch`).
-    linkInBatch: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:peer-links:link-in-batch",
-      tag: WS_METHODS.peerLinksLink,
-    }),
-    unlink: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:peer-links:unlink",
-      tag: WS_METHODS.peerLinksUnlink,
-      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
-    }),
     threadView: (target: LinkedThreadViewTarget) => threadView(threadViewKey(target)),
     lastThreadView: (target: LinkedThreadViewTarget) => lastThreadView(threadViewKey(target)),
     /** One item of a linked environment's thread in full, for a row the reader opened. */
@@ -161,31 +140,6 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
       label: "environment-data:peer-links:thread-item",
       tag: WS_METHODS.peerLinksThreadItem,
       idleTtlMs: 0,
-    }),
-    /** Asks for a one-time pairing with a linked environment. Its answer is a credential: never cached. */
-    pairClient: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:peer-links:pair-client",
-      tag: WS_METHODS.peerLinksPairClient,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.environmentId]),
-      },
-    }),
-    /** Asks for a pairing code from a linked environment, to link another one there. Never cached. */
-    pairLink: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:peer-links:pair-link",
-      tag: WS_METHODS.peerLinksPairLink,
-    }),
-    // An agent's link card. One answer per card at a time.
-    answerRequest: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:peer-links:answer-request",
-      tag: WS_METHODS.peerLinksAnswerRequest,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          JSON.stringify([environmentId, input.threadId, input.turnItemId]),
-      },
-      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
     }),
   };
 }
@@ -374,48 +328,4 @@ export function peerLinkHealth(link: PeerLinkSummary, now: DateTime.Utc): PeerLi
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };
   const days = Math.ceil(Duration.toDays(DateTime.distance(now, link.expiresAt)));
   return { kind: "reachable", expiresInDays: days <= EXPIRY_WARNING_DAYS ? days : null };
-}
-
-/** A linked machine, and the environment that can get a pairing code from it. */
-export interface LinkThroughRoute {
-  readonly viaEnvironmentId: EnvironmentId;
-  readonly environmentId: EnvironmentId;
-  readonly label: string;
-  readonly urls: ReadonlyArray<string>;
-}
-
-/**
- * The machines `sourceEnvironmentId` can link to without a pasted code: those another of the
- * client's environments reaches over a full-access link that answers. `hosts` are environments
- * the client is connected to and manages access on, the only ones it may ask.
- */
-export function linkThroughRoutes(input: {
-  readonly sourceEnvironmentId: EnvironmentId;
-  readonly hosts: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly links: ReadonlyArray<PeerLinkSummary>;
-  }>;
-  readonly now: DateTime.Utc;
-}): ReadonlyMap<EnvironmentId, LinkThroughRoute> {
-  const routes = new Map<EnvironmentId, LinkThroughRoute>();
-  for (const host of input.hosts) {
-    if (host.environmentId === input.sourceEnvironmentId) continue;
-    for (const link of host.links) {
-      if (
-        link.environmentId === input.sourceEnvironmentId ||
-        link.access !== "full-access" ||
-        routes.has(link.environmentId) ||
-        peerLinkHealth(link, input.now).kind !== "reachable"
-      ) {
-        continue;
-      }
-      routes.set(link.environmentId, {
-        viaEnvironmentId: host.environmentId,
-        environmentId: link.environmentId,
-        label: link.label,
-        urls: link.urls,
-      });
-    }
-  }
-  return routes;
 }

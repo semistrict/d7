@@ -110,7 +110,6 @@ export type SettingsLinkScreen =
         | "AccessPermissions"
         | "AccessClient"
         | "PairingLink"
-        | "LinkEnvironment"
         | "LinkedEnvironments"
         | "EnvironmentRoute"
         | "EnvironmentDiagnosis"
