@@ -195,6 +195,7 @@ function AnswerAttachmentRow(props: {
 
 export function AnsweredQuestionEntriesList(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId | undefined;
   readonly entries: ReadonlyArray<AnsweredQuestionEntry>;
 }) {
   return (
@@ -216,7 +217,14 @@ export function AnsweredQuestionEntriesList(props: {
               </Text>
             ) : null}
             {entry.question ? (
-              <Text className="text-xs leading-5 text-foreground-muted">{entry.question}</Text>
+              <QuestionText
+                markdown={entry.question}
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                workspaceRoot={null}
+                muted
+                preserveSoftBreaks
+              />
             ) : null}
             {previousText ? (
               <Text className="text-xs text-foreground-muted line-through">{previousText}</Text>
@@ -236,9 +244,13 @@ export function AnsweredQuestionEntriesList(props: {
             ) : null}
             {customText || fallbackText ? (
               <View className="border-l-2 border-primary/50 pl-2.5">
-                <Text className="text-sm font-t3-medium leading-5 text-foreground">
-                  {customText || fallbackText}
-                </Text>
+                <QuestionText
+                  markdown={customText || fallbackText}
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  workspaceRoot={null}
+                  preserveSoftBreaks
+                />
               </View>
             ) : null}
             {entry.noneSelected ? (
@@ -337,6 +349,7 @@ export function MobileAnsweredQuestionCard(props: {
       <View className="px-3.5 py-3">
         <AnsweredQuestionEntriesList
           environmentId={props.environmentId}
+          threadId={props.threadId}
           entries={presentation.entries}
         />
       </View>
@@ -630,6 +643,7 @@ export function AnsweredQuestionSheet(props: {
                 environmentId={environmentId}
                 threadId={threadId}
                 workspaceRoot={null}
+                onOpenLink={props.onClose}
                 preserveSoftBreaks
               />
             ) : null}
@@ -653,6 +667,7 @@ export function AnsweredQuestionSheet(props: {
               environmentId={environmentId}
               threadId={threadId}
               workspaceRoot={null}
+              onOpenLink={props.onClose}
               preserveSoftBreaks
             />
           </View>
@@ -660,15 +675,21 @@ export function AnsweredQuestionSheet(props: {
 
         {activeQuestion ? (
           <View className="gap-3">
-            <Text className="text-base font-t3-medium leading-6 text-foreground">
-              {activeQuestion.question}
-            </Text>
+            <QuestionText
+              markdown={activeQuestion.question}
+              environmentId={environmentId}
+              threadId={threadId}
+              workspaceRoot={null}
+              onOpenLink={props.onClose}
+              preserveSoftBreaks
+            />
             {activeQuestion.body ? (
               <QuestionText
                 markdown={activeQuestion.body}
                 environmentId={environmentId}
                 threadId={threadId}
                 workspaceRoot={null}
+                onOpenLink={props.onClose}
                 preserveSoftBreaks
               />
             ) : null}
@@ -769,6 +790,7 @@ export function AnsweredQuestionSheet(props: {
                             environmentId={environmentId}
                             threadId={threadId}
                             workspaceRoot={null}
+                            onOpenLink={props.onClose}
                             preserveSoftBreaks
                           />
                         </View>

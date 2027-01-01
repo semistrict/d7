@@ -923,6 +923,8 @@ interface MessageMarkdownProps {
   readonly workspaceRoot?: string | null;
   /** Draws the templates Codex saved, in text an agent wrote. Keep its identity across renders. */
   readonly renderTemplate?: ((template: CodexArtifactTemplate) => React.ReactNode) | undefined;
+  /** Runs before a link opens, for text in a sheet, which would cover what opens. */
+  readonly onOpenLink?: (() => void) | undefined;
 }
 
 const EMPTY_MEDIA_STATE = {
@@ -985,7 +987,14 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
     readonly mentionTarget?: (url: string) => MentionLinkTarget | null;
   },
 ) {
-  const { threadRef, directory = null, mentionTarget, mediaSizes, workspaceRoot } = props;
+  const {
+    threadRef,
+    directory = null,
+    mentionTarget,
+    mediaSizes,
+    workspaceRoot,
+    onOpenLink,
+  } = props;
   const navigation = useNavigation<Navigation>();
   const m = useMessages();
   const windowsDrivePaths = useAtomValue(
@@ -998,6 +1007,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
     (url: string) => {
       const mention = mentionTarget?.(url) ?? null;
       if (mention === null) {
+        onOpenLink?.();
         openLink(url);
       } else if (mention.kind === "model") {
         void showAlert(mention.title, mention.details);
@@ -1010,7 +1020,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
         if (paths !== null) navigation.push("ThreadFile", { ...threadRef, path: paths.open });
       }
     },
-    [mentionTarget, openLink, navigation, threadRef],
+    [mentionTarget, openLink, navigation, threadRef, onOpenLink],
   );
   const text = useMemo(() => renderCodexInlineDirectivesAsMarkdown(props.text), [props.text]);
 

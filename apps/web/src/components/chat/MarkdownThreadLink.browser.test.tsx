@@ -45,6 +45,10 @@ const state = vi.hoisted(() => ({
   catalogAtom: null as Atom.Writable<TestCatalogState> | null,
   phasesAtom: null as Atom.Writable<ReadonlyMap<EnvironmentId, TestConnectionPhase>> | null,
   dockyard: null as object | null,
+  access: undefined as { readonly title: string } | null | undefined,
+}));
+vi.mock(import("../cloud/multiplayer/multiplayerLiveStore"), () => ({
+  useThreadAccess: () => state.access as never,
 }));
 vi.mock(import("../cloud/DockyardOrgSwitcher"), () => ({
   useDockyardContext: () => state.dockyard as never,
@@ -301,8 +305,13 @@ it.for([{ name: "a machine only this environment links to", linkedId: "linked-vm
 it("opens a teammate's thread only while D7 Cloud can show it", async () => {
   const { registry } = setup();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
-  using _signedOut = { [Symbol.dispose]: () => void (state.dockyard = null) };
-  const link = (label: string) => (
+  using _signedOut = {
+    [Symbol.dispose]: () => {
+      state.dockyard = null;
+      state.access = undefined;
+    },
+  };
+  const link = (label: string | null) => (
     <RegistryContext value={registry}>
       <MarkdownThreadLink
         environmentId={EnvironmentId.make("environment")}
@@ -319,6 +328,13 @@ it("opens a teammate's thread only while D7 Cloud can show it", async () => {
   await expect
     .element(screen.getByRole("link", { name: "Thread, Fix login" }))
     .toHaveAttribute("href", "/teammate/there");
+  state.access = { title: "Shared title" };
+  await screen.rerender(link(null));
+  await expect.element(screen.getByRole("link", { name: "Thread, Shared title" })).toBeVisible();
+  state.access = null;
+  await screen.rerender(link("No access"));
+  await expect.element(screen.getByText("No access")).toBeVisible();
+  expect(screen.getByRole("link").elements()).toHaveLength(0);
 });
 
 it("skips re-renders on unrelated environment changes while tracking its target environment", async () => {

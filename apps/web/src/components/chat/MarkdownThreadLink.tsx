@@ -167,7 +167,8 @@ export function MarkdownThreadLink(props: {
     return <UnresolvedChip label={props.label ?? unknown} tooltip={unknown} />;
   }
   const ref = resolved?.ref ?? writtenRef;
-  const title = resolved?.metadata.title.trim() || props.label || gt`Thread`;
+  const title =
+    resolved?.metadata.title.trim() || props.label || sharedAccess?.title?.trim() || gt`Thread`;
   return (
     <ThreadContextChip
       record={{ ...ref, title }}

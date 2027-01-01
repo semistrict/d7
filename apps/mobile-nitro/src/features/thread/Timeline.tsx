@@ -1566,7 +1566,7 @@ function WorkRowDetail(props: {
         }}
         style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 14 }}
       >
-        <NitroAnsweredQuestionEntries entries={mappedEntries} />
+        <NitroAnsweredQuestionEntries threadRef={threadRef} entries={mappedEntries} />
         {sheetTarget !== null ? (
           <View layout={{ gap: 8 }}>
             <View layout={{ height: 1 }} style={{ background: theme.borderSubtle }} />
