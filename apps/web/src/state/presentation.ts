@@ -44,10 +44,17 @@ const ownOrgMachineOnlineAtom = Atom.make<ReadonlyMap<string, boolean>>((get) =>
     directoryRefreshTimer = setTimeout(() => {
       directoryRefreshTimer = null;
       if (appAtomRegistry.get(managedRelaySessionAtom) === null) return;
-      void runAtomCommand(appAtomRegistry, relayEnvironmentDiscovery.refresh, undefined, {
-        reportFailure: false,
-        reportDefect: false,
-      });
+      // Use the serialized mutation refresh so a change arriving during an in-flight
+      // status check queues a fresh listing instead of joining the stale one.
+      void runAtomCommand(
+        appAtomRegistry,
+        relayEnvironmentDiscovery.refreshAfterMutation,
+        undefined,
+        {
+          reportFailure: false,
+          reportDefect: false,
+        },
+      );
     }, MACHINE_DIRECTORY_REFRESH_DEBOUNCE_MS);
   };
   const unsubscribeStatuses = subscribeOrgMachineStatuses(() => {
@@ -58,7 +65,13 @@ const ownOrgMachineOnlineAtom = Atom.make<ReadonlyMap<string, boolean>>((get) =>
     const entry = appAtomRegistry
       .get(environmentCatalog.catalogValueAtom)
       .entries.get(environmentId);
-    if (!entry?.enabled || !hasRelayRoute(entry)) return;
+    if (entry === undefined) {
+      if (appAtomRegistry.get(managedRelaySessionAtom) !== null) {
+        scheduleDirectoryRefresh();
+      }
+      return;
+    }
+    if (!entry.enabled || !hasRelayRoute(entry)) return;
     const stateResult = appAtomRegistry.get(environmentCatalog.stateAtom(environmentId));
     if (AsyncResult.isSuccess(stateResult) && stateResult.value.phase === "backoff") {
       void runAtomCommand(appAtomRegistry, environmentCatalog.retryNow, environmentId, {
@@ -71,11 +84,9 @@ const ownOrgMachineOnlineAtom = Atom.make<ReadonlyMap<string, boolean>>((get) =>
     if (appAtomRegistry.get(managedRelaySessionAtom) === null) return;
     const entries = appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries;
     const needsAdopt = added.some((rawId) => !entries.has(EnvironmentId.make(rawId)));
-    const needsDrop = removed.some((rawId) => {
-      const entry = entries.get(EnvironmentId.make(rawId));
-      return entry !== undefined && hasRelayRoute(entry);
-    });
-    if (needsAdopt || needsDrop) {
+    // Always refresh on removal even if the entry is not yet in the catalog, since an
+    // in-flight refresh may still be checking statuses before adopting that machine.
+    if (needsAdopt || removed.length > 0) {
       scheduleDirectoryRefresh();
     }
   });

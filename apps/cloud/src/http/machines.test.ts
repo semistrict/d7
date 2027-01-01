@@ -876,6 +876,7 @@ describe("D7 Cloud automatic environment registration and relay directory", () =
     const key = "D".repeat(43);
     const enrolledMachineId = (await sha256Hex(key)).slice(0, 48);
     const machineRows: Array<{ id: string; linked_at: string }> = [];
+    const timeline: Array<string> = [];
     const orgEvents: Array<{
       owner: string;
       machineId: string;
@@ -890,6 +891,7 @@ describe("D7 Cloud automatic environment registration and relay directory", () =
         getByName: () => ({
           machineList: async () => [...machineRows],
           addMachine: async (id: string) => {
+            timeline.push(`addMachine:${id}`);
             if (!machineRows.some((row) => row.id === id)) {
               machineRows.push({ id, linked_at: "2026-12-30T00:00:00.000Z" });
             }
@@ -907,6 +909,7 @@ describe("D7 Cloud automatic environment registration and relay directory", () =
             online: boolean,
             details?: Record<string, unknown>,
           ) => {
+            timeline.push(`orgNotify:${machineId}:${online}`);
             orgEvents.push({ owner, machineId, online, details });
           },
         }),
@@ -924,6 +927,8 @@ describe("D7 Cloud automatic environment registration and relay directory", () =
               readonly machineId?: string | null | undefined;
             },
           ) => machineDo.enroll(owner, options),
+          announceEnrolled: (owner: string, machineId?: string | null) =>
+            machineDo.announceEnrolled(owner, machineId),
           resume: (owner: string, challenge: string) => machineDo.resume(owner, challenge),
           describe: (owner: string) => machineDo.describe(owner),
           revoke: (owner: string) => machineDo.revoke(owner),
@@ -974,6 +979,11 @@ describe("D7 Cloud automatic environment registration and relay directory", () =
       label: "Linux Box",
       online: false,
     });
+    // Initial org announcement must happen strictly AFTER profile.addMachine succeeds.
+    expect(timeline.indexOf(`addMachine:${enrolledMachineId}`)).toBeGreaterThanOrEqual(0);
+    expect(timeline.indexOf(`orgNotify:${enrolledMachineId}:false`)).toBeGreaterThan(
+      timeline.indexOf(`addMachine:${enrolledMachineId}`),
+    );
     expect(orgEvents).toContainEqual(
       expect.objectContaining({
         owner: "gh:1",
@@ -1136,5 +1146,115 @@ describe("D7 Cloud automatic environment registration and relay directory", () =
     });
     const headless = listed.environments.find((item) => item.environmentId === "env-headless");
     expect(headless?.label).toBe("env-headless");
+  });
+
+  it("uses deterministic linkedAt + id ordering across /v1/environments and /status when two links are both online", async () => {
+    const callerKey = "F".repeat(43);
+    const callerMachineId = (await sha256Hex(callerKey)).slice(0, 48);
+    const olderOnlineId = "a".repeat(48);
+    const newerOnlineId = "b".repeat(48);
+    let callCount = 0;
+
+    // Simulate live clock drift on describe() where olderOnlineId reports a later lastSeenAt
+    // than newerOnlineId, and reverse machineList order between calls.
+    const makeEnv = (rows: ReadonlyArray<{ id: string; linked_at: string }>) =>
+      ({
+        BASE_DOMAIN: "d7.semistrict.com",
+        SESSION_SECRET: "test-secret-0123456789abcdef0123456789",
+        USER_PROFILE_DO: {
+          getByName: () => ({
+            machineList: async () => [...rows],
+            addMachine: async () => true,
+            useRelayProof: async () => true,
+          }),
+        },
+        MACHINE_DO: {
+          getByName: (id: string) => ({
+            linkedOwner: async () => (id === callerMachineId ? "usr_alice" : null),
+            describe: async () => {
+              callCount += 1;
+              if (id === callerMachineId) {
+                return {
+                  environmentId: "env-macbook",
+                  label: "MacBook",
+                  online: true,
+                  lastSeenAt: `2026-12-30T10:00:0${callCount % 9}.000Z`,
+                };
+              }
+              if (id === olderOnlineId) {
+                return {
+                  environmentId: "env-dual",
+                  label: "Dual Older",
+                  online: true,
+                  // Deliberately later lastSeenAt than newerOnlineId to prove online tie-break ignores it.
+                  lastSeenAt: "2026-12-30T12:00:59.000Z",
+                };
+              }
+              if (id === newerOnlineId) {
+                return {
+                  environmentId: "env-dual",
+                  label: "Dual Newer",
+                  online: true,
+                  lastSeenAt: "2026-12-30T12:00:01.000Z",
+                };
+              }
+              return null;
+            },
+          }),
+        },
+      }) as unknown as AppEnv;
+
+    const forwardRows = [
+      { id: callerMachineId, linked_at: "2026-12-25T00:00:00.000Z" },
+      { id: olderOnlineId, linked_at: "2026-12-26T00:00:00.000Z" },
+      { id: newerOnlineId, linked_at: "2026-12-28T00:00:00.000Z" },
+    ];
+    const reversedRows = [
+      { id: callerMachineId, linked_at: "2026-12-25T00:00:00.000Z" },
+      { id: newerOnlineId, linked_at: "2026-12-28T00:00:00.000Z" },
+      { id: olderOnlineId, linked_at: "2026-12-26T00:00:00.000Z" },
+    ];
+
+    const sessionReq = new Request("https://d7.semistrict.com/api/dockyard/desktop-relay-session", {
+      method: "POST",
+      headers: {
+        Authorization: `D7-Machine ${callerKey}`,
+        "X-D7-Environment-Id": "env-macbook",
+      },
+    });
+    const envForward = makeEnv(forwardRows);
+    const sessionRes = await machineTransport(sessionReq, envForward, new URL(sessionReq.url));
+    const { token } = (await sessionRes!.json()) as { token: string };
+
+    const listReq1 = new Request("https://d7.semistrict.com/v1/environments", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const list1 = (await (await machineTransport(
+      listReq1,
+      envForward,
+      new URL(listReq1.url),
+    ))!.json()) as {
+      environments: Array<{ id: string; environmentId: string; endpoint: { httpBaseUrl: string } }>;
+    };
+
+    const listReq2 = new Request("https://d7.semistrict.com/v1/environments", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const list2 = (await (await machineTransport(
+      listReq2,
+      makeEnv(reversedRows),
+      new URL(listReq2.url),
+    ))!.json()) as {
+      environments: Array<{ id: string; environmentId: string; endpoint: { httpBaseUrl: string } }>;
+    };
+
+    const picked1 = list1.environments.find((item) => item.environmentId === "env-dual");
+    const picked2 = list2.environments.find((item) => item.environmentId === "env-dual");
+    expect(picked1?.id).toBe(newerOnlineId);
+    expect(picked2?.id).toBe(newerOnlineId);
+    expect(picked1?.endpoint.httpBaseUrl).toBe(`https://m-${newerOnlineId}.d7.semistrict.com`);
+    expect(picked2?.endpoint.httpBaseUrl).toBe(picked1?.endpoint.httpBaseUrl);
   });
 });

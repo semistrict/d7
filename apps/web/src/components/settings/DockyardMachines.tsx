@@ -358,7 +358,9 @@ export function setLocalDockyardLinkState(
         void import("~/cloud/dockyardRelay").then(
           async ({ startDesktopDockyardRelay, stopDesktopDockyardRelay }) => {
             if (accountChanged) {
-              await stopDesktopDockyardRelay();
+              // If cleanup fails, the previous owner marker stays in storage so
+              // startDesktopDockyardRelay retries cleanup before activating the new account.
+              await stopDesktopDockyardRelay().catch(() => undefined);
             }
             return startDesktopDockyardRelay();
           },
@@ -376,7 +378,7 @@ export function setLocalDockyardLinkState(
       void import("~/cloud/dockyardRelay").then(
         ({ hasStoredDesktopDockyardRelayOwner, stopDesktopDockyardRelay }) => {
           if (previous?.status === "linked" || hasStoredDesktopDockyardRelayOwner()) {
-            return stopDesktopDockyardRelay();
+            return stopDesktopDockyardRelay().catch(() => undefined);
           }
           return undefined;
         },

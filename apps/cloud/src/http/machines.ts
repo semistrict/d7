@@ -302,6 +302,7 @@ export async function handleLocalBrowserAuth(
         "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
     });
   }
+  await Promise.resolve(host.announceEnrolled(session.userId, grant.id)).catch(() => undefined);
   return issueReceiptRedirect(session.userId);
 }
 
@@ -348,9 +349,23 @@ function pickPreferredMachine(
   if (current.online !== candidate.online) {
     return candidate.online ? candidate : current;
   }
+  // Online machines report the current timestamp as lastSeenAt on every describe(), so use
+  // stable linkedAt + id tie-breaking to keep /v1/environments, /status, and /connect aligned.
+  if (current.online) {
+    if (candidate.linkedAt !== current.linkedAt) {
+      return candidate.linkedAt > current.linkedAt ? candidate : current;
+    }
+    return candidate.id > current.id ? candidate : current;
+  }
   const currentSeen = current.lastSeenAt ?? current.linkedAt;
   const candidateSeen = candidate.lastSeenAt ?? candidate.linkedAt;
-  return candidateSeen > currentSeen ? candidate : current;
+  if (candidateSeen !== currentSeen) {
+    return candidateSeen > currentSeen ? candidate : current;
+  }
+  if (candidate.linkedAt !== current.linkedAt) {
+    return candidate.linkedAt > current.linkedAt ? candidate : current;
+  }
+  return candidate.id > current.id ? candidate : current;
 }
 
 function selectMachineForEnvironment(
@@ -451,6 +466,7 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
         { status: 409 },
       );
     }
+    await Promise.resolve(host.announceEnrolled(owner, id)).catch(() => undefined);
     return json({ ok: true });
   }
   if (action === "create-cloud") {

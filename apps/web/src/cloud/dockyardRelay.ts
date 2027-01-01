@@ -110,13 +110,18 @@ export async function startDockyardRelay(config: { accountId: string; relayUrl: 
 
 export function createDesktopDockyardRelayController(deps: DesktopDockyardRelayDeps) {
   let desktopRelayAccount: string | null = null;
+  let activeDesktopOwner: string | null = null;
   let desktopRelayEpoch = 0;
   let cachedDesktopToken: {
+    readonly epoch: number;
     readonly accountId: string;
     readonly token: string;
     readonly expiresAt: number;
   } | null = null;
-  let inFlightDesktopSessionFetch: Promise<DesktopRelaySessionResult> | null = null;
+  let inFlightDesktopSessionFetch: {
+    readonly epoch: number;
+    readonly promise: Promise<DesktopRelaySessionResult>;
+  } | null = null;
   let desktopRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let removeDesktopRetryListeners: (() => void) | null = null;
   let removeDesktopStorageListener: (() => void) | null = null;
@@ -138,11 +143,11 @@ export function createDesktopDockyardRelayController(deps: DesktopDockyardRelayD
   const hasStoredOwner = (): boolean =>
     desktopRelayAccount !== null || readStorage(desktopOwnerKey) !== null;
 
-  const fetchDesktopRelaySession = (): Promise<DesktopRelaySessionResult> => {
-    if (inFlightDesktopSessionFetch !== null) {
-      return inFlightDesktopSessionFetch;
+  const fetchDesktopRelaySession = (epoch: number): Promise<DesktopRelaySessionResult> => {
+    if (inFlightDesktopSessionFetch !== null && inFlightDesktopSessionFetch.epoch === epoch) {
+      return inFlightDesktopSessionFetch.promise;
     }
-    const request = (async (): Promise<DesktopRelaySessionResult> => {
+    const promise = (async (): Promise<DesktopRelaySessionResult> => {
       try {
         const response = await deps.fetchSessionResponse();
         if (response.status === 401 || response.status === 403) {
@@ -183,29 +188,30 @@ export function createDesktopDockyardRelayController(deps: DesktopDockyardRelayD
         };
       }
     })();
-    inFlightDesktopSessionFetch = request;
-    void request.finally(() => {
-      if (inFlightDesktopSessionFetch === request) {
+    const entry = { epoch, promise };
+    inFlightDesktopSessionFetch = entry;
+    void promise.finally(() => {
+      if (inFlightDesktopSessionFetch === entry) {
         inFlightDesktopSessionFetch = null;
       }
     });
-    return request;
+    return promise;
   };
 
-  const readToken = async (): Promise<string | null> => {
-    const account = desktopRelayAccount;
-    if (!account) return null;
+  const makeTokenReader = (epoch: number, account: string) => async (): Promise<string | null> => {
+    if (epoch !== desktopRelayEpoch || desktopRelayAccount !== account) return null;
     if (
       cachedDesktopToken &&
+      cachedDesktopToken.epoch === epoch &&
       cachedDesktopToken.accountId === account &&
       cachedDesktopToken.expiresAt > Date.now()
     ) {
       return cachedDesktopToken.token;
     }
-    const result = await fetchDesktopRelaySession();
-    if (desktopRelayAccount !== account) return null;
+    const result = await fetchDesktopRelaySession(epoch);
+    if (epoch !== desktopRelayEpoch || desktopRelayAccount !== account) return null;
     if (result.kind === "unauthorized") {
-      await stop();
+      await stop().catch(() => undefined);
       return null;
     }
     if (result.kind !== "ok") {
@@ -217,12 +223,54 @@ export function createDesktopDockyardRelayController(deps: DesktopDockyardRelayD
       return null;
     }
     cachedDesktopToken = {
+      epoch,
       accountId: session.accountId,
       token: session.token,
       expiresAt: Date.now() + DESKTOP_TOKEN_CACHE_MS,
     };
     deps.setRelayUrl(session.relayUrl);
     return session.token;
+  };
+
+  const ensureDesktopStorageSync = (): void => {
+    if (removeDesktopStorageListener !== null || typeof window === "undefined") return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== desktopOwnerKey && event.key !== null) return;
+      const nextOwner = readStorage(desktopOwnerKey);
+      if (nextOwner === activeDesktopOwner) return;
+      // Another window changed or cleared the signed-in account: invalidate local work,
+      // clean up this window's in-memory catalog without touching the new owner marker,
+      // and re-sync if a new owner replaced the old one.
+      desktopRelayEpoch += 1;
+      const cleanupEpoch = desktopRelayEpoch;
+      clearDesktopRetryState();
+      inFlightDesktopSessionFetch = null;
+      desktopRelayAccount = null;
+      activeDesktopOwner = null;
+      cachedDesktopToken = null;
+      deps.deactivateAuth();
+      void deps.cleanUpAccount().then(
+        () => {
+          if (cleanupEpoch !== desktopRelayEpoch) return;
+          const currentOwner = readStorage(desktopOwnerKey);
+          if (currentOwner !== null) {
+            void start();
+          } else {
+            deps.setRelayUrl(null);
+          }
+        },
+        () => {
+          if (cleanupEpoch !== desktopRelayEpoch) return;
+          if (readStorage(desktopOwnerKey) !== null) {
+            scheduleDesktopRelayRetry(cleanupEpoch, DESKTOP_RELAY_RETRY_INITIAL_MS);
+          }
+        },
+      );
+    };
+    window.addEventListener("storage", onStorage);
+    removeDesktopStorageListener = () => {
+      window.removeEventListener("storage", onStorage);
+    };
   };
 
   const scheduleDesktopRelayRetry = (epoch: number, delayMs: number): void => {
@@ -250,12 +298,12 @@ export function createDesktopDockyardRelayController(deps: DesktopDockyardRelayD
   };
 
   const attemptStart = async (epoch: number, nextRetryDelayMs: number): Promise<void> => {
-    const result = await fetchDesktopRelaySession();
+    const result = await fetchDesktopRelaySession(epoch);
     if (epoch !== desktopRelayEpoch) return;
     if (result.kind === "unauthorized") {
       clearDesktopRetryState();
       if (hasStoredOwner()) {
-        await stop();
+        await stop().catch(() => undefined);
       }
       return;
     }
@@ -270,42 +318,35 @@ export function createDesktopDockyardRelayController(deps: DesktopDockyardRelayD
     const storedOwner = readStorage(desktopOwnerKey);
     if (storedOwner !== null && storedOwner !== owner) {
       desktopRelayAccount = null;
+      activeDesktopOwner = null;
       cachedDesktopToken = null;
       deps.deactivateAuth();
-      await deps.cleanUpAccount().catch(() => undefined);
+      try {
+        await deps.cleanUpAccount();
+      } catch {
+        // Keep the previous owner marker and stay signed out until route cleanup succeeds.
+        if (epoch === desktopRelayEpoch) {
+          scheduleDesktopRelayRetry(epoch, nextRetryDelayMs);
+        }
+        return;
+      }
       if (epoch !== desktopRelayEpoch) return;
     }
     writeStorage(desktopOwnerKey, owner);
 
     desktopRelayAccount = session.accountId;
+    activeDesktopOwner = owner;
     cachedDesktopToken = {
+      epoch,
       accountId: session.accountId,
       token: session.token,
       expiresAt: Date.now() + DESKTOP_TOKEN_CACHE_MS,
     };
     deps.setRelayUrl(session.relayUrl);
-    deps.activateAuth(session.accountId, readToken, { opaqueToken: true });
-
-    clearDesktopStorageSync();
-    if (typeof window !== "undefined") {
-      const onStorage = (event: StorageEvent) => {
-        if (
-          (event.key === desktopOwnerKey || event.key === null) &&
-          readStorage(desktopOwnerKey) !== owner
-        ) {
-          desktopRelayAccount = null;
-          cachedDesktopToken = null;
-          deps.setRelayUrl(null);
-          deps.deactivateAuth();
-          clearDesktopStorageSync();
-        }
-      };
-      window.addEventListener("storage", onStorage);
-      removeDesktopStorageListener = () => {
-        window.removeEventListener("storage", onStorage);
-      };
-    }
-
+    deps.activateAuth(session.accountId, makeTokenReader(epoch, session.accountId), {
+      opaqueToken: true,
+    });
+    ensureDesktopStorageSync();
     deps.refreshDiscovery();
   };
 
@@ -313,35 +354,47 @@ export function createDesktopDockyardRelayController(deps: DesktopDockyardRelayD
     desktopRelayEpoch += 1;
     const epoch = desktopRelayEpoch;
     clearDesktopRetryState();
+    inFlightDesktopSessionFetch = null;
+    ensureDesktopStorageSync();
     await attemptStart(epoch, DESKTOP_RELAY_RETRY_INITIAL_MS);
   };
 
   const stop = async (): Promise<void> => {
     desktopRelayEpoch += 1;
+    const epoch = desktopRelayEpoch;
     clearDesktopRetryState();
-    clearDesktopStorageSync();
+    inFlightDesktopSessionFetch = null;
     const hadSession = hasStoredOwner();
     desktopRelayAccount = null;
+    activeDesktopOwner = null;
     cachedDesktopToken = null;
-    removeStorage(desktopOwnerKey);
     if (!hadSession) {
+      clearDesktopStorageSync();
       deps.setRelayUrl(null);
       return;
     }
     deps.deactivateAuth();
-    try {
-      await deps.cleanUpAccount();
-    } finally {
-      if (desktopRelayAccount === null) {
-        deps.setRelayUrl(null);
-      }
-    }
+    // Keep the owner marker in place until cleanup succeeds so a failed cleanup is retried on
+    // the next start/stop rather than activating another account over stale routes.
+    await deps.cleanUpAccount();
+    if (epoch !== desktopRelayEpoch) return;
+    removeStorage(desktopOwnerKey);
+    deps.setRelayUrl(null);
   };
 
   return {
     start,
     stop,
     hasStoredOwner,
+    dispose: () => {
+      desktopRelayEpoch += 1;
+      clearDesktopRetryState();
+      clearDesktopStorageSync();
+      inFlightDesktopSessionFetch = null;
+      desktopRelayAccount = null;
+      activeDesktopOwner = null;
+      cachedDesktopToken = null;
+    },
   };
 }
 
@@ -354,10 +407,15 @@ const desktopDockyardRelay = createDesktopDockyardRelayController({
   cleanUpAccount: cleanUpManagedRelayAccount,
   setRelayUrl: setDynamicDockyardRelayUrl,
   refreshDiscovery: () => {
-    void runAtomCommand(appAtomRegistry, relayEnvironmentDiscovery.refresh, undefined, {
-      reportFailure: false,
-      reportDefect: false,
-    });
+    void runAtomCommand(
+      appAtomRegistry,
+      relayEnvironmentDiscovery.refreshAfterMutation,
+      undefined,
+      {
+        reportFailure: false,
+        reportDefect: false,
+      },
+    );
   },
 });
 

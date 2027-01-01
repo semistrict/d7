@@ -6,6 +6,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { createDesktopDockyardRelayController } from "./dockyardRelay";
 import { getDynamicDockyardRelayUrl, setDynamicDockyardRelayUrl } from "./publicConfig";
 
+const activeDisposers: Array<() => void> = [];
+
 function installMemoryStorage() {
   const store = new Map<string, string>();
   const storage = {
@@ -24,16 +26,19 @@ function installMemoryStorage() {
   return store;
 }
 
-function makeHarness(fetchSessionResponse: () => Promise<Response>) {
-  const cleanUpAccount = vi.fn(async () => undefined);
+function makeHarness(
+  fetchSessionResponse: () => Promise<Response>,
+  options?: { readonly cleanUpAccount?: () => Promise<void> },
+) {
+  const cleanUpAccount = vi.fn(options?.cleanUpAccount ?? (async () => undefined));
   const refreshDiscovery = vi.fn();
   const controller = createDesktopDockyardRelayController({
     fetchSessionResponse,
-    activateAuth: (accountId, readClerkToken, options) => {
+    activateAuth: (accountId, readClerkToken, authOptions) => {
       setManagedRelaySession(appAtomRegistry, {
         accountId,
         readClerkToken,
-        opaqueToken: options.opaqueToken,
+        opaqueToken: authOptions.opaqueToken,
       });
     },
     deactivateAuth: () => {
@@ -43,11 +48,15 @@ function makeHarness(fetchSessionResponse: () => Promise<Response>) {
     setRelayUrl: setDynamicDockyardRelayUrl,
     refreshDiscovery,
   });
+  activeDisposers.push(controller.dispose);
   return { controller, cleanUpAccount, refreshDiscovery };
 }
 
 afterEach(() => {
   vi.useRealTimers();
+  while (activeDisposers.length > 0) {
+    activeDisposers.pop()?.();
+  }
   setManagedRelaySession(appAtomRegistry, null);
   setDynamicDockyardRelayUrl(null);
   vi.unstubAllGlobals();
@@ -111,13 +120,102 @@ describe("desktop Dockyard relay", () => {
     await controller.stop();
   });
 
-  it("cleans up previous account relay environments when switching accounts and on 401 token refresh", async () => {
+  it("blocks account switch and retains the owner marker when route cleanup fails, then succeeds on retry", async () => {
     vi.useFakeTimers();
     const store = installMemoryStorage();
-    store.set(
-      "d7:desktop-relay-owner",
-      JSON.stringify(["https://d7.semistrict.com", "usr_previous"]),
+    const previousOwner = JSON.stringify(["https://d7.semistrict.com", "usr_previous"]);
+    store.set("d7:desktop-relay-owner", previousOwner);
+
+    const fetchSessionResponse = vi.fn(async () =>
+      Response.json({
+        relayUrl: "https://d7.semistrict.com",
+        accountId: "usr_alice",
+        token: "opaque-token-alice",
+      }),
     );
+    let failCleanup = true;
+    const { controller, cleanUpAccount } = makeHarness(fetchSessionResponse, {
+      cleanUpAccount: async () => {
+        if (failCleanup) throw new Error("catalog_locked");
+      },
+    });
+
+    await controller.start();
+    expect(cleanUpAccount).toHaveBeenCalledTimes(1);
+    expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
+    expect(store.get("d7:desktop-relay-owner")).toBe(previousOwner);
+
+    // Once cleanup succeeds on retry, Alice activates and replaces the marker.
+    failCleanup = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cleanUpAccount).toHaveBeenCalledTimes(2);
+    expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("usr_alice");
+    expect(store.get("d7:desktop-relay-owner")).toBe(
+      JSON.stringify(["https://d7.semistrict.com", "usr_alice"]),
+    );
+
+    // A failed stop() also keeps the owner marker so cleanup is not forgotten.
+    failCleanup = true;
+    await expect(controller.stop()).rejects.toThrow("catalog_locked");
+    expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
+    expect(store.get("d7:desktop-relay-owner")).toBe(
+      JSON.stringify(["https://d7.semistrict.com", "usr_alice"]),
+    );
+  });
+
+  it("does not let a new sign-in join an older account's pending session request", async () => {
+    installMemoryStorage();
+    let resolveAccountA!: (response: Response) => void;
+    let resolveAccountB!: (response: Response) => void;
+    const fetchSessionResponse = vi
+      .fn<() => Promise<Response>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveAccountA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveAccountB = resolve;
+          }),
+      );
+    const { controller } = makeHarness(fetchSessionResponse);
+
+    const startA = controller.start();
+    await controller.stop();
+    const startB = controller.start();
+
+    // B must issue its own fetch instead of joining A's in-flight promise.
+    expect(fetchSessionResponse).toHaveBeenCalledTimes(2);
+
+    resolveAccountA(
+      Response.json({
+        relayUrl: "https://d7.semistrict.com",
+        accountId: "usr_a",
+        token: "token-a",
+      }),
+    );
+    await startA;
+    expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
+
+    resolveAccountB(
+      Response.json({
+        relayUrl: "https://d7.semistrict.com",
+        accountId: "usr_b",
+        token: "token-b",
+      }),
+    );
+    await startB;
+    const session = appAtomRegistry.get(managedRelaySessionAtom);
+    expect(session?.accountId).toBe("usr_b");
+    expect(await session!.readClerkToken().pipe(Effect.runPromise)).toBe("token-b");
+  });
+
+  it("cleans up on 401 token refresh", async () => {
+    vi.useFakeTimers();
+    installMemoryStorage();
     const fetchSessionResponse = vi
       .fn<() => Promise<Response>>()
       .mockResolvedValueOnce(
@@ -131,7 +229,6 @@ describe("desktop Dockyard relay", () => {
     const { controller, cleanUpAccount } = makeHarness(fetchSessionResponse);
 
     await controller.start();
-    expect(cleanUpAccount).toHaveBeenCalledTimes(1);
     expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("usr_alice");
 
     // Advance past the 60s cache window so token read hits /api/dockyard/desktop-relay-session.
@@ -141,33 +238,65 @@ describe("desktop Dockyard relay", () => {
     expect(refreshed).toBeNull();
     expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
     expect(getDynamicDockyardRelayUrl()).toBeNull();
-    expect(cleanUpAccount).toHaveBeenCalledTimes(2);
+    expect(cleanUpAccount).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores stale in-flight start responses after stop", async () => {
-    installMemoryStorage();
-    let resolveFetch!: (response: Response) => void;
-    const fetchSessionResponse = vi.fn(
-      () =>
-        new Promise<Response>((resolve) => {
-          resolveFetch = resolve;
+  it("clears in-memory catalog on cross-window sign-out and re-syncs on cross-window sign-in", async () => {
+    const store = installMemoryStorage();
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, cb: (event: unknown) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(cb);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, cb: (event: unknown) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    });
+    const emitStorage = (key: string, newValue: string | null) => {
+      for (const cb of Array.from(listeners.get("storage") ?? [])) {
+        cb({ key, newValue });
+      }
+    };
+
+    const fetchSessionResponse = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(
+        Response.json({
+          relayUrl: "https://d7.semistrict.com",
+          accountId: "usr_alice",
+          token: "token-alice",
         }),
-    );
-    const { controller } = makeHarness(fetchSessionResponse);
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          relayUrl: "https://d7.semistrict.com",
+          accountId: "usr_bob",
+          token: "token-bob",
+        }),
+      );
+    const { controller, cleanUpAccount } = makeHarness(fetchSessionResponse);
 
-    const pendingStart = controller.start();
-    await controller.stop();
-    resolveFetch(
-      Response.json({
-        relayUrl: "https://d7.semistrict.com",
-        accountId: "usr_alice",
-        token: "stale-token",
-      }),
-    );
-    await pendingStart;
+    await controller.start();
+    expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("usr_alice");
 
+    // Another window signs out: this window deactivates and clears its catalog, while staying subscribed.
+    store.delete("d7:desktop-relay-owner");
+    emitStorage("d7:desktop-relay-owner", null);
+    await vi.waitFor(() => {
+      expect(cleanUpAccount).toHaveBeenCalledTimes(1);
+    });
     expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
     expect(getDynamicDockyardRelayUrl()).toBeNull();
-    expect(controller.hasStoredOwner()).toBe(false);
+
+    // Another window signs in as Bob: this window re-syncs onto Bob automatically.
+    const bobOwner = JSON.stringify(["https://d7.semistrict.com", "usr_bob"]);
+    store.set("d7:desktop-relay-owner", bobOwner);
+    emitStorage("d7:desktop-relay-owner", bobOwner);
+    await vi.waitFor(() => {
+      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("usr_bob");
+    });
+    expect(store.get("d7:desktop-relay-owner")).toBe(bobOwner);
   });
 });

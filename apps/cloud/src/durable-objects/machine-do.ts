@@ -495,7 +495,7 @@ export class MachineDO extends DurableObject<AppEnv> {
     const environmentId = options?.environmentId?.trim() || null;
     const label = options?.label?.trim() || environmentId;
     const machineId = options?.machineId?.trim() || null;
-    const enrolled = this.ctx.storage.transactionSync(() => {
+    return this.ctx.storage.transactionSync(() => {
       if (
         this.machine ||
         !sql.exec("INSERT OR IGNORE INTO claimed VALUES(1) RETURNING id").toArray().length
@@ -512,10 +512,18 @@ export class MachineDO extends DurableObject<AppEnv> {
       }
       return true;
     });
-    if (enrolled && environmentId) {
-      this.notifyOrgsConnectivity(false, { kind: "host", environmentId, label });
-    }
-    return enrolled;
+  }
+
+  /** Publishes initial directory membership to orgs after the user profile lists this machine. */
+  announceEnrolled(owner: string, machineId?: string | null) {
+    this.rememberMachineId(machineId);
+    const machine = this.machine;
+    if (!machine || machine.owner !== owner || !machine.environmentId) return;
+    this.notifyOrgsConnectivity(Boolean(this.host), {
+      kind: "host",
+      environmentId: machine.environmentId,
+      label: machine.label,
+    });
   }
   resume(owner: string, challenge: string) {
     if (this.machine?.owner !== owner) return false;
