@@ -1,3 +1,4 @@
+import { workstreamSelection } from "@t3tools/contracts/workstreams";
 import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import {
   arr,
@@ -1270,7 +1271,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
   const select = defineTool({
     name: "t3_select",
     description:
-      "Add or remove workstream watches for this cloud thread. Handle current results, then end your turn.",
+      "Add or remove workstream watches for this cloud thread. {} lists them. Handle current results, then end your turn.",
     replay: "safe",
     parameters: obj({ add: opt(arr(interest)), remove: opt(arr(interest)) }),
     execute: (args, api) =>
@@ -1279,6 +1280,15 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
         args,
         async (conversationId) => {
           const caller = await resolveOrgCaller(host, conversationId);
+          if (!args.add?.length && !args.remove?.length) {
+            const holds = await caller.org.workstreamWatchHoldsOf(caller.owner, caller.machineId);
+            return {
+              watching: holds.flatMap(({ threadId, hold }) =>
+                threadId === caller.threadId ? workstreamSelection(hold) : [],
+              ),
+            };
+          }
+          requireWrite(caller);
           const results = [];
           for (const action of ["remove", "add"] as const) {
             for (const { source: _, ...entry } of args[action] ?? []) {

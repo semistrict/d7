@@ -9060,6 +9060,7 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
 
   const bobPrWakes = deliveriesFor(bobSocket, "bob-coord");
   expect(bobPrWakes).toHaveLength(1);
+  expect(bobPrWakes[0]!.delivery.text).toContain("t3_select with remove");
   expect(bobPrWakes[0]!.delivery.text).toContain("pr.opened");
   expect(bobPrWakes[0]!.delivery.text).toContain("pr.state_changed");
   // Queued offline wake stays opaque (no private PR state/title/URL embedded); Bob reads full detail via events API.
@@ -9712,6 +9713,23 @@ it("computes workstream watch holds for explicit watches and launches while excl
       }),
     ]),
   );
+
+  const launcher = {
+    machine: machineId,
+    watcher: "launcher-thread",
+    owner: alice.userId,
+    login: alice.githubLogin,
+  };
+  await orgDo.setWorkstreamWatch(ws.id, launcher, true, { events: ["pr"] });
+  await orgDo.setWorkstreamWatch(ws.id, launcher, false);
+  expect(
+    (await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).find(
+      (entry) => entry.threadId === launcher.watcher,
+    )?.hold,
+  ).toMatchObject({
+    launchOnly: true,
+    threads: [expect.objectContaining({ threadId: "launched-child" })],
+  });
 
   // Non-participant viewers see org-visible threads and have private threads redacted from watch hold targets.
   const carolMachineId = "machine-holds-carol";

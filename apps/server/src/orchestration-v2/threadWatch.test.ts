@@ -104,7 +104,7 @@ describe("threadWatch evaluator", () => {
     assert.include(wake.text, "[safety_filter]");
     assert.include(wake.text, "Safety filter aborted response");
     assert.include(wake.text, "running -> failed");
-    assert.include(wake.text, "t3_thread_unwatch");
+    assert.include(wake.text, "t3_select with remove");
 
     // Re-evaluating the same failed state does not wake again.
     const second = evaluateThreadWatch({

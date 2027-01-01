@@ -272,12 +272,20 @@ const make = Effect.gen(function* () {
       });
       return 0;
     }
+    const { server, event } = watch.subscription;
     return yield* receive(thread, watch, false).pipe(
-      Effect.catch((error) =>
-        watch.error === error.message
+      Effect.catch((error) => {
+        if (watch.error && watch.owner === "thread" && !(watch.background ?? !watch.once)) {
+          const summary = `MCP watch stopped · ${server} · ${event}`;
+          return sync(threadId, watch, null, {
+            summary,
+            text: `${summary}. Polling failed twice. ${error.message}`,
+          }).pipe(Effect.as(0));
+        }
+        return watch.error === error.message
           ? Effect.succeed(60000)
-          : sync(threadId, watch, { ...watch, error: error.message }).pipe(Effect.as(60000)),
-      ),
+          : sync(threadId, watch, { ...watch, error: error.message }).pipe(Effect.as(60000));
+      }),
     );
   });
   return McpEventSubscriptions.of({ manage, poll, native });

@@ -5829,6 +5829,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const { threadId, expected, next, wake } = command;
+    if (expected === null) yield* refuseStoppedAgent(command);
     const thread = yield* projectionStore.getThread(threadId).pipe(mapDispatchError(command));
     const current = thread.mcpEventWatches ?? [];
     const previous = current.find((w) => w.id === expected?.id);
@@ -6331,6 +6332,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (command.type === "thread.watch.set" && (command.upsert?.length ?? 0) > 0) {
+      yield* refuseStoppedAgent(command);
       if (isProviderNativeSubagentThread(thread)) {
         return yield* new OrchestratorSubagentThreadReadOnlyError({
           commandId: command.commandId,

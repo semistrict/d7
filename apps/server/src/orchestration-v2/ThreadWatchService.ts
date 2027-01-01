@@ -483,13 +483,6 @@ const make = Effect.gen(function* () {
           "Pass threadId, threadIds, groupId, or all: true to stop watching.",
         );
       }
-      if (input.groupId !== undefined && scope.threadGroups !== true) {
-        return yield* mcpFailure(
-          "invalid_request",
-          "Thread groups is off on this machine. Turn it on in its Settings → Labs.",
-        );
-      }
-
       const watcher = yield* resolveWatcherThread(
         scope,
         input.watcherThreadId,

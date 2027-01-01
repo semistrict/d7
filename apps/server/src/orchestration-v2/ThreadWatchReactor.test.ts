@@ -430,6 +430,14 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
               ...service,
               getThreadCommand: (threadId, commandId) => {
                 assert.equal(threadId, watcher);
+                if (commandId === "stop-during-lookup")
+                  return engine
+                    .dispatch({
+                      type: "thread.stop",
+                      commandId: CommandId.make(nextId("stop-during-lookup")),
+                      threadId,
+                    })
+                    .pipe(Effect.orDie, Effect.as({ id: commandId, state: "running" as const }));
                 return Effect.succeed(
                   running
                     ? { id: commandId, state: "running" as const }
@@ -496,6 +504,9 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         assert.lengthOf(yield* list, 1);
         yield* select({ remove: [thread] });
         assert.deepEqual(yield* select({}), { watching: [] });
+        yield* startRunningTurn(watcher);
+        yield* select({ add: [{ ...command, commandId: "stop-during-lookup" }, thread] });
+        assert.deepEqual(yield* list, []);
       }),
   );
   it.effect("correlates concurrent event polls over one configured stdio process", () =>
@@ -562,6 +573,7 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
               },
             });
           assert.equal(headers.get("mcp-name"), params.name);
+          if (eventId === "offline") return new Response(null, { status: 503 });
           requests.push(params);
           const result = {
             events: eventId
@@ -690,6 +702,12 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
             .pipe(Effect.flip);
           assert.equal(stale._tag, "OrchestratorDispatchError");
           assert.lengthOf(yield* monitorWakesFor(source), 2);
+          yield* service.manage(source, { ...personal, once: false });
+          eventId = "offline";
+          yield* service.poll(source, (yield* watches(source))[0]!);
+          assert.lengthOf(yield* monitorWakesFor(source), 2);
+          yield* service.poll(source, (yield* watches(source))[0]!);
+          assert.lengthOf(yield* monitorWakesFor(source), 3);
           assert.lengthOf(yield* watches(source), 0);
         }).pipe(Effect.provide(layer), Effect.provideService(FetchHttpClient.Fetch, serve));
       }),
@@ -1110,7 +1128,9 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         assert.include(wakesAfterRestart[1]!.text, "Recovered B");
 
         // Unwatch by groupId clears the group watch.
-        const unwatched = yield* watches.unwatch(scopeFor(coordinator), { groupId: group.id });
+        const unwatched = yield* watches.unwatch(scopeFor(coordinator, { threadGroups: false }), {
+          groupId: group.id,
+        });
         assert.equal(unwatched.removedCount, 1);
         assert.equal(unwatched.remainingCount, 0);
       }),

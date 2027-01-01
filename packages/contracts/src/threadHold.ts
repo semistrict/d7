@@ -25,6 +25,8 @@ export type ThreadHoldThread = typeof ThreadHoldThread.Type;
 /** Something outside this environment that the thread waits for. Dockyard 7 opens and releases it. */
 export const ThreadHold = Schema.Struct({
   id: ThreadHoldId,
+  /** Automatic launch follow-ups are independent of explicit workstream subscriptions. */
+  launchOnly: Schema.optional(Schema.Boolean),
   /** What the thread waits for, as in "Waiting for an answer from Fix login". */
   summary: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
   openedAt: IsoDateTime,

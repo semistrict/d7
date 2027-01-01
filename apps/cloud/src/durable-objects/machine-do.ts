@@ -53,7 +53,7 @@ import {
   type SyncedThreadProjectBinding,
   type ThreadProjectRepoBinding,
 } from "../lib/synced-shell.ts";
-import { watchPrefix } from "../workstreams/workstreamWatches.ts";
+import { selectionPrefix, watchPrefix } from "../workstreams/workstreamWatches.ts";
 import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
@@ -602,13 +602,23 @@ export class MachineDO extends DurableObject<AppEnv> {
       return false;
     }
     // Only the latest catch-up is needed after time offline. Leave in-flight deliveries alone.
-    if (!this.link.connected) this.link.recallMatching(delivery.threadId, watchPrefix(workstream));
+    if (!this.link.connected)
+      this.link.recallMatching(delivery.threadId, selectionPrefix(workstream));
     this.link.deliver(delivery);
     return true;
   }
 
-  recallWorkstreamNotice(owner: string, threadId: string, workstream: string) {
-    if (this.machine?.owner === owner) this.link.recallMatching(threadId, watchPrefix(workstream));
+  recallWorkstreamNotice(
+    owner: string,
+    threadId: string,
+    workstream: string,
+    selectionOnly = false,
+  ) {
+    if (this.machine?.owner === owner)
+      this.link.recallMatching(
+        threadId,
+        selectionOnly ? selectionPrefix(workstream) : watchPrefix(workstream),
+      );
   }
 
   retireWorkstreamCoordinator(

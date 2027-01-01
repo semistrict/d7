@@ -4,7 +4,7 @@ import {
   type OrchestratorMcpSelectInput as SelectInput,
   type OrchestratorMcpWatchTarget as Interest,
 } from "@t3tools/contracts/orchestratorMcp";
-import { parseWorkstreamWatchHoldId } from "@t3tools/contracts/workstreams";
+import { workstreamSelection } from "@t3tools/contracts/workstreams";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { CallingThread } from "../../../cloud/dockyardApi.ts";
@@ -79,7 +79,15 @@ export const selectWatches = Effect.fn("ThreadSelect.update")(function* (params:
         ...(scope.capabilities.has("pull-requests") ? (thread.pullRequests ?? []) : []).flatMap(
           (link) =>
             link.watch
-              ? [{ source: "pr", url: link.url, until: link.watch.until ?? "checks" }]
+              ? [
+                  {
+                    source: "pr",
+                    url: link.url,
+                    repository: link.repository,
+                    number: link.number,
+                    until: link.watch.until ?? "checks",
+                  },
+                ]
               : [],
         ),
         ...(thread.threadWatches ?? []).map(({ target, stallAfterMinutes, background }) => ({
@@ -90,18 +98,7 @@ export const selectWatches = Effect.fn("ThreadSelect.update")(function* (params:
           stallAfterMinutes,
           background,
         })),
-        ...(thread.holds ?? []).flatMap((hold) => {
-          const workstream = parseWorkstreamWatchHoldId(hold.id);
-          return workstream
-            ? [
-                {
-                  source: "workstream",
-                  workstreamId: workstream.workstreamId,
-                  summary: hold.summary,
-                },
-              ]
-            : [];
-        }),
+        ...(thread.holds ?? []).flatMap(workstreamSelection),
         ...(own
           ? [
               ...(thread.mcpEventWatches ?? []).map(
