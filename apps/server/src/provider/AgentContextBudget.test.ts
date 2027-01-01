@@ -61,7 +61,6 @@ import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
-import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -321,7 +320,6 @@ const layerPeerClients = PeerMcpClient.layer.pipe(Layer.provideMerge(layerPeerCo
 const layerPeerForwarding = PeerForwarding.layer.pipe(Layer.provideMerge(layerPeerClients));
 
 const layerPeersAndHandoff = Layer.mergeAll(
-  PeerLinkRequests.layer,
   RemoteDelegation.layer,
   LaunchNotices.layer,
   ThreadHandoff.layer,

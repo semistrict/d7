@@ -26,6 +26,13 @@ import { extractIcnsPng } from "../assets/icns.ts";
 import { ServerConfig } from "../config.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  DOCKYARD_PEER_ENV_ID_HEADER,
+  DOCKYARD_PEER_LABEL_HEADER,
+  DOCKYARD_PEER_SECRET_HEADER,
+  DockyardPeerAuth,
+} from "../peer/DockyardPeerAuth.ts";
 import { loadUndici } from "../outboundHttp.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -100,6 +107,89 @@ type HttpCall = {
   headers: Record<string, string>;
   body: string | null;
 };
+type PeerHttpCall = HttpCall & {
+  callerEnvironmentId: string;
+  callerLabel: string;
+};
+type PeerStreamOpen = {
+  path: string;
+  headers: Record<string, string>;
+  callerEnvironmentId: string;
+  callerLabel: string;
+};
+
+const PEER_REQUEST_HEADERS = [
+  "content-type",
+  "content-encoding",
+  "accept",
+  "mcp-session-id",
+  "mcp-protocol-version",
+  "t3-mode-limit",
+  "t3-sender-thread",
+  "t3-link-label",
+  "t3-question-cursor",
+];
+
+function isAllowedPeerPath(pathname: string, method: string): boolean {
+  if (pathname === "/.well-known/t3/environment") return method === "GET";
+  if (pathname === "/mcp") return method === "POST";
+  if (
+    pathname === "/api/links/thread/stream" ||
+    pathname === "/api/links/thread/history" ||
+    pathname === "/api/links/thread/item"
+  ) {
+    return method === "GET";
+  }
+  if (pathname.startsWith("/api/attachments/upload/")) return method === "POST";
+  return false;
+}
+
+function flattenResponseHeaders(
+  raw: Record<string, string | string[] | undefined>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === "string") out[key] = value;
+    else if (Array.isArray(value) && value.length > 0) out[key] = value.join(", ");
+  }
+  return out;
+}
+
+async function localPeerRequest(
+  base: string,
+  host: string,
+  forwardedProto: "http" | "https",
+  peerSecret: string,
+  call: PeerHttpCall,
+) {
+  const url = new URL(call.path, base);
+  const method = Option.getOrElse(decodeHttpMethod(call.method), () => "GET" as const);
+  if (url.origin !== base || !isAllowedPeerPath(url.pathname, method)) {
+    throw new Error("Unexpected peer request");
+  }
+  const headers: Record<string, string> = {};
+  for (const key of PEER_REQUEST_HEADERS) {
+    const value = call.headers[key];
+    if (value) headers[key] = value;
+  }
+  headers.host = host;
+  headers["x-forwarded-proto"] = forwardedProto;
+  headers[DOCKYARD_PEER_SECRET_HEADER] = peerSecret;
+  headers[DOCKYARD_PEER_ENV_ID_HEADER] = call.callerEnvironmentId;
+  headers[DOCKYARD_PEER_LABEL_HEADER] = encodeURIComponent(call.callerLabel);
+  const res = await request(url, {
+    method,
+    headers,
+    body: call.body ? Buffer.from(call.body, "base64") : null,
+    signal: AbortSignal.timeout(60_000),
+  });
+  const data = await res.body.arrayBuffer();
+  return {
+    status: res.statusCode,
+    headers: flattenResponseHeaders(res.headers),
+    body: Buffer.from(data).toString("base64"),
+  };
+}
 async function localRequest(
   base: string,
   host: string,
@@ -146,6 +236,8 @@ function bridge(
     port: number;
     host: string;
     forwardedProto: "http" | "https";
+    peerSecret: string;
+    onSocket?: (sendPeerAccess: ((access: string) => void) | null) => void;
     mint: (key: string) => Promise<unknown>;
     sync: (signal: AbortSignal) => Promise<void>;
     openCollab: (
@@ -167,6 +259,7 @@ function bridge(
     });
     const clients = new Map<string, Undici.WebSocket>();
     const collabs = new Map<string, AbortController>();
+    const peerStreams = new Map<string, AbortController>();
     const base = "http://127.0.0.1:" + input.port;
     const lifetime = new AbortController();
     let lastPong = true;
@@ -190,12 +283,15 @@ function bridge(
     const stop = () => {
       if (lifetime.signal.aborted) return;
       lifetime.abort();
+      input.onSocket?.(null);
       void dispatcher.destroy();
       clearInterval(heartbeat);
       signal.removeEventListener("abort", stop);
       for (const client of clients.values()) client.close();
       for (const controller of collabs.values()) controller.abort();
       collabs.clear();
+      for (const controller of peerStreams.values()) controller.abort();
+      peerStreams.clear();
       socket.close();
       resolve();
     };
@@ -203,6 +299,7 @@ function bridge(
     socket.onclose = stop;
     socket.onerror = stop;
     socket.onopen = () => {
+      input.onSocket?.((access) => send("peer-access", "", access));
       void input.sync(lifetime.signal).catch(() => socket.close());
     };
     socket.onmessage = (event) => {
@@ -211,15 +308,117 @@ function bridge(
         lastPong = true;
         return;
       }
-      if (op === "http" || op === "connect") {
+      if (op === "http" || op === "connect" || op === "peer-http") {
         const result =
           op === "http"
             ? localRequest(base, input.host, input.forwardedProto, value as HttpCall)
-            : input.mint(value as string);
+            : op === "peer-http"
+              ? localPeerRequest(
+                  base,
+                  input.host,
+                  input.forwardedProto,
+                  input.peerSecret,
+                  value as PeerHttpCall,
+                )
+              : input.mint(value as string);
         void result.then(
           (reply) => send("reply", id, JSON.stringify(reply)),
           () => send("reply", id, '{"status":503}'),
         );
+        return;
+      }
+      if (op === "peer-stream-open") {
+        const opening = value as PeerStreamOpen | null;
+        if (
+          !opening ||
+          typeof opening.path !== "string" ||
+          typeof opening.callerEnvironmentId !== "string" ||
+          peerStreams.size >= MAX_COLLAB_STREAMS
+        ) {
+          send("peer-stream-head", id, JSON.stringify({ status: 400 }));
+          send("peer-stream-close", id);
+          return;
+        }
+        const streamUrl = new URL(opening.path, base);
+        if (streamUrl.origin !== base || streamUrl.pathname !== "/api/links/thread/stream") {
+          send("peer-stream-head", id, JSON.stringify({ status: 404 }));
+          send("peer-stream-close", id);
+          return;
+        }
+        const existing = peerStreams.get(id);
+        if (existing) {
+          existing.abort();
+          peerStreams.delete(id);
+        }
+        const controller = new AbortController();
+        peerStreams.set(id, controller);
+        const streamSignal = AbortSignal.any([lifetime.signal, controller.signal]);
+        const headers: Record<string, string> = {};
+        for (const key of PEER_REQUEST_HEADERS) {
+          const headerVal = opening.headers?.[key];
+          if (headerVal) headers[key] = headerVal;
+        }
+        headers.host = input.host;
+        headers["x-forwarded-proto"] = input.forwardedProto;
+        headers[DOCKYARD_PEER_SECRET_HEADER] = input.peerSecret;
+        headers[DOCKYARD_PEER_ENV_ID_HEADER] = opening.callerEnvironmentId;
+        headers[DOCKYARD_PEER_LABEL_HEADER] = encodeURIComponent(
+          opening.callerLabel || opening.callerEnvironmentId,
+        );
+        void (async () => {
+          let sentHead = false;
+          try {
+            const res = await request(streamUrl, {
+              method: "GET",
+              headers,
+              signal: streamSignal,
+            });
+            const responseHeaders = flattenResponseHeaders(res.headers);
+            if (res.statusCode !== 200) {
+              const errBody = await res.body.arrayBuffer();
+              sentHead = true;
+              send(
+                "peer-stream-head",
+                id,
+                JSON.stringify({
+                  status: res.statusCode,
+                  headers: responseHeaders,
+                  body: Buffer.from(errBody).toString("base64"),
+                }),
+              );
+              send("peer-stream-close", id);
+              return;
+            }
+            sentHead = true;
+            send(
+              "peer-stream-head",
+              id,
+              JSON.stringify({ status: res.statusCode, headers: responseHeaders }),
+            );
+            for await (const chunk of res.body) {
+              if (streamSignal.aborted) break;
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+              if (buf.byteLength > 0) {
+                send("peer-stream-chunk", id, buf.toString("base64"));
+              }
+            }
+          } catch {
+            if (!sentHead && !lifetime.signal.aborted) {
+              send("peer-stream-head", id, JSON.stringify({ status: 503 }));
+            }
+          } finally {
+            if (peerStreams.get(id) === controller) peerStreams.delete(id);
+            if (!lifetime.signal.aborted) send("peer-stream-close", id);
+          }
+        })();
+        return;
+      }
+      if (op === "peer-stream-close") {
+        const controller = peerStreams.get(id);
+        if (controller) {
+          peerStreams.delete(id);
+          controller.abort();
+        }
         return;
       }
       if (op === "collab-open") {
@@ -328,6 +527,8 @@ export const layer = Layer.effect(
     const config = yield* ServerConfig;
     const auth = yield* EnvironmentAuth;
     const environment = yield* ServerEnvironment;
+    const peerAuth = yield* DockyardPeerAuth;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const orchestrator = yield* OrchestratorV2;
     const threads = yield* ThreadManagementService;
     const projects = yield* ProjectStoreV2;
@@ -562,14 +763,25 @@ export const layer = Layer.effect(
           );
           const host = "m-" + Buffer.from(hash).toString("hex").slice(0, 48) + "." + url.host;
           const forwardedProto = url.protocol === "https:" ? "https" : "http";
-          const ws = new URL(url);
-          ws.protocol = url.protocol === "https:" ? "wss:" : "ws:";
           const dirty = new Set<ThreadId>();
           yield* Effect.forkScoped(
             Stream.runForEach(threads.streamDomainEvents, (e) =>
               Effect.sync(() => {
                 dirty.add(e.threadId);
               }),
+            ),
+          );
+          let activePeerAccessSender: ((access: string) => void) | null = null;
+          yield* Effect.forkScoped(
+            Stream.runForEach(serverSettings.streamChanges, () =>
+              peerAuth.effectiveAccess.pipe(
+                Effect.tap((access) =>
+                  Effect.sync(() => {
+                    activePeerAccessSender?.(access);
+                  }),
+                ),
+                Effect.ignore,
+              ),
             ),
           );
           const run = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -634,24 +846,34 @@ export const layer = Layer.effect(
             }
           };
           return yield* Effect.forever(
-            Effect.promise((signal) =>
-              bridge(
-                {
-                  url: ws,
-                  key,
-                  port: config.port,
-                  host,
-                  forwardedProto,
-                  mint: (thumbprint) => run(mint(thumbprint)),
-                  sync,
-                  openCollab: (threadId, emit, close, collabSignal) =>
-                    run(openCollab(threadId, `${url.protocol}//${host}`, emit, close), {
-                      signal: collabSignal,
-                    }),
-                },
-                signal,
-              ),
-            ).pipe(Effect.andThen(Effect.sleep("10 seconds"))),
+            Effect.gen(function* () {
+              const currentPeerAccess = yield* peerAuth.effectiveAccess;
+              const ws = new URL(url);
+              ws.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+              ws.searchParams.set("peerAccess", currentPeerAccess);
+              yield* Effect.promise((signal) =>
+                bridge(
+                  {
+                    url: ws,
+                    key,
+                    port: config.port,
+                    host,
+                    forwardedProto,
+                    peerSecret: peerAuth.secret,
+                    onSocket: (sender) => {
+                      activePeerAccessSender = sender;
+                    },
+                    mint: (thumbprint) => run(mint(thumbprint)),
+                    sync,
+                    openCollab: (threadId, emit, close, collabSignal) =>
+                      run(openCollab(threadId, `${url.protocol}//${host}`, emit, close), {
+                        signal: collabSignal,
+                      }),
+                  },
+                  signal,
+                ),
+              );
+            }).pipe(Effect.andThen(Effect.sleep("10 seconds"))),
           );
         }).pipe(Effect.ignoreCause({ log: true })),
       ),

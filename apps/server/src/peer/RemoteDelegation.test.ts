@@ -80,7 +80,13 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import {
+  descriptorOf,
+  layerLinkingEnvironment,
+  linkTo,
+  servePeer,
+  unlinkFrom,
+} from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -1629,14 +1635,11 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
           clientRequestId: "second",
         })
         .pipe(Effect.map((result) => result.structuredContent as { taskId: NodeId }));
-      const [session] = yield* b.linkedSessions;
-      yield* b.auth.revokeSession(session!.sessionId);
+      yield* b.setAccess("off");
       yield* Deferred.succeed(thread.finished, undefined);
       const failed = yield* taskResult(a, revoked.taskId);
       expect(failed?.status).toBe("failed");
-      expect(failed?.result).toBe(
-        "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
-      );
+      expect(failed?.result).toContain("turned off");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1987,12 +1990,12 @@ it.effect("fails the task when its thread there is gone, or the link here is", (
           clientRequestId: "forgotten",
         })
         .pipe(Effect.map((result) => result.structuredContent as { taskId: NodeId }));
-      yield* a.links.unlink(box.environmentId);
+      yield* unlinkFrom(a.links, box.environmentId);
       yield* Ref.set(thread.status, "completed");
       yield* Deferred.succeed(thread.finished, undefined);
       const unlinked = yield* taskResult(a, forgotten.taskId);
       expect(unlinked?.status).toBe("failed");
-      expect(unlinked?.result).toContain("not linked to");
+      expect(unlinked?.result).toContain("not signed into your Dockyard 7 account");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -2003,7 +2006,7 @@ it.effect("cancel ends the task here even when the link is gone", () =>
       const { thread, a } = yield* setupDelegation();
 
       const delegated = yield* delegateToBox(a);
-      yield* a.links.unlink(box.environmentId);
+      yield* unlinkFrom(a.links, box.environmentId);
       const cancel = yield* a.call("task_cancel", { taskId: delegated.taskId });
       expect(cancel.structuredContent).toEqual({
         taskId: delegated.taskId,

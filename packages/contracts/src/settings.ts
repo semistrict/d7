@@ -101,6 +101,22 @@ export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"])
 export type TimestampFormat = typeof TimestampFormat.Type;
 const DEFAULT_TIMESTAMP_FORMAT: TimestampFormat = "locale";
 
+/**
+ * Maximum access other machines signed into the same Dockyard 7 account receive when calling
+ * into this environment. Individual calls are still capped by the calling agent's own modes
+ * and any organization managed policy ceiling.
+ */
+export const CloudPeerAccess = Schema.Literals([
+  "full-access",
+  "auto",
+  "auto-accept-edits",
+  "approval-required",
+  "read-only",
+  "off",
+]);
+export type CloudPeerAccess = typeof CloudPeerAccess.Type;
+export const DEFAULT_CLOUD_PEER_ACCESS: CloudPeerAccess = "full-access";
+
 export const DiffLayout = Schema.Literals(["stacked", "split"]);
 export type DiffLayout = typeof DiffLayout.Type;
 const DEFAULT_DIFF_LAYOUT: DiffLayout = "stacked";
@@ -1663,6 +1679,10 @@ export const ServerSettings = Schema.Struct({
   requireConnectDeviceApproval: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  /** Maximum access other machines signed into the same Dockyard 7 account get here. */
+  cloudPeerAccess: CloudPeerAccess.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CLOUD_PEER_ACCESS)),
+  ),
 
   enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
@@ -2495,6 +2515,7 @@ export const ServerSettingsPatch = Schema.Struct({
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
+  cloudPeerAccess: Schema.optionalKey(CloudPeerAccess),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
   cloudSpeechCredentials: Schema.optionalKey(
@@ -2718,7 +2739,11 @@ export function requiredScopesForServerSettingsPatch(
   let changesAccess = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
+    if (
+      key === "requireConnectDeviceApproval" ||
+      key === "enablePreviewTunnel" ||
+      key === "cloudPeerAccess"
+    ) {
       changesAccess = true;
     } else if (
       key === "providers" ||

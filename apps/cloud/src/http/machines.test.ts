@@ -22,6 +22,7 @@ import {
   totalThreadHistoryChunks,
 } from "../lib/machine-history.ts";
 import { createDurableObjectState, upgradeSocket } from "../testing/durableObject.ts";
+import { sha256Hex } from "../lib/crypto.ts";
 import { machineAccount, machineTransport } from "./machines.ts";
 
 const MACHINE_ID = "a".repeat(48);
@@ -424,5 +425,197 @@ describe("machine lastSeenAt tracking", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("D7 Cloud peer discovery and proxy (/_d7/peers)", () => {
+  it("lists same-account peers excluding self and cloud machines, tracks peerAccess, and proxies peer-http", async () => {
+    const callerKey = "A".repeat(43);
+    const targetKey = "B".repeat(43);
+    const otherKey = "C".repeat(43);
+    const callerMachineId = (await sha256Hex(callerKey)).slice(0, 48);
+    const targetMachineId = (await sha256Hex(targetKey)).slice(0, 48);
+    const otherMachineId = (await sha256Hex(otherKey)).slice(0, 48);
+    const cloudMachineId = `cloud-${"f".repeat(42)}`;
+
+    const envStub = { BASE_DOMAIN: "d7.semistrict.com" } as unknown as AppEnv;
+    const callerDo = new MachineDO(createDurableObjectState(), envStub);
+    const targetDo = new MachineDO(createDurableObjectState(), envStub);
+    const otherDo = new MachineDO(createDurableObjectState(), envStub);
+    callerDo.enroll("gh:1");
+    targetDo.enroll("gh:1");
+    otherDo.enroll("gh:2");
+
+    await upgradeSocket(() =>
+      callerDo.fetch(
+        new Request("https://host.internal/?id=env-laptop&label=Laptop&peerAccess=full-access", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    const targetSocket = await upgradeSocket(() =>
+      targetDo.fetch(
+        new Request("https://host.internal/?id=env-box&label=Build%20Box&peerAccess=auto", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    await upgradeSocket(() =>
+      otherDo.fetch(
+        new Request("https://host.internal/?id=env-other&label=Other%20User", {
+          headers: { Upgrade: "websocket" },
+        }),
+      ),
+    );
+
+    const machinesById = new Map<string, MachineDO>([
+      [callerMachineId, callerDo],
+      [targetMachineId, targetDo],
+      [otherMachineId, otherDo],
+    ]);
+
+    const env = {
+      BASE_DOMAIN: "d7.semistrict.com",
+      USER_PROFILE_DO: {
+        getByName: (owner: string) => ({
+          machineList: async () =>
+            owner === "gh:1"
+              ? [
+                  { id: callerMachineId, linked_at: "2026-12-20T00:00:00.000Z" },
+                  { id: targetMachineId, linked_at: "2026-12-21T00:00:00.000Z" },
+                  { id: cloudMachineId, linked_at: "2026-12-22T00:00:00.000Z" },
+                ]
+              : [{ id: otherMachineId, linked_at: "2026-12-20T00:00:00.000Z" }],
+        }),
+      },
+      MACHINE_DO: {
+        getByName: (id: string) => {
+          const found = machinesById.get(id);
+          if (!found) throw new Error(`unexpected machine ${id}`);
+          return found;
+        },
+      },
+    } as unknown as AppEnv;
+
+    // 1. Discover peers as Laptop: sees Build Box with access=auto, excludes self and cloud DO.
+    const listUrl = new URL("https://d7.semistrict.com/_d7/peers");
+    const listRes = await machineTransport(
+      new Request(listUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+        },
+      }),
+      env,
+      listUrl,
+    );
+    expect(listRes?.status).toBe(200);
+    const listed = (await listRes!.json()) as {
+      peers: Array<{ environmentId: string; label: string; online: boolean; access: string }>;
+    };
+    expect(listed.peers).toEqual([
+      expect.objectContaining({
+        environmentId: "env-box",
+        label: "Build Box",
+        online: true,
+        access: "auto",
+      }),
+    ]);
+
+    // 2. Peer-access live update from target host updates discovery immediately.
+    await targetDo.webSocketMessage(
+      targetSocket as unknown as WebSocket,
+      JSON.stringify(["peer-access", "", "read-only"]),
+    );
+    expect(targetDo.describe("gh:1")?.peerAccess).toBe("read-only");
+
+    // 3. Cross-account isolation: gh:1 cannot proxy to gh:2's env-other.
+    const crossUrl = new URL(
+      "https://d7.semistrict.com/_d7/peers/env-other/.well-known/t3/environment",
+    );
+    const crossRes = await machineTransport(
+      new Request(crossUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+        },
+      }),
+      env,
+      crossUrl,
+    );
+    expect(crossRes?.status).toBe(404);
+
+    // 4. Self-call rejection.
+    const selfUrl = new URL(
+      "https://d7.semistrict.com/_d7/peers/env-laptop/.well-known/t3/environment",
+    );
+    const selfRes = await machineTransport(
+      new Request(selfUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+        },
+      }),
+      env,
+      selfUrl,
+    );
+    expect(selfRes?.status).toBe(400);
+
+    // 5. Same-account peer-http proxy forwards over target's host WS and returns response.
+    const seenPeerCalls: Array<{ op: string; payload: Record<string, unknown> }> = [];
+    const originalSend = targetSocket.send.bind(targetSocket);
+    targetSocket.send = (data: string | ArrayBuffer) => {
+      originalSend(data);
+      const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+      const [op, id, payload] = JSON.parse(raw) as [string, string, Record<string, unknown>];
+      if (op === "peer-http") {
+        seenPeerCalls.push({ op, payload });
+        queueMicrotask(() => {
+          void targetDo.webSocketMessage(
+            targetSocket as unknown as WebSocket,
+            JSON.stringify([
+              "reply",
+              id,
+              JSON.stringify({
+                status: 200,
+                headers: { "content-type": "application/json", "mcp-session-id": "sess-1" },
+                body: btoa(JSON.stringify({ ok: true })),
+              }),
+            ]),
+          );
+        });
+      }
+    };
+
+    const proxyUrl = new URL("https://d7.semistrict.com/_d7/peers/env-box/mcp");
+    const proxyRes = await machineTransport(
+      new Request(proxyUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${callerKey}`,
+          "X-D7-Environment-Id": "env-laptop",
+          "Content-Type": "application/json",
+          "T3-Mode-Limit": "auto/default",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      }),
+      env,
+      proxyUrl,
+    );
+    expect(proxyRes?.status).toBe(200);
+    expect(proxyRes?.headers.get("mcp-session-id")).toBe("sess-1");
+    expect(await proxyRes!.json()).toEqual({ ok: true });
+    expect(seenPeerCalls).toHaveLength(1);
+    expect(seenPeerCalls[0]?.payload).toMatchObject({
+      method: "POST",
+      path: "/mcp",
+      callerEnvironmentId: "env-laptop",
+      callerLabel: "Laptop",
+    });
   });
 });

@@ -18,7 +18,7 @@ export const builtinFetchUsesHttp2 = (bundledUndiciVersion: string | undefined) 
  * A dispatcher on HTTP/1.1 that uses the proxy settings of --use-env-proxy / NODE_USE_ENV_PROXY
  * when fetch does. `connect` reaches only connections made from here, never a proxy's side.
  */
-export function makeHttp1Dispatcher(
+function makeHttp1Dispatcher(
   undici: typeof Undici,
   options: Pick<Undici.EnvHttpProxyAgent.Options, "connect"> = {},
   // Node's agent comes from its internal undici copy, so `instanceof` against the npm class is false.

@@ -8,9 +8,11 @@ import {
 import {
   CloudCall,
   DOCKYARD_CALL_PATH,
+  DOCKYARD_PEERS_PATH,
   DOCKYARD_THREADS_PATH,
   DOCKYARD_THREAD_TOOLS_PATH,
 } from "@t3tools/contracts/dockyardProtocol";
+import { DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
 import {
   RelayAccessTokenType,
   RelayWebClientId,
@@ -1603,6 +1605,116 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
         ...(profile?.profileUrl ? { profileUrl: profile.profileUrl } : {}),
       },
     });
+  }
+  if (
+    (url.pathname === DOCKYARD_PEERS_PATH || url.pathname.startsWith(`${DOCKYARD_PEERS_PATH}/`)) &&
+    url.hostname === base
+  ) {
+    const callerMachineId = await requestingMachineId(request);
+    const callerEnvironmentId = request.headers.get("X-D7-Environment-Id")?.trim();
+    if (!callerMachineId || !callerEnvironmentId) return denied();
+    const callerStub = env.MACHINE_DO.getByName(callerMachineId);
+    const owner = await callerStub.linkedOwner(callerEnvironmentId);
+    if (!owner) return denied();
+
+    const rows = await userProfileStub(env, owner).machineList();
+    if (url.pathname === DOCKYARD_PEERS_PATH) {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      const described = await Promise.all(
+        rows
+          .filter((row) => !isCloudMachineId(row.id))
+          .map(async (row) => {
+            const desc = await env.MACHINE_DO.getByName(row.id).describe(owner);
+            return desc && desc.environmentId ? { row, desc } : null;
+          }),
+      );
+      const byEnvironmentId = new Map<
+        string,
+        {
+          readonly environmentId: string;
+          readonly label: string;
+          readonly online: boolean;
+          readonly access: string;
+          readonly linkedAt: string;
+          readonly lastSeenAt: string | null;
+        }
+      >();
+      for (const item of described) {
+        if (!item) continue;
+        const envId = item.desc.environmentId!;
+        if (envId === callerEnvironmentId) continue;
+        const candidate = {
+          environmentId: envId,
+          label: item.desc.label ?? envId,
+          online: item.desc.online,
+          access: item.desc.peerAccess ?? DEFAULT_CLOUD_PEER_ACCESS,
+          linkedAt: item.row.linked_at,
+          lastSeenAt: item.desc.lastSeenAt ?? null,
+        };
+        const existing = byEnvironmentId.get(envId);
+        if (!existing || (!existing.online && candidate.online)) {
+          byEnvironmentId.set(envId, candidate);
+        }
+      }
+      const peers = [...byEnvironmentId.values()].toSorted(
+        (left, right) =>
+          left.label.localeCompare(right.label) ||
+          left.environmentId.localeCompare(right.environmentId),
+      );
+      return json({ peers });
+    }
+
+    const match = /^\/_d7\/peers\/([^/]+)(\/.*)$/.exec(url.pathname);
+    if (!match) return missing();
+    const targetEnvironmentId = safeDecodePathSegment(match[1]!);
+    const subpath = match[2]!;
+    if (!targetEnvironmentId) return missing();
+    if (targetEnvironmentId === callerEnvironmentId) {
+      return Response.json({ error: "cannot_call_self" }, { status: 400 });
+    }
+
+    const [callerDesc, targetCandidates] = await Promise.all([
+      callerStub.describe(owner),
+      Promise.all(
+        rows
+          .filter((row) => !isCloudMachineId(row.id))
+          .map(async (row) => {
+            const desc = await env.MACHINE_DO.getByName(row.id).describe(owner);
+            return desc && desc.environmentId === targetEnvironmentId
+              ? { id: row.id, online: desc.online }
+              : null;
+          }),
+      ),
+    ]);
+    const matchingTargets = targetCandidates.filter(
+      (candidate): candidate is { readonly id: string; readonly online: boolean } =>
+        candidate !== null,
+    );
+    const target = matchingTargets.find((candidate) => candidate.online) ?? matchingTargets[0];
+    if (!target) {
+      return Response.json({ error: "peer_not_found" }, { status: 404 });
+    }
+    if (!target.online) {
+      return Response.json({ error: "peer_offline" }, { status: 503 });
+    }
+
+    const callerLabel = callerDesc?.label ?? callerEnvironmentId;
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.delete("Authorization");
+    forwardedHeaders.delete("Cookie");
+    forwardedHeaders.delete("Origin");
+    forwardedHeaders.set("X-D7-Owner-User-Id", owner);
+    forwardedHeaders.set("X-D7-Peer-Environment-Id", callerEnvironmentId);
+    forwardedHeaders.set("X-D7-Peer-Label", encodeURIComponent(callerLabel));
+    const forwardedInit: RequestInit & { duplex?: "half" } = {
+      method: request.method,
+      headers: forwardedHeaders,
+      ...(request.method !== "GET" && request.method !== "HEAD" && request.body !== null
+        ? { body: request.body, duplex: "half" as const }
+        : {}),
+    };
+    const forwarded = new Request(`https://peer.internal${subpath}${url.search}`, forwardedInit);
+    return env.MACHINE_DO.getByName(target.id).fetch(forwarded);
   }
   if (
     (url.pathname === DOCKYARD_THREADS_PATH || url.pathname === DOCKYARD_CALL_PATH) &&

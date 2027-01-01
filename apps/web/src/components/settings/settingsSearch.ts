@@ -1831,7 +1831,7 @@ const SETTINGS_ROWS = [
     title: msg("Linked environments"),
     to: "/settings/connections",
     targetId: "linked-environments",
-    searchTerms: [msg("link peer another machine vps agents work there handoff pairing code")],
+    searchTerms: [msg("link peer another machine vps agents work there handoff d7 cloud access")],
   },
   {
     id: "remote-environments",

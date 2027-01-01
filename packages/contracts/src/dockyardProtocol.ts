@@ -24,9 +24,27 @@ import {
   PullRequestState,
 } from "./pullRequest.ts";
 import { ThreadHold, ThreadHoldId } from "./threadHold.ts";
+import { CloudPeerAccess } from "./settings.ts";
 
 export const DOCKYARD_THREADS_PATH = "/_d7/threads";
 export const DOCKYARD_CALL_PATH = "/_d7/call";
+export const DOCKYARD_PEERS_PATH = "/_d7/peers";
+
+/** Another environment signed into the same Dockyard 7 account, reported by D7 Cloud. */
+export const DockyardPeerInfo = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  online: Schema.Boolean,
+  access: CloudPeerAccess,
+  linkedAt: IsoDateTime,
+  lastSeenAt: Schema.NullOr(IsoDateTime),
+});
+export type DockyardPeerInfo = typeof DockyardPeerInfo.Type;
+
+export const DockyardPeersResponse = Schema.Struct({
+  peers: Schema.Array(DockyardPeerInfo),
+});
+export type DockyardPeersResponse = typeof DockyardPeersResponse.Type;
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";

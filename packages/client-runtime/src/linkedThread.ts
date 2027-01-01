@@ -5,7 +5,6 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
-import type { PeerLinkClientPairingResult } from "@t3tools/contracts/peerLink";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -70,55 +69,6 @@ export function resolveLinkedThreadOpen(input: {
   return input.own === undefined ? "unavailable" : "direct";
 }
 
-export type LinkedEnvironmentConnection =
-  /** This client paired with the linked environment and saved it. */
-  | { readonly type: "connected" }
-  /** No address the linking environment knows answers from this device. */
-  | { readonly type: "unreachable"; readonly label: string }
-  /** The user pairs with a code of their own, in the add-environment flow, with this filled in. */
-  | { readonly type: "manual"; readonly label: string; readonly host: string | null };
-
-/**
- * Connects this client to a linked environment. The linking environment asks it for a one-time
- * pairing over a full-access link, and the client redeems that at an address it can reach itself.
- * Anything short of that leaves the user to pair by hand.
- */
-export async function connectLinkedEnvironment(options: {
-  readonly label: string;
-  /** Asks the linking environment for a pairing; null when it could not answer. */
-  readonly requestPairing: () => Promise<PeerLinkClientPairingResult | null>;
-  /** Whether an address answers this device as the linked environment. */
-  readonly reaches: (host: string) => Promise<boolean>;
-  /** Pairs at `host` with the one-time credential and saves the environment. */
-  readonly pair: (input: {
-    readonly host: string;
-    readonly pairingCode: string;
-  }) => Promise<boolean>;
-}): Promise<LinkedEnvironmentConnection> {
-  const pairing = await options.requestPairing();
-  if (pairing === null) return { type: "manual", label: options.label, host: null };
-  const { label, urls } = pairing;
-  // Asked together, taken in the linking environment's order of preference.
-  const probes = urls.map((url) =>
-    options.reaches(url).then(
-      (reached) => (reached ? url : null),
-      () => null,
-    ),
-  );
-  let host: string | null = null;
-  for (const probe of probes) {
-    host = await probe;
-    if (host !== null) break;
-  }
-  if (pairing.type === "unsupported") {
-    return { type: "manual", label, host: host ?? urls[0] ?? null };
-  }
-  if (host === null) return { type: "unreachable", label };
-  return (await options.pair({ host, pairingCode: pairing.credential }))
-    ? { type: "connected" }
-    : { type: "manual", label, host };
-}
-
 const hasStringField = <K extends string>(value: unknown, key: K): value is Record<K, string> =>
   typeof value === "object" &&
   value !== null &&
@@ -166,27 +116,26 @@ export function linkedThreadFailure(
     case "disabled":
       return {
         title: resolve(msg`Linked environments is off on ${{ via }}`),
-        // Older versions turn links off in Labs; newer ones only by policy, which names itself.
         detail:
           serverMessage ||
           resolve(
-            msg`Turn it on in ${{ via }}'s Settings → Labs to read threads on the machines it links to.`,
+            msg`Turn on Dockyard 7 peer access in ${{ via }}'s Settings → Environments to read threads on your other machines.`,
           ),
         retryable,
       };
     case "unknown_link":
       return {
-        title: resolve(msg`${{ via }} is no longer linked to ${{ label }}`),
+        title: resolve(msg`${{ label }} is not on ${{ via }}'s Dockyard 7 account`),
         detail: resolve(
-          msg`Link it again in ${{ via }}'s Settings → Connections to read its threads from here.`,
+          msg`Sign both ${{ via }} and ${{ label }} into the same Dockyard 7 account to read threads across machines.`,
         ),
         retryable,
       };
     case "expired":
       return {
-        title: resolve(msg`The link from ${{ via }} to ${{ label }} expired`),
+        title: resolve(msg`${{ via }} could not reach ${{ label }}`),
         detail: resolve(
-          msg`Link it again in ${{ via }}'s Settings → Connections with a new pairing code.`,
+          msg`Sign both machines into the same Dockyard 7 account in Settings → Environments.`,
         ),
         retryable,
       };

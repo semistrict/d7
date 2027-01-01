@@ -876,6 +876,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           lastSeenAt: new Date().toISOString(),
           protocol: DOCKYARD_PROTOCOL_VERSION,
           statusSeq: 1,
+          peerAccess: "off" as const,
         }
       : null;
   }

@@ -23,7 +23,6 @@ import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -38,7 +37,6 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import {
@@ -58,6 +56,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as DockyardPeerAuth from "./DockyardPeerAuth.ts";
 import * as LinkThreadHttp from "./linkThreadHttp.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -246,13 +245,17 @@ it.effect("tells the client when the linked environment closes the stream", () =
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("serves a thread only to a link's own session", () =>
+it.effect("serves a thread only to authenticated D7 Cloud peers", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const b = yield* serveBox();
       const a = yield* makeLaptop;
       yield* linkTo(a.links, b);
-      const linkBearer = `Bearer ${(yield* a.links.resolve(box.environmentId)).token}`;
+      const peerHeaders = {
+        [DockyardPeerAuth.DOCKYARD_PEER_SECRET_HEADER]: b.peerAuth.secret,
+        [DockyardPeerAuth.DOCKYARD_PEER_ENV_ID_HEADER]: laptop.environmentId,
+        [DockyardPeerAuth.DOCKYARD_PEER_LABEL_HEADER]: encodeURIComponent(laptop.label),
+      };
       const agent = yield* b.auth.issueMcpClientSession({
         label: "ChatGPT",
         access: "full-access",
@@ -271,11 +274,12 @@ it.effect("serves a thread only to a link's own session", () =>
 
       expect(yield* statusOf({})).toBe(401);
       // An outside agent's session reads through `/mcp`, never here.
-      expect(yield* statusOf({ authorization: `Bearer ${agent.token}` })).toBe(403);
-      // A browser page never holds a link's token, so no page's request is served.
-      expect(yield* statusOf({ authorization: linkBearer, origin: "https://app.t3.codes" })).toBe(
-        403,
-      );
+      expect(yield* statusOf({ authorization: `Bearer ${agent.token}` })).toBe(401);
+      // A browser page never holds a D7 peer secret, and browser origins are rejected.
+      expect(yield* statusOf({ ...peerHeaders, origin: "https://app.t3.codes" })).toBe(403);
+      // Turning off inbound peer access rejects D7 peer requests with 403.
+      yield* b.setAccess("off");
+      expect(yield* statusOf(peerHeaders)).toBe(403);
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, FetchHttpClient.layer))),
 );
@@ -286,7 +290,6 @@ it.effect("tells a client why a linked environment's thread cannot be read", () 
       const b = yield* serveBox();
       const a = yield* makeLaptop;
       yield* linkTo(a.links, b);
-      const session = (yield* b.linkedSessions)[0]!.sessionId;
       const reasonOf = (target: Partial<typeof input> = {}) =>
         a.relay.subscribe({ ...input, ...target }).pipe(
           Stream.runHead,
@@ -309,13 +312,8 @@ it.effect("tells a client why a linked environment's thread cannot be read", () 
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       yield* Ref.set(b.descriptor, box);
 
-      yield* b.auth.revokeSession(session);
+      yield* b.setAccess("off");
       expect(yield* reasonOf()).toEqual({ reason: "rejected", label: "Box" });
-
-      yield* Ref.set(b.bearers, []);
-      yield* TestClock.adjust(Duration.days(31));
-      expect(yield* reasonOf()).toEqual({ reason: "expired", label: "Box" });
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

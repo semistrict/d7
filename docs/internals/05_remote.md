@@ -7,14 +7,20 @@ across competing initializers.
 
 ## Peer links
 
-- [Peer calls](../../apps/server/src/peer/PeerLinks.ts) intersect `T3-Mode-Limit` with the target's grant.
-  Namespace retry keys by caller because callers share one target session.
+- Environments signed into the same Dockyard 7 account discover and reach each other automatically
+  through D7 Cloud (`/_d7/peers` and `/_d7/peers/:environmentId/*`), without direct peer URLs,
+  Tailscale, or pairing codes.
+- `MachineDO` verifies both machines belong to the same owner before forwarding `peer-http` or
+  `peer-stream-open` over the target's authenticated `host` WebSocket. `DockyardMachine` injects a
+  process-local loopback secret (`DockyardPeerAuth`), and the target enforces its local
+  `cloudPeerAccess` setting (`full-access` by default, or `off`) capped by `ManagedPolicy`.
+- [Peer calls](../../apps/server/src/peer/PeerLinks.ts) intersect `T3-Mode-Limit` with the target's
+  `cloudPeerAccess` ceiling. Namespace retry keys by caller because callers share one target session.
 - Below Full access, preserve [linkOrigin](../../apps/server/src/mcp/linkOrigin.ts) through forks,
   children and spawns. Only same-origin threads may be changed. No project, settings, schedule
   or link changes. Skip setup and layout commands. Refuse launches requiring a layout.
   Even Full access needs [layout approval](04_environment-auth.md#non-standard-principals).
-- Keep thread relay read-only. Only Full access can mint client pairing on the target.
-  Enforce it there. Keep pairing human-triggered and check every delegated scope for new links.
+- Keep thread relay read-only.
 
 ## Route traps
 
