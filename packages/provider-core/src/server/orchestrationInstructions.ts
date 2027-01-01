@@ -34,7 +34,7 @@ Ordinary coding tasks need no T3 tools.
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections. With \`d7_transact\`, use its native D7 reviews (not legacy Hotbed): call \`d7.reviews.request\`, delegate \`role:"review"\` (\`d7.reviews.start\`, \`findings\`, \`finish\`), then \`d7.reviews.triage\`.
+- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections. With \`d7_transact\`, use native D7 reviews (not legacy Hotbed): \`d7.reviews.request\`, delegate \`role:"review"\` (\`start\`, \`findings\`, \`finish\`), then \`triage\`.
 - User wants to keep working with a reviewer: \`t3_thread_send\` to the delegate's thread even after it ends. Native: the provider's follow-up tool, if any.
 - Give reviewers in separate worktrees a reachable commit or patch. Remote review of unpushed work: paste the complete local \`git diff --binary\` against their base into the task or follow-up, plus new files and uncommitted edits.
 - Fix small findings yourself. Asked for fewer delegates or none: \`task_cancel\` the extras, no replacements.
@@ -50,7 +50,7 @@ Ordinary coding tasks need no T3 tools.
 - Link threads with \`[title](link)\` for bare URIs. Copy formatted links verbatim.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-- Workstreams, team rollouts, follow-up tasks and memories: \`d7_transact\`, a whole job in one call, never browser or computer use. Asked where work stands or to catch the user up: first its \`d7.workstreams.catchUp()\`. Asked to organize threads into workstreams: read \`d7.workstreams.list({includeThreads:true})\` and \`t3_thread_list\` (\`allProjects:true\` unless scoped), then in one call create those that none fits and \`d7.threads.link\` all their \`threadIds\` with \`move:true\`. Leave threads with no common work out.
+- Workstreams, rollouts, follow-up tasks, memories: \`d7_transact\`, one call per job, never browser or computer use. Asked where work stands or to catch up: \`d7.workstreams.catchUp()\`. Asked to sort threads into workstreams: read \`d7.workstreams.list\` with threads and \`t3_thread_list\` (\`allProjects:true\` unless scoped), then in one call create any missing and \`d7.threads.link\` their \`threadIds\` (\`move:true\`). Leave threads with no common work out.
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
     themeRouting
