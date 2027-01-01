@@ -46,17 +46,6 @@ export function TaskProvenanceBadge({
       data-task-provenance-badge="true"
       className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground"
     >
-      {provenance.filedByKind === "agent" && provenance.agent ? (
-        <Badge variant="info" size="sm">
-          <BotIcon />
-          <span>{formatAgentModelSummary(provenance.agent)}</span>
-        </Badge>
-      ) : (
-        <Badge variant="secondary" size="sm">
-          <UserIcon />
-          <span>{provenance.controllingUserDisplayName}</span>
-        </Badge>
-      )}
       {provenance.filedByKind === "agent" ? (
         <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
           <DockyardMemberAvatar
@@ -67,7 +56,12 @@ export function TaskProvenanceBadge({
           />
           <span className="max-w-28 truncate">{provenance.controllingUserDisplayName}</span>
         </span>
-      ) : null}
+      ) : (
+        <Badge variant="secondary" size="sm">
+          <UserIcon />
+          <span>{provenance.controllingUserDisplayName}</span>
+        </Badge>
+      )}
       {primaryCheckout?.repoFullName ? (
         <span className="max-w-36 truncate font-mono text-2xs text-muted-foreground">
           {primaryCheckout.repoFullName}

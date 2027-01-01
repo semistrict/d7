@@ -327,17 +327,36 @@ function OrgHubPickupTaskRow({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          type="button"
-          size="xs"
-          variant={isReady || !task.item.claim ? "default" : "outline"}
-          disabled={isBeginningAny}
-          aria-busy={isBeginning}
-          onClick={() => void onBegin(task)}
-        >
-          {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
-          <T>Begin</T>
-        </Button>
+        {task.item.claim?.linkedEnvironmentId && task.item.claim.linkedThreadId ? (
+          <Button
+            size="xs"
+            variant="outline"
+            render={
+              <Link
+                to="/$environmentId/$threadId"
+                params={{
+                  environmentId: task.item.claim.linkedEnvironmentId,
+                  threadId: task.item.claim.linkedThreadId,
+                }}
+              />
+            }
+          >
+            <MessageSquareIcon />
+            <T>Open thread</T>
+          </Button>
+        ) : task.item.status !== "in_progress" && task.item.status !== "review" ? (
+          <Button
+            type="button"
+            size="xs"
+            variant={isReady || !task.item.claim ? "default" : "outline"}
+            disabled={isBeginningAny}
+            aria-busy={isBeginning}
+            onClick={() => void onBegin(task)}
+          >
+            {isBeginning ? <Spinner size="xs" /> : <PlayIcon />}
+            <T>Begin</T>
+          </Button>
+        ) : null}
       </div>
     </div>
   );

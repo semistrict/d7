@@ -136,12 +136,13 @@ export const makeWorkstreamOperations = (
   > {
     switch (input.action) {
       case "claim": {
+        const targetThreadId = input.threadId ?? caller.threadId;
         const thread =
-          caller.threadId === undefined ? null : yield* client.describeThread(caller.threadId);
+          targetThreadId === undefined ? null : yield* client.describeThread(targetThreadId);
         return [
           "claim",
           {
-            linkedThreadId: thread?.threadId ?? null,
+            linkedThreadId: targetThreadId ?? null,
             linkedEnvironmentId: thread?.environmentId ?? null,
             ...(input.takeOver === undefined ? {} : { forceTakeover: input.takeOver }),
           },

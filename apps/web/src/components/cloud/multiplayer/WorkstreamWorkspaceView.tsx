@@ -170,6 +170,7 @@ import {
   type OrgPresencePeer,
   type UninvitedMentionCandidate,
   type WorkstreamItemRecord,
+  type WorkstreamLinkedThread,
   type WorkstreamStatus,
   type WorkstreamSummary,
   type WorkstreamTaskPriority,
@@ -862,6 +863,8 @@ interface WorkstreamTaskRowProps {
   readonly workstream: WorkstreamSummary;
   readonly item: WorkstreamItemRecord;
   readonly allTasks: ReadonlyArray<WorkstreamItemRecord>;
+  readonly linkedThreadsById: ReadonlyMap<string, WorkstreamLinkedThread>;
+  readonly assignableThreads: ReadonlyArray<WorkstreamLinkedThread>;
   readonly suggestedTags: ReadonlyArray<string>;
   readonly localProjectRepos: ReadonlyArray<string>;
   readonly activeFilterTagsLower: ReadonlySet<string>;
@@ -887,6 +890,8 @@ function WorkstreamTaskRow({
   workstream,
   item,
   allTasks,
+  linkedThreadsById,
+  assignableThreads,
   suggestedTags,
   localProjectRepos,
   activeFilterTagsLower,
@@ -956,8 +961,28 @@ function WorkstreamTaskRow({
   const claim = item.claim ?? null;
   const canReleaseClaim =
     claim !== null && (isAdmin || (currentUserId !== null && claim.userId === currentUserId));
+  const linkedThreadId = claim?.linkedThreadId ?? null;
+  const linkedThread = linkedThreadId ? (linkedThreadsById.get(linkedThreadId) ?? null) : null;
+  const linkedEnvironmentId = claim?.linkedEnvironmentId ?? linkedThread?.environmentId ?? null;
+  const canOpenLinkedThread =
+    linkedThreadId !== null && linkedEnvironmentId !== null && linkedThread?.myRole !== "none";
+  const linkedThreadTitle = linkedThread?.title?.trim() || null;
+  const linkedThreadStatus = linkedThread?.report?.status ?? null;
+  const canStartThread = status === "todo" && !canOpenLinkedThread;
+  const canLinkWorkingThread =
+    !isDone &&
+    assignableThreads.length > 0 &&
+    (!claim || (currentUserId !== null && claim.userId === currentUserId));
   const hasSchedule = schedule !== null && schedule.state !== "none";
   const canSnooze = !isDone && (schedule?.state === "ready" || schedule?.state === "scheduled");
+  const hasTaskLifecycleMenuItems =
+    !isDone &&
+    (!canStartThread ||
+      canLinkWorkingThread ||
+      !claim ||
+      canReleaseClaim ||
+      canSnooze ||
+      hasSchedule);
 
   const handleComplete = async () => {
     if (isMutating || isDone || isOptimistic) return;
@@ -1169,10 +1194,19 @@ function WorkstreamTaskRow({
     });
   };
 
-  const handleClaim = async () => {
+  const handleClaim = async (thread?: WorkstreamLinkedThread) => {
     if (isMutating || isDone) return;
     await runItemMutation(item.id, async () => {
-      const result = await claimWorkstreamTask(workstreamId, item.id);
+      const result = await claimWorkstreamTask(
+        workstreamId,
+        item.id,
+        thread
+          ? {
+              linkedThreadId: thread.threadId,
+              linkedEnvironmentId: thread.environmentId,
+            }
+          : undefined,
+      );
       if (!result.ok) {
         if (result.conflict || result.status === 409) {
           const claimer = result.claim?.displayName;
@@ -1188,7 +1222,7 @@ function WorkstreamTaskRow({
         }
         toastManager.add({
           type: "error",
-          title: gt`Could not claim task`,
+          title: thread ? gt`Could not link thread` : gt`Could not claim task`,
           description: result.error,
         });
         return;
@@ -1358,19 +1392,6 @@ function WorkstreamTaskRow({
                   <T>Runbook</T>
                 </Badge>
               ) : null}
-              {claim?.linkedEnvironmentId && claim.linkedThreadId ? (
-                <Link
-                  to="/$environmentId/$threadId"
-                  params={{
-                    environmentId: claim.linkedEnvironmentId,
-                    threadId: claim.linkedThreadId,
-                  }}
-                  className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-3xs font-medium text-primary hover:bg-accent"
-                >
-                  <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
-                  <T>Open thread</T>
-                </Link>
-              ) : null}
             </div>
             {item.body ? (
               <WorkstreamMarkdown
@@ -1422,7 +1443,7 @@ function WorkstreamTaskRow({
               <TaskProvenanceDetails provenance={item.provenance} compact />
             ) : null}
             {claim ? (
-              <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                 <DockyardMemberAvatar
                   displayName={claim.displayName}
                   avatarUrl={claim.avatarUrl}
@@ -1434,12 +1455,60 @@ function WorkstreamTaskRow({
                     Claimed by <Var>{claim.displayName}</Var>
                   </T>
                 </span>
+                {canOpenLinkedThread && (linkedThreadTitle || isDone) ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={{
+                        environmentId: linkedEnvironmentId,
+                        threadId: linkedThreadId,
+                      }}
+                      data-task-claim-thread-link={item.id}
+                      className="inline-flex min-w-0 max-w-72 items-center gap-1 font-medium text-primary hover:underline"
+                    >
+                      <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
+                      <span className="truncate">{linkedThreadTitle ?? gt`Open thread`}</span>
+                    </Link>
+                  </>
+                ) : null}
               </div>
             ) : null}
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 sm:flex-nowrap">
-          {!isDone ? (
+          {!isDone && canOpenLinkedThread ? (
+            <SharedTooltipTrigger
+              label={
+                linkedThreadTitle
+                  ? gt`Open thread: ${{ title: linkedThreadTitle }}`
+                  : gt`Open working thread`
+              }
+              render={
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-task-open-thread-button={item.id}
+                  render={
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={{
+                        environmentId: linkedEnvironmentId,
+                        threadId: linkedThreadId,
+                      }}
+                    />
+                  }
+                >
+                  {linkedThreadStatus === "working" ? (
+                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-info" />
+                  ) : (
+                    <MessageSquareIcon />
+                  )}
+                  <T>Open thread</T>
+                </Button>
+              }
+            />
+          ) : canStartThread ? (
             <SharedTooltipTrigger
               label={<T>Start thread for this task</T>}
               render={
@@ -1620,6 +1689,49 @@ function WorkstreamTaskRow({
                 <T>Copy Markdown link</T>
               </MenuItem>
               <MenuSeparator />
+              {!isDone && !canStartThread ? (
+                <MenuItem
+                  disabled={rowDisabled || isBeginningAny || blocked}
+                  onClick={() => void onBeginTask(toOrgPickupableTask(workstream, item))}
+                >
+                  <PlayIcon />
+                  <T>Start new thread</T>
+                </MenuItem>
+              ) : null}
+              {canLinkWorkingThread ? (
+                <MenuSub>
+                  <MenuSubTrigger disabled={rowDisabled || blocked}>
+                    <MessageSquareIcon />
+                    <T>Link working thread</T>
+                  </MenuSubTrigger>
+                  <MenuSubPopup>
+                    {assignableThreads.map((thread) => {
+                      const isCurrent = linkedThreadId === thread.threadId;
+                      return (
+                        <MenuItem
+                          key={thread.threadId}
+                          disabled={rowDisabled || isCurrent}
+                          onClick={() => void handleClaim(thread)}
+                        >
+                          {isCurrent ? (
+                            <CheckIcon />
+                          ) : thread.report?.status === "working" ? (
+                            <span
+                              aria-hidden="true"
+                              className="size-1.5 shrink-0 rounded-full bg-info"
+                            />
+                          ) : (
+                            <MessageSquareIcon />
+                          )}
+                          <span className="max-w-56 truncate">
+                            {thread.title?.trim() || thread.threadId}
+                          </span>
+                        </MenuItem>
+                      );
+                    })}
+                  </MenuSubPopup>
+                </MenuSub>
+              ) : null}
               {!isDone && !claim ? (
                 <MenuItem disabled={blocked} onClick={() => void handleClaim()}>
                   <HandIcon />
@@ -1651,7 +1763,7 @@ function WorkstreamTaskRow({
               ) : null}
               {!isDone && onMoveOrder && activeOrderCount > 1 && activeOrderIndex !== undefined ? (
                 <>
-                  {!claim || canReleaseClaim || canSnooze || hasSchedule ? <MenuSeparator /> : null}
+                  {hasTaskLifecycleMenuItems ? <MenuSeparator /> : null}
                   {activeOrderIndex > 0 ? (
                     <>
                       <MenuItem onClick={() => onMoveOrder("top")}>
@@ -1679,11 +1791,7 @@ function WorkstreamTaskRow({
                 </>
               ) : null}
               {!isDone &&
-              (!claim ||
-                canReleaseClaim ||
-                canSnooze ||
-                hasSchedule ||
-                (onMoveOrder !== undefined && activeOrderCount > 1)) ? (
+              (hasTaskLifecycleMenuItems || (onMoveOrder !== undefined && activeOrderCount > 1)) ? (
                 <MenuSeparator />
               ) : null}
               <MenuItem variant="destructive" onClick={() => void handleDelete()}>
@@ -2152,6 +2260,19 @@ export function WorkstreamWorkspaceView({
       : activeCoordinatorThreadId !== null
         ? (linkedThreads.find((thread) => thread.threadId === activeCoordinatorThreadId) ?? null)
         : null;
+  const linkedThreadsById = new Map<string, WorkstreamLinkedThread>();
+  for (const thread of linkedThreads) {
+    linkedThreadsById.set(thread.threadId, thread);
+  }
+  if (coordinatorThread && !linkedThreadsById.has(coordinatorThread.threadId)) {
+    linkedThreadsById.set(coordinatorThread.threadId, coordinatorThread);
+  }
+  const assignableTaskThreads = memberThreads.filter(
+    (thread) =>
+      thread.myRole !== "none" &&
+      thread.report?.status !== "deleted" &&
+      thread.report?.status !== "archived",
+  );
 
   const tasks = items.filter((item) => item.kind === "task" && item.filingState !== "pending");
   const selectableUpstreamTasks = tasks.filter((item) => !isOptimisticWorkstreamItemId(item.id));
@@ -4407,6 +4528,8 @@ export function WorkstreamWorkspaceView({
                                         workstream={workstream}
                                         item={item}
                                         allTasks={tasks}
+                                        linkedThreadsById={linkedThreadsById}
+                                        assignableThreads={assignableTaskThreads}
                                         suggestedTags={suggestedWorkstreamTags}
                                         localProjectRepos={localRepoSlugs}
                                         activeFilterTagsLower={selectedTaskTagsLower}
@@ -4463,6 +4586,8 @@ export function WorkstreamWorkspaceView({
                                                   workstream={workstream}
                                                   item={item}
                                                   allTasks={tasks}
+                                                  linkedThreadsById={linkedThreadsById}
+                                                  assignableThreads={assignableTaskThreads}
                                                   suggestedTags={suggestedWorkstreamTags}
                                                   localProjectRepos={localRepoSlugs}
                                                   activeFilterTagsLower={selectedTaskTagsLower}
@@ -4571,6 +4696,8 @@ export function WorkstreamWorkspaceView({
                                                 workstream={workstream}
                                                 item={item}
                                                 allTasks={tasks}
+                                                linkedThreadsById={linkedThreadsById}
+                                                assignableThreads={assignableTaskThreads}
                                                 suggestedTags={suggestedWorkstreamTags}
                                                 localProjectRepos={localRepoSlugs}
                                                 activeFilterTagsLower={selectedTaskTagsLower}

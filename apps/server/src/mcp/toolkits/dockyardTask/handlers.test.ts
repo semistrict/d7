@@ -1438,6 +1438,75 @@ it.effect(
     }),
 );
 
+it.effect("d7_task_action claim forwards an explicit threadId for another working thread", () =>
+  Effect.gen(function* () {
+    const http = makeMockHttpClient(() => ({ status: 200, body: { item: { id: "wsi_1" } } }));
+    const codexInstanceId = ProviderInstanceId.make("codex");
+    const threadShell = makeThreadShell({
+      providerInstanceId: codexInstanceId,
+      modelSelection: {
+        instanceId: codexInstanceId,
+        model: "gpt-6.3-astra",
+      },
+    });
+    const localWorkerId = ThreadId.make("local-worker-thread");
+    const localWorkerShell = makeThreadShell({
+      id: localWorkerId,
+      providerInstanceId: codexInstanceId,
+      modelSelection: {
+        instanceId: codexInstanceId,
+        model: "gpt-6.3-astra",
+      },
+    });
+    const gitLayer = makeGitDriverLayer(() => ({ exitCode: 128, stdout: "" }));
+    const layer = makeHandlerTestLayer({
+      credentials: makeCredentials(),
+      httpLayer: http.layer,
+      threadShell,
+      otherThreads: [localWorkerShell],
+      gitLayer,
+      scope: {
+        thread: {
+          threadId: TEST_THREAD_ID,
+          providerSessionId: "provider-session-1",
+          providerInstanceId: codexInstanceId,
+        },
+      },
+    });
+
+    yield* Effect.gen(function* () {
+      yield* callTool("d7_task_action", {
+        workstreamId: "ws_sec",
+        itemId: "wsi_1",
+        action: "claim",
+        threadId: localWorkerId,
+      });
+      yield* callTool("d7_task_action", {
+        workstreamId: "ws_sec",
+        itemId: "wsi_2",
+        action: "claim",
+        threadId: ThreadId.make("remote-worker-thread"),
+      });
+    }).pipe(Effect.provide(layer));
+
+    expect(http.requests).toHaveLength(2);
+    expect(new URL(http.requests[0]!.url).pathname).toBe(
+      "/api/dockyard/workstreams/ws_sec/items/wsi_1/claim",
+    );
+    expect(http.requests[0]?.body).toEqual({
+      linkedThreadId: "local-worker-thread",
+      linkedEnvironmentId: TEST_ENV_ID,
+    });
+    expect(new URL(http.requests[1]!.url).pathname).toBe(
+      "/api/dockyard/workstreams/ws_sec/items/wsi_2/claim",
+    );
+    expect(http.requests[1]?.body).toEqual({
+      linkedThreadId: "remote-worker-thread",
+      linkedEnvironmentId: null,
+    });
+  }),
+);
+
 it.effect(
   "forwards coordinatorModelSelection through d7_create_workstream and d7_update_workstream",
   () =>
