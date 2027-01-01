@@ -132,6 +132,8 @@ const T3_MCP_SERVER_ALIASES = new Set([
   "t3-code-direct",
   "t3_code_direct",
 ]);
+// Shared Antigravity processes disambiguate each session's `t3-code` server as `t3-code_<8hex>`.
+const T3_MCP_HASHED_SERVER_PATTERN = /^t3[-_]?code_[0-9a-f]{8}$/i;
 
 // `server: null` removes the server, so that call reads as a removal.
 const MCP_SERVER_REMOVE = tool(
@@ -657,22 +659,21 @@ function parseT3McpToolName(value: string): string | null {
   const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
   if (mcpMatch?.groups) {
     const { server, tool } = mcpMatch.groups;
-    return server !== undefined &&
-      tool !== undefined &&
-      T3_MCP_SERVER_ALIASES.has(server.toLowerCase())
-      ? tool
-      : null;
+    return server !== undefined && tool !== undefined && isT3McpServerName(server) ? tool : null;
   }
 
-  const namespaceMatch =
-    /^(?<server>t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
+  const namespaceMatch = /^(?<server>[^\s.:/]+)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(label);
+  if (namespaceMatch?.groups) {
+    const { server, tool } = namespaceMatch.groups;
+    if (server !== undefined && tool !== undefined && isT3McpServerName(server)) {
+      return tool;
+    }
+  }
+
+  const prefixed =
+    /^(?:Run(?:ning)?\s+)?(?:mcp[-_]{1,2})?t3[-_ ]?code(?:_[0-9a-f]{8})?(?:__|[-_.:/ ])(?<tool>.+?)\??$/i.exec(
       label,
     );
-  if (namespaceMatch?.groups) {
-    return namespaceMatch.groups.tool ?? null;
-  }
-
-  const prefixed = /^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(label);
   const candidate = prefixed?.groups?.tool ?? label;
   if (Object.hasOwn(T3_MCP_TOOLS, candidate)) return candidate;
   // OpenCode 2 thread prefixes can contain underscores; choose the longest known tool-name suffix.
@@ -685,7 +686,9 @@ function parseT3McpToolName(value: string): string | null {
 }
 
 export function isT3McpServerName(server: string): boolean {
-  return T3_MCP_SERVER_ALIASES.has(server.toLowerCase());
+  return (
+    T3_MCP_SERVER_ALIASES.has(server.toLowerCase()) || T3_MCP_HASHED_SERVER_PATTERN.test(server)
+  );
 }
 
 export function resolveT3McpToolId(toolName: string | null | undefined): string | null {
