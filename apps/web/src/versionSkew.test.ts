@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const branding = vi.hoisted(() => ({ APP_VERSION: "0.0.34" }));
 vi.mock("./branding", () => branding);
-import { manualServerUpdateCommand, resolveVersionMismatch } from "./versionSkew";
+import {
+  manualServerUpdateCommand,
+  resolveServerConfigVersionMismatch,
+  resolveVersionMismatch,
+} from "./versionSkew";
 
 const MISMATCH_HINT = "Version mismatch. Try syncing the client and server to the same D7 version.";
 
@@ -58,4 +62,15 @@ describe("versionSkew", () => {
       });
     },
   );
+
+  it("ignores version skew for cloud-managed environments", () => {
+    expect(
+      resolveServerConfigVersionMismatch({
+        environment: {
+          serverVersion: "0.0.0-cloud-do",
+          capabilities: { repositoryIdentity: true, cloudManaged: true },
+        },
+      } as Parameters<typeof resolveServerConfigVersionMismatch>[0]),
+    ).toBeNull();
+  });
 });

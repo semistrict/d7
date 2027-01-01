@@ -577,6 +577,7 @@ export function makeCloudDoEnvironmentDescriptor(
       connectionProbe: true,
       accessTokenRenewal: true,
       worktreeLaunchWithoutBaseRef: true,
+      cloudManaged: true,
     },
   };
 }

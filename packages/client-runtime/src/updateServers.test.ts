@@ -6,9 +6,12 @@ import { updateServers, updateServersResultText, type UpdatableMachine } from ".
 function machine(
   id: string,
   serverVersion: string,
-  overrides: Partial<UpdatableMachine> & { readonly selfUpdate?: "boot-service" | null } = {},
+  overrides: Partial<UpdatableMachine> & {
+    readonly selfUpdate?: "boot-service" | null;
+    readonly cloudManaged?: boolean;
+  } = {},
 ): UpdatableMachine {
-  const { selfUpdate = "boot-service", ...rest } = overrides;
+  const { selfUpdate = "boot-service", cloudManaged = false, ...rest } = overrides;
   return {
     environmentId: EnvironmentId.make(id),
     label: id,
@@ -18,6 +21,7 @@ function machine(
         capabilities: {
           repositoryIdentity: true,
           ...(selfUpdate === null ? {} : { serverSelfUpdate: selfUpdate }),
+          ...(cloudManaged ? { cloudManaged: true } : {}),
         },
       } as NonNullable<UpdatableMachine["serverConfig"]>["environment"],
     },
@@ -43,6 +47,7 @@ describe("updateServers", () => {
         machine("current", "2.1.0"),
         machine("offline", "2.0.0", { connected: false }),
         machine("manual", "2.0.0", { selfUpdate: null }),
+        machine("cloud-do", "0.0.0-cloud-do", { selfUpdate: null, cloudManaged: true }),
         machine("viewer", "2.0.0", { canMaintain: false }),
         machine("fails", "2.0.0"),
         machine("raced", "2.0.0"),

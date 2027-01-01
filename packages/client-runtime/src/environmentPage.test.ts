@@ -61,4 +61,15 @@ it("offers an update only where the server can take it, and always asks for one 
     "required",
   );
   expect(view({ config: null, connected: false, outdated: true }).offer?.kind).toBe("install");
+  // Cloud-managed environments are updated by Dockyard Cloud, not by the client.
+  expect(
+    view({
+      config: {
+        environment: {
+          serverVersion: "0.0.0-cloud-do",
+          capabilities: { cloudManaged: true },
+        },
+      } as unknown as ServerConfig,
+    }),
+  ).toEqual({ version: null, note: null, offer: null });
 });

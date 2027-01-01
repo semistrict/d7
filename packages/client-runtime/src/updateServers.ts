@@ -160,7 +160,13 @@ export async function findServerUpdates(
   await Promise.all(
     machines.map(async (machine) => {
       const version = machine.serverConfig?.environment.serverVersion;
-      if (!machine.connected || version === undefined) return;
+      if (
+        !machine.connected ||
+        version === undefined ||
+        machine.serverConfig?.environment.capabilities.cloudManaged === true
+      ) {
+        return;
+      }
       const lookup = lookups.get(version) ?? steps.findUpdate(version);
       lookups.set(version, lookup);
       const { environmentId, label } = machine;
@@ -184,7 +190,9 @@ export async function findServerUpdates(
 export const serverUpdatesKey = (machines: ReadonlyArray<UpdatableMachine>): string =>
   JSON.stringify(
     machines.flatMap(({ environmentId, connected, canMaintain, serverConfig, updateState }) =>
-      connected && serverConfig !== null
+      connected &&
+      serverConfig !== null &&
+      serverConfig.environment.capabilities.cloudManaged !== true
         ? [
             [
               environmentId,
