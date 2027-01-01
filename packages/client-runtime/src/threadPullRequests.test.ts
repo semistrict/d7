@@ -9,6 +9,7 @@ import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   applyThreadPullRequestLinkUpdate,
   findLinkedThreadsForPullRequest,
+  pullRequestPreviewLinks,
   mergePullRequestLinkedThreads,
   isBranchPullRequestLinkedElsewhere,
   legacyThreadPullRequestKey,
@@ -607,4 +608,70 @@ describe("findLinkedThreadsForPullRequest and mergePullRequestLinkedThreads", ()
       "env-b:thr-other-env",
     ]);
   });
+});
+
+it("shows each PR destination once and respects live membership, access and hidden tags", () => {
+  const environmentId = EnvironmentId.make("local");
+  const id = ThreadId.make("thread");
+  const pr = link(42);
+  const workstream = {
+    id: "ws",
+    title: "Recovery",
+    status: "active",
+    goal: "",
+    teamId: null,
+    teamSlug: null,
+  } as const;
+  const thread = {
+    threadId: "remote",
+    environmentId: "other",
+    title: "Remote",
+    branch: null,
+    report: {
+      status: "working",
+      finishedAt: null,
+      recap: null,
+      pullRequests: [
+        { ...pr, title: null, state: null, isDraft: false, checks: null, review: null },
+      ],
+    },
+  } as const;
+  const input = {
+    url: pr.url,
+    environmentId,
+    hiding: false,
+    shells: [{ id, environmentId, title: "Local", pullRequests: [pr] }],
+    linkedThreads: [{ id, title: "Local" }],
+    workstreams: [workstream],
+    members: new Map([["ws", new Set([id, "remote"])]]),
+    authoritative: true,
+    access: new Map(),
+    details: new Map([
+      [
+        "ws",
+        {
+          loading: false,
+          error: null,
+          detail: {
+            workstream,
+            items: [],
+            threads: [thread],
+          },
+        },
+      ],
+    ]),
+  };
+  const links = pullRequestPreviewLinks(input);
+  expect(links.threads.map((row) => row.title)).toEqual(["Local", "Remote"]);
+  expect([...links.workstreams.values()]).toEqual(["Recovery"]);
+  expect(
+    pullRequestPreviewLinks({ ...input, hiding: true }).threads.map((row) => row.title),
+  ).toEqual(["Local"]);
+  expect(pullRequestPreviewLinks({ ...input, members: new Map() }).workstreams.size).toBe(0);
+  expect(
+    pullRequestPreviewLinks({
+      ...input,
+      access: new Map([["remote", { myRole: "none" }]]),
+    }).threads.map((row) => row.title),
+  ).toEqual(["Local"]);
 });

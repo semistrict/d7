@@ -10,6 +10,9 @@ import {
   type ThreadPullRequestBadge,
 } from "@t3tools/source-control-core/shared/threadPullRequests";
 
+import type { WorkstreamDetailState } from "./workstreamCache.ts";
+import type { WorkstreamSummary } from "./workstreams.ts";
+import type { SharedThreadLike } from "./sharedThreads.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 import { threadKey } from "./state/entities.ts";
 
@@ -454,4 +457,78 @@ export function mergePullRequestLinkedThreads(
     merged.push(candidate);
   }
   return merged;
+}
+
+/** Live workstream membership supersedes cached reports and thread access snapshots. */
+export function pullRequestPreviewLinks(input: {
+  readonly url: string;
+  readonly environmentId: EnvironmentId;
+  readonly shells: ReadonlyArray<PullRequestThreadCandidate>;
+  readonly linkedThreads: ReadonlyArray<{ readonly id: ThreadId; readonly title: string | null }>;
+  readonly hiding: boolean;
+  readonly workstreams: ReadonlyArray<Pick<WorkstreamSummary, "id" | "title" | "coordinator">>;
+  readonly details: ReadonlyMap<string, WorkstreamDetailState>;
+  readonly members: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly authoritative: boolean;
+  readonly access: ReadonlyMap<
+    string,
+    Pick<SharedThreadLike, "myRole" | "linkedWorkstreams"> | null
+  >;
+}) {
+  const local = findLinkedThreadsForPullRequest(input.shells, input);
+  const reported: PullRequestLinkedThreadMatch[] = input.linkedThreads.map(({ id, title }) => ({
+    threadId: id,
+    title: title?.trim() || id,
+    environmentId: input.environmentId,
+  }));
+  const target = sourceControlClients.parseChangeRequestUrl(input.url)?.link;
+  const allowed = (id: string) => input.access.get(id)?.myRole !== "none";
+  const workstreams = new Map<string, string>();
+  // Reports can be the only source for another machine. A loaded shell wins over an old report.
+  // With hidden tags, unloaded threads cannot be checked for visibility.
+  if (target && !input.hiding) {
+    for (const { id, title } of input.workstreams) {
+      for (const thread of input.details.get(id)?.detail?.threads ?? []) {
+        const { threadId, environmentId, report } = thread;
+        if (!report || report.status === "deleted" || report.status === "moved") continue;
+        if (thread.myRole === "none" || !allowed(threadId) || input.access.get(threadId) === null)
+          continue;
+        if (input.authoritative && !input.members.get(id)?.has(threadId)) continue;
+        const matches = report.pullRequests.some(
+          (pr) =>
+            pr.number === target.number &&
+            threadPullRequestKeysEqual(legacyThreadPullRequestKey(pr), target),
+        );
+        if (!matches || input.shells.some((shell) => shell.id === threadId)) continue;
+        workstreams.set(id, title);
+        if (environmentId)
+          reported.push({ environmentId, threadId, title: thread.title?.trim() || threadId });
+      }
+    }
+  }
+  const threads = mergePullRequestLinkedThreads(local, reported).filter(({ threadId }) =>
+    allowed(threadId),
+  );
+  for (const { threadId } of threads) {
+    if (!input.authoritative) {
+      for (const linked of input.access.get(threadId)?.linkedWorkstreams ?? []) {
+        workstreams.set(linked.id, linked.title);
+      }
+    }
+    for (const { id, title, coordinator } of input.workstreams) {
+      if (
+        input.members.get(id)?.has(threadId) ||
+        (coordinator?.threadId === threadId && coordinator.leaseState !== "released") ||
+        (!input.authoritative &&
+          input.details
+            .get(id)
+            ?.detail?.threads.some(
+              (thread) => thread.threadId === threadId && thread.myRole !== "none",
+            ))
+      ) {
+        workstreams.set(id, title);
+      }
+    }
+  }
+  return { threads, workstreams };
 }
