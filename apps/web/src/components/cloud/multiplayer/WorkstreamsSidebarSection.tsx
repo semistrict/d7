@@ -12,10 +12,12 @@ import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import {
   filterWorkstreams,
   isClosedWorkstreamStatus,
+  resolveWorkstreamCoordinatorAvatarSeed,
   slugifyWorkstreamTitle,
   type FilterWorkstreamsThreadLike,
   type WorkstreamStatus,
 } from "@t3tools/client-runtime/workstreams";
+import { resolvePersistentAgentAvatarTint } from "@t3tools/shared/persistentAgentAvatar";
 import * as Arr from "effect/Array";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -174,6 +176,8 @@ function WorkstreamSidebarRow({
   workstream,
   active,
   filtered,
+  workstreamHighlight,
+  workstreamTint,
   isRenaming,
   renamingTitle,
   onRenameTitleChange,
@@ -185,6 +189,8 @@ function WorkstreamSidebarRow({
   readonly workstream: WorkstreamSummary;
   readonly active: boolean;
   readonly filtered: boolean;
+  readonly workstreamHighlight?: "active" | "peer" | undefined;
+  readonly workstreamTint?: string | undefined;
   readonly isRenaming: boolean;
   readonly renamingTitle: string;
   readonly onRenameTitleChange: (title: string) => void;
@@ -201,6 +207,13 @@ function WorkstreamSidebarRow({
   const totalTasks = workstream.taskCount ?? 0;
   const doneTasks = workstream.doneTaskCount ?? 0;
   const isClosed = isClosedWorkstreamStatus(workstream.status);
+  const effectiveHighlight = workstreamTint === undefined ? undefined : workstreamHighlight;
+  const workstreamRowStyle =
+    effectiveHighlight !== undefined && workstreamTint !== undefined
+      ? ({ "--workstream-tint": workstreamTint } as React.CSSProperties)
+      : undefined;
+  const peerTextClassName =
+    effectiveHighlight === "peer" ? "text-sidebar-foreground/90" : undefined;
 
   if (isRenaming) {
     return (
@@ -210,6 +223,9 @@ function WorkstreamSidebarRow({
           variant={filtered && !active ? "outline" : "default"}
           size="sm"
           data-workstream-filtered={filtered ? "true" : undefined}
+          data-workstream-highlight={effectiveHighlight}
+          style={workstreamRowStyle}
+          className={peerTextClassName}
           render={<div />}
         >
           <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
@@ -240,6 +256,9 @@ function WorkstreamSidebarRow({
             size="sm"
             data-touch-menu
             data-workstream-filtered={filtered ? "true" : undefined}
+            data-workstream-highlight={effectiveHighlight}
+            style={workstreamRowStyle}
+            className={peerTextClassName}
             onContextMenu={handleContextMenu}
             onKeyDown={openContextMenuFromKeyboard}
             render={
@@ -1009,6 +1028,7 @@ export interface WorkstreamsSidebarSectionProps {
   readonly searchQuery?: string;
   readonly threads?: ReadonlyArray<FilterWorkstreamsThreadLike>;
   readonly localProjects?: readonly Project[];
+  readonly activeWorkstreamHighlight?: ActiveWorkstreamHighlight | null | undefined;
 }
 
 function WorkstreamsSidebarSectionConnected({
@@ -1019,6 +1039,7 @@ function WorkstreamsSidebarSectionConnected({
   searchQuery,
   threads,
   localProjects,
+  activeWorkstreamHighlight,
 }: WorkstreamsSidebarSectionProps & {
   readonly context: DockyardContext;
 }) {
@@ -1383,12 +1404,25 @@ function WorkstreamsSidebarSectionConnected({
                 pathname === `/workstreams/${ws.id}`;
               const filtered = sidebarWorkstreamScopeId === ws.id;
               const isRenaming = renamingWorkstream?.id === ws.id;
+              const workstreamHighlight = active
+                ? "active"
+                : activeWorkstreamHighlight?.workstreamId === ws.id
+                  ? "peer"
+                  : undefined;
+              const workstreamTint =
+                workstreamHighlight === "active"
+                  ? resolvePersistentAgentAvatarTint(resolveWorkstreamCoordinatorAvatarSeed(ws))
+                  : workstreamHighlight === "peer"
+                    ? activeWorkstreamHighlight?.tint
+                    : undefined;
               return (
                 <WorkstreamSidebarRow
                   key={ws.id}
                   workstream={ws}
                   active={active}
                   filtered={filtered}
+                  workstreamHighlight={workstreamHighlight}
+                  workstreamTint={workstreamTint}
                   isRenaming={isRenaming}
                   renamingTitle={isRenaming ? renamingWorkstream.title : ws.title}
                   onRenameTitleChange={(nextTitle) =>
