@@ -4,9 +4,15 @@ import {
   CloudToHostFrameJson,
   FsListParams,
   FsReadParams,
+  FsSearchParams,
   FsWriteParams,
+  GitBranchesParams,
+  GitCheckpointCaptureParams,
+  GitCheckpointRestoreParams,
   GitDiffParams,
   GitStatusParams,
+  GitWorktreeCreateParams,
+  GitWorktreeRemoveParams,
   HOST_RUNNER_PROTOCOL_VERSION,
   HarnessAckParams,
   HarnessKillParams,
@@ -14,9 +20,16 @@ import {
   HarnessSendParams,
   HarnessSpawnParams,
   HostToCloudFrameJson,
+  PtyAckParams,
+  PtyKillParams,
+  PtyResizeParams,
+  PtyResumeParams,
+  PtySpawnParams,
+  PtyWriteParams,
   type CloudToHostFrame,
   type HostCapabilities,
   type HostId,
+  type HostRpcMethod,
   type HostToCloudFrame,
   type HostWorkspaceRoot,
 } from "@t3tools/contracts/hostRunner";
@@ -25,6 +38,8 @@ import * as Schema from "effect/Schema";
 
 import { HarnessSupervisor } from "./HarnessSupervisor.ts";
 import { LocalMcpProxy, type TunneledMcpCall } from "./LocalMcpProxy.ts";
+import { LoopbackServer } from "./LoopbackServer.ts";
+import { PtySupervisor, type NodePtyLoader } from "./PtySupervisor.ts";
 import { WorkspaceAbilities } from "./WorkspaceAbilities.ts";
 
 const decodeCloudFrame = Schema.decodeUnknownOption(CloudToHostFrameJson);
@@ -35,11 +50,23 @@ const decodeHarnessSend = Schema.decodeUnknownSync(HarnessSendParams);
 const decodeHarnessResume = Schema.decodeUnknownSync(HarnessResumeParams);
 const decodeHarnessAck = Schema.decodeUnknownSync(HarnessAckParams);
 const decodeHarnessKill = Schema.decodeUnknownSync(HarnessKillParams);
+const decodePtySpawn = Schema.decodeUnknownSync(PtySpawnParams);
+const decodePtyWrite = Schema.decodeUnknownSync(PtyWriteParams);
+const decodePtyResize = Schema.decodeUnknownSync(PtyResizeParams);
+const decodePtyResume = Schema.decodeUnknownSync(PtyResumeParams);
+const decodePtyAck = Schema.decodeUnknownSync(PtyAckParams);
+const decodePtyKill = Schema.decodeUnknownSync(PtyKillParams);
 const decodeFsList = Schema.decodeUnknownSync(FsListParams);
 const decodeFsRead = Schema.decodeUnknownSync(FsReadParams);
 const decodeFsWrite = Schema.decodeUnknownSync(FsWriteParams);
+const decodeFsSearch = Schema.decodeUnknownSync(FsSearchParams);
 const decodeGitStatus = Schema.decodeUnknownSync(GitStatusParams);
 const decodeGitDiff = Schema.decodeUnknownSync(GitDiffParams);
+const decodeGitBranches = Schema.decodeUnknownSync(GitBranchesParams);
+const decodeGitWorktreeCreate = Schema.decodeUnknownSync(GitWorktreeCreateParams);
+const decodeGitWorktreeRemove = Schema.decodeUnknownSync(GitWorktreeRemoveParams);
+const decodeGitCheckpointCapture = Schema.decodeUnknownSync(GitCheckpointCaptureParams);
+const decodeGitCheckpointRestore = Schema.decodeUnknownSync(GitCheckpointRestoreParams);
 
 export interface HostRunnerTransport {
   send(encodedFrame: string): void;
@@ -53,7 +80,10 @@ export interface HostRunnerConfig {
   readonly arch?: string;
   readonly harnesses?: ReadonlyArray<string>;
   readonly maxBufferBytes?: number;
+  readonly ptyMaxBufferBytes?: number;
   readonly mcpTimeoutMs?: number;
+  readonly enableLoopback?: boolean;
+  readonly loadNodePty?: NodePtyLoader;
 }
 
 interface PendingMcpCall {
@@ -70,9 +100,9 @@ function normalizeOs(platform: string): HostCapabilities["os"] {
 /**
  * Stateless local Host Runner daemon.
  *
- * Maintains supervised harness subprocesses across Cloud disconnects/deploys, exposes
- * workspace-scoped FS/Git RPCs, and proxies localhost MCP HTTP requests from local harnesses
- * straight into `ThreadDO`.
+ * Maintains supervised harness and PTY subprocesses across Cloud disconnects/deploys, exposes
+ * workspace-scoped FS/Git RPCs (over Cloud tunnel and optional loopback HTTP server), and proxies
+ * localhost MCP HTTP requests from local harnesses straight into `ThreadDO`.
  */
 export { startHostRunnerTunnel, type HostRunnerTunnelOptions } from "./HostRunnerTunnel.ts";
 
@@ -81,6 +111,8 @@ export class HostRunner {
   readonly #workspaceAbilities: WorkspaceAbilities;
   readonly #mcpProxy: LocalMcpProxy;
   readonly #supervisor: HarnessSupervisor;
+  readonly #ptySupervisor: PtySupervisor;
+  readonly #loopbackServer: LoopbackServer | null;
   readonly #pendingMcp = new Map<string, PendingMcpCall>();
   readonly #mcpTimeoutMs: number;
   #transport: HostRunnerTransport | null = null;
@@ -96,16 +128,38 @@ export class HostRunner {
       emit: (frame) => this.#trySend(frame),
       ...(config.maxBufferBytes !== undefined ? { maxBufferBytes: config.maxBufferBytes } : {}),
     });
+    this.#ptySupervisor = new PtySupervisor({
+      workspaceAbilities: this.#workspaceAbilities,
+      emit: (frame) => this.#trySend(frame),
+      ...(config.ptyMaxBufferBytes !== undefined
+        ? { maxBufferBytes: config.ptyMaxBufferBytes }
+        : {}),
+      ...(config.loadNodePty !== undefined ? { loadNodePty: config.loadNodePty } : {}),
+    });
+    this.#loopbackServer = config.enableLoopback
+      ? new LoopbackServer((method, params) => this.#dispatchRpc(method, params))
+      : null;
   }
 
   async start(): Promise<void> {
     await this.#mcpProxy.start();
+    if (this.#loopbackServer) {
+      await this.#loopbackServer.start();
+    }
   }
 
   async stop(): Promise<void> {
     this.detachTransport("Host Runner stopping");
     await this.#supervisor.shutdown();
+    await this.#ptySupervisor.shutdown();
     await this.#mcpProxy.stop();
+    if (this.#loopbackServer) {
+      await this.#loopbackServer.stop();
+    }
+  }
+
+  loopbackCredentials(): { readonly url: string; readonly token: string } | null {
+    return this.#loopbackServer?.credentials() ?? null;
   }
 
   capabilities(): HostCapabilities {
@@ -124,6 +178,8 @@ export class HostRunner {
         ...(this.#config.harnesses ?? ["claude", "codex", "antigravity", "acp", "shell"]),
       ],
       activeHarnesses: [...this.#supervisor.listActive()],
+      activePtys: [...this.#ptySupervisor.listActive()],
+      loopbackUrl: this.#loopbackServer?.url ?? null,
     };
   }
 
@@ -225,10 +281,7 @@ export class HostRunner {
     }
   }
 
-  async #dispatchRpc(
-    method: Extract<CloudToHostFrame, { type: "host.rpc.request" }>["method"],
-    params: unknown,
-  ): Promise<unknown> {
+  async #dispatchRpc(method: HostRpcMethod, params: unknown): Promise<unknown> {
     switch (method) {
       case "harness.spawn":
         return await this.#supervisor.spawn(decodeHarnessSpawn(params));
@@ -240,16 +293,48 @@ export class HostRunner {
         return this.#supervisor.ack(decodeHarnessAck(params));
       case "harness.kill":
         return this.#supervisor.kill(decodeHarnessKill(params));
+      case "pty.spawn":
+        return await this.#ptySupervisor.spawn(decodePtySpawn(params));
+      case "pty.write":
+        return this.#ptySupervisor.write(decodePtyWrite(params));
+      case "pty.resize":
+        return this.#ptySupervisor.resize(decodePtyResize(params));
+      case "pty.resume":
+        return this.#ptySupervisor.resume(decodePtyResume(params));
+      case "pty.ack":
+        return this.#ptySupervisor.ack(decodePtyAck(params));
+      case "pty.kill":
+        return this.#ptySupervisor.kill(decodePtyKill(params));
+      case "pty.list":
+        return { ptys: this.#ptySupervisor.listActive() };
       case "fs.list":
         return await this.#workspaceAbilities.fsList(decodeFsList(params));
       case "fs.read":
         return await this.#workspaceAbilities.fsRead(decodeFsRead(params));
       case "fs.write":
         return await this.#workspaceAbilities.fsWrite(decodeFsWrite(params));
+      case "fs.search":
+        return await this.#workspaceAbilities.fsSearch(decodeFsSearch(params));
       case "git.status":
         return await this.#workspaceAbilities.gitStatus(decodeGitStatus(params));
       case "git.diff":
         return await this.#workspaceAbilities.gitDiff(decodeGitDiff(params));
+      case "git.branches":
+        return await this.#workspaceAbilities.gitBranches(decodeGitBranches(params));
+      case "git.worktreeCreate":
+        return await this.#workspaceAbilities.gitWorktreeCreate(decodeGitWorktreeCreate(params));
+      case "git.worktreeRemove":
+        return await this.#workspaceAbilities.gitWorktreeRemove(decodeGitWorktreeRemove(params));
+      case "git.checkpointCapture":
+        return await this.#workspaceAbilities.gitCheckpointCapture(
+          decodeGitCheckpointCapture(params),
+        );
+      case "git.checkpointRestore":
+        return await this.#workspaceAbilities.gitCheckpointRestore(
+          decodeGitCheckpointRestore(params),
+        );
+      case "host.discoverProviders":
+        return await this.#workspaceAbilities.discoverProviders();
     }
   }
 }
