@@ -841,11 +841,25 @@ describe("deriveRunningSubagentCount", () => {
         watchId: "mcp-1",
         server: "sentry",
         event: "new_issue",
-        once: false,
         background: true,
         error: "timeout",
       });
-      // Passing full mcpEventWatches enriches arguments and owner.
+      // Without the full watch record, awaited=true still leaves recurrence (`once`) unknown.
+      expect(
+        classifyMcpEventWatchTask({
+          taskId: "thread-watch:mcp:mcp-default-repeating",
+          description: "sentry · new_issue",
+          awaited: true,
+        }),
+      ).toEqual({
+        kind: "mcp",
+        taskId: "thread-watch:mcp:mcp-default-repeating",
+        watchId: "mcp-default-repeating",
+        server: "sentry",
+        event: "new_issue",
+        background: false,
+      });
+      // Passing full mcpEventWatches enriches arguments, recurrence, and owner.
       expect(
         classifyMcpEventWatchTask(tasks[2]!, [
           {
@@ -868,6 +882,7 @@ describe("deriveRunningSubagentCount", () => {
         server: "sentry",
         event: "new_issue",
         arguments: { project: "api" },
+        once: false,
         owner: "identity",
         error: "timeout",
       });

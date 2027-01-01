@@ -196,7 +196,7 @@ export type WatchedSelectEvent =
       readonly server: string;
       readonly event: string;
       readonly arguments?: Readonly<Record<string, unknown>> | undefined;
-      readonly once: boolean;
+      readonly once?: boolean | undefined;
       readonly background: boolean;
       readonly owner?: "thread" | "identity" | undefined;
       readonly error?: string | undefined;
@@ -304,7 +304,6 @@ export function classifyMcpEventWatchTask(
     watchId,
     server: server || watchId,
     event,
-    once: task.awaited === true,
     background: task.awaited !== true,
     ...(error ? { error } : {}),
   };

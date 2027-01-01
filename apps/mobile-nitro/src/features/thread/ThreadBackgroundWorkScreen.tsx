@@ -1433,9 +1433,11 @@ export function ThreadBackgroundWorkScreen() {
                 entry.background
                   ? m(msg({ context: "watch mode" })`Background`)
                   : m(msg({ context: "status of background work" })`Waiting`),
-                entry.once
-                  ? m(msg({ context: "watch mode" })`One-shot`)
-                  : m(msg({ context: "watch mode" })`Repeating`),
+                entry.once === undefined
+                  ? null
+                  : entry.once
+                    ? m(msg({ context: "watch mode" })`One-shot`)
+                    : m(msg({ context: "watch mode" })`Repeating`),
                 entry.owner === "identity" ? m(msg({ context: "watch owner" })`Inherited`) : null,
               ]
                 .filter((part): part is string => part !== null)

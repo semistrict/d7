@@ -420,9 +420,11 @@ export function WatchedMcpEvents({
             entry.background
               ? gt({ context: "watch mode" })`Background`
               : gt({ context: "status of background work" })`Waiting`,
-            entry.once
-              ? gt({ context: "watch mode" })`One-shot`
-              : gt({ context: "watch mode" })`Repeating`,
+            entry.once === undefined
+              ? null
+              : entry.once
+                ? gt({ context: "watch mode" })`One-shot`
+                : gt({ context: "watch mode" })`Repeating`,
             entry.owner === "identity" ? gt({ context: "watch owner" })`Inherited` : null,
           ].filter((part): part is string => part !== null);
           return (
