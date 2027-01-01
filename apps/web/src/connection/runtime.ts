@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Atom from "effect/reactivity/Atom";
 
+import { UPSTREAM_CONNECT_ENABLED } from "@t3tools/contracts/relay";
 import { dockyardRelay } from "../cloud/publicConfig";
 import { isGuestPage } from "../guestPage";
 import { isHostedStaticApp } from "../hostedPairing";
@@ -67,7 +68,7 @@ const layerProvidedClientConnection = layerClientState.pipe(
   Layer.provideMerge(
     Connection.layerWithOptions({
       ...WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS,
-      authoritativeRelayDirectory: dockyardRelay() !== null,
+      authoritativeRelayDirectory: dockyardRelay() !== null || !UPSTREAM_CONNECT_ENABLED,
       pingInterval: "10 seconds",
     }),
   ),

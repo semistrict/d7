@@ -483,17 +483,39 @@ export class MachineDO extends DurableObject<AppEnv> {
     return this.ctx.getWebSockets("host").find((s) => s.readyState === 1);
   }
 
-  enroll(owner: string) {
+  enroll(
+    owner: string,
+    options?: {
+      readonly environmentId?: string | null | undefined;
+      readonly label?: string | null | undefined;
+      readonly machineId?: string | null | undefined;
+    },
+  ) {
     const sql = this.ctx.storage.sql;
-    return this.ctx.storage.transactionSync(() => {
+    const environmentId = options?.environmentId?.trim() || null;
+    const label = options?.label?.trim() || environmentId;
+    const machineId = options?.machineId?.trim() || null;
+    const enrolled = this.ctx.storage.transactionSync(() => {
       if (
         this.machine ||
         !sql.exec("INSERT OR IGNORE INTO claimed VALUES(1) RETURNING id").toArray().length
       )
         return false;
-      sql.exec("INSERT INTO machine(id,owner) VALUES(1,?)", owner);
+      sql.exec(
+        "INSERT INTO machine(id,owner,environmentId,label) VALUES(1,?,?,?)",
+        owner,
+        environmentId,
+        label,
+      );
+      if (machineId) {
+        sql.exec("INSERT OR REPLACE INTO machine_identity VALUES (1, ?)", machineId);
+      }
       return true;
     });
+    if (enrolled && environmentId) {
+      this.notifyOrgsConnectivity(false, { kind: "host", environmentId, label });
+    }
+    return enrolled;
   }
   resume(owner: string, challenge: string) {
     if (this.machine?.owner !== owner) return false;
@@ -1865,6 +1887,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       return this.link.accept();
     }
     if (url.hostname === "host.internal") {
+      this.rememberMachineId(request.headers.get("X-D7-Machine-Id"));
       const id = url.searchParams.get("id");
       if (!id || (machine.environmentId && machine.environmentId !== id))
         return new Response(null, { status: 409 });

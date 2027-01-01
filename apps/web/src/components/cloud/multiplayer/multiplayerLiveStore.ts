@@ -226,6 +226,7 @@ let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 const machineStatusListeners = new Set<() => void>();
 const machineOnlineListeners = new Set<(environmentId: string) => void>();
+const machineDirectoryListeners = new Set<(change: OwnOrgMachineDirectoryChange) => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
@@ -322,11 +323,26 @@ function commitMachineStatuses(next: ReadonlyMap<string, OrgMachineStatus>): boo
     ownMachineOnlineByEnvironmentId = nextOwn;
   }
   notifyMachineStatusListeners();
+  const added: string[] = [];
+  const removed: string[] = [];
   for (const [environmentId, online] of nextOwn) {
-    if (online && previousOwn.get(environmentId) === false) {
+    if (!previousOwn.has(environmentId)) {
+      added.push(environmentId);
+    } else if (online && previousOwn.get(environmentId) === false) {
       for (const cb of machineOnlineListeners) {
         cb(environmentId);
       }
+    }
+  }
+  for (const environmentId of previousOwn.keys()) {
+    if (!nextOwn.has(environmentId)) {
+      removed.push(environmentId);
+    }
+  }
+  if (added.length > 0 || removed.length > 0) {
+    const change: OwnOrgMachineDirectoryChange = { added, removed };
+    for (const cb of machineDirectoryListeners) {
+      cb(change);
     }
   }
   return true;
@@ -1343,10 +1359,24 @@ export function getOwnOrgMachineOnlineSnapshot(): ReadonlyMap<string, boolean> {
   return ownMachineOnlineByEnvironmentId;
 }
 
+export interface OwnOrgMachineDirectoryChange {
+  readonly added: ReadonlyArray<string>;
+  readonly removed: ReadonlyArray<string>;
+}
+
 export function onOrgMachineOnline(listener: (environmentId: string) => void): () => void {
   machineOnlineListeners.add(listener);
   return () => {
     machineOnlineListeners.delete(listener);
+  };
+}
+
+export function onOwnOrgMachineDirectoryChanged(
+  listener: (change: OwnOrgMachineDirectoryChange) => void,
+): () => void {
+  machineDirectoryListeners.add(listener);
+  return () => {
+    machineDirectoryListeners.delete(listener);
   };
 }
 
@@ -3547,6 +3577,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   listeners.clear();
   machineStatusListeners.clear();
   machineOnlineListeners.clear();
+  machineDirectoryListeners.clear();
   mentionCreatedListeners.clear();
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();
