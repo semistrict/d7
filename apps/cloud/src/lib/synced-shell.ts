@@ -8,7 +8,9 @@ import type { RepositoryIdentity, ThreadEnvMode } from "@t3tools/contracts/envir
 import type { ProjectIconOverride, ProjectScript } from "@t3tools/contracts/project";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 
-interface SyncedThread {
+import type { UploadedShellThread } from "../threads/threadFacts.ts";
+
+interface SyncedThread extends UploadedShellThread {
   readonly id: string;
   readonly projectId: string;
   readonly activeRunId?: string | null;
@@ -37,16 +39,17 @@ interface SyncedProject {
 }
 
 /** The parts the cloud reads of the thread list that a machine keeps synced. */
-interface SyncedShell {
+export interface SyncedShell {
   readonly threads?: ReadonlyArray<SyncedThread>;
   readonly archivedThreads?: ReadonlyArray<SyncedThread>;
   readonly projects?: ReadonlyArray<SyncedProject>;
 }
 
+export const parseSyncedShell = (shell: ArrayBuffer) =>
+  JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+
 function findThread(shell: ArrayBuffer, threadId: string) {
-  const { threads, archivedThreads, projects } = JSON.parse(
-    new TextDecoder().decode(shell),
-  ) as SyncedShell;
+  const { threads, archivedThreads, projects } = parseSyncedShell(shell);
   const thread = [...(threads ?? []), ...(archivedThreads ?? [])].find(
     (item) => item.id === threadId,
   );
@@ -76,10 +79,9 @@ export function syncedThreadLocation(shell: ArrayBuffer, threadId: string) {
 }
 
 export function syncedShellProjects(
-  shell: ArrayBuffer,
+  shell: SyncedShell,
 ): ReadonlyArray<CloudProjectMachineCheckoutInput> {
-  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
-  const projects = parsed.projects ?? [];
+  const projects = shell.projects ?? [];
   const checkouts: CloudProjectMachineCheckoutInput[] = [];
   for (const project of projects) {
     if (!project.id || !project.workspaceRoot) continue;
@@ -139,7 +141,7 @@ export function syncedRunningThreadsForMemory(
     readonly orgForgeLogin?: string | null | undefined;
   },
 ): ReadonlyArray<{ readonly threadId: string; readonly activeRunId: string }> {
-  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const parsed = parseSyncedShell(shell);
   const projectsById = new Map<string, SyncedProject>();
   for (const project of parsed.projects ?? []) {
     projectsById.set(project.id, project);
@@ -315,7 +317,7 @@ export function syncedShellThreadOrProjectBinding(
     readonly localProjectId?: string | null;
   },
 ): ThreadProjectRepoBinding | null {
-  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const parsed = parseSyncedShell(shell);
   const projectsById = new Map<string, SyncedProject>();
   for (const project of parsed.projects ?? []) {
     if (project.id) projectsById.set(project.id, project);
@@ -366,7 +368,7 @@ export function syncedShellThreadOrProjectBinding(
 export function syncedShellThreadProjectBindings(
   shell: ArrayBuffer,
 ): ReadonlyArray<SyncedThreadProjectBinding> {
-  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+  const parsed = parseSyncedShell(shell);
   const projectsById = new Map<string, SyncedProject>();
   for (const project of parsed.projects ?? []) {
     if (project.id) projectsById.set(project.id, project);
@@ -400,14 +402,13 @@ export interface SyncedListedThread {
 }
 
 /** Active top-level threads in a machine's shell (excludes subagents, side chats, workflow steps, and departed threads). */
-export function syncedShellListedThreads(shell: ArrayBuffer): ReadonlyArray<SyncedListedThread> {
-  const parsed = JSON.parse(new TextDecoder().decode(shell)) as SyncedShell;
+export function syncedShellListedThreads(shell: SyncedShell): ReadonlyArray<SyncedListedThread> {
   const projectsById = new Map<string, SyncedProject>();
-  for (const project of parsed.projects ?? []) {
+  for (const project of shell.projects ?? []) {
     if (project.id) projectsById.set(project.id, project);
   }
   const out: SyncedListedThread[] = [];
-  for (const thread of parsed.threads ?? []) {
+  for (const thread of shell.threads ?? []) {
     if (!thread.id) continue;
     if (thread.deletedAt != null || thread.archivedAt != null) continue;
     if (thread.handoff?.state === "departed") continue;

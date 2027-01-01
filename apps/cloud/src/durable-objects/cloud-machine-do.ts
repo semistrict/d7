@@ -137,7 +137,8 @@ import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-too
 import { decryptJson, encryptJson, randomToken } from "../lib/crypto.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { verifyRequestDpop } from "../lib/session.ts";
-import type { WorkstreamThreadNews } from "../threads/WorkstreamThreads.ts";
+import { readThreadFacts, type WorkstreamOverviewsOrg } from "../threads/WorkstreamOverviews.ts";
+import type { WorkstreamThreadNews, WorkstreamThreadsOrg } from "../threads/WorkstreamThreads.ts";
 
 const encodeThreadProjectionJson = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
@@ -1020,18 +1021,24 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           }
         : {}),
     };
-    const machineId = await this.#resolveMachineId(machine.owner);
+    await this.#tellWorkstreamOrgs(machine.owner, orgIds, event.threadId, news);
+  }
+
+  async #tellWorkstreamOrgs(
+    owner: string,
+    orgIds: ReadonlyArray<string>,
+    threadId: string,
+    news: WorkstreamThreadNews,
+    upload = (name: string) => this.history(owner, name),
+  ): Promise<void> {
+    const machineId = await this.#resolveMachineId(owner);
+    const facts = await readThreadFacts(upload, threadId).catch(() => null);
     await Promise.allSettled(
-      orgIds.map((org_id) => {
-        const org = orgStub(this.env, org_id) as unknown as {
-          recordWorkstreamThread: (
-            owner: string,
-            threadId: string,
-            news: WorkstreamThreadNews,
-            machineId?: string,
-          ) => Promise<void>;
-        };
-        return org.recordWorkstreamThread(machine.owner, event.threadId, news, machineId);
+      orgIds.map(async (orgId) => {
+        const org = orgStub(this.env, orgId) as unknown as WorkstreamThreadsOrg &
+          WorkstreamOverviewsOrg;
+        await org.recordWorkstreamThread(owner, threadId, news, machineId);
+        if (facts !== null) await org.recordWorkstreamThreadFacts(owner, [{ threadId, facts }]);
       }),
     );
   }
@@ -1075,7 +1082,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         );
       }
     });
-    const machineId = await this.#resolveMachineId(owner);
+    let threadList: Promise<ArrayBuffer | null> | undefined;
+    const upload = (name: string) =>
+      name === "shell" ? (threadList ??= this.history(owner, name)) : this.history(owner, name);
     await Promise.allSettled(
       linkedEntries.map(async ({ orgId, threadId }) => {
         const shellThread = threadById.get(threadId);
@@ -1105,15 +1114,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             pullRequests: [],
           },
         };
-        const org = orgStub(this.env, orgId) as unknown as {
-          recordWorkstreamThread: (
-            owner: string,
-            threadId: string,
-            news: WorkstreamThreadNews,
-            machineId?: string,
-          ) => Promise<void>;
-        };
-        await org.recordWorkstreamThread(owner, threadId, news, machineId);
+        await this.#tellWorkstreamOrgs(owner, [orgId], threadId, news, upload);
       }),
     );
   }

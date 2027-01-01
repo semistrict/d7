@@ -49,8 +49,10 @@ import {
   type WorkstreamThreadDefaults,
   type WorkstreamThreadDefaultsModelSelection,
   type WorkstreamThreadEnvMode,
+  type WorkstreamThreadOverview,
   type WorkstreamThreadReport,
   type WorkstreamThreadRuntimeMode,
+  type WorkstreamThreadState,
   type WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -64,6 +66,7 @@ import {
   type BriefReason,
   type WorkstreamPullRequest,
 } from "@t3tools/shared/workstreamBrief";
+import { threadOverviewOf } from "@t3tools/shared/workstreamThreadOverview";
 
 import type { LocalProjectLike } from "./cloudProjects.ts";
 import { createSharedThreadProjectLookup, type SharedThreadLike } from "./sharedThreads.ts";
@@ -409,6 +412,7 @@ export function overlayLocalWorkstreamThreads(
         finishedAt,
         pullRequests: thread.report?.pullRequests ?? [],
         recap,
+        overview: threadOverviewOf({ status, finishedAt, recap }, thread.report?.overview),
       },
     };
   });
@@ -1219,17 +1223,29 @@ export interface WorkstreamHomeSectionCounts {
   readonly matched: number;
 }
 
+export interface WorkstreamHomeThread {
+  readonly type: "thread";
+  readonly thread: WorkstreamLinkedThread;
+  /** Null for a thread the viewer cannot open, or that no machine reported on. */
+  readonly overview: WorkstreamThreadOverview | null;
+  /** The tasks it claimed, which would otherwise stand beside it as work of their own. */
+  readonly tasks: ReadonlyArray<BriefLine>;
+}
+
+export type WorkstreamHomeEntry =
+  | WorkstreamHomeThread
+  | { readonly type: "item"; readonly line: BriefLine };
+
 export interface WorkstreamHomeData {
   readonly memberThreads: ReadonlyArray<WorkstreamLinkedThread>;
   readonly visible: ReadonlyArray<WorkstreamLinkedThread & { readonly title: string }>;
   readonly briefItems: ReadonlyArray<BriefItem>;
   readonly environmentIds: ReadonlyMap<string, string>;
-  readonly threadsById: ReadonlyMap<string, WorkstreamLinkedThread>;
-  readonly needsYou: ReadonlyArray<BriefLine>;
-  readonly blocked: ReadonlyArray<BriefLine>;
-  readonly inProgress: ReadonlyArray<BriefLine>;
-  readonly doneLines: ReadonlyArray<BriefLine>;
-  readonly otherThreads: ReadonlyArray<WorkstreamLinkedThread>;
+  readonly needsYou: ReadonlyArray<WorkstreamHomeEntry>;
+  readonly blocked: ReadonlyArray<WorkstreamHomeEntry>;
+  readonly inProgress: ReadonlyArray<WorkstreamHomeEntry>;
+  readonly done: ReadonlyArray<WorkstreamHomeEntry>;
+  readonly otherThreads: ReadonlyArray<WorkstreamHomeThread>;
   readonly pullRequests: ReadonlyArray<WorkstreamPullRequest>;
   readonly hasAnySummaryContent: boolean;
   readonly hasFiltersApplied: boolean;
@@ -1238,11 +1254,74 @@ export interface WorkstreamHomeData {
   readonly counts: WorkstreamHomeSectionCounts;
 }
 
-function isDoneHomeThreadStatus(status: WorkstreamThreadStatus | undefined): boolean {
+type WorkstreamThreadOwnerState = Extract<
+  WorkstreamThreadState,
+  "question" | "approval" | "needs-user" | "needs-action" | "plan-ready" | "asks"
+>;
+
+/** Whether a thread in this state goes on only once its owner acts. */
+export function isWorkstreamThreadOwnerState(
+  state: WorkstreamThreadState,
+): state is WorkstreamThreadOwnerState {
   return (
-    status === "settled" || status === "archived" || status === "moved" || status === "deleted"
+    state === "question" ||
+    state === "approval" ||
+    state === "needs-user" ||
+    state === "needs-action" ||
+    state === "plan-ready" ||
+    state === "asks"
   );
 }
+
+export const isOwnWorkstreamThread = ({ myRole }: Pick<WorkstreamLinkedThread, "myRole">) =>
+  myRole === "owner" || myRole == null;
+
+/** Each thread is in one section, by its state, or in none when nothing is left to do in it. */
+function homeSectionOfThread({
+  thread,
+  overview,
+}: WorkstreamHomeThread): WorkstreamHomeSectionFilter | null {
+  if (overview === null) return null;
+  const { state, limit } = overview;
+  if (isWorkstreamThreadOwnerState(state)) {
+    return isOwnWorkstreamThread(thread) ? "needs_you" : "blocked";
+  }
+  switch (state) {
+    case "failed":
+    case "blocked":
+      return "blocked";
+    case "usage-limit":
+      return limit?.resumes ? "in_progress" : "blocked";
+    case "working":
+    case "waiting":
+    case "paused":
+      return "in_progress";
+    case "stopped":
+      return thread.report?.recap?.next ? "in_progress" : null;
+    case "idle":
+      return null;
+    case "settled":
+    case "archived":
+    case "moved":
+    case "deleted":
+      return "done";
+  }
+}
+
+const homeEntryText = (entry: WorkstreamHomeEntry): ReadonlyArray<string | null | undefined> => {
+  if (entry.type === "item") return [entry.line.title, entry.line.detail, entry.line.person];
+  const { thread, overview, tasks } = entry;
+  if (thread.myRole === "none") return [];
+  return [
+    thread.title || thread.threadId,
+    thread.branch,
+    thread.ownerDisplayName,
+    thread.report?.recap?.done,
+    overview?.headline,
+    overview?.lastMessage?.text,
+    ...tasks.map(({ title }) => title),
+  ];
+};
 
 export function buildWorkstreamHomeData(
   workstream: Pick<WorkstreamSummary, "coordinator">,
@@ -1270,136 +1349,122 @@ export function buildWorkstreamHomeData(
       environmentId === null ? [] : [[threadId, environmentId] as const],
     ),
   );
-  const threadsById = new Map(memberThreads.map((thread) => [thread.threadId, thread] as const));
-  const briefItems: ReadonlyArray<BriefItem> = items
-    .filter(({ filingState }) => filingState !== "pending")
-    .map((item) => ({
-      ...item,
-      updatedAt: workstreamItemTimestampMs(item.updatedAt),
-    }));
-  const { inProgress, blocked, needsYou } = buildWorkstreamBrief(visible, briefItems);
-  const shownActiveThreadIds = new Set<string>();
-  for (const line of [...needsYou, ...blocked, ...inProgress]) {
-    if (line.source.type === "thread") {
-      shownActiveThreadIds.add(line.source.threadId);
-    }
-  }
-  const doneThreads: Array<WorkstreamLinkedThread> = [];
-  const otherThreads: Array<WorkstreamLinkedThread> = [];
+  const filed = items.filter(({ filingState }) => filingState !== "pending");
+  const briefItems: ReadonlyArray<BriefItem> = filed.map((item) => ({
+    ...item,
+    updatedAt: workstreamItemTimestampMs(item.updatedAt),
+  }));
+  const itemLines = buildWorkstreamBrief([], briefItems);
+
+  const sections: Record<WorkstreamHomeSectionFilter, Array<WorkstreamHomeThread>> = {
+    needs_you: [],
+    blocked: [],
+    in_progress: [],
+    done: [],
+  };
+  const otherThreads: Array<WorkstreamHomeThread> = [];
+  const workerOfItem = new Map(
+    filed.flatMap(({ id, claim }) =>
+      claim?.linkedThreadId ? [[id, claim.linkedThreadId] as const] : [],
+    ),
+  );
+  const shownWithThread = new Set<BriefLine>();
   for (const thread of memberThreads) {
-    if (shownActiveThreadIds.has(thread.threadId)) continue;
-    if (thread.myRole !== "none" && isDoneHomeThreadStatus(thread.report?.status)) {
-      doneThreads.push(thread);
-    } else {
-      otherThreads.push(thread);
+    const overview =
+      thread.myRole === "none" || !thread.report
+        ? null
+        : (thread.report.overview ?? threadOverviewOf(thread.report, null));
+    const entry: WorkstreamHomeThread = { type: "thread", thread, overview, tasks: [] };
+    const section = homeSectionOfThread(entry);
+    if (section === null || section === "done") {
+      (section === null ? otherThreads : sections.done).push(entry);
+      continue;
     }
+    const tasks = itemLines.inProgress.filter(
+      ({ source }) => source.type === "item" && workerOfItem.get(source.itemId) === thread.threadId,
+    );
+    for (const line of tasks) shownWithThread.add(line);
+    sections[section].push({ ...entry, tasks });
   }
-  const doneEntries: Array<BriefLine & { readonly at: number }> = [
-    ...doneThreads.map((thread) => ({
-      source: { type: "thread" as const, threadId: thread.threadId },
-      title: thread.title?.trim() || thread.threadId,
-      reason: "finished" as const,
-      detail: thread.report?.recap?.done?.trim() || null,
-      person: null,
-      at: thread.report?.finishedAt ?? workstreamItemTimestampMs(thread.linkedAt),
+  // What runs by itself comes before what someone has to pick up again.
+  const isAtRest = ({ overview }: WorkstreamHomeThread) =>
+    overview?.state === "paused" || overview?.state === "stopped";
+  sections.in_progress.sort((a, b) => Number(isAtRest(a)) - Number(isAtRest(b)));
+
+  const withItems = (
+    entries: ReadonlyArray<WorkstreamHomeThread>,
+    lines: ReadonlyArray<BriefLine>,
+  ): ReadonlyArray<WorkstreamHomeEntry> => [
+    ...entries,
+    ...lines
+      .filter((line) => !shownWithThread.has(line))
+      .map((line) => ({ type: "item" as const, line })),
+  ];
+  const needsYou = withItems(sections.needs_you, itemLines.needsYou);
+  const blocked = withItems(sections.blocked, itemLines.blocked);
+  const inProgress = withItems(sections.in_progress, itemLines.inProgress);
+  const done = [
+    ...sections.done.map((entry) => ({
+      entry,
+      at: entry.thread.report?.finishedAt ?? workstreamItemTimestampMs(entry.thread.linkedAt),
     })),
     ...briefItems
       .filter((item) => item.kind === "task" && item.status === "done")
       .map((item) => ({
-        source: { type: "item" as const, itemId: item.id },
-        title: item.title,
-        reason: "finished" as const,
-        detail: item.outcomeSummary?.trim() || null,
-        person: item.claim?.displayName ?? null,
+        entry: {
+          type: "item" as const,
+          line: {
+            source: { type: "item" as const, itemId: item.id },
+            title: item.title,
+            reason: "finished" as const,
+            detail: item.outcomeSummary?.trim() || null,
+            person: item.claim?.displayName ?? null,
+          },
+        },
         at: item.completedAt ?? item.updatedAt,
       })),
-  ];
-  const doneLines: ReadonlyArray<BriefLine> = doneEntries
+  ]
     .sort((a, b) => b.at - a.at)
-    .map(({ at: _, ...line }) => line);
+    .map(({ entry }): WorkstreamHomeEntry => entry);
   const pullRequests = workstreamPullRequests(visible);
 
   const tokens = tokenizeWorkstreamSearch(options?.searchQuery);
   const sectionFilters = options?.sectionFilters;
   const hasSectionFilters = sectionFilters !== undefined && sectionFilters.size > 0;
+  const matching = <TEntry extends WorkstreamHomeEntry>(entries: ReadonlyArray<TEntry>) =>
+    tokens.length === 0
+      ? entries
+      : entries.filter((entry) => matchesWorkstreamSearchTokens(homeEntryText(entry), tokens));
+  const inSection = (
+    section: WorkstreamHomeSectionFilter,
+    entries: ReadonlyArray<WorkstreamHomeEntry>,
+  ) => (!hasSectionFilters || sectionFilters.has(section) ? matching(entries) : []);
 
-  const matchesLine = (line: BriefLine) => {
-    if (tokens.length === 0) return true;
-    const linkedThread =
-      line.source.type === "thread" ? threadsById.get(line.source.threadId) : undefined;
-    return matchesWorkstreamSearchTokens(
-      [line.title, line.detail, line.person, linkedThread?.branch],
-      tokens,
-    );
-  };
-
-  const filteredNeedsYou =
-    !hasSectionFilters || sectionFilters.has("needs_you") ? needsYou.filter(matchesLine) : [];
-  const filteredBlocked =
-    !hasSectionFilters || sectionFilters.has("blocked") ? blocked.filter(matchesLine) : [];
-  const filteredInProgress =
-    !hasSectionFilters || sectionFilters.has("in_progress") ? inProgress.filter(matchesLine) : [];
-  const filteredDoneLines =
-    !hasSectionFilters || sectionFilters.has("done") ? doneLines.filter(matchesLine) : [];
-  const filteredOtherThreads = hasSectionFilters
-    ? []
-    : tokens.length === 0
-      ? otherThreads
-      : otherThreads.filter((thread) =>
-          matchesWorkstreamSearchTokens(
-            [
-              thread.myRole !== "none" ? thread.title || thread.threadId : null,
-              thread.myRole !== "none" ? thread.branch : null,
-              thread.myRole !== "none" ? thread.report?.recap?.done : null,
-            ],
-            tokens,
-          ),
-        );
-  const filteredPullRequests = hasSectionFilters
-    ? []
-    : tokens.length === 0
-      ? pullRequests
+  const filtered = {
+    needsYou: inSection("needs_you", needsYou),
+    blocked: inSection("blocked", blocked),
+    inProgress: inSection("in_progress", inProgress),
+    done: inSection("done", done),
+    otherThreads: hasSectionFilters ? [] : matching(otherThreads),
+    pullRequests: hasSectionFilters
+      ? []
       : pullRequests.filter((pr) =>
           matchesWorkstreamSearchTokens(
             [pr.title, pr.repository, `#${pr.number}`, ...pr.threads.map((t) => t.title)],
             tokens,
           ),
-        );
-
-  const total =
-    needsYou.length +
-    blocked.length +
-    inProgress.length +
-    doneLines.length +
-    otherThreads.length +
-    pullRequests.length;
-  const matched =
-    filteredNeedsYou.length +
-    filteredBlocked.length +
-    filteredInProgress.length +
-    filteredDoneLines.length +
-    filteredOtherThreads.length +
-    filteredPullRequests.length;
+        ),
+  };
+  const summaryTotal =
+    needsYou.length + blocked.length + inProgress.length + done.length + otherThreads.length;
 
   return {
     memberThreads,
     visible,
     briefItems,
     environmentIds,
-    threadsById,
-    needsYou: filteredNeedsYou,
-    blocked: filteredBlocked,
-    inProgress: filteredInProgress,
-    doneLines: filteredDoneLines,
-    otherThreads: filteredOtherThreads,
-    pullRequests: filteredPullRequests,
-    hasAnySummaryContent:
-      needsYou.length +
-        blocked.length +
-        inProgress.length +
-        doneLines.length +
-        otherThreads.length >
-      0,
+    ...filtered,
+    hasAnySummaryContent: summaryTotal > 0,
     hasFiltersApplied: tokens.length > 0 || hasSectionFilters,
     autoExpandDone: tokens.length > 0 || (hasSectionFilters && sectionFilters.has("done")),
     autoExpandPullRequests: tokens.length > 0,
@@ -1407,9 +1472,9 @@ export function buildWorkstreamHomeData(
       needs_you: needsYou.length,
       blocked: blocked.length,
       in_progress: inProgress.length,
-      done: doneLines.length,
-      total,
-      matched,
+      done: done.length,
+      total: summaryTotal + pullRequests.length,
+      matched: Object.values(filtered).reduce((sum, { length }) => sum + length, 0),
     },
   };
 }

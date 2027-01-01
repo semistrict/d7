@@ -1107,6 +1107,71 @@ export type WorkstreamThreadStatus =
   | "moved"
   | "deleted";
 
+/**
+ * A status said more precisely, for one badge. Each of these belongs to one or more statuses, which
+ * `threadOverviewOf` in `@t3tools/shared/workstreamThreadOverview` checks.
+ */
+export type WorkstreamThreadState =
+  | WorkstreamThreadStatus
+  /** Its turn ended, and background work will start the next. */
+  | "waiting"
+  | "usage-limit"
+  | "question"
+  | "approval"
+  /** Background work goes on only once a person acts elsewhere, such as at a sign-in link. */
+  | "needs-action"
+  | "plan-ready"
+  | "stopped"
+  /** At rest, and its recap asks something, names what blocks it, or says what is left. */
+  | "asks"
+  | "blocked"
+  | "paused";
+
+export interface WorkstreamThreadTodo {
+  readonly done: number;
+  readonly total: number;
+  /** The first ones of a long list, or none for a thread nobody works in anymore. */
+  readonly steps: ReadonlyArray<{
+    readonly text: string;
+    readonly status: "pending" | "running" | "completed";
+  }>;
+}
+
+/** What the last uploads of a thread say about it. Every text is an excerpt. */
+export interface WorkstreamThreadFacts {
+  readonly state: WorkstreamThreadState;
+  /** When it got into this state. */
+  readonly since: number | null;
+  /** What it asks of its user, in `question` or `approval`. */
+  readonly request: { readonly text: string; readonly options: ReadonlyArray<string> } | null;
+  readonly waitingOn: ReadonlyArray<{
+    readonly kind: "pull-request" | "subagent" | "command" | "other";
+    readonly text: string;
+    readonly needsUser: boolean;
+  }>;
+  readonly limit: { readonly resetsAt: number; readonly resumes: boolean } | null;
+  readonly error: string | null;
+  readonly todo: WorkstreamThreadTodo | null;
+  /** The last finished message of its agent, as Markdown. */
+  readonly lastMessage: { readonly text: string; readonly at: number } | null;
+  /** The last message a person wrote to it. */
+  readonly asked: { readonly text: string; readonly at: number } | null;
+  /** What its last turn with changes did to the files. */
+  readonly changes: {
+    readonly files: number;
+    readonly additions: number;
+    readonly deletions: number;
+  } | null;
+  readonly model: string | null;
+  readonly subagents: number;
+}
+
+/** The cloud prepares this for every linked thread, so that clients only show it. */
+export interface WorkstreamThreadOverview extends WorkstreamThreadFacts {
+  /** The one line that matters most now, or null when nothing is known beyond the state. */
+  readonly headline: string | null;
+}
+
 /** The latest news a machine sent of a thread, shown only to people who may open the thread. */
 export interface WorkstreamThreadReport {
   readonly status: WorkstreamThreadStatus;
@@ -1114,4 +1179,6 @@ export interface WorkstreamThreadReport {
   readonly finishedAt: number | null;
   readonly pullRequests: ReadonlyArray<ReportedPullRequest>;
   readonly recap: ThreadRecap | null;
+  /** Left out for agents, and absent from reports stored before it existed. */
+  readonly overview?: WorkstreamThreadOverview | null;
 }

@@ -99,6 +99,7 @@ import {
   type WorkstreamPersistentAgentRosterEntry,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
+  type WorkstreamThreadFacts,
   type WorkstreamThreadStatus,
   type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
@@ -1050,7 +1051,14 @@ interface WorkstreamThreadViewer {
   readonly userId: string;
   readonly userLogin?: string | null;
   readonly canWrite: boolean;
+  /** Agents read recaps. An overview of every thread would only fill their context. */
+  readonly isAgent?: boolean;
 }
+
+const readerOf = (
+  viewer: WorkstreamThreadViewer | undefined,
+  source: Watcher | undefined,
+): WorkstreamThreadViewer | undefined => (viewer && source ? { ...viewer, isAgent: true } : viewer);
 
 const PRESENCE_BROADCAST_THROTTLE_MS = 250;
 const MAX_WORKSTREAM_PARTICIPANT_USERS = 100;
@@ -2940,6 +2948,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         myRole,
       };
     }
+    const report = this.threadReports.get(row.thread_id);
     return {
       threadId: row.thread_id,
       environmentId: row.environment_id ?? access?.environmentId ?? null,
@@ -2950,7 +2959,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       linkedAt: row.linked_at,
       accessMode: access?.accessMode ?? "private",
       myRole,
-      report: this.threadReports.get(row.thread_id),
+      report: report && viewer?.isAgent ? { ...report, overview: null } : report,
     };
   }
 
@@ -4764,7 +4773,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
       const updated = this.getWorkstreamRowSync(wsId)!;
       const workstream = this.buildWorkstreamSummarySync(updated);
-      const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+      const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
       await this.broadcastEvent({ type: "workstream.upserted", workstream }, source, {
         skipWatch: true,
       });
@@ -5003,8 +5012,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
     const updated = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updated);
-    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
-    const coordinatorThread = this.getCoordinatorThreadSync(wsId, viewer);
+    const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
+    const coordinatorThread = this.getCoordinatorThreadSync(wsId, readerOf(viewer, source));
     await this.broadcastEvent({ type: "workstream.upserted", workstream }, source, {
       skipWatch: true,
     });
@@ -5338,9 +5347,34 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ...(startedCoordinatorWatcher ? { excludeWatcher: startedCoordinatorWatcher } : {}),
       });
     }
+    this.broadcastLinkedThread(updated);
+  }
+
+  /** What the uploads of these threads say, which their reports turn into overviews. */
+  async recordWorkstreamThreadFacts(
+    owner: string,
+    entries: ReadonlyArray<{ readonly threadId: string; readonly facts: WorkstreamThreadFacts }>,
+  ): Promise<void> {
+    if (this.readActiveMemberAccessSync(owner) === null) return;
+    const changed: Array<ReadonlyArray<WorkstreamThreadRow>> = [];
+    await this.workstreams.write(async (db) => {
+      for (const { threadId, facts } of entries) {
+        const links = this.threadLinksSync(threadId);
+        if (!links.some(({ owner_user_id }) => owner_user_id === owner)) continue;
+        if (await this.threadReports.recordFacts(db, threadId, facts)) changed.push(links);
+      }
+      for (const id of new Set(changed.flat().map(({ workstream_id }) => workstream_id))) {
+        await db.patch("workstreams", id, {});
+      }
+    });
+    for (const links of changed) this.broadcastLinkedThread(links);
+  }
+
+  /** Tells everyone who may open the thread, once for each workstream it is in. */
+  private broadcastLinkedThread(links: ReadonlyArray<WorkstreamThreadRow>): void {
     for (const [socket, { userId, userLogin, canWrite }] of this.liveSockets) {
       const viewerTeamIds = this.getUserTeamIds(userId, userLogin);
-      for (const row of updated) {
+      for (const row of links) {
         const thread = this.linkedThreadSync(row, { userId, userLogin, canWrite }, viewerTeamIds);
         if (thread.myRole === "none") break;
         this.sendEvent(socket, {
@@ -5399,14 +5433,14 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return this.listWorkstreamsSync(teamSlug);
   }
 
-  /** Leaves out threads the viewer cannot open. */
+  /** For agents. Leaves out threads the viewer cannot open. */
   async listWorkstreamsWithThreads(
     teamSlug: string | null,
     viewer: WorkstreamThreadViewer,
   ): Promise<Array<WorkstreamWithThreads>> {
     return this.listWorkstreamsSync(teamSlug).map((workstream) => ({
       ...workstream,
-      threads: this.listWorkstreamThreadsSync(workstream.id, viewer).filter(
+      threads: this.listWorkstreamThreadsSync(workstream.id, { ...viewer, isAgent: true }).filter(
         ({ myRole }) => myRole !== "none",
       ),
     }));
@@ -5596,8 +5630,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       rows.filter((row) => row.kind === "task").map((row) => row.id),
     );
     const items = rows.map((row) => this.mapWorkstreamItemRow(row, links.get(row.id) ?? []));
-    const threads = this.listWorkstreamThreadsSync(id, viewer);
-    const coordinatorThread = this.getCoordinatorThreadSync(id, viewer);
+    const threads = this.listWorkstreamThreadsSync(id, readerOf(viewer, source));
+    const coordinatorThread = this.getCoordinatorThreadSync(id, readerOf(viewer, source));
     if (shouldAcknowledge && snapshotSeq > 0) {
       await this.watches.acknowledgeChangesUpTo(id, source, snapshotSeq, {
         includeUnlinksAndLaunches: false,
@@ -6634,7 +6668,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         source,
       );
     }
-    const detail = (await this.getWorkstream(targetId, viewer))!;
+    const detail = (await this.getWorkstream(targetId, readerOf(viewer, source)))!;
     await this.emitWorkstreamEvent({
       workstreamId: targetId,
       type: "workstream.merged",
@@ -10138,7 +10172,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       this.broadcastThreadAccessUpdated(updatedAccess, { skipPeerBroadcast: true });
     }
 
-    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+    const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
@@ -10217,7 +10251,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
-    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+    const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);

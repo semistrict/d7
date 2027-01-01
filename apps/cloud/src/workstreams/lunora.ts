@@ -113,6 +113,7 @@ const schema = defineSchema({
     finished_at: nullableNumber,
     pull_requests_json: v.string(),
     recap_json: nullableText,
+    overview_json: v.optional(nullableText),
   }).index("byThread", ["thread_id"]),
   workstreamEvents: defineTable({
     workstream_id: v.string(),
@@ -367,6 +368,7 @@ const cutover = {
       "org_thread_reports",
       "'report:' || thread_id",
       "COALESCE(finished_at, 0)",
+      new Set(["overview_json"]),
     ),
   ],
 };
@@ -453,6 +455,14 @@ const taskOrderTagsProjectsView = {
   ],
 };
 
+const threadOverviewView = {
+  id: "030_workstream_thread_overview",
+  statements: [
+    "DROP VIEW IF EXISTS org_thread_reports",
+    `CREATE VIEW org_thread_reports AS SELECT ${viewColumns("workstreamReports").join(", ")} FROM workstreamReports`,
+  ],
+};
+
 export type WorkstreamWriter = ReturnType<typeof createShardCtxDb>;
 
 export class WorkstreamShard {
@@ -478,6 +488,7 @@ export class WorkstreamShard {
         coordinatorModelSelectionView,
         persistentAgentView,
         taskOrderTagsProjectsView,
+        threadOverviewView,
       ]);
     });
   }
