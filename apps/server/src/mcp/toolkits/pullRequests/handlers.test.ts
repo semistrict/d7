@@ -51,7 +51,6 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
-import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
@@ -219,12 +218,6 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         start: () => Effect.die("unused"),
         drain: Effect.void,
         requestSync: (key) => Ref.update(syncRequests, (recorded) => [...recorded, key.number]),
-      }),
-    ),
-    Layer.succeed(
-      PullRequestWatchService.PullRequestWatchService,
-      PullRequestWatchService.PullRequestWatchService.of({
-        setWatching: () => Effect.die("unused"),
       }),
     ),
     Layer.succeed(

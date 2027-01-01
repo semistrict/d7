@@ -1,3 +1,7 @@
+import {
+  OrchestratorMcpSelectInput,
+  selectsOnlyOwnCommands,
+} from "@t3tools/contracts/orchestratorMcp";
 import { LISTENER_OWNER_ENV, listenerOwner } from "@t3tools/provider-core/server/listenerOwner";
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -3102,11 +3106,11 @@ function splitClaudeSleepTimerSteps(tail: string): string[] | undefined {
 const LISTED_BACKGROUND_TASK_IDS_MAX = 256;
 
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
-// to reach for t3_background_wait.
+// to reach for t3_select.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 ### Waiting
 
-To wait for background work (not dev servers), call \`t3_background_wait\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.
+To wait for background work (not dev servers), call \`t3_select\` with \`add: [{source:"command", taskIds:["id"]}]\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.
 `;
 
 // Claude Code words every `Query.backgroundTasks` move as the user's, and only T3 calls it.
@@ -3435,10 +3439,12 @@ const readClaudeAppendSystemPromptFile = Effect.fnUntraced(function* (input: {
 
 export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__t3-code__*";
 
-const CLAUDE_BACKGROUND_WAIT_TOOL = "mcp__t3-code__t3_background_wait";
-const decodeBackgroundWait = Schema.decodeUnknownOption(
-  Schema.Struct({ taskIds: Schema.Array(Schema.String), waiting: Schema.optional(Schema.Boolean) }),
-);
+const CLAUDE_BACKGROUND_WAIT_TOOL = "mcp__t3-code__t3_select";
+const decodeBackgroundWait = Schema.decodeUnknownOption(OrchestratorMcpSelectInput);
+function onlyCommandMarks(input: unknown) {
+  const selection = decodeBackgroundWait(input);
+  return Option.isSome(selection) && selectsOnlyOwnCommands(selection.value);
+}
 
 // The HTTP call carries the task IDs but not Claude's tool_use ID.
 function backgroundWaitKey(taskIds: ReadonlyArray<string>) {
@@ -3449,7 +3455,6 @@ function backgroundWaitKey(taskIds: ReadonlyArray<string>) {
 export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__orchestrator_capabilities",
   "mcp__t3-code__list_scheduled_tasks",
-  CLAUDE_BACKGROUND_WAIT_TOOL,
   "mcp__t3-code__t3_thread_list",
   "mcp__t3-code__t3_thread_wait",
   "mcp__t3-code__t3_worktree_status",
@@ -6792,7 +6797,7 @@ interface ClaudeLiveQueryContext {
   readonly fallbackTaskOutputRoots: Effect.Effect<ReadonlyArray<string>>;
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
-  openBackgroundWaits: Map<string, string> | null;
+  openBackgroundWaits: Map<string, Set<string>> | null;
   transcriptPath: string | undefined;
   // Set once this process runs a skill with hooks of its own; they last until it exits.
   hasSkillHooks: boolean;
@@ -8252,8 +8257,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           for (const tool of claudeToolUseBlocksFromAssistantMessage(message)) {
             if (tool.name !== CLAUDE_BACKGROUND_WAIT_TOOL) continue;
             const input = decodeBackgroundWait(tool.input);
-            if (Option.isSome(input) && input.value.waiting !== false) {
-              waits.set(tool.id, backgroundWaitKey(input.value.taskIds));
+            if (Option.isNone(input)) continue;
+            const keys = (input.value.add ?? []).flatMap((entry) =>
+              entry.source === "command" && entry.taskIds ? [backgroundWaitKey(entry.taskIds)] : [],
+            );
+            if (keys.length) {
+              waits.set(tool.id, new Set(keys));
               opened = true;
             }
           }
@@ -16782,6 +16791,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
+          // Plan mode could mark this session's background shells before select also handled writes.
+          if (
+            toolName === CLAUDE_BACKGROUND_WAIT_TOOL &&
+            context.input.runtimePolicy.interactionMode === "plan" &&
+            !callbackOptions.matchedAskRule &&
+            onlyCommandMarks(toolInput)
+          ) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
           if (
             context.input.runtimePolicy.interactionMode === "plan" &&
             context.input.runtimePolicy.approvalPolicy === "never"
@@ -20328,9 +20350,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 // HTTP can beat the launch frame. By the time Claude's wait appears on the
                 // same stream, the launch that gave it the task ID has already been handled.
                 if (query.nativeThreadId === nativeThreadId && matched.length < requested.length) {
-                  const call = [...query.openBackgroundWaits].find(([, value]) => value === key);
-                  if (!call) return { changed };
-                  query.openBackgroundWaits.delete(call[0]);
+                  const call = [...query.openBackgroundWaits].find(
+                    ([, keys]) => key !== undefined && keys.has(key),
+                  );
+                  if (!call || key === undefined) return { changed };
+                  call[1].delete(key);
+                  if (call[1].size === 0) query.openBackgroundWaits.delete(call[0]);
                 }
               }
               if (matched.length === 0) return tasks;

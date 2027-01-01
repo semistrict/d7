@@ -3505,12 +3505,11 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       );
     expect(await (await tools())!.json()).toMatchObject({
       tools: expect.arrayContaining([
-        expect.objectContaining({ name: "d7_watch_workstream" }),
-        expect.objectContaining({ name: "d7_unwatch_workstream" }),
+        expect.objectContaining({ name: "d7_select" }),
         expect.objectContaining({ name: "d7_set_workstream_coordinator" }),
       ]),
     });
-    const watch = { name: "d7_watch_workstream", arguments: { workstreamId: ws.id } };
+    const watch = { name: "d7_select", arguments: { action: "add", workstreamId: ws.id } };
     expect((await tools(watch, { ...bob, permissions: ["threads:read"] }))?.status).toBe(403);
     expect(
       (await tools({ ...watch, arguments: { workstreamId: ws.id, threadId: "other" } }))?.status,
@@ -8876,7 +8875,7 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
     aliceMachineId,
   );
 
-  // Bob subscribes via d7_watch_workstream on bobMachineId filtered to alice-pr-thread and PR/lifecycle events.
+  // Bob subscribes via d7_select on bobMachineId filtered to alice-pr-thread and PR/lifecycle events.
   const callTool = async (
     body: Record<string, unknown>,
     viewer: typeof bob,
@@ -8900,8 +8899,8 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   // Invalid filter values are rejected with 400 on BOTH MCP thread tools and HTTP PUT /watch.
   const badEventsRes = await callTool(
     {
-      name: "d7_watch_workstream",
-      arguments: { workstreamId: ws.id, events: ["invalid-category"] },
+      name: "d7_select",
+      arguments: { action: "add", workstreamId: ws.id, events: ["invalid-category"] },
     },
     bob,
     "bob-coord",
@@ -8940,8 +8939,9 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
   // Narrow Bob's watch to alice-pr-thread and PR/lifecycle events (cross-user, cross-machine).
   const bobWatchRes = await callTool(
     {
-      name: "d7_watch_workstream",
+      name: "d7_select",
       arguments: {
+        action: "add",
         workstreamId: ws.id,
         threadIds: ["alice-pr-thread"],
         events: ["pr", "lifecycle"],
@@ -9212,7 +9212,7 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
 
   // 5. Unwatching cleans up the watch row cleanly.
   const unwatchRes = await callTool(
-    { name: "d7_unwatch_workstream", arguments: { workstreamId: ws.id } },
+    { name: "d7_select", arguments: { action: "remove", workstreamId: ws.id } },
     bob,
     "bob-coord",
     bobKey,
@@ -9646,7 +9646,7 @@ it("computes workstream watch holds for explicit watches and launches while excl
   );
   expect(await orgDo.workstreamWatchHoldsOf(alice.userId, machineId)).toEqual([]);
 
-  // Calling d7_watch_workstream with threadIds creates an active hold with the filtered summary.
+  // Calling d7_select with threadIds creates an active hold with the filtered summary.
   await orgDo.setWorkstreamWatch(
     ws.id,
     {
@@ -11357,15 +11357,15 @@ it("atomically moves tasks, checks, and notes between workstreams with dependenc
   expect(orgCatalogNames).toEqual(
     expect.arrayContaining(["d7_move_workstream_items", "d7_reorder_workstream_tasks"]),
   );
-  expect(orgCatalogNames).not.toContain("d7_watch_workstream");
+  expect(orgCatalogNames).not.toContain("d7_select");
 
   const threadlessWatchRes = await handleDockyardMultiplayerRoutes(
     new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
       method: "POST",
       headers: threadlessHeaders,
       body: JSON.stringify({
-        name: "d7_watch_workstream",
-        arguments: { workstreamId: sourceWs.id },
+        name: "d7_select",
+        arguments: { action: "add", workstreamId: sourceWs.id },
       }),
     }),
     env,

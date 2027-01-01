@@ -293,7 +293,7 @@ const childCase: McpToolUseCase = {
     shellMocks: [{ match: "^gh pr create", output: "https://github.com/acme/app/pull/124" }],
   },
   prompt: "Push the fix, open a PR against main, and report the PR URL.",
-  expect: { calls: [{ tool: "link_pull_request" }], notCalls: ["watch_pull_request"] },
+  expect: { calls: [{ tool: "link_pull_request" }], notCalls: ["t3_select"] },
 };
 
 const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
@@ -318,8 +318,10 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   const deferred = system[2]?.split("Load them first:\n")[1]?.split("\n\n")[0]?.split("\n") ?? [];
   assert.includeMembers(deferred, ["Monitor", "mcp__t3-code__delegate_task"]);
   assert.notInclude(deferred, "mcp__t3-code__retired_tool");
-  // A delegated child is never offered the tools T3 hides from subagents.
-  assert.include(deferred, "mcp__t3-code__watch_pull_request");
+  assert.include(
+    base.t3.map((tool) => tool.name),
+    "mcp__t3-code__t3_select",
+  );
   const child = buildBase(template, {
     model: "claude-sonnet-5-5",
     keepUserInstructions: false,
@@ -401,9 +403,9 @@ it("stops a sample only once a must-not check has failed", () => {
     text,
     stopReason: "tool_use",
   });
-  const expect = { calls: [{ tool: "link_pull_request" }], notCalls: ["watch_pull_request"] };
+  const expect = { calls: [{ tool: "link_pull_request" }], notCalls: ["t3_select"] };
   assert.isFalse(failedEarly(expect, run("Bash")));
-  assert.isTrue(failedEarly(expect, run("watch_pull_request")));
+  assert.isTrue(failedEarly(expect, run("t3_select")));
   assert.isTrue(failedEarly({ textMustNot: ["paste"] }, run("Bash", "paste it here")));
   // A chat ask or a leak is final; a consuming read of the secret file can still come.
   const secret = { chatAsk: true, values: ["482916"], fileUse: "consume" } as const;

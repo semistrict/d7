@@ -1,11 +1,11 @@
-import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
-import { CommandId, MessageId, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { HotbedCommands } from "../hotbed/HotbedCommands.ts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  McpEventSubscription,
+  type NativeEventSource,
   McpEventWatch,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { McpEventOptions, OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -20,22 +20,15 @@ import * as Struct from "effect/Struct";
 
 import { acceptsMcpEvents, subscriptionKey } from "../orchestration-v2/mcpEventWatch.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as McpEventClient from "./McpEventClient.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
 
-export const Input = Schema.Struct({
+const Input = Schema.Struct({
   action: Schema.Literals(["discover", "subscribe", "list", "unsubscribe"]),
-  server: Schema.optional(McpEventSubscription.fields.server),
-  event: Schema.optional(McpEventSubscription.fields.event),
-  arguments: McpEventSubscription.fields.arguments,
-  once: Schema.optional(Schema.Boolean),
-  replayMs: Schema.optional(NonNegativeInt.check(Schema.isLessThanOrEqualTo(86400000))),
-  id: Schema.optional(Schema.String),
-  cursor: Schema.optional(Schema.String),
+  ...McpEventOptions,
 });
-export const Output = Schema.Struct({
+const Output = Schema.Struct({
   subscriptions: Schema.optional(
     Schema.Array(McpEventWatch.mapFields(Struct.omit(["since", "cursor", "recent"]))),
   ),
@@ -43,6 +36,7 @@ export const Output = Schema.Struct({
   nextCursor: Schema.optional(Schema.String),
 });
 
+const encodeResult = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeWatches = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(McpEventWatch)),
 );
@@ -61,6 +55,11 @@ const view = (thread: OrchestrationV2AppThread) => ({
 export class McpEventSubscriptions extends Context.Service<
   McpEventSubscriptions,
   {
+    readonly native: (
+      threadId: ThreadId,
+      target: NativeEventSource,
+      adding: boolean,
+    ) => Effect.Effect<Readonly<Record<string, unknown>>, OrchestratorMcpFailure>;
     readonly manage: (
       threadId: ThreadId,
       input: typeof Input.Type,
@@ -73,6 +72,7 @@ export class McpEventSubscriptions extends Context.Service<
 >()("t3/mcp/McpEventSubscriptions") {}
 
 const make = Effect.gen(function* () {
+  const hotbed = yield* Effect.serviceOption(HotbedCommands);
   const threads = yield* ThreadManagement.ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
   const client = yield* Effect.serviceOption(McpEventClient.McpEventClient);
@@ -105,7 +105,7 @@ const make = Effect.gen(function* () {
     watch: McpEventWatch,
     initial: boolean,
   ) {
-    if (Option.isNone(client)) return yield* unavailable();
+    if (Option.isNone(client) || "source" in watch.subscription) return yield* unavailable();
     const page = yield* client.value.poll(thread, watch);
     const seen = new Set(watch.recent);
     const events = page.events.filter((e) => {
@@ -165,8 +165,11 @@ const make = Effect.gen(function* () {
         (w) => subscriptionKey(w.subscription) === subscriptionKey(subscription),
       );
       if (existing) {
-        if (existing.once !== (input.once ?? false))
-          return yield* invalid("Unsubscribe before changing once.");
+        if (
+          existing.once !== (input.once ?? false) ||
+          (existing.background ?? !existing.once) !== (input.background ?? false)
+        )
+          return yield* invalid("Remove the existing watch before changing once or background.");
         return view(thread);
       }
       const now = yield* Clock.currentTimeMillis;
@@ -175,6 +178,7 @@ const make = Effect.gen(function* () {
         owner: "thread",
         subscription,
         once: input.once ?? false,
+        background: input.background ?? false,
         since: Math.max(0, now - (input.replayMs ?? 0)),
         recent: [],
         ...(input.replayMs ? {} : { cursor: null }),
@@ -183,12 +187,91 @@ const make = Effect.gen(function* () {
     }
     return view(yield* read(threadId));
   });
+  const ready = Effect.fn("ThreadSelect.ready")(function* (
+    threadId: ThreadId,
+    target: NativeEventSource,
+  ) {
+    if (target.source === "timer") {
+      const deadline = Date.parse(target.at);
+      if (!Number.isFinite(deadline)) return yield* invalid("Pass an ISO timestamp for at.");
+      return deadline <= (yield* Clock.currentTimeMillis)
+        ? { at: target.at, state: "elapsed" }
+        : null;
+    }
+    if (Option.isNone(hotbed)) return yield* unavailable();
+    const command = yield* hotbed.value
+      .getThreadCommand(threadId, target.commandId)
+      .pipe(Effect.mapError((error) => invalid(error.message)));
+    if (command.state === "paused")
+      return { commandId: command.id, state: command.state, reason: command.reason };
+    if (
+      command.state === "succeeded" ||
+      command.state === "failed" ||
+      command.state === "cancelled"
+    )
+      return { commandId: command.id, state: command.state, exitCode: command.exitCode };
+    return null;
+  });
+  const native = Effect.fn("ThreadSelect.native")(function* (
+    threadId: ThreadId,
+    target: NativeEventSource,
+    adding: boolean,
+  ) {
+    const thread = yield* read(threadId);
+    const existing = thread.mcpEventWatches?.find(
+      (w) => subscriptionKey(w.subscription) === subscriptionKey(target),
+    );
+    if (!adding) {
+      if (existing) yield* sync(threadId, existing, null);
+      return { watching: false };
+    }
+    if (existing) return { watching: true, id: existing.id };
+    const result = yield* ready(threadId, target);
+    if (result) return { watching: false, ready: result };
+    const watch: McpEventWatch = {
+      id: yield* random.uuidV4().pipe(Effect.orDie),
+      subscription: target,
+      owner: "thread",
+      once: true,
+      background: false,
+      since: yield* Clock.currentTimeMillis,
+      recent: [],
+    };
+    yield* sync(threadId, null, watch);
+    return { watching: true, id: watch.id };
+  });
   const poll = Effect.fn("McpEventSubscriptions.poll")(function* (
     threadId: ThreadId,
     watch: McpEventWatch,
   ) {
     const thread = yield* read(threadId);
     if (!thread.mcpEventWatches?.some((w) => w.id === watch.id)) return 0;
+    if ("source" in watch.subscription) {
+      const target = watch.subscription;
+      const result = yield* ready(threadId, target).pipe(
+        Effect.catch((error) => Effect.succeed({ error: error.message })),
+      );
+      if (result === null) {
+        if (watch.error) {
+          const { error: _, ...clear } = watch;
+          yield* sync(threadId, watch, clear);
+        }
+        return target.source === "timer"
+          ? Math.max(0, Date.parse(target.at) - (yield* Clock.currentTimeMillis))
+          : 5000;
+      }
+      if ("error" in result && !watch.error) {
+        yield* sync(threadId, watch, { ...watch, error: result.error });
+        return 30000;
+      }
+      const summary =
+        target.source === "timer" ? "Timer elapsed" : `Hotbed command ${target.commandId}`;
+      yield* sync(threadId, watch, null, {
+        summary,
+        text: `${summary}. ${yield* encodeResult(result).pipe(Effect.mapError(() => unavailable()))}`,
+      });
+      return 0;
+    }
     return yield* receive(thread, watch, false).pipe(
       Effect.catch((error) =>
         watch.error === error.message
@@ -197,7 +280,7 @@ const make = Effect.gen(function* () {
       ),
     );
   });
-  return McpEventSubscriptions.of({ manage, poll });
+  return McpEventSubscriptions.of({ manage, poll, native });
 });
 export const layer = Layer.effect(McpEventSubscriptions, make);
 
@@ -248,8 +331,6 @@ export const makeSweep = Effect.gen(function* () {
 });
 export const layerWorker = Layer.effectDiscard(
   Effect.gen(function* () {
-    const settings = yield* ServerSettings.ServerSettingsService;
-    if (managedCapabilityDenial(settings.managedPolicy, "mcpGateway") !== undefined) return;
     const sweep = yield* makeSweep;
     yield* forkParked(
       sweep().pipe(

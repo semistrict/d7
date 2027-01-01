@@ -104,7 +104,7 @@ For this project (`semistrict/d7`), ship completed changes via a pull request to
 
 1. Get one round of native Dockyard 7 code review by default before merging (use additional rounds for very large or risky changes): call `d7_review_request`, delegate with `delegate_task` (`role: "review"`) instructing the reviewer to call `d7_review_start`, `d7_review_findings`, and `d7_review_finish`, and record decisions with `d7_review_triage` (do not use legacy `hotbed review`).
 2. Open a PR (`pull_request_create`), and for any UI, visual, or interactive change attach required visual evidence to the PR description before merging (see [Pull requests](#pull-requests)).
-3. Babysit the PR to green (`watch_pull_request` with `until: "merged"`), fixing check failures and real review/bot findings until checks and bots are green on the latest commit.
+3. Babysit the PR to green (`t3_select({add:[{source:"pr",url,until:"merged"}]})`), fixing check failures and real review/bot findings until checks and bots are green on the latest commit.
 4. Merge the PR yourself (`pull_request_merge`) without waiting for user intervention, then verify the production deployment of the merged commit before handing back.
 
 Never force-push over someone else's work. If the user asks for discussion, review before merging, or a different delivery path, follow that request.
@@ -120,7 +120,7 @@ Run `hotbed run -- vp test run <files>` or `hotbed run -- vp run check <paths>` 
 - Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
 - **Visual evidence (required for UI, visual, or interactive changes):** Prefer a short video over static screenshots; use before/after screenshots when a static comparison is clearer. On GitHub, attach media directly to the PR description with `gh pr edit <number> --attach <file>` (after `pull_request_create`) or `gh pr create --attach <file>`—repeat `--attach` for multiple files, append `#Alt text` for image alt text (`'./after.png#Alt text'`; omit `#...` for video), and to place an attached file inline, reference that same path in the body (e.g., `![alt](./after.png)`) alongside `--attach` so `gh` rewrites it to the uploaded asset URL. Never commit PR-only screenshots, videos, or assets to the repo.
 - One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
-- When babysitting: call `watch_pull_request` (`until: "merged"` when shipping automatically, `until: "checks"` if asked to hold) and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; merge once checks and bots are green on the latest commit unless asked to hold for review.
+- When babysitting: call `t3_select({add:[{source:"pr",url,until}]})` (`until: "merged"` when shipping automatically, `until: "checks"` if asked to hold) and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; merge once checks and bots are green on the latest commit unless asked to hold for review.
 
 ## Documentation
 

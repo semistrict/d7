@@ -48,6 +48,7 @@ export const ThreadWatchObservedThread = Schema.Struct({
 export type ThreadWatchObservedThread = typeof ThreadWatchObservedThread.Type;
 
 export const ThreadWatch = Schema.Struct({
+  background: Schema.optional(Schema.Boolean),
   startedAt: IsoDateTime,
   target: ThreadWatchTarget,
   stallAfterMinutes: Schema.optional(

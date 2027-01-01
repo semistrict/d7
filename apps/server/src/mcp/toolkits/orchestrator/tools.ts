@@ -1,10 +1,12 @@
-import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { ThreadWatchService } from "../../../orchestration-v2/ThreadWatchService.ts";
+import { McpEventSubscriptions } from "../../McpEventSubscriptions.ts";
 import {
   OrchestrationV2StopWorkflowInput,
   OrchestrationV2ForceStopThreadResult,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpCapabilitiesInput,
+  OrchestratorMcpSelectInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpEnvironmentLinkInput,
   OrchestratorMcpEnvironmentLinkResult,
@@ -160,32 +162,18 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
   .annotate(Tool.Title, "Stop a workflow")
   .annotate(Tool.Destructive, true);
 
-const BackgroundWaitTool = Tool.make("t3_background_wait", {
+const SelectTool = Tool.make("t3_select", {
   description:
-    "Keep thread Working for background shells/Monitors (not subagents, dev servers). `waiting=false` clears.",
-  parameters: Schema.Struct({
-    taskIds: Schema.Array(TrimmedNonEmptyString).check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(20),
-    ),
-    waiting: Schema.optional(Schema.Boolean),
-    needsUserAction: Schema.optional(Schema.Boolean),
-  }),
-  success: Schema.Struct({
-    matched: Schema.Array(Schema.String),
-    unmatched: Schema.Array(Schema.String),
-  }),
+    "Manage this thread's persistent watches. {} lists. Remove by the same target (MCP by id), then add. Handle current results now, then end your turn. Any change wakes you, other watches stay on. Remove when done. PR: checks, reviews, conflicts, merge/close, until checks for handoff or merged to see it through. Thread/group: completion, blocker, PR or settlement. Workstream: linked threads across machines/users. Command: provider background shell/Monitor taskIds, needsUserAction only for sign-in etc. Hotbed: exit or pause. Timer: ISO timestamp. Thread/MCP: background:true to wake without holding Working. Discover MCP events with discover:{server}.",
+  parameters: OrchestratorMcpSelectInput,
+  success: Schema.Record(Schema.String, Schema.Unknown),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies,
+  dependencies: [...dependencies, ThreadWatchService, McpEventSubscriptions],
 })
-  .annotate(Tool.Title, "Wait on background work")
-  // Only marks which tasks keep the thread Working; Claude Plan mode blocks tools without this.
-  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Title, "Manage watches")
   .annotate(Tool.Destructive, false)
-  // Claude Code defers MCP tools behind ToolSearch; agents that call this without loading guess `taskId`.
-  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutBackgroundWait);
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
 const ScheduleTaskTool = Tool.make("schedule_task", {
   description:
@@ -456,7 +444,7 @@ export const OrchestratorToolkit = Toolkit.make(
   TaskStatusTool,
   TaskCancelTool,
   WorkflowStopTool,
-  BackgroundWaitTool,
+  SelectTool,
   ScheduleTaskTool,
   ListScheduledTasksTool,
   DeleteScheduledTaskTool,

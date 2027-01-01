@@ -1,5 +1,4 @@
 import {
-  type McpEventSubscription,
   type McpEventWatch,
   type OrchestrationV2AppThread,
   type PersistentThreadIdentity,
@@ -20,8 +19,10 @@ export function acceptsMcpEvents(thread: OrchestrationV2AppThread) {
   );
 }
 
-export const subscriptionKey = (subscription: McpEventSubscription) =>
-  stableStringify([subscription.server, subscription.event, subscription.arguments ?? {}]);
+export const subscriptionKey = (subscription: McpEventWatch["subscription"]) =>
+  "source" in subscription
+    ? stableStringify(subscription)
+    : stableStringify([subscription.server, subscription.event, subscription.arguments ?? {}]);
 
 export function withEventWatches(
   thread: OrchestrationV2AppThread,
@@ -29,6 +30,18 @@ export function withEventWatches(
 ) {
   const { mcpEventWatches: _old, ...rest } = thread;
   return watches.length ? { ...rest, mcpEventWatches: watches } : rest;
+}
+
+export function withoutPersonalWatches(thread: OrchestrationV2AppThread) {
+  const {
+    threadWatches: _watches,
+    holds: _holds,
+    ...rest
+  } = withEventWatches(
+    thread,
+    (thread.mcpEventWatches ?? []).filter((w) => w.owner === "identity"),
+  );
+  return rest;
 }
 
 export function withIdentitySubscriptions(

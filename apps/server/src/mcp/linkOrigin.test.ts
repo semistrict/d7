@@ -562,8 +562,8 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       });
       assert.isTrue(listByGroupOff.isError);
       assert.include(JSON.stringify(listByGroupOff.content), "Thread groups is off");
-      const watchByGroupOff = yield* call(agent(false), "t3_thread_watch", {
-        groupId: "sneaky",
+      const watchByGroupOff = yield* call(agent(false), "t3_select", {
+        add: [{ source: "thread", groupId: "sneaky" }],
       });
       assert.isTrue(watchByGroupOff.isError);
       assert.include(JSON.stringify(watchByGroupOff.content), "Thread groups is off");

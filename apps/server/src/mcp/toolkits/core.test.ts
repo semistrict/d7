@@ -1414,23 +1414,30 @@ it.effect.each([
 );
 
 it.effect(
-  "t3_background_wait marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
+  "t3_select marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
   () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
+      const names=server.tools.map(({tool})=>tool.name);
+      expect(names).toContain("t3_select");
+      expect(names).not.toContain("t3_background_wait");
       const callWait = (taskIds: ReadonlyArray<string>) =>
-        server.callTool({ name: "t3_background_wait", arguments: { taskIds } }).pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            ...scope,
-            capabilities: new Set<McpInvocationContext.McpCapability>([
-              "orchestration",
-              "background-wait",
-            ]),
-          }),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
+        server
+          .callTool({ name: "t3_select", arguments: { add: [{ source: "command", taskIds }] } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...scope,
+              capabilities: new Set<McpInvocationContext.McpCapability>([
+                "orchestration",
+                "background-wait",
+              ]),
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
       const result = yield* callWait(["checks"]);
-      expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+      expect(result.structuredContent).toEqual({
+        added: [{ source: "command", result: { matched: ["checks"], unmatched: [] } }],
+      });
       const analytics: { code?: string } = {};
       const missing = yield* callWait(["missing"]).pipe(
         Effect.provideService(ToolFailures.ToolCallFailure, analytics),

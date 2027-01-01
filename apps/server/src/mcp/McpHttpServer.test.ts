@@ -1680,7 +1680,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
 );
 
 it.effect(
-  "lists watch tools only to threads that are not delegated children, and forge tools only where the project has a forge",
+  "omits standalone PR watches and only lists forge tools where the project has a forge",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1749,14 +1749,10 @@ it.effect(
 
         const parentTools = yield* listedTools(parentToken);
         const childTools = yield* listedTools(childToken);
-        expect(parentTools).toEqual(
-          expect.arrayContaining([
-            "link_pull_request",
-            "watch_pull_request",
-            "unwatch_pull_request",
-          ]),
-        );
+        expect(parentTools).toEqual(expect.arrayContaining(["link_pull_request"]));
         expect(childTools).toContain("link_pull_request");
+        expect(parentTools).not.toContain("watch_pull_request");
+        expect(parentTools).not.toContain("unwatch_pull_request");
         expect(childTools).not.toContain("watch_pull_request");
         expect(childTools).not.toContain("unwatch_pull_request");
         expect(parentTools).toEqual(
@@ -1769,9 +1765,7 @@ it.effect(
           ]),
         );
         const noForgeTools = yield* listedTools(noForgeToken);
-        expect(noForgeTools).toEqual(
-          expect.arrayContaining(["link_pull_request", "watch_pull_request"]),
-        );
+        expect(noForgeTools).toEqual(expect.arrayContaining(["link_pull_request"]));
         expect(
           noForgeTools.filter((name) => name.startsWith("pull_request_") || name.startsWith("ci_")),
         ).toEqual([]);
@@ -2026,8 +2020,6 @@ it.effect("tool_search for pull_request finds the tools that create and merge on
       "unlink_pull_request",
       "unlink_pull_requests",
       "list_thread_pull_requests",
-      "watch_pull_request",
-      "unwatch_pull_request",
       "write_pull_request_guides",
       "read_pull_request_guide",
       "pull_request_read",
@@ -2046,7 +2038,7 @@ it.effect("tool_search for pull_request finds the tools that create and merge on
     expect(found.tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["pull_request_create", "pull_request_merge"]),
     );
-    expect(found.notice).toContain("6 omitted");
+    expect(found.notice).toContain("4 omitted");
   }),
 );
 

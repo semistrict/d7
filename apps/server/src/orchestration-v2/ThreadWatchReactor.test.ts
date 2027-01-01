@@ -27,6 +27,9 @@ import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { HotbedCommands, layerNoop } from "../hotbed/HotbedCommands.ts";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { selectWatches } from "../mcp/toolkits/orchestrator/select.ts";
 import * as McpEventSubscriptions from "../mcp/McpEventSubscriptions.ts";
 import * as McpEventClient from "../mcp/McpEventClient.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
@@ -411,6 +414,90 @@ const eventClient = McpEventClient.layer.pipe(
 );
 
 it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
+  it.effect(
+    "keeps independent watches across a wake and recovers Hotbed completion after restart",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const project = yield* ensureProject;
+        const watcher = yield* createThread(project, "select", "Coordinator");
+        const worker = yield* createThread(project, "select-worker", "Worker");
+        let running = true;
+        const hotbed = Layer.effect(
+          HotbedCommands,
+          Effect.map(HotbedCommands, (service) =>
+            HotbedCommands.of({
+              ...service,
+              getThreadCommand: (threadId, commandId) => {
+                assert.equal(threadId, watcher);
+                return Effect.succeed(
+                  running
+                    ? { id: commandId, state: "running" as const }
+                    : { id: commandId, state: "failed" as const, exitCode: 7 },
+                );
+              },
+            }),
+          ),
+        ).pipe(Layer.provide(layerNoop));
+        const command = { source: "hotbed" as const, commandId: "build" };
+        const thread = { source: "thread" as const, threadId: worker, background: true };
+        const timer = {
+          source: "timer" as const,
+          at: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 })),
+        };
+        const layer = McpEventSubscriptions.layer.pipe(Layer.provide(hotbed));
+        const select = (params: Parameters<typeof selectWatches>[0]) =>
+          selectWatches(params).pipe(
+            Effect.provideService(McpInvocationContext, scopeFor(watcher)),
+            Effect.provide(layer),
+          );
+        yield* select({ add: [thread, timer, command] });
+        yield* select({ add: [command] });
+        const list = Effect.gen(function* () {
+          const result = yield* select({});
+          if (!("watching" in result)) return assert.fail("No watches returned");
+          return result.watching;
+        });
+        assert.lengthOf(yield* list, 3);
+        const pending = (yield* engine.getThreadShell(watcher))?.pendingBackgroundTasks ?? [];
+        assert.lengthOf(
+          pending.filter((t) => t.awaited),
+          2,
+        );
+        yield* select({ remove: [timer] });
+        running = false;
+        yield* TestClock.adjust("2 minutes");
+        const sweep = yield* McpEventSubscriptions.makeSweep.pipe(Effect.provide(layer));
+        yield* sweep();
+        yield* sweep();
+        const wakes = yield* monitorWakesFor(watcher);
+        assert.lengthOf(wakes, 1);
+        assert.include(wakes[0]!.text, '"exitCode":7');
+        assert.deepInclude(yield* list, {
+          ...thread,
+          stallAfterMinutes: undefined,
+        });
+        const immediate = yield* select({ add: [command, timer] });
+        assert.deepEqual(immediate, {
+          added: [
+            {
+              source: "hotbed",
+              result: {
+                watching: false,
+                ready: { commandId: "build", state: "failed", exitCode: 7 },
+              },
+            },
+            {
+              source: "timer",
+              result: { watching: false, ready: { state: "elapsed", at: timer.at } },
+            },
+          ],
+        });
+        assert.lengthOf(yield* list, 1);
+        yield* select({ remove: [thread] });
+        assert.deepEqual(yield* select({}), { watching: [] });
+      }),
+  );
   it.effect("correlates concurrent event polls over one configured stdio process", () =>
     Effect.gen(function* () {
       const engine = yield* Orchestrator.OrchestratorV2;
