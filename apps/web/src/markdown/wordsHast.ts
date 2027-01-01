@@ -56,6 +56,8 @@ export interface MarkdownExtensions {
    * Pictures saved in the file (`attachment:name`) load no URL and stay images.
    */
   readonly inert?: boolean;
+  /** Shows raw HTML as its source where `inert` would drop it. */
+  readonly html?: "text";
   /**
    * The whole message flattened to one line of text and math, or `fallback` when empty.
    * `html: "text"` shows raw HTML as its source instead of dropping it.
@@ -2016,7 +2018,7 @@ function wordsOptions(options: WordsHastOptions): RenderOptions {
     codeMeta: true,
     directives: CODEX_DIRECTIVES,
     // Previews and inert Markdown drop raw HTML, as their remark plugins dropped html nodes.
-    ...(extensions.preview?.html === "text"
+    ...(extensions.preview?.html === "text" || extensions.html === "text"
       ? { escapeHtml: true }
       : extensions.preview || extensions.inert
         ? { skipHtml: true }

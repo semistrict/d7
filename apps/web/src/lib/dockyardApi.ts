@@ -1,5 +1,6 @@
 import { cloudMemoriesStorage } from "@t3tools/client-runtime/cloud-memories-cache";
 import { cloudProjectsStorage } from "@t3tools/client-runtime/cloud-projects-cache";
+import { DOCKYARD_ORIGIN } from "@t3tools/client-runtime/dockyard-references";
 import {
   evictStaleDockyardQueryCaches,
   purgeAllDockyardQueryCaches,
@@ -124,7 +125,7 @@ export type DockyardApiResult<T> =
       readonly code?: string;
     };
 
-export const DOCKYARD_ORIGIN = "https://d7.semistrict.com";
+export { DOCKYARD_ORIGIN };
 
 let cachedContext: DockyardContext | null = null;
 let contextError: string | null = null;

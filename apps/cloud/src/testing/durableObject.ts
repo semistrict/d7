@@ -40,8 +40,8 @@ export function createDurableObjectState(
   db = new NodeSqlite.DatabaseSync(":memory:"),
 ): DurableObjectState & {
   readonly alarmAt: () => number | null;
-  /** Ends when all work passed to `waitUntil` has, including what that work adds. */
-  readonly background: () => Promise<void>;
+  /** Ends when all work passed to `waitUntil` has, with the work that it passed on. */
+  readonly background: () => Promise<unknown>;
   /** Ends when what the constructor blocks on has. */
   readonly ready: () => Promise<void>;
   readonly addSocket: (socket: FakeSocket, tags: ReadonlyArray<string>) => void;
@@ -70,8 +70,11 @@ export function createDurableObjectState(
   let ready: Promise<void> = Promise.resolve();
   const state = {
     alarmAt: () => alarmAt,
-    async background() {
-      while (background.length > 0) await Promise.all(background.splice(0));
+    background: async () => {
+      for (let awaited = 0; awaited < background.length;) {
+        awaited = background.length;
+        await Promise.all(background);
+      }
     },
     ready: () => ready,
     blockConcurrencyWhile(run: () => Promise<void> | void) {

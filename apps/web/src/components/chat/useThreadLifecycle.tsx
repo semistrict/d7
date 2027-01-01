@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { type M, msg, useGT, useMessages } from "gt-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import {
@@ -286,6 +287,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           type: "error",
           title: messages(msg("Failed to un-settle thread")),
           description: thrownErrorMessage(error, messages) ?? messages(msg("An error occurred.")),
+          data: { about: formatThreadLink(activeThreadRef) },
         }),
       );
     }
@@ -329,6 +331,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           type: "error",
           title: messages(msg("Failed to wake thread")),
           description: thrownErrorMessage(error, messages) ?? messages(msg("An error occurred.")),
+          data: { about: formatThreadLink(activeThreadRef) },
         }),
       );
     }
@@ -427,6 +430,12 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
               type: "error",
               title: messages(msg("Checkout switched, but the thread could not be updated")),
               description: actionErrorMessage(squashAtomCommandFailure(updateResult), messages),
+              data: {
+                about: formatThreadLink(
+                  scopeThreadRef(environmentId, activeThread.id),
+                  activeThread.title,
+                ),
+              },
             }),
           );
         }
@@ -848,7 +857,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         environmentId: activeThreadRef.environmentId,
         input: { threadId: activeThreadRef.threadId },
       }).then((result) => {
-        const toast = titleRegenerationToast([result], messages);
+        const toast = titleRegenerationToast([result], messages, activeThreadRef);
         if (toast) toastManager.add(toast);
       });
     },

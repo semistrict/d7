@@ -1,5 +1,6 @@
 import type { AssetResource } from "@t3tools/contracts/assets";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2FileSearchResult,
   OrchestrationV2ThreadReference,
@@ -104,6 +105,39 @@ export function threadActionReference(
   // Attachments sent without a target go to the calling thread itself.
   if (threadId === item.threadId && environmentId === sourceEnvironmentId) return null;
   return { threadId, environmentId };
+}
+
+/**
+ * The thread a work row is about, for the link that opens it: one a tool read, wrote to, launched
+ * or stopped, or one that was created. `namesRow` when the row shows that thread's title as its label.
+ */
+export function workRowThreadTarget(
+  item: OrchestrationV2TurnItem | undefined,
+  sourceEnvironmentId: EnvironmentId,
+): {
+  readonly ref: ScopedThreadRef;
+  readonly title: string | null;
+  readonly namesRow: boolean;
+} | null {
+  const read = threadReadTarget(item, sourceEnvironmentId);
+  if (read !== null) return { ...read, namesRow: true };
+  if (item?.type === "thread_created") {
+    return {
+      ref: { environmentId: sourceEnvironmentId, threadId: item.targetThreadId },
+      title: item.title,
+      namesRow: false,
+    };
+  }
+  const reference = threadActionReference(item, sourceEnvironmentId);
+  if (reference === null) return null;
+  return {
+    ref: {
+      environmentId: reference.environmentId ?? sourceEnvironmentId,
+      threadId: reference.threadId,
+    },
+    title: null,
+    namesRow: false,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

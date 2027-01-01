@@ -100,6 +100,7 @@ import {
   type WorkstreamPersistentAgentRosterEntry,
   type WorkstreamTaskPriority,
   type WorkstreamThreadDefaults,
+  type WorkstreamThreadFacts,
   type WorkstreamThreadStatus,
   type WorkstreamWatchFilter,
 } from "@t3tools/contracts/workstreams";
@@ -1039,6 +1040,8 @@ interface WorkstreamThreadViewer {
   readonly userId: string;
   readonly userLogin?: string | null;
   readonly canWrite: boolean;
+  /** For the page that shows them. They would only fill an agent's context. */
+  readonly withOverviews?: boolean;
 }
 
 const PRESENCE_BROADCAST_THROTTLE_MS = 250;
@@ -2948,6 +2951,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         myRole,
       };
     }
+    const report = this.threadReports.get(row.thread_id);
     return {
       threadId: row.thread_id,
       environmentId: row.environment_id ?? access?.environmentId ?? null,
@@ -2958,7 +2962,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       linkedAt: row.linked_at,
       accessMode: access?.accessMode ?? "private",
       myRole,
-      report: this.threadReports.get(row.thread_id),
+      report: report && !viewer?.withOverviews ? { ...report, overview: null } : report,
     };
   }
 
@@ -5213,10 +5217,36 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         ...(startedCoordinatorWatcher ? { excludeWatcher: startedCoordinatorWatcher } : {}),
       });
     }
+    this.broadcastLinkedThread(updated);
+  }
+
+  /** What the uploads of these threads say, which their reports turn into overviews. */
+  async recordWorkstreamThreadFacts(
+    owner: string,
+    entries: ReadonlyArray<{ readonly threadId: string; readonly facts: WorkstreamThreadFacts }>,
+  ): Promise<void> {
+    if (this.readActiveMemberAccessSync(owner) === null) return;
+    const changed: Array<ReadonlyArray<WorkstreamThreadRow>> = [];
+    await this.workstreams.write(async (db) => {
+      for (const { threadId, facts } of entries) {
+        const links = this.threadLinksSync(threadId);
+        if (!links.some(({ owner_user_id }) => owner_user_id === owner)) continue;
+        if (await this.threadReports.recordFacts(db, threadId, facts)) changed.push(links);
+      }
+      for (const id of new Set(changed.flat().map(({ workstream_id }) => workstream_id))) {
+        await db.patch("workstreams", id, {});
+      }
+    });
+    for (const links of changed) this.broadcastLinkedThread(links);
+  }
+
+  /** Tells everyone who may open the thread, once for each workstream it is in. */
+  private broadcastLinkedThread(links: ReadonlyArray<WorkstreamThreadRow>): void {
     for (const [socket, { userId, userLogin, canWrite }] of this.liveSockets) {
+      const viewer = { userId, userLogin, canWrite, withOverviews: true };
       const viewerTeamIds = this.getUserTeamIds(userId, userLogin);
-      for (const row of updated) {
-        const thread = this.linkedThreadSync(row, { userId, userLogin, canWrite }, viewerTeamIds);
+      for (const row of links) {
+        const thread = this.linkedThreadSync(row, viewer, viewerTeamIds);
         if (thread.myRole === "none") break;
         this.sendEvent(socket, {
           type: "workstream.thread.updated",
@@ -5237,6 +5267,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         userId: recipient.userId,
         userLogin: recipient.userLogin,
         canWrite: recipient.canWrite,
+        withOverviews: true,
       };
       const threads = this.listWorkstreamThreadsSync(wsId, viewer);
       const coordinatorThread = this.getCoordinatorThreadSync(wsId, viewer);
@@ -5274,7 +5305,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return this.listWorkstreamsSync(teamSlug);
   }
 
-  /** Leaves out threads the viewer cannot open. */
+  /** For agents. Leaves out threads the viewer cannot open. */
   async listWorkstreamsWithThreads(
     teamSlug: string | null,
     viewer: WorkstreamThreadViewer,

@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -268,6 +269,7 @@ export const ChatHeader = memo(function ChatHeader({
           type: "error",
           title: gt`Failed to rename thread`,
           description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+          data: { about: formatThreadLink(activeThreadRef, activeThreadTitle) },
         });
       }
     });

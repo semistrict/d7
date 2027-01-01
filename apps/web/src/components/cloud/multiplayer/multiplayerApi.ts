@@ -398,6 +398,9 @@ async function fetchMultiplayerJson<T>(
   }
 }
 
+/** Asks for the state of each thread in the answer. Only the pages that show it do. */
+const WITH_OVERVIEWS = "overviews=1";
+
 export function listWorkstreams(options?: {
   readonly teamSlug?: string | null | undefined;
 }): Promise<DockyardApiResult<{ readonly workstreams: ReadonlyArray<WorkstreamSummary> }>> {
@@ -432,14 +435,16 @@ export function syncWorkstreams(ids: readonly string[]) {
   const query = new URLSearchParams({ include: "details" });
   for (const id of ids) query.append("id", id);
   return fetchMultiplayerJson<{ readonly details: readonly (WorkstreamDetail | null)[] }>(
-    `/api/dockyard/workstreams?${query}`,
+    `/api/dockyard/workstreams?${query}&${WITH_OVERVIEWS}`,
   );
 }
 
 export function getWorkstreamDetail(
   workstreamId: string,
 ): Promise<DockyardApiResult<WorkstreamDetail>> {
-  return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`);
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}?${WITH_OVERVIEWS}`,
+  );
 }
 
 export function closeWorkstream(workstreamId: string): Promise<
@@ -529,7 +534,7 @@ export function mergeWorkstreams(
   workstreamIds: ReadonlyArray<string>,
 ): Promise<DockyardApiResult<WorkstreamDetail>> {
   return fetchMultiplayerJson(
-    `/api/dockyard/workstreams/${encodeURIComponent(intoWorkstreamId)}/merge`,
+    `/api/dockyard/workstreams/${encodeURIComponent(intoWorkstreamId)}/merge?${WITH_OVERVIEWS}`,
     { method: "POST", body: JSON.stringify({ workstreamIds }) },
   );
 }
@@ -665,7 +670,7 @@ export function linkWorkstreamThread(
   }>
 > {
   return fetchMultiplayerJson(
-    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads`,
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads?${WITH_OVERVIEWS}`,
     {
       method: "POST",
       body: JSON.stringify(input),
@@ -683,7 +688,7 @@ export function unlinkWorkstreamThread(
   }>
 > {
   return fetchMultiplayerJson(
-    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads/${encodeURIComponent(threadId)}`,
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/threads/${encodeURIComponent(threadId)}?${WITH_OVERVIEWS}`,
     {
       method: "DELETE",
     },
@@ -710,7 +715,7 @@ export function setWorkstreamCoordinator(
   }>
 > {
   return fetchMultiplayerJson(
-    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator`,
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator?${WITH_OVERVIEWS}`,
     {
       method: "PUT",
       body: JSON.stringify(input),
@@ -728,7 +733,7 @@ export function clearWorkstreamCoordinator(workstreamId: string): Promise<
   }>
 > {
   return fetchMultiplayerJson(
-    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator`,
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/coordinator?${WITH_OVERVIEWS}`,
     {
       method: "DELETE",
     },

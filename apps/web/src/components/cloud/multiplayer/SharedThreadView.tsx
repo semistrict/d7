@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2GetTurnItemResult } from "@t3tools/contracts/orchestrationV2";
@@ -9,6 +10,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowUpIcon, EyeIcon, LockIcon, LogOutIcon, UsersIcon, WifiOffIcon } from "lucide-react";
 import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";
+import { RichText } from "../../RichText";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useHasSoftwareKeyboard, useSoftwareKeyboardOpen } from "~/hooks/useSoftwareKeyboardOpen";
 import type { DockyardTeam } from "~/lib/dockyardApi";
@@ -67,7 +69,6 @@ import {
   useThreadPeers,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
-import { RichMentionText } from "./RichMentionText";
 import {
   applySharedThreadStreamAction,
   collectSharedThreadParticipants,
@@ -463,15 +464,14 @@ function WaitingPromptRow({
         <Badge variant={failure === null ? "secondary" : "error"} size="sm">
           {failure === null ? <T>Queued</T> : <T>Not delivered</T>}
         </Badge>
-        <p
+        <RichText
+          text={prompt.text}
+          typed
           className={cn(
-            "mt-0.5 whitespace-pre-wrap text-muted-foreground",
+            "mt-0.5 text-xs text-muted-foreground",
             failure === null ? "line-clamp-2" : "max-h-40 overflow-y-auto",
           )}
-          dir={markdownProseDirection(prompt.text)}
-        >
-          <RichMentionText text={prompt.text} />
-        </p>
+        />
         {failure === null ? null : <p className="mt-0.5 text-destructive">{failure}</p>}
       </div>
       <Button size="xs" variant="ghost" disabled={removing} onClick={() => void remove()}>
@@ -603,6 +603,7 @@ function SharedThreadOwnerComposer({
       title: candidatesToAdd.some((candidate) => !candidate.hasAccess)
         ? gt`Added to thread and notified`
         : gt`Added to thread`,
+      data: { about: formatThreadLink({ environmentId, threadId }, threadTitle) },
     });
   };
 
@@ -978,6 +979,7 @@ function SharedThreadViewSession({
         type: "error",
         title: gt`Could not leave thread`,
         description: result.error,
+        data: { about: formatThreadLink({ environmentId, threadId }, threadTitle) },
       });
       return;
     }
@@ -986,6 +988,7 @@ function SharedThreadViewSession({
     toastManager.add({
       type: "info",
       title: gt`Left thread`,
+      data: { about: formatThreadLink({ environmentId, threadId }, threadTitle) },
     });
   };
 
@@ -1289,9 +1292,11 @@ function SharedThreadViewSession({
                                   <T>Queued</T>
                                 </Badge>
                               </div>
-                              <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
-                                <RichMentionText text={queued.text} />
-                              </p>
+                              <RichText
+                                text={queued.text}
+                                typed
+                                className="mt-0.5 line-clamp-2 text-xs text-muted-foreground"
+                              />
                             </div>
                           </div>
                         ))}

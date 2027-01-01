@@ -2,15 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import {
-  createContext,
-  lazy,
-  Suspense,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  type ReactNode,
-} from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, type ReactNode } from "react";
 
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
@@ -45,9 +37,6 @@ const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequest
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_RECORD = {};
 const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
-
-/** Provides the active workstream's inline right panel ref to workstream markdown and PR rows. */
-export const WorkstreamPanelRefContext = createContext<ScopedThreadRef | null>(null);
 
 function hasBlockingFloatingLayer(useSheetLayout: boolean): boolean {
   for (const layer of document.querySelectorAll(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) {

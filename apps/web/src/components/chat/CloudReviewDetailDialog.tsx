@@ -41,7 +41,9 @@ import {
   useCloudReviewDetail,
   useSupportsServerCloudReviews,
 } from "../../hooks/useThreadCloudReviews";
+import { RichText } from "../RichText";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
+import { WorkstreamItemContextChip } from "../cloud/multiplayer/WorkstreamContextChip";
 import {
   lifecycleCloudReview,
   respondCloudReview,
@@ -89,6 +91,7 @@ type DetailTab = "findings" | "walkthrough" | "discussion";
 
 function FindingDetailCard({
   finding,
+  workstreamId,
   canOperate,
   busy,
   onQuickAction,
@@ -96,6 +99,7 @@ function FindingDetailCard({
   onReply,
 }: {
   readonly finding: CloudReviewFinding;
+  readonly workstreamId: string | undefined;
   readonly canOperate: boolean;
   readonly busy: boolean;
   readonly onQuickAction: (findingId: number, action: CloudFindingQuickAction) => void;
@@ -138,12 +142,11 @@ function FindingDetailCard({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-2xs font-mono text-muted-foreground">F{finding.id}</span>
-              <span
+              <RichText
+                text={finding.title}
+                inline
                 className="text-sm font-medium text-foreground"
-                dir={textDirection(finding.title)}
-              >
-                {finding.title}
-              </span>
+              />
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
               <Badge variant="outline" size="sm">
@@ -161,9 +164,16 @@ function FindingDetailCard({
                 </Badge>
               ) : null}
               {finding.workstreamTaskId ? (
-                <Badge variant="outline" size="sm">
-                  <T>Task filed</T>
-                </Badge>
+                <WorkstreamItemContextChip
+                  itemId={finding.workstreamTaskId}
+                  workstreamId={workstreamId}
+                  label={gt`Task filed`}
+                  fallback={
+                    <Badge variant="outline" size="sm">
+                      <T>Task filed</T>
+                    </Badge>
+                  }
+                />
               ) : null}
             </div>
           </div>
@@ -174,24 +184,22 @@ function FindingDetailCard({
       </div>
 
       {finding.summary ? (
-        <p
-          className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-foreground/85"
-          dir={textDirection(finding.summary)}
-        >
-          {finding.summary}
-        </p>
+        <RichText
+          text={finding.summary}
+          className="mt-2 text-xs leading-relaxed text-foreground/85"
+        />
       ) : null}
 
       {finding.failureScenario ? (
-        <p
-          className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
-          dir={textDirection(finding.failureScenario)}
-        >
+        <div className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
           <span className="font-medium text-foreground/80">
-            <T>Failure scenario:</T>{" "}
+            <T>Failure scenario:</T>
           </span>
-          {finding.failureScenario}
-        </p>
+          <RichText
+            text={finding.failureScenario}
+            className="text-xs leading-relaxed text-muted-foreground"
+          />
+        </div>
       ) : null}
 
       {finding.locations.length > 0 ? (
@@ -226,7 +234,7 @@ function FindingDetailCard({
           {finding.decisionReason ? (
             <p dir={textDirection(finding.decisionReason)}>
               <span className="font-medium text-foreground/80">{decisionLabel}:</span>{" "}
-              {finding.decisionReason}
+              <RichText text={finding.decisionReason} inline />
             </p>
           ) : null}
           {finding.fixedCommit ? (
@@ -237,9 +245,7 @@ function FindingDetailCard({
             </p>
           ) : null}
           {finding.invalidEvidence ? (
-            <p className="mt-0.5 whitespace-pre-wrap" dir={textDirection(finding.invalidEvidence)}>
-              {finding.invalidEvidence}
-            </p>
+            <RichText text={finding.invalidEvidence} className="mt-0.5" />
           ) : null}
         </div>
       ) : null}
@@ -625,12 +631,10 @@ export function CloudReviewDetailDialog({
         <DialogPanel>
           <div className="flex flex-col gap-3">
             {activeReview.summary ? (
-              <p
+              <RichText
+                text={activeReview.summary}
                 className="rounded-lg border border-border/50 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-foreground/85"
-                dir={textDirection(activeReview.summary)}
-              >
-                {activeReview.summary}
-              </p>
+              />
             ) : null}
 
             <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 pb-2">
@@ -677,6 +681,7 @@ export function CloudReviewDetailDialog({
                     <FindingDetailCard
                       key={finding.id}
                       finding={finding}
+                      workstreamId={activeReview.workstreamId}
                       canOperate={canOperate}
                       busy={busy}
                       onQuickAction={(id, action) => void handleQuickAction(id, action)}
@@ -716,20 +721,16 @@ export function CloudReviewDetailDialog({
                       <Badge variant="outline" size="sm">
                         {step.index}
                       </Badge>
-                      <span className="text-sm font-medium" dir={textDirection(step.title)}>
-                        {step.title}
-                      </span>
+                      <RichText text={step.title} inline className="text-sm font-medium" />
                       <Badge variant="secondary" size="sm">
                         {step.kind}
                       </Badge>
                     </div>
                     {step.narrative ? (
-                      <p
-                        className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
-                        dir={textDirection(step.narrative)}
-                      >
-                        {step.narrative}
-                      </p>
+                      <RichText
+                        text={step.narrative}
+                        className="mt-1.5 text-xs leading-relaxed text-muted-foreground"
+                      />
                     ) : null}
                     {step.hunks.length > 0 ? (
                       <div className="mt-2 flex flex-col gap-1.5">
@@ -751,12 +752,10 @@ export function CloudReviewDetailDialog({
                               ) : null}
                             </div>
                             {hunk.note ? (
-                              <p
+                              <RichText
+                                text={hunk.note}
                                 className="mt-1 text-xs text-foreground/80"
-                                dir={textDirection(hunk.note)}
-                              >
-                                {hunk.note}
-                              </p>
+                              />
                             ) : null}
                             {hunk.diff ? (
                               <pre
@@ -805,12 +804,10 @@ export function CloudReviewDetailDialog({
                             ) : null}
                           </div>
                         </div>
-                        <p
-                          className="mt-1 whitespace-pre-wrap leading-relaxed text-foreground/90"
-                          dir={textDirection(entry.body)}
-                        >
-                          {entry.body}
-                        </p>
+                        <RichText
+                          text={entry.body}
+                          className="mt-1 leading-relaxed text-foreground/90"
+                        />
                       </li>
                     ))}
                   </ul>
@@ -890,7 +887,7 @@ export function CloudReviewDetailDialog({
                     {events.map((ev) => (
                       <li key={ev.id} className="flex items-baseline gap-2">
                         <span className="shrink-0 font-mono opacity-70">#{ev.id}</span>
-                        <span dir={textDirection(ev.summary)}>{ev.summary}</span>
+                        <RichText text={ev.summary} inline />
                       </li>
                     ))}
                   </ul>

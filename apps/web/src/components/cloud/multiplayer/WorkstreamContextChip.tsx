@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 
+import { RichContent } from "../../richContent";
 import { isDockyardCloud } from "~/cloud/publicConfig";
 import { configuredHostedAppUrl } from "~/hostedPairing";
 import {
@@ -623,7 +624,9 @@ export function WorkstreamContextChip(props: {
     return <>{props.fallback ?? null}</>;
   }
 
-  const title = workstream.title.trim() || props.label?.trim() || props.workstreamId;
+  const label = props.label?.trim();
+  // The task or note itself is not loaded, so only the link's own text names it.
+  const title = (props.itemId && label) || workstream.title.trim() || label || props.workstreamId;
   const copyMarkdown =
     props.copyMarkdown ??
     formatWorkstreamMarkdownLink({
@@ -830,17 +833,12 @@ function CloudMemoryContextChip(props: {
           </Badge>
         </div>
         {memory.summary.trim() ? (
-          <p dir={textDirection(memory.summary)} className="text-xs text-muted-foreground">
-            {memory.summary}
-          </p>
+          <RichContent className="text-xs text-muted-foreground">{memory.summary}</RichContent>
         ) : null}
         {memory.body.trim() ? (
-          <p
-            dir={textDirection(memory.body)}
-            className="max-h-56 overflow-y-auto whitespace-pre-wrap wrap-break-word text-xs leading-relaxed text-foreground/90"
-          >
+          <RichContent className="max-h-56 overflow-y-auto text-xs leading-relaxed text-foreground/90">
             {memory.body}
-          </p>
+          </RichContent>
         ) : null}
         {memory.authorDisplayName ? (
           <p className="text-2xs text-muted-foreground">
@@ -975,12 +973,9 @@ function CloudReviewContextChip(props: {
             ) : null}
           </div>
           {review.summary?.trim() ? (
-            <p
-              dir={textDirection(review.summary)}
-              className="line-clamp-3 whitespace-pre-wrap wrap-break-word text-xs leading-relaxed text-foreground/90"
-            >
+            <RichContent className="line-clamp-3 text-xs leading-relaxed text-foreground/90">
               {review.summary}
-            </p>
+            </RichContent>
           ) : null}
           {topFindings.length > 0 ? (
             <ul className="m-0 flex list-none flex-col gap-1 border-t border-border/50 pt-1.5 p-0 text-xs">
@@ -1081,28 +1076,19 @@ function UserQuestionContextChip(props: {
             </Badge>
           </div>
           {promptText && promptText !== label ? (
-            <p
-              dir={textDirection(promptText)}
-              className="line-clamp-3 whitespace-pre-wrap wrap-break-word text-xs text-muted-foreground"
-            >
+            <RichContent className="line-clamp-3 text-xs text-muted-foreground">
               {promptText}
-            </p>
+            </RichContent>
           ) : null}
           {selectionSummary ? (
-            <p
-              dir={textDirection(selectionSummary)}
-              className="line-clamp-2 whitespace-pre-wrap wrap-break-word text-xs leading-relaxed text-foreground/90"
-            >
+            <RichContent className="line-clamp-2 text-xs leading-relaxed text-foreground/90">
               {selectionSummary}
-            </p>
+            </RichContent>
           ) : null}
           {record.assumption?.reasoning && record.status === "assumed" ? (
-            <p
-              dir={textDirection(record.assumption.reasoning)}
-              className="line-clamp-2 whitespace-pre-wrap wrap-break-word text-2xs text-muted-foreground"
-            >
+            <RichContent className="line-clamp-2 text-2xs text-muted-foreground">
               {record.assumption.reasoning}
-            </p>
+            </RichContent>
           ) : null}
           <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
             <span dir="ltr" className="truncate font-mono text-2xs text-muted-foreground">

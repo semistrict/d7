@@ -1,3 +1,4 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -202,6 +203,7 @@ function cardTitle(
 }
 
 export function NitroAnsweredQuestionEntries(props: {
+  readonly threadRef: ScopedThreadRef;
   readonly entries: ReadonlyArray<AnsweredQuestionEntry>;
 }) {
   const theme = useTheme();
@@ -238,9 +240,7 @@ export function NitroAnsweredQuestionEntries(props: {
               </View>
             ) : null}
             {entry.question ? (
-              <Text fontSize={13} lineHeight={18} color={theme.muted}>
-                {entry.question}
-              </Text>
+              <MessageMarkdown threadRef={props.threadRef} text={entry.question} />
             ) : null}
             {previousText ? (
               <Text fontSize={12} color={theme.secondary}>
@@ -285,15 +285,9 @@ export function NitroAnsweredQuestionEntries(props: {
                     cornerRadius: 1,
                   }}
                 />
-                <Text
-                  fontSize={15}
-                  lineHeight={21}
-                  fontWeight="medium"
-                  color={theme.foreground}
-                  layout={{ flex: 1, minWidth: 0 }}
-                >
-                  {customText || fallbackText}
-                </Text>
+                <View layout={{ flex: 1, minWidth: 0 }}>
+                  <MessageMarkdown threadRef={props.threadRef} text={customText || fallbackText} />
+                </View>
               </View>
             ) : null}
             {entry.noneSelected ? (
@@ -412,7 +406,10 @@ export function NitroAnsweredQuestionCard(props: {
       </View>
       <View layout={{ height: 1 }} style={{ background: theme.borderSubtle }} />
       <View layout={{ padding: 14 }}>
-        <NitroAnsweredQuestionEntries entries={presentation.entries} />
+        <NitroAnsweredQuestionEntries
+          threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
+          entries={presentation.entries}
+        />
       </View>
     </View>
   );
@@ -450,6 +447,7 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
   const record = target.kind === "record" ? (liveRecord ?? target.question) : null;
   const threadId = record ? record.threadId : target.kind === "native" ? target.threadId : null;
   const threadRef = threadId ? { environmentId, threadId } : null;
+  const closeSheet = () => dismissSheet(target.session);
   const questions = record ? record.questions : target.kind === "native" ? target.questions : [];
   const baselineAnswers = record
     ? (record.answer?.answers ?? record.assumption?.selections)
@@ -725,9 +723,17 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
               {m(msg("Agent is waiting for your answer"))}
             </Text>
             {record.waitingReason ? (
-              <Text fontSize={12} color={theme.muted}>
-                {record.waitingReason}
-              </Text>
+              threadRef ? (
+                <MessageMarkdown
+                  threadRef={threadRef}
+                  onOpenLink={closeSheet}
+                  text={record.waitingReason}
+                />
+              ) : (
+                <Text fontSize={12} color={theme.muted}>
+                  {record.waitingReason}
+                </Text>
+              )
             ) : null}
           </View>
         ) : null}
@@ -751,20 +757,40 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                 ) || m(msg("Custom assumption"))}
               </Text>
             ) : null}
-            <Text fontSize={12} color={theme.muted}>
-              {record.assumption.reasoning}
-            </Text>
+            {threadRef ? (
+              <MessageMarkdown
+                threadRef={threadRef}
+                onOpenLink={closeSheet}
+                text={record.assumption.reasoning}
+              />
+            ) : (
+              <Text fontSize={12} color={theme.muted}>
+                {record.assumption.reasoning}
+              </Text>
+            )}
           </View>
         ) : null}
 
         {activeQuestion ? (
           <View layout={{ gap: 12 }}>
-            <Text fontSize={16} lineHeight={22} fontWeight="bold" color={theme.foreground}>
-              {activeQuestion.question}
-            </Text>
+            {threadRef ? (
+              <MessageMarkdown
+                threadRef={threadRef}
+                onOpenLink={closeSheet}
+                text={activeQuestion.question}
+              />
+            ) : (
+              <Text fontSize={16} lineHeight={22} fontWeight="bold" color={theme.foreground}>
+                {activeQuestion.question}
+              </Text>
+            )}
             {activeQuestion.body ? (
               threadRef ? (
-                <MessageMarkdown threadRef={threadRef} text={activeQuestion.body} />
+                <MessageMarkdown
+                  threadRef={threadRef}
+                  onOpenLink={closeSheet}
+                  text={activeQuestion.body}
+                />
               ) : (
                 <Text fontSize={14} lineHeight={20} color={theme.muted}>
                   {activeQuestion.body}
@@ -908,7 +934,11 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                           }}
                         >
                           {threadRef ? (
-                            <MessageMarkdown threadRef={threadRef} text={option.preview} />
+                            <MessageMarkdown
+                              threadRef={threadRef}
+                              onOpenLink={closeSheet}
+                              text={option.preview}
+                            />
                           ) : (
                             <Text fontSize={12} lineHeight={17} color={theme.muted}>
                               {option.preview}

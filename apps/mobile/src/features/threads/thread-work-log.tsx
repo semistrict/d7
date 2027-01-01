@@ -96,7 +96,7 @@ import {
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   isJsonToolText,
-  threadReadTarget,
+  workRowThreadTarget,
   toolArgumentLanguage,
   toolCallLines,
   turnItemOutputImages,
@@ -1120,10 +1120,10 @@ const NO_TARGET = Atom.make(null);
 const selectShellTitle = (shell: { readonly title: string } | null) =>
   shell === null ? null : shell.title.trim();
 
-function ThreadReadWorkLogLink(props: {
+function ThreadWorkLogLink(props: {
   readonly target: ScopedThreadRef;
   readonly sourceEnvironmentId: EnvironmentId;
-  readonly title: string;
+  readonly title: string | null | undefined;
   readonly linked: boolean;
   readonly checkLinked: boolean;
   readonly iconColor: ColorValue;
@@ -1139,7 +1139,7 @@ function ThreadReadWorkLogLink(props: {
   return (
     <Pressable
       accessibilityRole="link"
-      accessibilityLabel={gt`Open thread ${{ title: props.title }}`}
+      accessibilityLabel={props.title ? gt`Open thread ${{ title: props.title }}` : gt`Open thread`}
       hitSlop={6}
       className="size-7 shrink-0 items-center justify-center rounded-md active:bg-subtle"
       onPress={() => {
@@ -1150,7 +1150,7 @@ function ThreadReadWorkLogLink(props: {
               viaEnvironmentId: props.sourceEnvironmentId,
               label: label ?? props.target.environmentId,
             },
-            props.title,
+            props.title ?? null,
           );
         } else {
           open(props.target);
@@ -1187,8 +1187,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const messages = useMessages();
   const serverIcon = useMcpServerIcon(row.workEntry.toolSource?.key);
   const openLinkedThread = useOpenLinkedThread();
-  const readTarget = threadReadTarget(row.projectedItem.item, props.environmentId);
-  const readRef = readTarget?.ref ?? null;
+  const threadTarget = workRowThreadTarget(row.projectedItem.item, props.environmentId);
+  const readRef = threadTarget?.ref ?? null;
   const remoteRead = readRef !== null && readRef.environmentId !== props.environmentId;
   const targetConnectionPhase = useAtomValue(
     remoteRead ? environmentPresentations.presentationAtom(readRef.environmentId) : NO_TARGET,
@@ -1211,7 +1211,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const readTitle =
     readShellTitle ||
     (typeof lookedUpTitle === "string" ? lookedUpTitle.trim() : "") ||
-    readTarget?.title;
+    threadTarget?.title;
+  const rowTitle = threadTarget?.namesRow ? readTitle : undefined;
 
   const canSignInToMcp = useAtomValue(
     threadEnvironment.mcpSignInStart.permissionAtom(props.environmentId),
@@ -1443,13 +1444,13 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const toolPresentation = resolveWorkEntryToolPresentation(workEntry, undefined, messages);
   const answer = workEntry.questionAnswer;
   const previewText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
+    rowTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
   const history = answer
     ? getQuestionAnswerHistory(answer, userInputRequestQuestions(row.projectedItem.item), messages)
     : null;
   const answerPreview = history?.preview;
   const displayText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
+    rowTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
   const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
   const accessiblePreview = [previewText, expandedRetry ? displayText : answerPreview]
     .filter(Boolean)
@@ -1481,8 +1482,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     >
       <WorkLogPressable
         trailing={
-          readRef && readTitle ? (
-            <ThreadReadWorkLogLink
+          readRef && (readTitle || !threadTarget?.namesRow) ? (
+            <ThreadWorkLogLink
               target={readRef}
               sourceEnvironmentId={props.environmentId}
               title={readTitle}

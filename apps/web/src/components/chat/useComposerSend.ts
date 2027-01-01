@@ -1,3 +1,5 @@
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -734,10 +736,10 @@ export function useComposerSend(input: ComposerSendInput) {
           description:
             owner === null
               ? m(
-                  msg`This machine's agent can't read "${{ title: strandedThread.title }}". Remove it, or switch back to its machine to send.`,
+                  msg`This machine's agent can't read ${{ title: formatThreadLink(strandedThread, strandedThread.title) }}. Remove it, or switch back to its machine to send.`,
                 )
               : m(
-                  msg`This machine's agent can't read "${{ title: strandedThread.title }}". Remove it, or switch back to ${{ owner }} to send.`,
+                  msg`This machine's agent can't read ${{ title: formatThreadLink(strandedThread, strandedThread.title) }}. Remove it, or switch back to ${{ owner }} to send.`,
                 ),
         }),
       );
@@ -1838,6 +1840,13 @@ export function useComposerSend(input: ComposerSendInput) {
                     ? m(msg`Already claimed by ${{ name: claimer }}`)
                     : m(msg("Task is already claimed")),
                   description: errorDetail,
+                  data: {
+                    about: formatWorkstreamMarkdownLink({
+                      workstreamId: taskToClaim.workstreamId,
+                      itemId: taskToClaim.itemId,
+                      title: taskToClaim.title,
+                    }),
+                  },
                 }),
               );
               void loadOrgTasks({ force: true });
@@ -1847,6 +1856,13 @@ export function useComposerSend(input: ComposerSendInput) {
                   type: "error",
                   title: m(msg("Message not sent: could not claim task")),
                   description: errorDetail,
+                  data: {
+                    about: formatWorkstreamMarkdownLink({
+                      workstreamId: taskToClaim.workstreamId,
+                      itemId: taskToClaim.itemId,
+                      title: taskToClaim.title,
+                    }),
+                  },
                 }),
               );
             }
@@ -2030,6 +2046,7 @@ export function useComposerSend(input: ComposerSendInput) {
                     });
                   },
                 },
+                data: { about: formatThreadLink(backgroundThreadRef, title) },
               });
             }
           } else if (currentRouteThreadKeyRef.current === routeThreadKey) {

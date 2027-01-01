@@ -15,7 +15,10 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
+import {
+  formatWorkstreamMarkdownLink,
+  sharedThreadLink,
+} from "@t3tools/client-runtime/dockyard-references";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   WORKSTREAM_TASK_PRIORITIES,
@@ -212,7 +215,7 @@ import {
 import { TaskLinkDialog, TaskLinks } from "./TaskLinks";
 import { TaskPriorityBadge, TaskPriorityIcon, TaskPriorityLabel } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { RichText } from "../../RichText";
 import {
   getPrimaryProjectRepoSlug,
   matchLocalProjectByRepoSlug,
@@ -224,10 +227,8 @@ import { WorkstreamActionsMenu } from "./WorkstreamActionsMenu";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
 import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
-import {
-  WorkstreamPanelRefContext,
-  WorkstreamPullRequestPanel,
-} from "./WorkstreamPullRequestPanel";
+import { WorkstreamPanelRefContext } from "./workstreamPanelRef";
+import { WorkstreamPullRequestPanel } from "./WorkstreamPullRequestPanel";
 import {
   hasCustomWorkstreamThreadDefaults,
   WorkstreamThreadDefaultsDialog,
@@ -637,6 +638,12 @@ function WorkstreamParticipantsPopover({
         type: "error",
         title: gt`Could not update workstream participants`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }
@@ -914,6 +921,11 @@ function WorkstreamTaskRow({
     onError: (error) => toastManager.add({ type: "error", title: error.message }),
   });
   const blocked = isTaskBlocked(item);
+  const taskLink = formatWorkstreamMarkdownLink({
+    workstreamId: workstreamId,
+    itemId: item.id,
+    title: item.title,
+  });
   const changeLink = (otherTaskId: string, relation: TaskRelation, remove = false) =>
     runItemMutation(item.id, async () => {
       const result = await setTaskLink({ taskId: item.id, otherTaskId, relation, remove });
@@ -922,6 +934,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not update task links`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1001,6 +1014,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not complete task`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1014,10 +1028,10 @@ function WorkstreamTaskRow({
         const firstActivated = result.data.activatedTasks[0]!;
         toastManager.add({
           type: "success",
-          title: gt`Completed "${{ title: item.title }}"`,
+          title: gt`Completed ${{ title: taskLink }}`,
           description:
             result.data.activatedTasks.length === 1
-              ? gt`Next rollout step armed: "${{ title: firstActivated.title }}"`
+              ? gt`Next rollout step armed: ${{ title: formatWorkstreamMarkdownLink({ workstreamId: workstreamId, itemId: firstActivated.id, title: firstActivated.title }) }}`
               : gt`${plural(
                   { count: result.data.activatedTasks.length },
                   {
@@ -1067,6 +1081,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not update task`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1160,6 +1175,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not update task projects`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1182,6 +1198,7 @@ function WorkstreamTaskRow({
               ? gt`Already claimed by ${{ name: claimer }}`
               : gt`Task is already claimed`,
             description: result.error,
+            data: { about: taskLink },
           });
           void loadOrgTasks({ force: true });
           return;
@@ -1190,6 +1207,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not claim task`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1207,6 +1225,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not release task`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1224,6 +1243,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not snooze task`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1242,6 +1262,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: nextPaused ? gt`Could not pause task` : gt`Could not resume task`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1274,6 +1295,7 @@ function WorkstreamTaskRow({
           type: "error",
           title: gt`Could not delete task`,
           description: result.error,
+          data: { about: taskLink },
         });
         return;
       }
@@ -1348,7 +1370,7 @@ function WorkstreamTaskRow({
                   isDone && "line-through text-muted-foreground",
                 )}
               >
-                <WorkstreamMarkdown text={item.title} inline />
+                <RichText text={item.title} inline />
               </p>
               {!blocked || schedule?.state !== "ready" ? (
                 <TaskScheduleBadge item={item} allTasks={allTasks} />
@@ -1373,7 +1395,7 @@ function WorkstreamTaskRow({
               ) : null}
             </div>
             {item.body ? (
-              <WorkstreamMarkdown
+              <RichText
                 text={item.body}
                 className="text-xs leading-relaxed text-muted-foreground"
               />
@@ -1413,7 +1435,7 @@ function WorkstreamTaskRow({
                 <T>
                   Outcome:{" "}
                   <Var>
-                    <WorkstreamMarkdown text={item.outcomeSummary} inline />
+                    <RichText text={item.outcomeSummary} inline />
                   </Var>
                 </T>
               </div>
@@ -1760,14 +1782,11 @@ function WorkstreamNoteRow({
           <div className="flex items-center gap-2">
             <StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <h3 className="text-sm font-medium text-foreground">
-              <WorkstreamMarkdown text={item.title} inline />
+              <RichText text={item.title} inline />
             </h3>
           </div>
           {item.body ? (
-            <WorkstreamMarkdown
-              text={item.body}
-              className="text-sm leading-relaxed text-foreground/90"
-            />
+            <RichText text={item.body} className="text-sm leading-relaxed text-foreground/90" />
           ) : null}
           <div className="flex items-center gap-1.5 pt-1 text-2xs text-muted-foreground">
             <DockyardMemberAvatar
@@ -2609,6 +2628,12 @@ export function WorkstreamWorkspaceView({
     toastManager.add({
       type: "success",
       title: gt`Added to workstream`,
+      data: {
+        about: formatWorkstreamMarkdownLink({
+          workstreamId: workstreamId,
+          title: result.data.workstream.title,
+        }),
+      },
     });
   };
 
@@ -2627,6 +2652,12 @@ export function WorkstreamWorkspaceView({
         type: "error",
         title: gt`Could not update workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }
@@ -2646,6 +2677,12 @@ export function WorkstreamWorkspaceView({
         type: "error",
         title: gt`Could not delete workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }
@@ -2670,6 +2707,12 @@ export function WorkstreamWorkspaceView({
         type: "error",
         title: gt`Could not rename workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }
@@ -2711,6 +2754,12 @@ export function WorkstreamWorkspaceView({
         type: "error",
         title: gt`Could not update workstream projects`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }
@@ -2849,6 +2898,12 @@ export function WorkstreamWorkspaceView({
         type: "error",
         title: gt`Could not link thread`,
         description: result.error,
+        data: {
+          about: sharedThreadLink(
+            { environmentId: thread.environmentId, threadId: thread.id },
+            thread.title,
+          ),
+        },
       });
       return;
     }
@@ -2859,6 +2914,7 @@ export function WorkstreamWorkspaceView({
   const handleUnlinkThread = async (threadId: string) => {
     if (linkingThreadId) return;
     setLinkingThreadId(threadId);
+    const unlinked = detail?.threads.find((thread) => thread.threadId === threadId);
     const result = await unlinkWorkstreamThread(workstreamId, threadId);
     setLinkingThreadId(null);
     if (!result.ok) {
@@ -2866,6 +2922,11 @@ export function WorkstreamWorkspaceView({
         type: "error",
         title: gt`Could not unlink thread`,
         description: result.error,
+        data: {
+          about: unlinked
+            ? sharedThreadLink(unlinked, unlinked.title?.trim() || unlinked.threadId)
+            : undefined,
+        },
       });
       return;
     }
@@ -3749,7 +3810,7 @@ export function WorkstreamWorkspaceView({
                           ) : (
                             <div className="group flex items-start justify-between gap-2">
                               {workstream.goal ? (
-                                <WorkstreamMarkdown
+                                <RichText
                                   text={workstream.goal}
                                   className="min-w-0 flex-1 text-sm leading-relaxed text-muted-foreground"
                                 />
@@ -3923,7 +3984,7 @@ export function WorkstreamWorkspaceView({
                                     void handleStartNewThread(undefined, quickPrompt);
                                   }}
                                   data-workstream-quick-thread="true"
-                                  className="flex items-center gap-1.5 border-b border-border/60 pb-3"
+                                  className="flex items-center gap-1.5 p-3"
                                 >
                                   <div className="min-w-0 flex-1">
                                     <Input

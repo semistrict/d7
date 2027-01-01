@@ -1,4 +1,7 @@
-import { buildWorkstreamShareUrl } from "@t3tools/client-runtime/dockyard-references";
+import {
+  buildWorkstreamShareUrl,
+  formatWorkstreamMarkdownLink,
+} from "@t3tools/client-runtime/dockyard-references";
 import { msg, useGT } from "gt-react";
 import {
   CheckIcon,
@@ -86,11 +89,26 @@ export function WorkstreamActionsMenu({
         type: "error",
         title: gt`Could not merge workstreams`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }
     applyWorkstreamMerged(other.id, workstream.id);
-    toastManager.add({ type: "success", title: gt`Merged workstreams` });
+    toastManager.add({
+      type: "success",
+      title: gt`Merged workstreams`,
+      data: {
+        about: formatWorkstreamMarkdownLink({
+          workstreamId: workstream.id,
+          title: workstream.title,
+        }),
+      },
+    });
   };
 
   const statusLabel =

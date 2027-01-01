@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 
+import { RichText } from "../RichText";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
 import { textDirection } from "../../textDirection";
@@ -79,21 +80,17 @@ export function AnsweredQuestionEntries({
                   </span>
                 ) : null}
                 {entry.question ? (
-                  <p
-                    className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
-                    dir={textDirection(entry.question)}
-                  >
-                    {entry.question}
-                  </p>
+                  <RichText
+                    text={entry.question}
+                    className="text-xs leading-relaxed text-muted-foreground"
+                  />
                 ) : null}
               </div>
             ) : null}
 
             {previousText ? (
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground/80">
-                <span className="line-through" dir={textDirection(previousText)}>
-                  {previousText}
-                </span>
+                <RichText text={previousText} inline className="line-through" />
                 <ArrowRightIcon className="size-3 shrink-0 opacity-70" aria-hidden />
               </div>
             ) : null}
@@ -114,12 +111,10 @@ export function AnsweredQuestionEntries({
             ) : null}
 
             {customText || fallbackText ? (
-              <p
-                className="border-s-2 border-primary/45 ps-2.5 whitespace-pre-wrap break-words text-sm font-medium leading-relaxed text-foreground"
-                dir={textDirection(customText || fallbackText)}
-              >
-                {customText || fallbackText}
-              </p>
+              <RichText
+                text={customText || fallbackText}
+                className="border-s-2 border-primary/45 ps-2.5 text-sm font-medium leading-relaxed text-foreground"
+              />
             ) : null}
 
             {entry.noneSelected ? (

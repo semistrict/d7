@@ -1,9 +1,12 @@
 import type { WorkstreamWriter, WorkstreamReportRow } from "./lunora.ts";
 import type { ReportedPullRequest, ThreadRecap } from "@t3tools/contracts/dockyardProtocol";
 import type {
+  WorkstreamThreadFacts,
+  WorkstreamThreadOverview,
   WorkstreamThreadReport,
   WorkstreamThreadStatus,
 } from "@t3tools/contracts/workstreams";
+import { threadOverviewOf } from "@t3tools/shared/workstreamThreadOverview";
 
 import type { SqlMigration } from "../db/migrate.ts";
 import type { WorkstreamThreadNews } from "../threads/WorkstreamThreads.ts";
@@ -62,6 +65,9 @@ export class ThreadReports {
       finishedAt: row.finished_at,
       pullRequests: JSON.parse(row.pull_requests_json) as ReadonlyArray<ReportedPullRequest>,
       recap: row.recap_json === null ? null : (JSON.parse(row.recap_json) as ThreadRecap),
+      overview: row.overview_json
+        ? (JSON.parse(row.overview_json) as WorkstreamThreadOverview)
+        : null,
     };
   }
 
@@ -73,17 +79,19 @@ export class ThreadReports {
   ) {
     const id = "report:" + threadId;
     const previous = this.get(threadId);
+    const news = {
+      status,
+      finishedAt: finishedAt ?? previous?.finishedAt ?? null,
+      recap: about?.recap ? boundedRecap(about.recap) : (previous?.recap ?? null),
+    };
     const fields = {
       status,
-      finished_at: finishedAt ?? previous?.finishedAt ?? null,
+      finished_at: news.finishedAt,
       pull_requests_json: JSON.stringify(
         about ? boundedPullRequests(about.pullRequests) : (previous?.pullRequests ?? []),
       ),
-      recap_json: about?.recap
-        ? JSON.stringify(boundedRecap(about.recap))
-        : previous?.recap
-          ? JSON.stringify(previous.recap)
-          : null,
+      recap_json: news.recap === null ? null : JSON.stringify(news.recap),
+      overview_json: JSON.stringify(threadOverviewOf(news, previous?.overview)),
     };
     if (previous) await db.patch("workstreamReports", id, fields);
     else
@@ -92,6 +100,20 @@ export class ThreadReports {
         { _id: id, thread_id: threadId, ...fields },
         { allowExplicitId: true },
       );
+  }
+
+  /** False when nothing was reported of the thread, or when this says nothing new. */
+  async recordFacts(
+    db: WorkstreamWriter,
+    threadId: string,
+    facts: WorkstreamThreadFacts,
+  ): Promise<boolean> {
+    const report = this.get(threadId);
+    if (report === null) return false;
+    const overview = JSON.stringify(threadOverviewOf(report, facts));
+    if (overview === JSON.stringify(report.overview)) return false;
+    await db.patch("workstreamReports", "report:" + threadId, { overview_json: overview });
+    return true;
   }
 
   async prune(db: WorkstreamWriter) {

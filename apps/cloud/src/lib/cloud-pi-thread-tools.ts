@@ -1877,6 +1877,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               action: "resolve",
               answers: args.selections as ProviderUserInputAnswers,
             });
+            rpcCtx.onUserInputRequestChanged?.(ThreadId.make(threadId));
           }
           return { ok: true, questionId, status: "assumed", selections: args.selections };
         },

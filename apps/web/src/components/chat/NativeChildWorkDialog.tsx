@@ -8,6 +8,7 @@ import { T, useGT } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
 import { useState } from "react";
 
+import { RichText } from "../RichText";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { Button } from "../ui/button";
@@ -99,9 +100,7 @@ function NativeChild(props: { readonly child: OrchestrationV2NativeChildWork }) 
   return (
     <section aria-label={role} className="flex min-w-0 flex-col gap-2">
       <h3 className="text-sm font-medium text-foreground">{role}</h3>
-      <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
-        {child.prompt}
-      </p>
+      <RichText text={child.prompt} className="text-sm text-muted-foreground" />
       {child.truncated ? (
         <p className="text-xs text-muted-foreground">
           <T>Earlier steps are not shown.</T>

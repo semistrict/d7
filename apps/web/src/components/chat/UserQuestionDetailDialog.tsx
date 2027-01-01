@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { Link } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -35,6 +36,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { RichText } from "../RichText";
 import { cn, randomUUID } from "../../lib/utils";
 import { orchestrationDispatchCommand } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
@@ -222,6 +224,9 @@ export function UserQuestionDetailDialog({
     status === "assumed";
   const isEditable = isOpenOrAssumed || status === "accepted" || status === "answered";
   const threadRef = threadId ? { environmentId, threadId } : undefined;
+  const threadLink = threadRef
+    ? formatThreadLink(threadRef, record?.threadTitle ?? undefined)
+    : gt`a thread`;
 
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
   const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
@@ -282,6 +287,7 @@ export function UserQuestionDetailDialog({
               type: "error",
               title: gt`Could not submit answer`,
               description: error instanceof Error ? error.message : String(error),
+              data: { about: threadLink },
             });
           }
           return;
@@ -290,10 +296,10 @@ export function UserQuestionDetailDialog({
           type: "success",
           title:
             record.status === "assumed"
-              ? gt`Updated assumption and notified thread`
+              ? gt`Updated assumption and notified ${{ thread: threadLink }}`
               : record.status === "answered"
-                ? gt`Updated answer sent to thread`
-                : gt`Answer sent to thread`,
+                ? gt`Updated answer sent to ${{ thread: threadLink }}`
+                : gt`Answer sent to ${{ thread: threadLink }}`,
         });
         onClose();
         return;
@@ -328,13 +334,14 @@ export function UserQuestionDetailDialog({
             type: "error",
             title: gt`Could not submit answer`,
             description: error instanceof Error ? error.message : String(error),
+            data: { about: threadLink },
           });
         }
         return;
       }
       toastManager.add({
         type: "success",
-        title: gt`Updated answer sent to thread`,
+        title: gt`Updated answer sent to ${{ thread: threadLink }}`,
       });
       onClose();
     });
@@ -354,6 +361,7 @@ export function UserQuestionDetailDialog({
             type: "error",
             title: gt`Could not accept assumption`,
             description: error instanceof Error ? error.message : String(error),
+            data: { about: threadLink },
           });
         }
         return;
@@ -361,6 +369,7 @@ export function UserQuestionDetailDialog({
       toastManager.add({
         type: "success",
         title: gt`Assumption accepted`,
+        data: { about: threadLink },
       });
       onClose();
     });
@@ -380,6 +389,7 @@ export function UserQuestionDetailDialog({
             type: "error",
             title: gt`Could not dismiss question`,
             description: error instanceof Error ? error.message : String(error),
+            data: { about: threadLink },
           });
         }
         return;
@@ -402,6 +412,7 @@ export function UserQuestionDetailDialog({
             type: "error",
             title: gt`Could not reopen question`,
             description: error instanceof Error ? error.message : String(error),
+            data: { about: threadLink },
           });
         }
         return;
@@ -409,6 +420,7 @@ export function UserQuestionDetailDialog({
       toastManager.add({
         type: "success",
         title: gt`Question reopened`,
+        data: { about: threadLink },
       });
     });
   };
@@ -503,9 +515,7 @@ export function UserQuestionDetailDialog({
                   </span>
                 </div>
                 {record.waitingReason ? (
-                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                    {record.waitingReason}
-                  </p>
+                  <RichText text={record.waitingReason} className="mt-1 text-muted-foreground" />
                 ) : null}
               </div>
             ) : null}
@@ -524,9 +534,10 @@ export function UserQuestionDetailDialog({
                     ) || gt`Custom assumption`}
                   </div>
                 ) : null}
-                <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                  {record.assumption.reasoning}
-                </p>
+                <RichText
+                  text={record.assumption.reasoning}
+                  className="mt-1 text-muted-foreground"
+                />
               </div>
             ) : null}
 
@@ -615,12 +626,12 @@ export function UserQuestionDetailDialog({
                               ) : null}
                             </div>
                             {option.description && option.description !== option.label ? (
-                              <div
+                              <RichText
+                                text={option.description}
+                                inline
+                                inert
                                 className="text-xs text-muted-foreground"
-                                dir={textDirection(option.description)}
-                              >
-                                {option.description}
-                              </div>
+                              />
                             ) : null}
                           </div>
                         </button>
@@ -667,12 +678,10 @@ export function UserQuestionDetailDialog({
                     <div className="text-xs font-medium text-muted-foreground">
                       <T>Other (custom answer)</T>
                     </div>
-                    <p
-                      className="rounded-md border border-border/70 bg-muted/25 px-3 py-2 whitespace-pre-wrap text-sm text-foreground"
-                      dir={textDirection(activeCustomText)}
-                    >
-                      {activeCustomText}
-                    </p>
+                    <RichText
+                      text={activeCustomText}
+                      className="rounded-md border border-border/70 bg-muted/25 px-3 py-2 text-sm text-foreground"
+                    />
                   </div>
                 ) : null}
               </div>

@@ -66,6 +66,7 @@ export function useNewProject() {
         type: "success",
         title: m(msg`Published to ${{ label }}`),
         description: result.value.repository.nameWithOwner,
+        data: { literalDescription: true },
       }),
     );
     void suggestAppAccessForRemote(input.environmentId, result.value.remoteUrl);
@@ -104,6 +105,7 @@ export function useNewProject() {
               type: "success",
               title: m(msg`Created ${{ name: input.name }}`),
               description: workspaceRoot,
+              data: { literalDescription: true },
             }
           : {
               type: "warning",
@@ -111,6 +113,7 @@ export function useNewProject() {
               description: m(
                 msg`${{ error: commitError }} The project is in ${{ path: workspaceRoot }}.`,
               ),
+              data: { literalDescription: true },
             },
       ),
     );

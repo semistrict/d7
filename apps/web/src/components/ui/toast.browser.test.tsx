@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { renderRichText } from "../RichText";
+import { RichTextContext } from "../richContent";
 import { AnchoredToastProvider, ToastProvider, toastManager } from "./toast";
 
 describe("toastManager", () => {
@@ -26,8 +28,35 @@ describe("toastManager", () => {
 
     await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
 
-    await expect.element(page.getByText(clamped.trim())).toHaveClass("line-clamp-4");
-    await expect.element(page.getByText(whole.trim())).not.toHaveClass("line-clamp-4");
+    const description = (text: string) =>
+      page.getByText(text.trim()).element().closest("[data-slot=toast-description]");
+    await expect.element(page.getByText(whole.trim())).toBeVisible();
+    expect(description(clamped)).toHaveClass("line-clamp-4");
+    expect(description(whole)).not.toHaveClass("line-clamp-4");
+  });
+
+  it("renders text as the rest of the app does, so what it names opens", async () => {
+    toastManager.add({
+      type: "success",
+      title: "Filed [Fix login](/workstreams/ws_Alpha1234?item=wsi_Login1234)",
+      description: "Run `pnpm test` first.",
+      data: { about: "[Alpha](/workstreams/ws_Alpha1234)" },
+    });
+
+    await using _screen = await render(
+      <RichTextContext value={renderRichText}>
+        <ToastProvider>{null}</ToastProvider>
+      </RichTextContext>,
+    );
+
+    await expect
+      .element(page.getByRole("link", { name: "Fix login" }))
+      .toHaveAttribute("href", "/workstreams/ws_Alpha1234?item=wsi_Login1234");
+    await expect
+      .element(page.getByRole("link", { name: "Alpha" }))
+      .toHaveAttribute("href", "/workstreams/ws_Alpha1234");
+    await expect.element(page.getByText("pnpm test", { exact: true })).toBeVisible();
+    expect(page.getByText("pnpm test", { exact: true }).element().tagName).toBe("CODE");
   });
 
   it("keeps the empty anchored toast viewport out of the accessibility tree", async () => {
