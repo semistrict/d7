@@ -19,6 +19,7 @@ import { getLocale, type M, mSource, msg, plural, part } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import {
+  isCloudManagedEnvironment,
   resolveServerSelfUpdateCapability,
   resolveVersionMismatch,
   supportsDesktopAppUpdate,
@@ -105,7 +106,7 @@ export function collectServerUpdateTargets(
   let hasRefusal = false;
   for (const machine of machines) {
     const config = machine.serverConfig;
-    if (machine.hostedByThisApp) continue;
+    if (machine.hostedByThisApp || isCloudManagedEnvironment(config)) continue;
     if (
       config !== null &&
       resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
@@ -280,7 +281,7 @@ export function collectChannelSwitchTargets(
   const skipped: SkippedMachine[] = [];
   for (const machine of machines) {
     const config = machine.serverConfig;
-    if (machine.hostedByThisApp) continue;
+    if (machine.hostedByThisApp || isCloudManagedEnvironment(config)) continue;
     const skip = (reason: string) =>
       skipped.push({ environmentId: machine.environmentId, label: machine.label, reason });
     const target = (
@@ -373,6 +374,7 @@ export function awaitsTrackSwitch(
   return (
     !machine.hostedByThisApp &&
     config !== null &&
+    !isCloudManagedEnvironment(config) &&
     !isOnTrack(config.environment.serverVersion, channel) &&
     !("skip" in trackSwitchMove(config, false, m))
   );
@@ -587,6 +589,7 @@ export function resolveRestoredRetry(
   const current = machines.find(({ environmentId }) => environmentId === machine.environmentId);
   if (current === undefined) return null;
   const config = current.serverConfig;
+  if (isCloudManagedEnvironment(config)) return null;
   if (
     current.connected &&
     config !== null &&

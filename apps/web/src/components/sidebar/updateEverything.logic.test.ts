@@ -500,3 +500,32 @@ it("settles provider-only rows independently and keeps pending server work visib
     server,
   });
 });
+
+it("ignores cloud-managed environments in server updates and track switches", () => {
+  const cloud = machine("cloud-do", "0.0.0-cloud-do", undefined);
+  const cloudManaged: UpdateEverythingMachine = {
+    ...cloud,
+    serverConfig: {
+      ...cloud.serverConfig!,
+      environment: {
+        ...cloud.serverConfig!.environment,
+        capabilities: { repositoryIdentity: true, cloudManaged: true },
+      },
+    },
+  };
+  expect(collectServerUpdateTargets([cloudManaged], "0.1.19")).toEqual({
+    targets: [],
+    skipped: [],
+    hasRefusal: false,
+  });
+  expect(
+    collectChannelSwitchTargets([cloudManaged], {
+      channel: "nightly",
+      version: "0.1.19-nightly.20270101.90",
+      databaseMigration: undefined,
+    }),
+  ).toEqual({
+    targets: [],
+    skipped: [],
+  });
+});
