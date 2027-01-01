@@ -71,11 +71,14 @@ export default defineConfig((ctx) => {
           exportName: "OrgDO",
         }),
 
-        // Non-secret defaults (Forge OAuth provider + GitHub App client ID)
+        // Non-secret defaults (Forge OAuth provider, GitHub App client ID, and new-user signup policy)
         FORGE_PROVIDER: bindings.text(isGiteaMode ? "gitea" : "github"),
         GITHUB_CLIENT_ID: bindings.text("Ov23liOPPdhyrNeJiWyP"),
         APP_DISPLAY_NAME: bindings.text("dockyard 7"),
         BASE_DOMAIN: bindings.text(isGiteaMode ? "localhost" : "d7.semistrict.com"),
+        WAITLIST_ENABLED: bindings.text(isGiteaMode ? "false" : "true"),
+        WAITLIST_ALLOWED_LOGINS: bindings.text(isGiteaMode ? "" : "semistrict"),
+        WAITLIST_ALLOWED_DOMAINS: bindings.text(isGiteaMode ? "" : "langchain.dev"),
 
         // Required secrets (set in .dev.vars locally or `cf deploy --secrets-file`).
         // Optional runtime secrets (ANTHROPIC_API_KEY, GEMINI_API_KEY, CLADEFS_MASTER_KEY,
@@ -92,9 +95,6 @@ export default defineConfig((ctx) => {
             }
           : {}),
         DEV_ALLOW_LOCAL_LOGIN: bindings.secret(),
-        WAITLIST_ENABLED: bindings.secret(),
-        WAITLIST_ALLOWED_LOGINS: bindings.secret(),
-        WAITLIST_ALLOWED_DOMAINS: bindings.secret(),
         WAITLIST_DOMAIN_ORGS: bindings.secret(),
       },
       observability: {

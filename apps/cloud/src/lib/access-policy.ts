@@ -13,6 +13,7 @@ export type ForgeAccessReason =
   | "allowed_domain"
   | "waitlist_disabled"
   | "approved_waitlist"
+  | "existing_user"
   | "waitlisted";
 
 export interface ForgeAccessDecision {
@@ -112,6 +113,8 @@ export function evaluateForgeAccess(
     readonly login: string;
     readonly verifiedEmails: ReadonlyArray<string>;
     readonly waitlistApproved?: boolean;
+    readonly waitlistRevoked?: boolean;
+    readonly existingUser?: boolean;
   },
 ): ForgeAccessDecision {
   const allowedLogins = parseAllowedLogins(env.WAITLIST_ALLOWED_LOGINS);
@@ -187,6 +190,17 @@ export function evaluateForgeAccess(
     return {
       allowed: true,
       reason: "approved_waitlist",
+      isAppAdmin: false,
+      matchedDomains: [],
+      mappedOrgLogins: [],
+      restrictToMappedOrgs: false,
+    };
+  }
+
+  if (input.existingUser === true && input.waitlistRevoked !== true) {
+    return {
+      allowed: true,
+      reason: "existing_user",
       isAppAdmin: false,
       matchedDomains: [],
       mappedOrgLogins: [],

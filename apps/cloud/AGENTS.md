@@ -12,7 +12,7 @@ Dockyard 7 on Cloudflare Workers is a hosted web/mobile shell and relay control 
   - Organizations: `gh_org_<id>` / `gh_user_<id>` (GitHub) or `gl_group_<id>` / `gl_user_<id>` (GitLab). Real Forge orgs/groups are listed first, with the user's personal workspace included last.
   - Teams: `gh_team_<id>` (GitHub Teams) / `gl_team_<id>` (GitLab Subgroups).
 - Roles map directly from Forge organization membership (`admin` vs `member`, plus `viewer` for local dev), resolved into permissions via `src/lib/permissions.ts`.
-- Optional env-driven waitlist & domain-to-org access policy (`src/lib/access-policy.ts`): controlled strictly by Worker env secrets `WAITLIST_ENABLED`, `WAITLIST_ALLOWED_LOGINS`, `WAITLIST_ALLOWED_DOMAINS`, and `WAITLIST_DOMAIN_ORGS`. Waitlisted sign-in attempts are stored in `UserRegistryDO` (`waitlist_entries`) and managed by app admins via `/api/dockyard/admin/waitlist`.
+- Env-driven waitlist & domain-to-org access policy (`src/lib/access-policy.ts`): controlled by Worker env vars `WAITLIST_ENABLED`, `WAITLIST_ALLOWED_LOGINS`, and `WAITLIST_ALLOWED_DOMAINS` (configured in `cloudflare.config.ts`) plus optional secret `WAITLIST_DOMAIN_ORGS`. When enabled, new user signups are blocked unless the account matches an allowed login, a verified allowed email domain, or an approved waitlist entry; existing non-revoked accounts can continue signing in. Waitlisted sign-in attempts are stored in `UserRegistryDO` (`waitlist_entries`) and managed by app admins via `/api/dockyard/admin/waitlist`.
 
 ## Identity for Flamingo
 

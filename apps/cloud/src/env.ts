@@ -126,7 +126,7 @@ export interface AppEnv {
   GEMINI_API_KEY?: string;
   GOOGLE_API_KEY?: string;
 
-  /** Enables invite-only waitlist gating when set to "true", "1", or "yes". */
+  /** Enables invite-only waitlist gating for new user signups when set to "true", "1", or "yes". */
   WAITLIST_ENABLED?: string;
   /** Comma/whitespace-separated Forge logins always allowed past the waitlist and granted app-admin access. */
   WAITLIST_ALLOWED_LOGINS?: string;
