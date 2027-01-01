@@ -10,8 +10,11 @@ export interface LinuxVmDoExecOptions {
   readonly piRunId?: string;
   readonly cwd?: string;
   readonly env?: Record<string, string>;
+  /** In ms. Then the program is killed, with everything it started. */
   readonly timeout?: number;
   readonly input?: string | Uint8Array;
+  /** Kills the program, with everything it started. */
+  readonly signal?: AbortSignal;
   /** For git's requests to github.com while the command runs. The guest does not see the token. */
   readonly githubToken?: (repository: string) => Promise<string | null>;
 }

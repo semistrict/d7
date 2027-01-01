@@ -86,7 +86,7 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
     return vm.exec("/bin/bash", ["-c", command], {
       cwd: cwd ? resolvePath(baseRoot, cwd) : baseRoot,
       ...(Object.keys(extraEnv).length > 0 ? { env: extraEnv } : {}),
-      timeout: Math.min(Math.max(timeoutMs ?? 60_000, 1_000), 180_000),
+      timeout: Math.min(Math.max(timeoutMs ?? 60_000, 1_000), 600_000),
     });
   };
 

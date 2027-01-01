@@ -11,6 +11,7 @@ export interface DoAgentToolExec {
       cwd?: string;
       env?: Record<string, string>;
       timeout?: number;
+      signal?: AbortSignal;
       /** For git's requests to github.com while the command runs. */
       githubToken?: (repository: string) => Promise<string | null>;
     },

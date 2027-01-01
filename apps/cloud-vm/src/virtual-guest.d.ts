@@ -148,6 +148,20 @@ declare module "virtual:d7-cloud-vm-guest" {
     readonly signal: number | null;
   }
 
+  export interface GuestProgram {
+    readonly pid: number;
+    readonly stdin: WritableStream<Uint8Array | string>;
+    readonly stdout: ReadableStream<Uint8Array>;
+    readonly stderr: ReadableStream<Uint8Array>;
+    kill(signal: string): void;
+    close(): Promise<void>;
+    readonly ended: Promise<
+      | { type: "exit"; code: number }
+      | { type: "signal"; signal: number }
+      | { type: "closed" | "lost" }
+    >;
+  }
+
   export interface WorkerLinuxVmInstance {
     readonly booted: boolean;
     boot(): Promise<void>;
@@ -159,20 +173,8 @@ declare module "virtual:d7-cloud-vm-guest" {
     spawn(
       cmd: string,
       args: string[],
-      opts: { cwd: string; signal: AbortSignal },
-    ): Promise<{
-      readonly pid: number;
-      stdin: WritableStream<Uint8Array | string>;
-      stdout: ReadableStream<Uint8Array>;
-      stderr: ReadableStream<Uint8Array>;
-      kill(signal: string): void;
-      close(): Promise<void>;
-      ended: Promise<
-        | { type: "exit"; code: number }
-        | { type: "signal"; signal: number }
-        | { type: "closed" | "lost" }
-      >;
-    }>;
+      opts: Omit<WorkerVmExecOptions, "input" | "signal"> & { readonly signal: AbortSignal },
+    ): Promise<GuestProgram>;
     sync(timeoutMs?: number): Promise<void>;
     stop(reason?: string): Promise<void>;
   }

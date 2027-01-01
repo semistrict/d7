@@ -202,6 +202,8 @@ const DEFAULT_SCOPE = AuthStandardClientScopes.join(" ");
 const ALLOWED_SCOPES = new Set<string>(AuthStandardClientScopes);
 const MAX_COLLAB_SOCKETS = 64;
 const USER_QUESTION_WAIT_MS = 20_000;
+/** For a command the user runs with `!`. */
+const SHELL_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 function parseValidatedScopes(
   rawScope: string,
@@ -322,7 +324,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   /** `${orgId} ${threadId}` of each link whose organization has the thread's latest facts. */
   readonly #threadFactsTold = new Set<string>();
   readonly #projectClones = new Map<string, ProjectCloneSnapshot>();
-  readonly #cloneAttemptTokens = new Map<string, number>();
+  /** Of each project's latest clone. Aborting one cancels it. */
+  readonly #cloneAttempts = new Map<string, AbortController>();
   readonly #inFlightCloneTasks = new Map<string, Promise<void>>();
   readonly #lastCloneRequests = new Map<
     string,
@@ -728,13 +731,17 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   /** Runs commands in the guest, whose git may read this machine's projects on GitHub. */
   #linuxVmExec(stub: LinuxVmDoStub, piRunId?: string): DoAgentToolExec {
+    const expectedEpoch = this.#enrollmentEpoch;
     const githubToken = async (repository: string) => {
       const owner = this.#machine?.owner;
       return owner ? readProjectGitHubToken(this.env, owner, this.#sql, repository) : null;
     };
     return {
-      exec: (cmd, args, opts) =>
-        stub.exec(cmd, args, { githubToken, ...opts, ...(piRunId ? { piRunId } : {}) }),
+      exec: async (cmd, args, opts) => {
+        // A command after an unlink would start a new guest, which nobody would ever remove.
+        if (this.#enrollmentEpoch !== expectedEpoch) throw new Error("The machine was unlinked.");
+        return stub.exec(cmd, args, { githubToken, ...opts, ...(piRunId ? { piRunId } : {}) });
+      },
     };
   }
 
@@ -1523,7 +1530,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
     this.#runningRunIds.clear();
     this.#projectClones.clear();
-    this.#cloneAttemptTokens.clear();
+    for (const attempt of this.#cloneAttempts.values()) attempt.abort();
+    this.#cloneAttempts.clear();
     this.#inFlightCloneTasks.clear();
     this.#lastCloneRequests.clear();
 
@@ -2237,7 +2245,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       const t0 = performance.now();
       const res = await vm.exec("/bin/bash", ["-c", command], {
         cwd: threadWorkspace.workspaceRoot,
-        timeout: 25_000,
+        timeout: SHELL_COMMAND_TIMEOUT_MS,
       });
       const elapsedMs = Math.round(performance.now() - t0);
       const parts: Array<string> = [];
@@ -2668,46 +2676,37 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
   }
 
+  #startCloneAttempt(projectId: string): AbortController {
+    this.#cloneAttempts.get(projectId)?.abort();
+    const attempt = new AbortController();
+    this.#cloneAttempts.set(projectId, attempt);
+    return attempt;
+  }
+
   #runBackgroundVmClone(
     machine: CloudMachineRow,
     input: {
       readonly projectId: ProjectId;
-      readonly attemptToken: number;
+      readonly signal: AbortSignal;
       readonly workspaceRoot: string;
       readonly destinationPath: string;
       readonly spec: ParsedGitHubRepoSpec;
       readonly defaultBranch: string | null;
       readonly repository: SourceControlRepositoryInfo;
       readonly startedAt: IsoDateTime;
-      readonly cleanDestinationFirst?: boolean;
     },
   ): void {
     const projectIdStr = String(input.projectId);
-    const expectedEpoch = this.#enrollmentEpoch;
+    const { signal } = input;
     const prevTask = this.#inFlightCloneTasks.get(projectIdStr) ?? Promise.resolve();
-    const isCurrentAttempt = () =>
-      this.#enrollmentEpoch === expectedEpoch &&
-      this.#machine !== undefined &&
-      this.#cloneAttemptTokens.get(projectIdStr) === input.attemptToken;
-
-    const cleanupPartialCheckout = async (vm: DoAgentToolExec) => {
-      await vm
-        .exec("rm", ["-rf", "--", input.destinationPath], { timeout: 120_000 })
-        .catch(() => {});
-    };
 
     const task = prevTask
       .catch(() => {})
       .then(async () => {
-        if (!isCurrentAttempt()) return;
-        let vm: DoAgentToolExec | null = null;
+        if (signal.aborted) return;
         try {
-          vm = await this.#getVm();
-          if (!isCurrentAttempt()) return;
-          if (input.cleanDestinationFirst) {
-            await cleanupPartialCheckout(vm);
-            if (!isCurrentAttempt()) return;
-          }
+          const vm = await this.#getVm();
+          if (signal.aborted) return;
           this.#emitProjectCloneSnapshot({
             projectId: input.projectId,
             remoteUrl: TrimmedNonEmptyString.make(input.spec.httpsUrl),
@@ -2729,11 +2728,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             destinationPath: input.destinationPath,
             spec: input.spec,
             ref: input.defaultBranch,
+            signal,
           });
-          if (!isCurrentAttempt()) {
-            await cleanupPartialCheckout(vm);
-            return;
-          }
+          if (signal.aborted) return;
           upsertCloudProjectRepo(this.#sql, {
             projectId: projectIdStr,
             workspaceRoot: input.workspaceRoot,
@@ -2757,10 +2754,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           });
           await broadcastShellUpdate(this.#makeRpcContext(machine)).catch(() => {});
         } catch (err) {
-          if (!isCurrentAttempt()) {
-            if (vm) await cleanupPartialCheckout(vm);
-            return;
-          }
+          if (signal.aborted) return;
           const message = (err instanceof Error ? err.message : String(err)).slice(0, 1000);
           this.#emitProjectCloneSnapshot({
             projectId: input.projectId,
@@ -2898,8 +2892,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
 
         const startedAt = IsoDateTime.make(new Date().toISOString());
-        const attemptToken = (this.#cloneAttemptTokens.get(projectIdStr) ?? 0) + 1;
-        this.#cloneAttemptTokens.set(projectIdStr, attemptToken);
+        const { signal } = this.#startCloneAttempt(projectIdStr);
         this.#lastCloneRequests.set(projectIdStr, {
           workspaceRoot,
           destinationPath,
@@ -2926,7 +2919,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           await broadcastShellUpdate(rpcCtx).catch(() => {});
           this.#runBackgroundVmClone(machine, {
             projectId: resolvedProjectId,
-            attemptToken,
+            signal,
             workspaceRoot,
             destinationPath,
             spec: lookedUp.spec,
@@ -2971,8 +2964,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         if (!current || current.phase !== "running") {
           return { applied: false };
         }
-        // Invalidate the active attempt token so any in-flight VM clone discards its output and cleans up.
-        this.#cloneAttemptTokens.set(projectId, (this.#cloneAttemptTokens.get(projectId) ?? 0) + 1);
+        this.#cloneAttempts.get(projectId)?.abort();
         this.#emitProjectCloneSnapshot({
           ...current,
           phase: "cancelled",
@@ -2991,8 +2983,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
         const resolvedProjectId = ProjectId.make(projectId);
         const startedAt = IsoDateTime.make(new Date().toISOString());
-        const attemptToken = (this.#cloneAttemptTokens.get(projectId) ?? 0) + 1;
-        this.#cloneAttemptTokens.set(projectId, attemptToken);
+        const { signal } = this.#startCloneAttempt(projectId);
         if (this.#hasVm()) {
           this.#emitProjectCloneSnapshot({
             projectId: resolvedProjectId,
@@ -3010,14 +3001,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           });
           this.#runBackgroundVmClone(machine, {
             projectId: resolvedProjectId,
-            attemptToken,
+            signal,
             workspaceRoot: last.workspaceRoot,
             destinationPath: last.destinationPath,
             spec: last.spec,
             defaultBranch: last.defaultBranch,
             repository: last.repository,
             startedAt,
-            cleanDestinationFirst: true,
           });
         } else {
           upsertCloudProjectRepo(this.#sql, {

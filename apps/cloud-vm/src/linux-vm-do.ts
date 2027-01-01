@@ -33,6 +33,7 @@ import { dataDiskTemplate } from "./data-disk-template.ts";
 import { DATA_DISK_SIZE_BYTES, openDataDiskTemplate } from "./data-disk.ts";
 import { authorizeGitHub, type GitHubTokenLookup } from "./git-auth.ts";
 import { createPiCommand } from "./pi-command.ts";
+import { finishProgram, runCommand } from "./run-command.ts";
 
 export interface LinuxVmEnv {
   readonly PI: PiService;
@@ -46,8 +47,11 @@ export interface LinuxVmExecOptions {
   readonly piRunId?: string;
   readonly cwd?: string;
   readonly env?: Record<string, string>;
+  /** In ms. Then the program is killed, with everything it started. */
   readonly timeout?: number;
   readonly input?: string | Uint8Array;
+  /** Kills the program, with everything it started. */
+  readonly signal?: AbortSignal;
   /** Asked when git contacts github.com while the command runs. The guest does not see the token. */
   readonly githubToken?: GitHubTokenLookup;
 }
@@ -149,6 +153,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   #lifecycleEpoch = 0;
   #bootPromise: Promise<BootedVmHandle> | null = null;
   #booted: BootedVmHandle | null = null;
+  #destroying: Promise<void> | null = null;
   #flushInFlight: Promise<void> | null = null;
   #flushAgain = false;
   readonly #piSignals = new Map<string, AbortSignal>();
@@ -213,6 +218,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   }
 
   async #ensureVm(): Promise<BootedVmHandle> {
+    await this.#destroying;
     const epoch = this.#lifecycleEpoch;
     if (this.#booted && this.#booted.epoch === epoch) return this.#booted;
     if (this.#bootPromise) {
@@ -390,18 +396,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     this.#piSignals.set(turn.runId, controller.signal);
     try {
       if (controller.signal.aborted) kill();
-      const [end, stdout, stderr] = await Promise.all([
-        child.ended,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.stdin.close(),
-      ]);
-      return {
-        stdout,
-        stderr,
-        exitCode: end.type === "exit" ? end.code : null,
-        signal: end.type === "signal" ? end.signal : null,
-      };
+      return await finishProgram(child);
     } finally {
       controller.signal.removeEventListener("abort", kill);
       controller.abort();
@@ -418,24 +413,16 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     opts?: LinuxVmExecOptions,
   ): Promise<LinuxVmExecResult> {
     const handle = await this.#ensureVm();
-    const signal = opts?.piRunId ? this.#piSignals.get(opts.piRunId) : undefined;
-    if (opts?.piRunId && !signal) throw new Error("Pi process exited");
-    const githubToken = opts?.githubToken;
+    const { piRunId, githubToken, signal, ...options } = opts ?? {};
+    const piSignal = piRunId ? this.#piSignals.get(piRunId) : undefined;
+    if (piRunId && !piSignal) throw new Error("Pi process exited");
+    const signals = [signal, piSignal].filter((s) => s !== undefined);
     if (githubToken) this.#githubTokens.add(githubToken);
     try {
-      const res = await handle.vm.exec(cmd, args, {
-        ...(signal ? { signal } : {}),
-        ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
-        ...(opts?.env !== undefined ? { env: opts.env } : {}),
-        ...(opts?.timeout !== undefined ? { timeout: opts.timeout } : {}),
-        ...(opts?.input !== undefined ? { input: opts.input } : {}),
+      return await runCommand(handle.vm, cmd, args, {
+        ...options,
+        ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
       });
-      return {
-        stdout: res.stdout,
-        stderr: res.stderr,
-        exitCode: res.exitCode,
-        signal: res.signal,
-      };
     } finally {
       if (githubToken) this.#githubTokens.delete(githubToken);
       this.#scheduleBackgroundFlush();
@@ -528,6 +515,13 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   }
 
   async destroy(): Promise<void> {
+    this.#destroying ??= this.#destroy().finally(() => {
+      this.#destroying = null;
+    });
+    await this.#destroying;
+  }
+
+  async #destroy(): Promise<void> {
     // Fence any concurrent boot or background flush before tearing down storage or R2 state.
     this.#lifecycleEpoch += 1;
     this.#flushAgain = false;

@@ -483,14 +483,30 @@ export async function readProjectGitHubToken(
   const isProject =
     sql
       .exec(
-        "SELECT 1 FROM d7_cloud_do_project_repos WHERE canonical_key = ? LIMIT 1",
+        `SELECT 1 FROM d7_cloud_do_project_repos repo
+         JOIN projection_projects project ON project.project_id = repo.project_id
+         WHERE repo.canonical_key = ? AND project.deleted_at IS NULL LIMIT 1`,
         `github.com/${repository.toLowerCase()}`,
       )
       .toArray().length > 0;
   return isProject ? (await readOwnerGitHubToken(env, ownerUserId)).token : null;
 }
 
-/** Clones the newest commit of a GitHub repository in the guest, from where git can fetch the others. */
+const REFUSE_DESTINATION = `{ echo "$1 already has files in it. Choose a different folder." >&2; exit 1; }`;
+// A thread makes its project's folder when it starts, so folders alone do not count as files.
+const PREPARE_CLONE = `set -e
+[ -z "$(find "$1" ! -type d -print -quit 2>/dev/null)" ] || ${REFUSE_DESTINATION}
+rm -rf -- "$2"
+mkdir -p -- "$(dirname -- "$1")"`;
+const FINISH_CLONE = `set -e
+if [ -d "$1" ]; then find "$1" -depth -type d -empty -delete; fi
+[ ! -e "$1" ] || ${REFUSE_DESTINATION}
+mv -- "$2" "$1"`;
+
+/**
+ * Clones the newest commit of a GitHub repository in the guest, from where git can fetch the others.
+ * The destination stays as it is until the clone is complete, and has to be empty.
+ */
 export async function cloneGitHubRepoIntoVm(input: {
   readonly vm: DoAgentToolExec;
   readonly env: AppEnv;
@@ -498,28 +514,52 @@ export async function cloneGitHubRepoIntoVm(input: {
   readonly spec: ParsedGitHubRepoSpec;
   readonly destinationPath: string;
   readonly ref: string | null;
+  readonly signal?: AbortSignal;
 }): Promise<void> {
-  const result = await input.vm.exec(
-    "git",
-    [
-      "clone",
-      "--depth=1",
-      ...(input.ref ? [`--branch=${input.ref}`] : []),
-      "--",
-      input.spec.httpsUrl,
-      input.destinationPath,
-    ],
-    {
+  const { vm, destinationPath } = input;
+  const nameAt = destinationPath.lastIndexOf("/") + 1;
+  const unfinishedPath = `${destinationPath.slice(0, nameAt)}.${destinationPath.slice(nameAt)}.cloning`;
+  const run = async (cmd: string, args: string[], opts: Parameters<DoAgentToolExec["exec"]>[2]) => {
+    const result = await vm.exec(cmd, args, {
+      ...opts,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        (result.stderr || result.stdout).trim() || `${cmd} failed (exit ${result.exitCode}).`,
+      );
+    }
+  };
+  const runScript = (script: string) =>
+    run("/bin/bash", ["-c", script, "clone", destinationPath, unfinishedPath], {
       timeout: CLONE_TIMEOUT_MS,
-      githubToken: async (repository) =>
-        repository.toLowerCase() === input.spec.nameWithOwner.toLowerCase()
-          ? (await readOwnerGitHubToken(input.env, input.ownerUserId)).token
-          : null,
-    },
-  );
-  if (result.exitCode !== 0) {
-    throw new Error(
-      (result.stderr || result.stdout).trim() || `git clone failed (exit ${result.exitCode}).`,
+    });
+
+  await runScript(PREPARE_CLONE);
+  try {
+    await run(
+      "git",
+      [
+        "clone",
+        "--depth=1",
+        ...(input.ref ? [`--branch=${input.ref}`] : []),
+        "--",
+        input.spec.httpsUrl,
+        unfinishedPath,
+      ],
+      {
+        timeout: CLONE_TIMEOUT_MS,
+        githubToken: async (repository) =>
+          repository.toLowerCase() === input.spec.nameWithOwner.toLowerCase()
+            ? (await readOwnerGitHubToken(input.env, input.ownerUserId)).token
+            : null,
+      },
     );
+    await runScript(FINISH_CLONE);
+  } catch (error) {
+    await vm
+      .exec("rm", ["-rf", "--", unfinishedPath], { timeout: CLONE_TIMEOUT_MS })
+      .catch(() => {});
+    throw error;
   }
 }

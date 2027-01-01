@@ -2449,7 +2449,7 @@ describe("CloudMachineDO", () => {
         "--branch=main",
         "--",
         "https://github.com/semistrict/d7.git",
-        "/home/agent/workspace/d7-vm",
+        "/home/agent/workspace/.d7-vm.cloning",
       ]);
       expect(cloneTokens).toEqual(["gho_cloud_secret_token", null]);
 
@@ -2975,18 +2975,28 @@ describe("CloudMachineDO", () => {
       expect(cloneRes?._tag).toBe("Success");
       await ctx.background();
       expect(gitTokens).toEqual(["gho_vm_token", null]);
-      await machineDo.fetch(
-        new Request(execUrl, {
-          method: "POST",
-          headers: {
-            Authorization: `DPoP ${accessToken}`,
-            DPoP: await key.sign({ method: "POST", url: execUrl, accessToken }),
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ cmd: "/bin/bash", args: ["-c", "git fetch"] }),
-        }),
-      );
+      const fetchInGuest = async () =>
+        machineDo.fetch(
+          new Request(execUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `DPoP ${accessToken}`,
+              DPoP: await key.sign({ method: "POST", url: execUrl, accessToken }),
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ cmd: "/bin/bash", args: ["-c", "git fetch"] }),
+          }),
+        );
+      await fetchInGuest();
       expect(gitTokens).toEqual(["gho_vm_token", null, "gho_vm_token", null]);
+      const deleted = await rpcCall("delete", dispatch, {
+        type: "project.delete",
+        commandId: "delete",
+        projectId,
+      });
+      expect(deleted?._tag).toBe("Success");
+      await fetchInGuest();
+      expect(gitTokens.slice(4)).toEqual([null, null]);
 
       // Prefixed GitHub workspace tools coexist cleanly with Linux tools.
       const ghExt = createCloudPiGithubWorkspaceExtension({

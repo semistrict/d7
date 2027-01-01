@@ -1,4 +1,9 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Runs real programs in place of the guest's.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeStream from "node:stream";
 import { describe, expect, it } from "vite-plus/test";
+
+import type { GuestProgram, WorkerLinuxVmInstance } from "virtual:d7-cloud-vm-guest";
 
 import {
   cladefsCellPrefix,
@@ -9,6 +14,7 @@ import {
 import { dataDiskTemplate } from "./data-disk-template.ts";
 import { authorizeGitHub } from "./git-auth.ts";
 import { createPiCommand } from "./pi-command.ts";
+import { runCommand } from "./run-command.ts";
 
 const CROCKFORD_RE = /^[0-9a-hjkmnp-tv-z]{13}$/;
 
@@ -123,5 +129,69 @@ describe("Linux Pi processes", () => {
     expect(await command(context(43, new AbortController().signal))).toBe(0);
     expect(await first).toBe(130);
     expect(events).toEqual(["SIGKILL", "close"]);
+  });
+});
+
+describe("runCommand", () => {
+  /** This computer's processes, started like the guest starts them: each leads a process group. */
+  const started: number[] = [];
+  const vm = {
+    exec: async (cmd: string, args: string[]) =>
+      new Promise((resolve) => NodeChildProcess.execFile(cmd, args, () => resolve({}))),
+    spawn: async (cmd: string, args: string[]) => {
+      const child = NodeChildProcess.spawn(cmd, args, { detached: true });
+      started.push(child.pid!);
+      return {
+        pid: child.pid!,
+        stdin: NodeStream.Writable.toWeb(child.stdin),
+        stdout: NodeStream.Readable.toWeb(child.stdout),
+        stderr: NodeStream.Readable.toWeb(child.stderr),
+        kill: () => {},
+        close: async () => {},
+        ended: new Promise((resolve) => {
+          child.on("exit", (code) =>
+            resolve(code === null ? { type: "signal", signal: 9 } : { type: "exit", code }),
+          );
+        }),
+      } as unknown as GuestProgram;
+    },
+  } as unknown as WorkerLinuxVmInstance;
+  const bash = (script: string, opts: Parameters<typeof runCommand>[3]) =>
+    runCommand(vm, "/bin/bash", ["-c", script], opts);
+  const groupIsGone = () => {
+    expect(() => process.kill(-started.at(-1)!, 0)).toThrow("ESRCH");
+  };
+
+  it("gives a program its input, and returns its output and status", async () => {
+    expect(await bash("cat; echo bad >&2; exit 3", { input: "in", timeout: 30_000 })).toEqual({
+      stdout: "in",
+      stderr: "bad\n",
+      exitCode: 3,
+      signal: null,
+    });
+  });
+
+  it("kills a program with its children after the timeout, and keeps what it printed", async () => {
+    expect(await bash("echo started; sleep 60 | cat; echo late", { timeout: 500 })).toEqual({
+      stdout: "started\n",
+      stderr: "Killed after 0.5 s.\n",
+      exitCode: 137,
+      signal: null,
+    });
+    groupIsGone();
+  });
+
+  it("kills a program that prints without end", async () => {
+    const result = await bash("yes", {});
+    expect(result).toMatchObject({ exitCode: 137, stderr: expect.stringContaining("too much") });
+    groupIsGone();
+  });
+
+  it("kills a cancelled program with its children, and throws", async () => {
+    const cancel = new AbortController();
+    const run = bash("sleep 60 | cat", { signal: cancel.signal });
+    setTimeout(() => cancel.abort(new Error("Cancelled")), 200);
+    await expect(run).rejects.toThrow("Cancelled");
+    groupIsGone();
   });
 });
