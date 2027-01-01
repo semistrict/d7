@@ -20,6 +20,7 @@ import {
 } from "@t3tools/client-runtime/cloud-reviews";
 import type {
   EnvironmentThreadShell,
+  ThreadStructure,
   ThreadStructureTurnItem,
 } from "@t3tools/client-runtime/state/models";
 import {
@@ -30,12 +31,18 @@ import {
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+  collectEmptyWatchedGroups,
+  collectWatchedSelectEvents,
   collectWatchedThreads,
+  formatMcpWatchArguments,
+  formatTimerRemaining,
+  formatTimerTarget,
   makeBackgroundWorkTurnItemsSelector,
   type PendingBackgroundWorkItem,
   presentPendingBackgroundWork,
   splitPendingBackgroundWork,
   watchedThreadStatusSummary,
+  type WatchedTimerEntry,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   type SubagentThreadTarget,
@@ -55,10 +62,15 @@ import type {
 } from "@t3tools/contracts/hotbed";
 import { NitroCloudReviewExpandableCard } from "./NitroCloudReviews.tsx";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
+import {
+  isOrchestrationV2WorkActive,
+  type McpEventWatch,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
+  isMcpEventWatchTask,
   isPullRequestWatchTask,
+  isThreadGroupWatchTask,
   type PendingBackgroundWorkTask,
   pullRequestWatchTaskId,
   watchedThreadsFromTask,
@@ -119,6 +131,9 @@ const REVIEW_LABELS = {
 } as const;
 
 const NO_TASKS: ReadonlyArray<PendingBackgroundWorkTask> = [];
+const EMPTY_MCP_EVENT_WATCHES: ReadonlyArray<McpEventWatch> = [];
+const selectMcpEventWatches = (structure: ThreadStructure | null) =>
+  structure?.thread.mcpEventWatches ?? EMPTY_MCP_EVENT_WATCHES;
 const EMPTY_COMPLETED_HOTBED_COMMANDS: ReadonlyArray<HotbedCompletedThreadCommand> = [];
 const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
@@ -127,6 +142,44 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
 const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
   Atom.withLabel("mobile-nitro:background-work:cloud-reviews:idle"),
 );
+
+function WatchedTimerRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly entry: WatchedTimerEntry;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const tickMs = useSecondClock(true);
+  const nowMs = toServerClock(props.environmentId, tickMs);
+  const remaining = formatTimerRemaining(props.entry.at, nowMs, m);
+  return (
+    <View layout={{ minHeight: 52, justifyContent: "center", gap: 2, paddingVertical: 6 }}>
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Icon name="clock" size={16} color={theme.muted} />
+        <Text
+          fontSize={14}
+          fontWeight="medium"
+          color={theme.foreground}
+          numberOfLines={1}
+          layout={{ flex: 1 }}
+        >
+          {formatTimerTarget(props.entry.at, nowMs, locale)}
+        </Text>
+        {remaining ? (
+          <Text font={TABULAR_FONT} fontSize={12} color={theme.muted}>
+            {remaining}
+          </Text>
+        ) : null}
+      </View>
+      {props.entry.error ? (
+        <Text fontSize={12} color={theme.danger} layout={{ marginLeft: 26 }}>
+          {props.entry.error}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
 
 function HotbedCommandSubtitle(props: {
   readonly environmentId: EnvironmentId;
@@ -306,7 +359,9 @@ function backgroundWorkSections(input: {
     .filter((item) => {
       if (isPullRequestWatchTask(item)) return false;
       const pending = byTask.get(item.taskId);
-      return watchedThreadsFromTask(pending ?? item).length === 0;
+      const candidate = pending ?? item;
+      if (isMcpEventWatchTask(candidate) || isThreadGroupWatchTask(candidate)) return false;
+      return watchedThreadsFromTask(candidate).length === 0;
     })
     .map((item) => {
       const pending = byTask.get(item.taskId);
@@ -811,6 +866,15 @@ export function ThreadBackgroundWorkScreen() {
   const turnItems = useAtomValue(
     environmentThreadDetails.structureValueAtom(threadRef, selectTurnItems),
   );
+  const mcpEventWatches = useAtomValue(
+    environmentThreadDetails.structureValueAtom(threadRef, selectMcpEventWatches),
+  );
+  const selectEvents = useMemo(
+    () => collectWatchedSelectEvents(tasks, mcpEventWatches),
+    [tasks, mcpEventWatches],
+  );
+  const emptyGroups = useMemo(() => collectEmptyWatchedGroups(tasks), [tasks]);
+  const { monoFont } = useAppearanceTypography();
   const requests = useAtomValue(environmentThreadShells.childThreadInputsAtom(threadRef));
   const streams = useAtomValue(
     environmentServerConfigsAtom,
@@ -855,13 +919,34 @@ export function ThreadBackgroundWorkScreen() {
   );
   const { current: currentHotbedCommands, completed: completedHotbedCommands } =
     partitionHotbedThreadCommands(hotbedData, toServerClock(environmentId, hotbedNowMs));
+  const hotbedById = useMemo(() => {
+    const map = new Map<string, HotbedAnyThreadCommand>();
+    for (const command of hotbedData?.commands ?? []) map.set(command.id, command);
+    for (const command of hotbedData?.completedCommands ?? []) {
+      if (!map.has(command.id)) map.set(command.id, command);
+    }
+    return map;
+  }, [hotbedData]);
+  const watchedHotbedIds = useMemo(
+    () => new Set(selectEvents.hotbed.map((entry) => entry.commandId)),
+    [selectEvents.hotbed],
+  );
+  const unwatchedCurrentHotbed = useMemo(
+    () => currentHotbedCommands.filter((command) => !watchedHotbedIds.has(command.id)),
+    [currentHotbedCommands, watchedHotbedIds],
+  );
+  const unwatchedCompletedHotbed = useMemo(
+    () => completedHotbedCommands.filter((command) => !watchedHotbedIds.has(command.id)),
+    [completedHotbedCommands, watchedHotbedIds],
+  );
   const hotbedCommandsCount = currentHotbedCommands.length + completedHotbedCommands.length;
-  const failedCompletedHotbedCount = completedHotbedCommands.filter(
+  const unwatchedHotbedCount = unwatchedCurrentHotbed.length + unwatchedCompletedHotbed.length;
+  const failedCompletedHotbedCount = unwatchedCompletedHotbed.filter(
     (cmd) => cmd.state === "failed",
   ).length;
   const completedHotbedHiddenCount = Math.max(
     0,
-    completedHotbedCommands.length - hotbedCompletedVisibleCount,
+    unwatchedCompletedHotbed.length - hotbedCompletedVisibleCount,
   );
   const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
     environmentId,
@@ -1039,6 +1124,13 @@ export function ThreadBackgroundWorkScreen() {
     [environmentId, navigation, projectId],
   );
 
+  const selectSectionCount =
+    emptyGroups.length +
+    selectEvents.hotbed.length +
+    selectEvents.timers.length +
+    selectEvents.mcpEvents.length;
+  const beforePrCount = agents.length + work.length + watchedThreads.length + selectSectionCount;
+  const beforeHotbedCount = beforePrCount + watches.length;
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <NavigationBar title={{ text: m(msg("Background work")) }} />
@@ -1054,9 +1146,7 @@ export function ThreadBackgroundWorkScreen() {
             {m(msg("Nothing running in the background."))}
           </Text>
         ) : null}
-        {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
-        hotbedLoading &&
-        cloudReviews.length === 0 ? (
+        {beforeHotbedCount === 0 && hotbedLoading && cloudReviews.length === 0 ? (
           <Text
             key="hotbed-loading"
             fontSize={14}
@@ -1067,7 +1157,7 @@ export function ThreadBackgroundWorkScreen() {
             {m(msg("Checking Hotbed…"))}
           </Text>
         ) : null}
-        {agents.length + work.length + watchedThreads.length + watches.length === 0 &&
+        {beforeHotbedCount === 0 &&
         hotbedFailed &&
         hotbedCommandsCount === 0 &&
         cloudReviews.length === 0 ? (
@@ -1161,26 +1251,255 @@ export function ThreadBackgroundWorkScreen() {
             ))}
           </View>
         ) : null}
+        {emptyGroups.length > 0 ? (
+          <View key="watched-groups">
+            {agents.length + work.length + watchedThreads.length > 0 ? (
+              <View layout={{ height: 1, marginBottom: 4 }} style={{ background: theme.border }} />
+            ) : null}
+            <View layout={{ minHeight: 44, justifyContent: "center" }}>
+              <SectionTitle
+                text={m(
+                  msg`${plural({ count: emptyGroups.length }, { one: part`Watching ${{ count: emptyGroups.length }} thread group`, other: part`Watching ${{ count: emptyGroups.length }} thread groups` })}`,
+                )}
+              />
+            </View>
+            {emptyGroups.map((entry) => (
+              <View
+                key={entry.taskId}
+                layout={{
+                  minHeight: 52,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  paddingVertical: 6,
+                }}
+              >
+                <Icon name="person.2" size={16} color={theme.muted} />
+                <Text
+                  fontSize={14}
+                  fontWeight="medium"
+                  color={theme.foreground}
+                  numberOfLines={1}
+                  layout={{ flex: 1 }}
+                >
+                  {entry.name ?? entry.groupId}
+                </Text>
+                <Text fontSize={12} color={theme.muted}>
+                  {m(msg("Waiting for threads"))}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {selectEvents.hotbed.length > 0 ? (
+          <View key="watched-hotbed">
+            {agents.length + work.length + watchedThreads.length + emptyGroups.length > 0 ? (
+              <View layout={{ height: 1, marginBottom: 4 }} style={{ background: theme.border }} />
+            ) : null}
+            <View
+              layout={{
+                minHeight: 44,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <SectionTitle
+                text={m(
+                  msg`${plural({ count: selectEvents.hotbed.length }, { one: part`Watching ${{ count: selectEvents.hotbed.length }} Hotbed command`, other: part`Watching ${{ count: selectEvents.hotbed.length }} Hotbed commands` })}`,
+                )}
+              />
+              {hotbedData?.sessionId && hotbedSessionUrl ? (
+                <Pressable
+                  onPress={() => void openHotbedUrl(hotbedSessionUrl)}
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <Text fontSize={12} color={theme.muted}>
+                    {hotbedData.sessionId}
+                  </Text>
+                  <Icon name="arrow.up.right" size={11} color={theme.muted} />
+                </Pressable>
+              ) : null}
+            </View>
+            {selectEvents.hotbed.map((entry) => {
+              const command = hotbedById.get(entry.commandId);
+              if (command !== undefined) {
+                return (
+                  <View key={entry.taskId}>
+                    <HotbedCommandRow
+                      environmentId={environmentId}
+                      command={command}
+                      canStop={canStopHotbed}
+                      stoppingId={stoppingHotbedId}
+                      onOpen={(url) => void openHotbedUrl(url)}
+                      onStop={(cmd) => void stopHotbedCommand(cmd)}
+                    />
+                    {entry.error ? (
+                      <Text
+                        fontSize={12}
+                        color={theme.danger}
+                        layout={{ marginLeft: 26, paddingBottom: 6 }}
+                      >
+                        {entry.error}
+                      </Text>
+                    ) : null}
+                  </View>
+                );
+              }
+              return (
+                <View
+                  key={entry.taskId}
+                  layout={{ minHeight: 52, justifyContent: "center", gap: 2, paddingVertical: 6 }}
+                >
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <Icon name="terminal" size={16} color={theme.muted} />
+                    <Text
+                      fontSize={14}
+                      color={theme.foreground}
+                      numberOfLines={1}
+                      layout={{ flex: 1 }}
+                      {...(monoFont === undefined ? {} : { font: monoFont })}
+                    >
+                      {entry.commandId}
+                    </Text>
+                    <Text fontSize={12} color={theme.muted}>
+                      {hotbedLoading
+                        ? m(msg("Loading…"))
+                        : hotbedFailed
+                          ? m(msg("Status unavailable"))
+                          : m(msg({ context: "status of background work" })`Waiting`)}
+                    </Text>
+                  </View>
+                  {entry.error ? (
+                    <Text fontSize={12} color={theme.danger} layout={{ marginLeft: 26 }}>
+                      {entry.error}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+        {selectEvents.timers.length > 0 ? (
+          <View key="watched-timers">
+            {agents.length +
+              work.length +
+              watchedThreads.length +
+              emptyGroups.length +
+              selectEvents.hotbed.length >
+            0 ? (
+              <View layout={{ height: 1, marginBottom: 4 }} style={{ background: theme.border }} />
+            ) : null}
+            <View layout={{ minHeight: 44, justifyContent: "center" }}>
+              <SectionTitle
+                text={m(
+                  msg`${plural({ count: selectEvents.timers.length }, { one: part`Watching ${{ count: selectEvents.timers.length }} timer`, other: part`Watching ${{ count: selectEvents.timers.length }} timers` })}`,
+                )}
+              />
+            </View>
+            {selectEvents.timers.map((entry) => (
+              <WatchedTimerRow key={entry.taskId} environmentId={environmentId} entry={entry} />
+            ))}
+          </View>
+        ) : null}
+        {selectEvents.mcpEvents.length > 0 ? (
+          <View key="watched-mcp-events">
+            {agents.length +
+              work.length +
+              watchedThreads.length +
+              emptyGroups.length +
+              selectEvents.hotbed.length +
+              selectEvents.timers.length >
+            0 ? (
+              <View layout={{ height: 1, marginBottom: 4 }} style={{ background: theme.border }} />
+            ) : null}
+            <View layout={{ minHeight: 44, justifyContent: "center" }}>
+              <SectionTitle
+                text={m(
+                  msg`${plural({ count: selectEvents.mcpEvents.length }, { one: part`Watching ${{ count: selectEvents.mcpEvents.length }} MCP event`, other: part`Watching ${{ count: selectEvents.mcpEvents.length }} MCP events` })}`,
+                )}
+              />
+            </View>
+            {selectEvents.mcpEvents.map((entry) => {
+              const title = entry.event ? `${entry.server} · ${entry.event}` : entry.server;
+              const args = formatMcpWatchArguments(entry.arguments);
+              const mode = [
+                entry.background
+                  ? m(msg({ context: "watch mode" })`Background`)
+                  : m(msg({ context: "status of background work" })`Waiting`),
+                entry.once
+                  ? m(msg({ context: "watch mode" })`One-shot`)
+                  : m(msg({ context: "watch mode" })`Repeating`),
+                entry.owner === "identity" ? m(msg({ context: "watch owner" })`Inherited`) : null,
+              ]
+                .filter((part): part is string => part !== null)
+                .join(" · ");
+              return (
+                <View
+                  key={entry.taskId}
+                  layout={{ minHeight: 52, justifyContent: "center", gap: 2, paddingVertical: 6 }}
+                >
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <Icon name="eye" size={16} color={theme.muted} />
+                    <Text
+                      fontSize={14}
+                      fontWeight="medium"
+                      color={theme.foreground}
+                      numberOfLines={1}
+                      layout={{ flex: 1 }}
+                    >
+                      {title}
+                    </Text>
+                    <Text fontSize={12} color={theme.muted}>
+                      {mode}
+                    </Text>
+                  </View>
+                  {args ? (
+                    <Text
+                      fontSize={11}
+                      color={theme.muted}
+                      numberOfLines={2}
+                      layout={{ marginLeft: 26 }}
+                      {...(monoFont === undefined ? {} : { font: monoFont })}
+                    >
+                      {args}
+                    </Text>
+                  ) : null}
+                  {entry.error ? (
+                    <Text fontSize={12} color={theme.danger} layout={{ marginLeft: 26 }}>
+                      {entry.error}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
         {watches.length > 0 ? (
           <WatchedPullRequests
             key="watches"
             watches={watches}
             showRepository={showRepository}
-            divided={agents.length + work.length + watchedThreads.length > 0}
+            divided={beforePrCount > 0}
             onOpen={openPullRequest}
           />
         ) : null}
-        {hotbedCommandsCount > 0 ? (
+        {unwatchedHotbedCount > 0 ? (
           <View
             key="hotbed"
             layout={{
               gap: 6,
-              paddingTop:
-                agents.length + work.length + watchedThreads.length + watches.length > 0 ? 12 : 4,
+              paddingTop: beforeHotbedCount > 0 ? 12 : 4,
               paddingBottom: 12,
             }}
           >
-            {agents.length + work.length + watchedThreads.length + watches.length > 0 ? (
+            {beforeHotbedCount > 0 ? (
               <View layout={{ height: 1 }} style={{ background: theme.border }} />
             ) : null}
             <View
@@ -1210,7 +1529,7 @@ export function ThreadBackgroundWorkScreen() {
                 </Pressable>
               ) : null}
             </View>
-            {currentHotbedCommands.map((command) => (
+            {unwatchedCurrentHotbed.map((command) => (
               <HotbedCommandRow
                 key={command.id}
                 environmentId={environmentId}
@@ -1221,7 +1540,7 @@ export function ThreadBackgroundWorkScreen() {
                 onStop={(cmd) => void stopHotbedCommand(cmd)}
               />
             ))}
-            {completedHotbedCommands.length > 0 ? (
+            {unwatchedCompletedHotbed.length > 0 ? (
               <View>
                 <Pressable
                   onPress={() => setHotbedCompletedExpanded((prev) => !prev)}
@@ -1250,7 +1569,7 @@ export function ThreadBackgroundWorkScreen() {
                   ) : null}
                   {hotbedCompletedExpanded ? null : (
                     <Text fontSize={12} color={theme.muted}>
-                      {String(completedHotbedCommands.length)}
+                      {String(unwatchedCompletedHotbed.length)}
                     </Text>
                   )}
                   <Icon
@@ -1261,7 +1580,7 @@ export function ThreadBackgroundWorkScreen() {
                 </Pressable>
                 {hotbedCompletedExpanded ? (
                   <View>
-                    {completedHotbedCommands
+                    {unwatchedCompletedHotbed
                       .slice(0, hotbedCompletedVisibleCount)
                       .map((command) => (
                         <HotbedCommandRow
@@ -1306,24 +1625,11 @@ export function ThreadBackgroundWorkScreen() {
             key="cloud-reviews"
             layout={{
               gap: 6,
-              paddingTop:
-                agents.length +
-                  work.length +
-                  watchedThreads.length +
-                  watches.length +
-                  hotbedCommandsCount >
-                0
-                  ? 12
-                  : 4,
+              paddingTop: beforeHotbedCount + unwatchedHotbedCount > 0 ? 12 : 4,
               paddingBottom: 12,
             }}
           >
-            {agents.length +
-              work.length +
-              watchedThreads.length +
-              watches.length +
-              hotbedCommandsCount >
-            0 ? (
+            {beforeHotbedCount + unwatchedHotbedCount > 0 ? (
               <View layout={{ height: 1 }} style={{ background: theme.border }} />
             ) : null}
             <View layout={{ minHeight: 32, justifyContent: "center" }}>
@@ -1359,9 +1665,7 @@ export function ThreadBackgroundWorkScreen() {
             ))}
           </View>
         ) : null}
-        {agents.length + work.length + watches.length > 0 &&
-        hotbedFailed &&
-        hotbedCommandsCount === 0 ? (
+        {beforeHotbedCount > 0 && hotbedFailed && hotbedCommandsCount === 0 ? (
           <View key="hotbed-inline-error" layout={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}>
             <View layout={{ height: 1 }} style={{ background: theme.border }} />
             <Text fontSize={12} color={theme.muted}>

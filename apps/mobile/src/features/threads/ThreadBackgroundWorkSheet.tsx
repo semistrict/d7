@@ -26,11 +26,18 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import {
+  collectEmptyWatchedGroups,
+  collectWatchedSelectEvents,
   collectWatchedThreads,
+  formatMcpWatchArguments,
+  formatTimerRemaining,
+  formatTimerTarget,
   makeBackgroundWorkTurnItemsSelector,
   presentPendingBackgroundWork,
   watchedThreadStatusSummary,
+  type WatchedTimerEntry,
 } from "@t3tools/client-runtime/state/thread-execution";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   subagentThreadTarget,
   type SubagentThreadTarget,
@@ -47,10 +54,13 @@ import type {
   HotbedCompletedThreadCommand,
   HotbedThreadCommandsResult,
 } from "@t3tools/contracts/hotbed";
+import type { McpEventWatch } from "@t3tools/contracts/orchestrationV2";
 import { MobileCloudReviewExpandableCard } from "./MobileCloudReviews";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
+  isMcpEventWatchTask,
   isPullRequestWatchTask,
+  isThreadGroupWatchTask,
   pullRequestWatchTaskId,
   watchedThreadsFromTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -69,6 +79,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { cn } from "../../lib/cn";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useChildThreadInputs } from "../../state/entities";
@@ -114,10 +125,41 @@ const IDLE_HOTBED_COMMANDS_ATOM = Atom.make(
   AsyncResult.initial<HotbedThreadCommandsResult, never>(),
 ).pipe(Atom.withLabel("mobile:background-work:hotbed:idle"));
 const EMPTY_COMPLETED_HOTBED_COMMANDS: ReadonlyArray<HotbedCompletedThreadCommand> = [];
+const EMPTY_MCP_EVENT_WATCHES: ReadonlyArray<McpEventWatch> = [];
+const selectMcpEventWatches = (structure: ThreadStructure | null) =>
+  structure?.thread.mcpEventWatches ?? EMPTY_MCP_EVENT_WATCHES;
 
 const IDLE_CLOUD_REVIEWS_ATOM = Atom.make(AsyncResult.initial<CloudReviewsResult, never>()).pipe(
   Atom.withLabel("mobile:background-work:cloud-reviews:idle"),
 );
+
+function WatchedTimerRow({
+  environmentId,
+  entry,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly entry: WatchedTimerEntry;
+}) {
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const tickMs = useVisibleSecondClock(true);
+  const nowMs = toServerClock(environmentId, tickMs);
+  const remaining = formatTimerRemaining(entry.at, nowMs, m);
+  return (
+    <View className="min-h-14 justify-center gap-0.5 py-1.5">
+      <View className="flex-row items-center gap-2.5">
+        <SymbolView name="clock" size={16} tintColorClassName="accent-foreground-muted" />
+        <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">
+          {formatTimerTarget(entry.at, nowMs, locale)}
+        </Text>
+        {remaining ? (
+          <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">{remaining}</Text>
+        ) : null}
+      </View>
+      {entry.error ? <Text className="ps-6 text-xs text-danger">{entry.error}</Text> : null}
+    </View>
+  );
+}
 
 function HotbedCommandSubtitle({
   environmentId,
@@ -296,13 +338,6 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const { current: currentHotbedCommands, completed: completedHotbedCommands } =
     partitionHotbedThreadCommands(hotbedData, toServerClock(target.environmentId, hotbedNowMs));
   const hotbedCommandsCount = currentHotbedCommands.length + completedHotbedCommands.length;
-  const failedCompletedHotbedCount = completedHotbedCommands.filter(
-    (cmd) => cmd.state === "failed",
-  ).length;
-  const completedHotbedHiddenCount = Math.max(
-    0,
-    completedHotbedCommands.length - hotbedCompletedVisibleCount,
-  );
   const cloudReviewsAtom = serverEnvironment.cloudThreadReviews({
     environmentId: target.environmentId,
     input: { threadId: target.threadId },
@@ -328,6 +363,29 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   });
   const [stoppingHotbedId, setStoppingHotbedId] = useState<string | null>(null);
   const pendingTasks = thread?.pendingBackgroundTasks ?? [];
+  const mcpEventWatches = useThreadStructureValue(threadRef, selectMcpEventWatches);
+  const selectEvents = collectWatchedSelectEvents(pendingTasks, mcpEventWatches);
+  const emptyGroups = collectEmptyWatchedGroups(pendingTasks);
+  const hotbedById = new Map<string, HotbedAnyThreadCommand>();
+  for (const command of hotbedData?.commands ?? []) hotbedById.set(command.id, command);
+  for (const command of hotbedData?.completedCommands ?? []) {
+    if (!hotbedById.has(command.id)) hotbedById.set(command.id, command);
+  }
+  const watchedHotbedIds = new Set(selectEvents.hotbed.map((entry) => entry.commandId));
+  const unwatchedCurrentHotbed = currentHotbedCommands.filter(
+    (command) => !watchedHotbedIds.has(command.id),
+  );
+  const unwatchedCompletedHotbed = completedHotbedCommands.filter(
+    (command) => !watchedHotbedIds.has(command.id),
+  );
+  const unwatchedHotbedCount = unwatchedCurrentHotbed.length + unwatchedCompletedHotbed.length;
+  const unwatchedFailedCompletedCount = unwatchedCompletedHotbed.filter(
+    (cmd) => cmd.state === "failed",
+  ).length;
+  const unwatchedCompletedHiddenCount = Math.max(
+    0,
+    unwatchedCompletedHotbed.length - hotbedCompletedVisibleCount,
+  );
   const turnItems = useThreadStructureValue(
     threadRef,
     makeBackgroundWorkTurnItemsSelector(pendingTasks),
@@ -366,7 +424,9 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     .filter((item) => {
       if (isPullRequestWatchTask(item)) return false;
       const pending = byTask.get(item.taskId);
-      return watchedThreadsFromTask(pending ?? item).length === 0;
+      const candidate = pending ?? item;
+      if (isMcpEventWatchTask(candidate) || isThreadGroupWatchTask(candidate)) return false;
+      return watchedThreadsFromTask(candidate).length === 0;
     })
     .map((item) => {
       const pending = byTask.get(item.taskId);
@@ -393,6 +453,13 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     .sort((a, b) => Number(!!b.request) - Number(!!a.request));
   const work = rows.filter((row) => row.item.kind !== "subagent");
   const reach = useLinkedThreadReach(target.environmentId, agents);
+  const hasSelectSectionsBeforePr =
+    rows.length > 0 ||
+    watchedThreads.length > 0 ||
+    emptyGroups.length > 0 ||
+    selectEvents.hotbed.length > 0 ||
+    selectEvents.timers.length > 0 ||
+    selectEvents.mcpEvents.length > 0;
   const openThread = (child: SubagentThreadTarget, title: string) => {
     void Haptics.selectionAsync();
     if (child.linked !== undefined) {
@@ -665,12 +732,191 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               })}
             </View>
           ) : null}
-          {count > 0 ? (
+          {emptyGroups.length > 0 ? (
             <View
               className={cn(
                 (rows.length > 0 || watchedThreads.length > 0) && "border-t border-border pt-1",
               )}
             >
+              <View className="min-h-11 flex-row items-center justify-between gap-2">
+                <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
+                  {gt`${plural({ count: emptyGroups.length }, { one: part`Watching ${{ count: emptyGroups.length }} thread group`, other: part`Watching ${{ count: emptyGroups.length }} thread groups` })}`}
+                </Text>
+              </View>
+              {emptyGroups.map((entry) => (
+                <View key={entry.taskId} className="min-h-14 flex-row items-center gap-2.5 py-1.5">
+                  <SymbolView
+                    name="person.2"
+                    size={16}
+                    tintColorClassName="accent-foreground-muted"
+                  />
+                  <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">
+                    {entry.name ?? entry.groupId}
+                  </Text>
+                  <Text className="shrink-0 text-xs text-foreground-muted">
+                    {gt`Waiting for threads`}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+          {selectEvents.hotbed.length > 0 ? (
+            <View
+              className={cn(
+                (rows.length > 0 || watchedThreads.length > 0 || emptyGroups.length > 0) &&
+                  "border-t border-border pt-1",
+              )}
+            >
+              <View className="min-h-11 flex-row items-center justify-between gap-2">
+                <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
+                  {gt`${plural({ count: selectEvents.hotbed.length }, { one: part`Watching ${{ count: selectEvents.hotbed.length }} Hotbed command`, other: part`Watching ${{ count: selectEvents.hotbed.length }} Hotbed commands` })}`}
+                </Text>
+                {hotbedData?.sessionId && hotbedSessionUrl ? (
+                  <Pressable
+                    accessibilityRole="link"
+                    onPress={() => void openHotbedUrl(hotbedSessionUrl)}
+                    className="min-h-11 flex-row items-center justify-center gap-1 active:opacity-60"
+                  >
+                    <Text className="text-xs text-foreground-muted">{hotbedData.sessionId}</Text>
+                    <SymbolView
+                      name="arrow.up.right"
+                      size={11}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
+              {selectEvents.hotbed.map((entry) => {
+                const command = hotbedById.get(entry.commandId);
+                if (command !== undefined) {
+                  return (
+                    <View key={entry.taskId}>
+                      <HotbedCommandRow
+                        environmentId={target.environmentId}
+                        command={command}
+                        canStop={canStopHotbed}
+                        stoppingId={stoppingHotbedId}
+                        onOpen={(url) => void openHotbedUrl(url)}
+                        onStop={(cmd) => void stopHotbedCommand(cmd)}
+                      />
+                      {entry.error ? (
+                        <Text className="pb-1.5 ps-6 text-xs text-danger">{entry.error}</Text>
+                      ) : null}
+                    </View>
+                  );
+                }
+                return (
+                  <View key={entry.taskId} className="min-h-14 justify-center gap-0.5 py-1.5">
+                    <View className="flex-row items-center gap-2.5">
+                      <SymbolView
+                        name="terminal"
+                        size={16}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                      <Text numberOfLines={1} className="min-w-0 flex-1 font-mono text-sm">
+                        {entry.commandId}
+                      </Text>
+                      <Text className="shrink-0 text-xs text-foreground-muted">
+                        {hotbedLoading
+                          ? gt`Loading…`
+                          : hotbedFailed
+                            ? gt`Status unavailable`
+                            : gt({ context: "status of background work" })`Waiting`}
+                      </Text>
+                    </View>
+                    {entry.error ? (
+                      <Text className="ps-6 text-xs text-danger">{entry.error}</Text>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+          {selectEvents.timers.length > 0 ? (
+            <View
+              className={cn(
+                (rows.length > 0 ||
+                  watchedThreads.length > 0 ||
+                  emptyGroups.length > 0 ||
+                  selectEvents.hotbed.length > 0) &&
+                  "border-t border-border pt-1",
+              )}
+            >
+              <View className="min-h-11 flex-row items-center justify-between gap-2">
+                <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
+                  {gt`${plural({ count: selectEvents.timers.length }, { one: part`Watching ${{ count: selectEvents.timers.length }} timer`, other: part`Watching ${{ count: selectEvents.timers.length }} timers` })}`}
+                </Text>
+              </View>
+              {selectEvents.timers.map((entry) => (
+                <WatchedTimerRow
+                  key={entry.taskId}
+                  environmentId={target.environmentId}
+                  entry={entry}
+                />
+              ))}
+            </View>
+          ) : null}
+          {selectEvents.mcpEvents.length > 0 ? (
+            <View
+              className={cn(
+                (rows.length > 0 ||
+                  watchedThreads.length > 0 ||
+                  emptyGroups.length > 0 ||
+                  selectEvents.hotbed.length > 0 ||
+                  selectEvents.timers.length > 0) &&
+                  "border-t border-border pt-1",
+              )}
+            >
+              <View className="min-h-11 flex-row items-center justify-between gap-2">
+                <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
+                  {gt`${plural({ count: selectEvents.mcpEvents.length }, { one: part`Watching ${{ count: selectEvents.mcpEvents.length }} MCP event`, other: part`Watching ${{ count: selectEvents.mcpEvents.length }} MCP events` })}`}
+                </Text>
+              </View>
+              {selectEvents.mcpEvents.map((entry) => {
+                const title = entry.event ? `${entry.server} · ${entry.event}` : entry.server;
+                const args = formatMcpWatchArguments(entry.arguments);
+                const mode = [
+                  entry.background
+                    ? gt({ context: "watch mode" })`Background`
+                    : gt({ context: "status of background work" })`Waiting`,
+                  entry.once
+                    ? gt({ context: "watch mode" })`One-shot`
+                    : gt({ context: "watch mode" })`Repeating`,
+                  entry.owner === "identity" ? gt({ context: "watch owner" })`Inherited` : null,
+                ]
+                  .filter((part): part is string => part !== null)
+                  .join(" · ");
+                return (
+                  <View key={entry.taskId} className="min-h-14 justify-center gap-0.5 py-1.5">
+                    <View className="flex-row items-center gap-2.5">
+                      <SymbolView
+                        name="eye"
+                        size={16}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                      <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">
+                        {title}
+                      </Text>
+                      <Text className="shrink-0 text-xs text-foreground-muted">{mode}</Text>
+                    </View>
+                    {args ? (
+                      <Text
+                        numberOfLines={2}
+                        className="ps-6 font-mono text-2xs text-foreground-muted"
+                      >
+                        {args}
+                      </Text>
+                    ) : null}
+                    {entry.error ? (
+                      <Text className="ps-6 text-xs text-danger">{entry.error}</Text>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+          {count > 0 ? (
+            <View className={cn(hasSelectSectionsBeforePr && "border-t border-border pt-1")}>
               <View className="min-h-11 flex-row items-center justify-between gap-2">
                 <Text accessibilityRole="header" className="shrink font-t3-bold text-sm">
                   {gt`${plural({ count }, { one: part`Watching ${{ count }} pull request`, other: part`Watching ${{ count }} pull requests` })}`}
@@ -704,11 +950,10 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               )}
             </View>
           ) : null}
-          {hotbedCommandsCount > 0 ? (
+          {unwatchedHotbedCount > 0 ? (
             <View
               className={cn(
-                (rows.length > 0 || watchedThreads.length > 0 || count > 0) &&
-                  "border-t border-border pt-1",
+                (hasSelectSectionsBeforePr || count > 0) && "border-t border-border pt-1",
               )}
             >
               <View className="min-h-11 flex-row items-center justify-between gap-2">
@@ -730,7 +975,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   </Pressable>
                 ) : null}
               </View>
-              {currentHotbedCommands.map((command) => (
+              {unwatchedCurrentHotbed.map((command) => (
                 <HotbedCommandRow
                   key={command.id}
                   environmentId={target.environmentId}
@@ -741,7 +986,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   onStop={(cmd) => void stopHotbedCommand(cmd)}
                 />
               ))}
-              {completedHotbedCommands.length > 0 ? (
+              {unwatchedCompletedHotbed.length > 0 ? (
                 <View>
                   <Pressable
                     accessibilityRole="button"
@@ -760,16 +1005,16 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                     <Text className="min-w-0 flex-1 font-t3-medium text-sm text-foreground-muted">
                       <T>Completed</T>
                     </Text>
-                    {failedCompletedHotbedCount > 0 ? (
+                    {unwatchedFailedCompletedCount > 0 ? (
                       <Text className="text-xs text-danger">
                         <T>
-                          <Var>{failedCompletedHotbedCount}</Var> failed
+                          <Var>{unwatchedFailedCompletedCount}</Var> failed
                         </T>
                       </Text>
                     ) : null}
                     {hotbedCompletedExpanded ? null : (
                       <Text className="text-xs tabular-nums text-foreground-muted">
-                        {completedHotbedCommands.length}
+                        {unwatchedCompletedHotbed.length}
                       </Text>
                     )}
                     <SymbolView
@@ -780,7 +1025,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   </Pressable>
                   {hotbedCompletedExpanded ? (
                     <View>
-                      {completedHotbedCommands
+                      {unwatchedCompletedHotbed
                         .slice(0, hotbedCompletedVisibleCount)
                         .map((command) => (
                           <HotbedCommandRow
@@ -793,7 +1038,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                             onStop={() => {}}
                           />
                         ))}
-                      {completedHotbedHiddenCount > 0 ? (
+                      {unwatchedCompletedHiddenCount > 0 ? (
                         <Pressable
                           accessibilityRole="button"
                           onPress={() =>
@@ -804,7 +1049,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                           className="min-h-11 justify-center py-1 active:opacity-60"
                         >
                           <Text className="text-xs text-foreground-muted">
-                            {gt`Show ${{ count: Math.min(completedHotbedHiddenCount, HOTBED_COMPLETED_PAGE_COUNT) }} more`}
+                            {gt`Show ${{ count: Math.min(unwatchedCompletedHiddenCount, HOTBED_COMPLETED_PAGE_COUNT) }} more`}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -822,10 +1067,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           {reviewGroups.length > 0 ? (
             <View
               className={cn(
-                (rows.length > 0 ||
-                  watchedThreads.length > 0 ||
-                  count > 0 ||
-                  hotbedCommandsCount > 0) &&
+                (hasSelectSectionsBeforePr || count > 0 || unwatchedHotbedCount > 0) &&
                   "border-t border-border pt-1",
               )}
             >

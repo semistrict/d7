@@ -129,13 +129,186 @@ function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind
 const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
 const THREAD_WATCH_TASK_ID = "thread-watch:";
 const THREAD_WATCH_THREAD_PREFIX = `${THREAD_WATCH_TASK_ID}thread:`;
+const THREAD_WATCH_GROUP_PREFIX = `${THREAD_WATCH_TASK_ID}group:`;
 const THREAD_WATCH_HOLD_PREFIX = `${THREAD_WATCH_TASK_ID}hold:`;
+const THREAD_WATCH_MCP_PREFIX = `${THREAD_WATCH_TASK_ID}mcp:`;
 
 export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
 
 export const isThreadWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(THREAD_WATCH_TASK_ID);
+
+export const isThreadGroupWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
+  task.taskId.startsWith(THREAD_WATCH_GROUP_PREFIX);
+
+export const isMcpEventWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
+  task.taskId.startsWith(THREAD_WATCH_MCP_PREFIX);
+
+function mcpEventWatchIdFromTask(task: Pick<PendingBackgroundWorkTask, "taskId">): string | null {
+  if (!task.taskId.startsWith(THREAD_WATCH_MCP_PREFIX)) return null;
+  const raw = task.taskId.slice(THREAD_WATCH_MCP_PREFIX.length);
+  return raw.length > 0 ? raw : null;
+}
+
+export function threadGroupWatchIdFromTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId">,
+): string | null {
+  if (!task.taskId.startsWith(THREAD_WATCH_GROUP_PREFIX)) return null;
+  const raw = task.taskId.slice(THREAD_WATCH_GROUP_PREFIX.length);
+  return raw.length > 0 ? raw : null;
+}
+
+export function threadGroupWatchNameFromTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId" | "description">,
+): string | null {
+  if (!isThreadGroupWatchTask(task)) return null;
+  const description = task.description?.trim();
+  if (!description) return null;
+  if (description.startsWith("Watching group ")) {
+    const name = description.slice("Watching group ".length).trim();
+    return name.length > 0 ? name : null;
+  }
+  return null;
+}
+
+export type WatchedSelectEvent =
+  | {
+      readonly kind: "hotbed";
+      readonly taskId: string;
+      readonly watchId: string;
+      readonly commandId: string;
+      readonly error?: string | undefined;
+      readonly since?: number | undefined;
+    }
+  | {
+      readonly kind: "timer";
+      readonly taskId: string;
+      readonly watchId: string;
+      readonly at: string;
+      readonly error?: string | undefined;
+      readonly since?: number | undefined;
+    }
+  | {
+      readonly kind: "mcp";
+      readonly taskId: string;
+      readonly watchId: string;
+      readonly server: string;
+      readonly event: string;
+      readonly arguments?: Readonly<Record<string, unknown>> | undefined;
+      readonly once: boolean;
+      readonly background: boolean;
+      readonly owner?: "thread" | "identity" | undefined;
+      readonly error?: string | undefined;
+      readonly since?: number | undefined;
+    };
+
+const ISO_TIMESTAMP_PREFIX = /^\d{4}-\d{2}-\d{2}T/;
+
+function splitSummaryParts(value: string): ReadonlyArray<string> {
+  return value
+    .split(" · ")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+/**
+ * Classifies a `thread-watch:mcp:*` pending background task into Hotbed, timer, or MCP event
+ * watch metadata. Prefers the full `McpEventWatch` record when available and falls back to the
+ * summary description so shell-only views and older servers render the same sections.
+ */
+export function classifyMcpEventWatchTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId" | "description" | "awaited">,
+  mcpEventWatches?: ReadonlyArray<McpEventWatch> | undefined,
+): WatchedSelectEvent | null {
+  const watchId = mcpEventWatchIdFromTask(task);
+  if (watchId === null) return null;
+  const watch = mcpEventWatches?.find((candidate) => candidate.id === watchId);
+  if (watch !== undefined) {
+    if ("source" in watch.subscription) {
+      if (watch.subscription.source === "hotbed") {
+        return {
+          kind: "hotbed",
+          taskId: task.taskId,
+          watchId,
+          commandId: watch.subscription.commandId,
+          ...(watch.error ? { error: watch.error } : {}),
+          since: watch.since,
+        };
+      }
+      return {
+        kind: "timer",
+        taskId: task.taskId,
+        watchId,
+        at: watch.subscription.at,
+        ...(watch.error ? { error: watch.error } : {}),
+        since: watch.since,
+      };
+    }
+    return {
+      kind: "mcp",
+      taskId: task.taskId,
+      watchId,
+      server: watch.subscription.server,
+      event: watch.subscription.event,
+      ...(watch.subscription.arguments !== undefined
+        ? { arguments: watch.subscription.arguments }
+        : {}),
+      once: watch.once,
+      background: watch.background ?? !watch.once,
+      owner: watch.owner,
+      ...(watch.error ? { error: watch.error } : {}),
+      since: watch.since,
+    };
+  }
+  const description = task.description?.trim() ?? "";
+  if (description.startsWith("Hotbed · ")) {
+    const [commandId, ...rest] = splitSummaryParts(description.slice("Hotbed · ".length));
+    if (commandId) {
+      const error = rest.join(" · ");
+      return {
+        kind: "hotbed",
+        taskId: task.taskId,
+        watchId,
+        commandId,
+        ...(error ? { error } : {}),
+      };
+    }
+  }
+  if (description.startsWith("Timer · ")) {
+    const [at, ...rest] = splitSummaryParts(description.slice("Timer · ".length));
+    if (at && Number.isFinite(Date.parse(at))) {
+      const error = rest.join(" · ");
+      return {
+        kind: "timer",
+        taskId: task.taskId,
+        watchId,
+        at,
+        ...(error ? { error } : {}),
+      };
+    }
+  }
+  if (ISO_TIMESTAMP_PREFIX.test(description) && Number.isFinite(Date.parse(description))) {
+    return {
+      kind: "timer",
+      taskId: task.taskId,
+      watchId,
+      at: description,
+    };
+  }
+  const [server = "", event = "", ...rest] = splitSummaryParts(description);
+  const error = rest.join(" · ");
+  return {
+    kind: "mcp",
+    taskId: task.taskId,
+    watchId,
+    server: server || watchId,
+    event,
+    once: task.awaited === true,
+    background: task.awaited !== true,
+    ...(error ? { error } : {}),
+  };
+}
 
 export function watchedThreadIdFromTask(
   task: Pick<PendingBackgroundWorkTask, "taskId">,
@@ -385,12 +558,12 @@ export function derivePendingBackgroundWork(input: {
     ...threadWatchTasks(input.threadWatches),
     ...holdTasks(input.holds),
     ...(input.mcpEventWatches ?? []).map((watch): PendingBackgroundWorkTask => ({
-      taskId: `${THREAD_WATCH_TASK_ID}mcp:${watch.id}`,
+      taskId: `${THREAD_WATCH_MCP_PREFIX}${watch.id}`,
       description:
         "source" in watch.subscription
           ? watch.subscription.source === "timer"
-            ? watch.subscription.at
-            : `Hotbed · ${watch.subscription.commandId}`
+            ? `Timer · ${watch.subscription.at}${watch.error ? " · " + watch.error : ""}`
+            : `Hotbed · ${watch.subscription.commandId}${watch.error ? " · " + watch.error : ""}`
           : `${watch.subscription.server} · ${watch.subscription.event}${watch.error ? " · " + watch.error : ""}`,
       kind: "monitor",
       ...((watch.background === undefined ? watch.once : !watch.background)
