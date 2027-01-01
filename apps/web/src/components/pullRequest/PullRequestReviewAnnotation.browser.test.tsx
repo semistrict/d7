@@ -115,8 +115,8 @@ it("lays a pending right-to-left comment out right to left, as its editor did", 
       onRemove={() => {}}
     />,
   );
-  const body = screen.getByText("يرجى إعادة تسمية `fetchUser` هنا.");
-  await expect.element(body).toHaveAttribute("dir", "rtl");
+  await expect.element(screen.getByRole("paragraph")).toHaveAttribute("dir", "rtl");
+  await expect.element(screen.getByText("fetchUser")).toBeVisible();
 });
 
 it("keeps the indentation of a reply that opens with indented code", async () => {
