@@ -1,8 +1,11 @@
-/** Lightweight per-account sidebar & FTS5 search index DO (headers only, never tool payloads). */
+/** Lightweight per-account sidebar, project, and FTS5 search index DO (headers only, never tool payloads). */
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   HostId,
+  MigrationShellBatchRequest,
+  MigrationShellBatchResponse,
   ShellClientEvent,
+  ShellProjectRecord,
   ShellThreadHeader,
   ShellThreadStatus,
 } from "@t3tools/contracts/hostRunner";
@@ -10,6 +13,19 @@ import { DurableObject } from "cloudflare:workers";
 
 import { runSqlMigrations } from "../db/migrate.ts";
 import type { AppEnv } from "../env.ts";
+
+type ShellProjectRow = {
+  readonly project_id: string;
+  readonly host_id: string;
+  readonly title: string;
+  readonly workspace_root: string;
+  readonly scripts_json: string;
+  readonly default_model_selection_json: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly archived_at: string | null;
+  readonly deleted_at: string | null;
+};
 
 type ShellThreadRow = {
   readonly thread_id: string;
@@ -24,7 +40,23 @@ type ShellThreadRow = {
   readonly updated_at: string;
   readonly archived_at: string | null;
   readonly deleted_at: string | null;
+  readonly migration_state: "native" | "pending" | "migrated";
 };
+
+function rowToProject(row: ShellProjectRow): ShellProjectRecord {
+  return {
+    projectId: row.project_id as ProjectId,
+    hostId: row.host_id as HostId,
+    title: row.title,
+    workspaceRoot: row.workspace_root,
+    scriptsJson: row.scripts_json,
+    defaultModelSelectionJson: row.default_model_selection_json,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+    deletedAt: row.deleted_at,
+  };
+}
 
 function rowToHeader(row: ShellThreadRow): ShellThreadHeader {
   return {
@@ -40,6 +72,7 @@ function rowToHeader(row: ShellThreadRow): ShellThreadHeader {
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at,
+    migrationState: row.migration_state,
   };
 }
 
@@ -51,6 +84,14 @@ function buildFtsMatchQuery(raw: string): string | null {
     .filter((token) => token.length > 0);
   if (tokens.length === 0) return null;
   return tokens.map((token) => `"${token}"*`).join(" AND ");
+}
+
+export interface ShellMigrationCounts {
+  readonly projects: number;
+  readonly totalThreads: number;
+  readonly nativeThreads: number;
+  readonly pendingThreads: number;
+  readonly migratedThreads: number;
 }
 
 export class ShellDO extends DurableObject<AppEnv> {
@@ -83,6 +124,24 @@ export class ShellDO extends DurableObject<AppEnv> {
           )`,
         ],
       },
+      {
+        id: "002_shell_projects_and_migration_state",
+        statements: [
+          `ALTER TABLE d7_shell_threads ADD COLUMN migration_state TEXT NOT NULL DEFAULT 'native'`,
+          `CREATE TABLE IF NOT EXISTS d7_shell_projects (
+            project_id TEXT PRIMARY KEY,
+            host_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            scripts_json TEXT NOT NULL DEFAULT '[]',
+            default_model_selection_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            archived_at TEXT,
+            deleted_at TEXT
+          )`,
+        ],
+      },
     ]);
   }
 
@@ -98,52 +157,184 @@ export class ShellDO extends DurableObject<AppEnv> {
     }
   }
 
+  #upsertProjectRow(project: ShellProjectRecord): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO d7_shell_projects (
+         project_id, host_id, title, workspace_root, scripts_json,
+         default_model_selection_json, created_at, updated_at, archived_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET
+         host_id = excluded.host_id,
+         title = excluded.title,
+         workspace_root = excluded.workspace_root,
+         scripts_json = excluded.scripts_json,
+         default_model_selection_json = excluded.default_model_selection_json,
+         updated_at = excluded.updated_at,
+         archived_at = excluded.archived_at,
+         deleted_at = excluded.deleted_at`,
+      project.projectId,
+      project.hostId,
+      project.title,
+      project.workspaceRoot,
+      project.scriptsJson,
+      project.defaultModelSelectionJson,
+      project.createdAt,
+      project.updatedAt,
+      project.archivedAt,
+      project.deletedAt,
+    );
+  }
+
+  #upsertThreadRow(header: ShellThreadHeader): void {
+    const migrationState = header.migrationState ?? "native";
+    this.ctx.storage.sql.exec(
+      `INSERT INTO d7_shell_threads (
+         thread_id, project_id, host_id, workspace_path, title, status,
+         unread_count, last_message_preview, created_at, updated_at, archived_at, deleted_at,
+         migration_state
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         project_id = excluded.project_id,
+         host_id = excluded.host_id,
+         workspace_path = excluded.workspace_path,
+         title = excluded.title,
+         status = excluded.status,
+         unread_count = excluded.unread_count,
+         last_message_preview = excluded.last_message_preview,
+         updated_at = excluded.updated_at,
+         archived_at = excluded.archived_at,
+         deleted_at = excluded.deleted_at,
+         migration_state = CASE
+           WHEN d7_shell_threads.migration_state = 'migrated' AND excluded.migration_state = 'pending'
+             THEN 'migrated'
+           ELSE excluded.migration_state
+         END`,
+      header.threadId,
+      header.projectId,
+      header.hostId,
+      header.workspacePath,
+      header.title,
+      header.status,
+      header.unreadCount,
+      header.lastMessagePreview,
+      header.createdAt,
+      header.updatedAt,
+      header.archivedAt,
+      header.deletedAt,
+      migrationState,
+    );
+    this.ctx.storage.sql.exec(
+      "DELETE FROM d7_shell_threads_fts WHERE thread_id = ?",
+      header.threadId,
+    );
+    if (header.deletedAt === null) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO d7_shell_threads_fts (thread_id, title, last_message_preview) VALUES (?, ?, ?)",
+        header.threadId,
+        header.title,
+        header.lastMessagePreview,
+      );
+    }
+  }
+
+  upsertProject(project: ShellProjectRecord): ShellProjectRecord {
+    this.ctx.storage.transactionSync(() => {
+      this.#upsertProjectRow(project);
+    });
+    this.#broadcast({ type: "shell.project.upserted", project });
+    return project;
+  }
+
+  listProjects(options?: {
+    readonly includeArchived?: boolean;
+    readonly hostId?: string;
+  }): ReadonlyArray<ShellProjectRecord> {
+    const clauses: Array<string> = ["deleted_at IS NULL"];
+    const bindings: Array<string> = [];
+    if (!options?.includeArchived) {
+      clauses.push("archived_at IS NULL");
+    }
+    if (options?.hostId) {
+      clauses.push("host_id = ?");
+      bindings.push(options.hostId);
+    }
+    const rows = this.ctx.storage.sql
+      .exec<ShellProjectRow>(
+        `SELECT project_id, host_id, title, workspace_root, scripts_json,
+                default_model_selection_json, created_at, updated_at, archived_at, deleted_at
+         FROM d7_shell_projects
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY updated_at DESC`,
+        ...bindings,
+      )
+      .toArray();
+    return rows.map(rowToProject);
+  }
+
   upsertThreadHeader(header: ShellThreadHeader): ShellThreadHeader {
     this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO d7_shell_threads (
-           thread_id, project_id, host_id, workspace_path, title, status,
-           unread_count, last_message_preview, created_at, updated_at, archived_at, deleted_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(thread_id) DO UPDATE SET
-           project_id = excluded.project_id,
-           host_id = excluded.host_id,
-           workspace_path = excluded.workspace_path,
-           title = excluded.title,
-           status = excluded.status,
-           unread_count = excluded.unread_count,
-           last_message_preview = excluded.last_message_preview,
-           updated_at = excluded.updated_at,
-           archived_at = excluded.archived_at,
-           deleted_at = excluded.deleted_at`,
-        header.threadId,
-        header.projectId,
-        header.hostId,
-        header.workspacePath,
-        header.title,
-        header.status,
-        header.unreadCount,
-        header.lastMessagePreview,
-        header.createdAt,
-        header.updatedAt,
-        header.archivedAt,
-        header.deletedAt,
-      );
-      this.ctx.storage.sql.exec(
-        "DELETE FROM d7_shell_threads_fts WHERE thread_id = ?",
-        header.threadId,
-      );
-      if (header.deletedAt === null) {
-        this.ctx.storage.sql.exec(
-          "INSERT INTO d7_shell_threads_fts (thread_id, title, last_message_preview) VALUES (?, ?, ?)",
-          header.threadId,
-          header.title,
-          header.lastMessagePreview,
-        );
-      }
+      this.#upsertThreadRow(header);
     });
     this.#broadcast({ type: "shell.thread.upserted", thread: header });
     return header;
+  }
+
+  importShellBatch(batch: MigrationShellBatchRequest): MigrationShellBatchResponse {
+    this.ctx.storage.transactionSync(() => {
+      for (const project of batch.projects) {
+        this.#upsertProjectRow(project);
+      }
+      for (const thread of batch.threads) {
+        this.#upsertThreadRow({
+          ...thread,
+          migrationState: thread.migrationState ?? "pending",
+        });
+      }
+    });
+    for (const project of batch.projects) {
+      this.#broadcast({ type: "shell.project.upserted", project });
+    }
+    for (const thread of batch.threads) {
+      this.#broadcast({
+        type: "shell.thread.upserted",
+        thread: { ...thread, migrationState: thread.migrationState ?? "pending" },
+      });
+    }
+    return {
+      importedProjects: batch.projects.length,
+      importedThreads: batch.threads.length,
+    };
+  }
+
+  getMigrationCounts(): ShellMigrationCounts {
+    const projectRow = this.ctx.storage.sql
+      .exec<{ readonly cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM d7_shell_projects WHERE deleted_at IS NULL",
+      )
+      .toArray()[0];
+    const counts = this.ctx.storage.sql
+      .exec<{ readonly migration_state: string; readonly cnt: number }>(
+        `SELECT migration_state, COUNT(*) AS cnt
+         FROM d7_shell_threads
+         WHERE deleted_at IS NULL
+         GROUP BY migration_state`,
+      )
+      .toArray();
+    let nativeThreads = 0;
+    let pendingThreads = 0;
+    let migratedThreads = 0;
+    for (const row of counts) {
+      if (row.migration_state === "pending") pendingThreads = row.cnt;
+      else if (row.migration_state === "migrated") migratedThreads = row.cnt;
+      else nativeThreads += row.cnt;
+    }
+    return {
+      projects: projectRow?.cnt ?? 0,
+      totalThreads: nativeThreads + pendingThreads + migratedThreads,
+      nativeThreads,
+      pendingThreads,
+      migratedThreads,
+    };
   }
 
   deleteThreadHeader(threadId: ThreadId): boolean {
@@ -189,7 +380,8 @@ export class ShellDO extends DurableObject<AppEnv> {
     const rows = this.ctx.storage.sql
       .exec<ShellThreadRow>(
         `SELECT thread_id, project_id, host_id, workspace_path, title, status,
-                unread_count, last_message_preview, created_at, updated_at, archived_at, deleted_at
+                unread_count, last_message_preview, created_at, updated_at, archived_at, deleted_at,
+                migration_state
          FROM d7_shell_threads
          WHERE ${clauses.join(" AND ")}
          ORDER BY updated_at DESC
@@ -207,7 +399,8 @@ export class ShellDO extends DurableObject<AppEnv> {
     const rows = this.ctx.storage.sql
       .exec<ShellThreadRow>(
         `SELECT t.thread_id, t.project_id, t.host_id, t.workspace_path, t.title, t.status,
-                t.unread_count, t.last_message_preview, t.created_at, t.updated_at, t.archived_at, t.deleted_at
+                t.unread_count, t.last_message_preview, t.created_at, t.updated_at, t.archived_at,
+                t.deleted_at, t.migration_state
          FROM d7_shell_threads_fts f
          JOIN d7_shell_threads t ON t.thread_id = f.thread_id
          WHERE d7_shell_threads_fts MATCH ? AND t.deleted_at IS NULL
@@ -228,10 +421,20 @@ export class ShellDO extends DurableObject<AppEnv> {
       this.ctx.acceptWebSocket(server, ["client"]);
       const snapshot: ShellClientEvent = {
         type: "shell.snapshot",
+        projects: [...this.listProjects()],
         threads: [...this.listShell()],
       };
       server.send(JSON.stringify(snapshot));
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (url.pathname === "/projects" && request.method === "GET") {
+      return Response.json({
+        projects: this.listProjects({
+          includeArchived: url.searchParams.get("includeArchived") === "true",
+          ...(url.searchParams.get("hostId") ? { hostId: url.searchParams.get("hostId")! } : {}),
+        }),
+      });
     }
 
     if (url.pathname === "/threads" && request.method === "GET") {

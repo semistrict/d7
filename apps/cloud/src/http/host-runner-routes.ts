@@ -1,9 +1,16 @@
 /**
  * HTTP & WebSocket routing for the Host Runner (`HostDO`) + per-thread (`ThreadDO`) + sidebar
- * index (`ShellDO`) architecture.
+ * index (`ShellDO`) + `statev2.sqlite` migration APIs.
  */
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { HOST_RUNNER_WS_PATH, HostRpcMethod, type HostId } from "@t3tools/contracts/hostRunner";
+import {
+  HOST_RUNNER_WS_PATH,
+  HostRpcMethod,
+  MigrationShellBatchRequest,
+  MigrationThreadBundle,
+  type HostId,
+  type PtyId,
+} from "@t3tools/contracts/hostRunner";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -16,6 +23,8 @@ const HOST_WS_PREFIX = `${HOST_RUNNER_WS_PATH}/`;
 const V2_API_PREFIX = "/api/dockyard/v2/";
 
 const decodeRpcMethod = Schema.decodeUnknownOption(HostRpcMethod);
+const decodeMigrationShellBatch = Schema.decodeUnknownOption(MigrationShellBatchRequest);
+const decodeMigrationThreadBundle = Schema.decodeUnknownOption(MigrationThreadBundle);
 
 interface HostRunnerTokenPayload {
   readonly owner: string;
@@ -37,14 +46,15 @@ export async function mintHostRunnerToken(
 async function verifyHostRunnerToken(
   env: AppEnv,
   token: string,
-  expectedHostId: string,
+  expectedHostId?: string,
 ): Promise<HostRunnerTokenPayload | null> {
   const payload = await decryptJson<HostRunnerTokenPayload>(
     env.SESSION_SECRET,
     HOST_TOKEN_PURPOSE,
     token,
   );
-  if (!payload || payload.hostId !== expectedHostId || !payload.owner) return null;
+  if (!payload || !payload.owner || !payload.hostId) return null;
+  if (expectedHostId !== undefined && payload.hostId !== expectedHostId) return null;
   return payload;
 }
 
@@ -55,21 +65,43 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+async function readJsonBody(request: Request): Promise<unknown> {
   try {
-    const parsed: unknown = await request.json();
-    return typeof parsed === "object" && parsed !== null
-      ? (parsed as Record<string, unknown>)
-      : null;
+    const encoding = request.headers.get("Content-Encoding")?.toLowerCase().trim();
+    if (encoding === "gzip" && request.body) {
+      const decompressed = request.body.pipeThrough(new DecompressionStream("gzip"));
+      const text = await new Response(decompressed).text();
+      return JSON.parse(text);
+    }
+    return await request.json();
   } catch {
     return null;
   }
 }
 
-/**
- * Handles the Host Runner outbound WebSocket transport (`/_d7/host/:hostId/ws`), authenticated by
- * `Authorization: D7-Host <token>`.
- */
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  const parsed = await readJsonBody(request);
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
+
+async function resolveOwnerFromRequest(
+  request: Request,
+  env: AppEnv,
+  session: CloudSession | null,
+): Promise<{ readonly owner: string; readonly hostId?: string } | null> {
+  if (session) return { owner: session.userId };
+  const authHeader = request.headers.get("Authorization") ?? "";
+  if (!authHeader.startsWith("D7-Host ")) return null;
+  const verified = await verifyHostRunnerToken(env, authHeader.slice("D7-Host ".length).trim());
+  if (!verified || !env.HOST_DO) return null;
+  const desc = await env.HOST_DO.getByName(verified.hostId).describe(verified.owner);
+  if (!desc) return null;
+  return { owner: verified.owner, hostId: verified.hostId };
+}
+
+/** Handles the Host Runner outbound WebSocket transport (`/_d7/host/:hostId/ws`). */
 export async function handleHostRunnerTransport(
   request: Request,
   env: AppEnv,
@@ -102,9 +134,7 @@ export async function handleHostRunnerTransport(
   return await hostStub.fetch(forwarded);
 }
 
-/**
- * Handles authenticated browser/desktop-shell routes under `/api/dockyard/v2/*`.
- */
+/** Handles authenticated browser/desktop-shell and `D7-Host` migration routes under `/api/dockyard/v2/*`. */
 export async function handleHostRunnerApiRoutes(
   request: Request,
   env: AppEnv,
@@ -112,16 +142,85 @@ export async function handleHostRunnerApiRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith(V2_API_PREFIX)) return null;
-  if (!session) return json({ error: "Authentication required" }, 401);
   if (!env.HOST_DO || !env.SHELL_DO || !env.THREAD_DO) {
     return json({ error: "Cloud v2 Durable Object bindings unavailable" }, 503);
   }
 
   const subPath = url.pathname.slice(V2_API_PREFIX.length);
 
+  // Migration routes accept either a browser session cookie OR an enrolled `D7-Host` token.
+  if (subPath.startsWith("migrate/")) {
+    const auth = await resolveOwnerFromRequest(request, env, session);
+    if (!auth) return json({ error: "Authentication required" }, 401);
+
+    if (subPath === "migrate/shell" && request.method === "POST") {
+      const raw = await readJsonBody(request);
+      const batch = Option.getOrNull(decodeMigrationShellBatch(raw));
+      if (!batch) return json({ error: "Invalid migration shell batch" }, 400);
+      if (auth.hostId && batch.hostId !== auth.hostId) {
+        return json({ error: "Host token does not match batch hostId" }, 403);
+      }
+      const res = await env.SHELL_DO.getByName(auth.owner).importShellBatch(batch);
+      return json(res);
+    }
+
+    const threadMigrateMatch = /^migrate\/thread\/([^/]+)$/.exec(subPath);
+    if (threadMigrateMatch && request.method === "POST") {
+      const pathThreadId = decodeURIComponent(threadMigrateMatch[1]!);
+      const raw = await readJsonBody(request);
+      const bundle = Option.getOrNull(decodeMigrationThreadBundle(raw));
+      if (!bundle || bundle.threadId !== pathThreadId) {
+        return json({ error: "Invalid migration thread bundle" }, 400);
+      }
+      if (auth.hostId && bundle.hostId !== auth.hostId) {
+        return json({ error: "Host token does not match bundle hostId" }, 403);
+      }
+      try {
+        const res = await env.THREAD_DO.getByName(bundle.threadId).importMigratedThread(
+          bundle,
+          auth.owner,
+          auth.owner,
+        );
+        return json(res);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = message.includes("another account") ? 403 : 500;
+        return json({ error: message }, status);
+      }
+    }
+
+    const verifyMatch = /^migrate\/verify\/([^/]+)$/.exec(subPath);
+    if (verifyMatch && request.method === "GET") {
+      const threadId = decodeURIComponent(verifyMatch[1]!) as ThreadId;
+      const stub = env.THREAD_DO.getByName(threadId);
+      const owned = await stub.isOwnedBy(auth.owner);
+      if (!owned) {
+        return json({
+          threadId,
+          present: false,
+          digest: null,
+          messageCount: 0,
+          turnItemCount: 0,
+          runCount: 0,
+        });
+      }
+      const summary = await stub.getMigrationVerifySummary(threadId);
+      return json(summary);
+    }
+
+    if (subPath === "migrate/status" && request.method === "GET") {
+      const counts = await env.SHELL_DO.getByName(auth.owner).getMigrationCounts();
+      return json(counts);
+    }
+
+    return json({ error: "Not Found" }, 404);
+  }
+
+  if (!session) return json({ error: "Authentication required" }, 401);
+
   // POST /api/dockyard/v2/hosts/enroll
   if (subPath === "hosts/enroll" && request.method === "POST") {
-    const body = await readJsonBody(request);
+    const body = await readJsonObject(request);
     if (!body) return json({ error: "Invalid JSON body" }, 400);
     const hostId =
       typeof body.hostId === "string" && body.hostId.trim().length > 0
@@ -156,7 +255,7 @@ export async function handleHostRunnerApiRoutes(
     const hostStub = env.HOST_DO.getByName(hostId);
     const desc = await hostStub.describe(session.userId);
     if (!desc) return json({ error: "Host not found" }, 404);
-    const body = await readJsonBody(request);
+    const body = await readJsonObject(request);
     const method = body ? Option.getOrNull(decodeRpcMethod(body.method)) : null;
     if (!method) return json({ error: "Unsupported Host RPC method" }, 400);
     if (method.startsWith("harness.")) {
@@ -173,25 +272,26 @@ export async function handleHostRunnerApiRoutes(
     }
   }
 
-  // GET /api/dockyard/v2/shell/threads and /api/dockyard/v2/shell/ws
+  // Shell endpoints
   const shellStub = env.SHELL_DO.getByName(session.userId);
+  if (subPath === "shell/projects" && request.method === "GET") {
+    return await shellStub.fetch(new Request(new URL(`/projects${url.search}`, url.origin)));
+  }
   if (subPath === "shell/threads" && request.method === "GET") {
-    const forwarded = new Request(new URL(`/threads${url.search}`, url.origin), {
-      method: "GET",
-    });
-    return await shellStub.fetch(forwarded);
+    return await shellStub.fetch(new Request(new URL(`/threads${url.search}`, url.origin)));
   }
   if (subPath === "shell/ws") {
-    const forwarded = new Request(new URL("/ws", url.origin), {
-      method: request.method,
-      headers: request.headers,
-    });
-    return await shellStub.fetch(forwarded);
+    return await shellStub.fetch(
+      new Request(new URL("/ws", url.origin), {
+        method: request.method,
+        headers: request.headers,
+      }),
+    );
   }
 
   // POST /api/dockyard/v2/threads
   if (subPath === "threads" && request.method === "POST") {
-    const body = await readJsonBody(request);
+    const body = await readJsonObject(request);
     if (!body) return json({ error: "Invalid JSON body" }, 400);
     const hostId = typeof body.hostId === "string" ? body.hostId.trim() : "";
     const workspacePath = typeof body.workspacePath === "string" ? body.workspacePath.trim() : "";
@@ -226,8 +326,45 @@ export async function handleHostRunnerApiRoutes(
     return json({ thread: header }, 201);
   }
 
-  // /api/dockyard/v2/threads/:threadId[/ws|/turns]
-  const threadMatch = /^threads\/([^/]+)(?:\/(ws|turns))?$/.exec(subPath);
+  // Thread PTY subroutes: /api/dockyard/v2/threads/:threadId/pty[/:ptyId[/write|/resize]]
+  const threadPtyMatch = /^threads\/([^/]+)\/pty(?:\/([^/]+)(?:\/(write|resize))?)?$/.exec(subPath);
+  if (threadPtyMatch) {
+    const threadId = decodeURIComponent(threadPtyMatch[1]!);
+    const ptyId = threadPtyMatch[2] ? (decodeURIComponent(threadPtyMatch[2]) as PtyId) : null;
+    const ptyAction = threadPtyMatch[3];
+    const threadStub = env.THREAD_DO.getByName(threadId);
+    if (!(await threadStub.isOwnedBy(session.userId))) {
+      return json({ error: "Thread not found" }, 404);
+    }
+    if (!ptyId && request.method === "POST") {
+      const body = (await readJsonObject(request)) ?? {};
+      const started = await threadStub.startPty({
+        ...(typeof body.shell === "string" ? { shell: body.shell } : {}),
+        ...(typeof body.cols === "number" ? { cols: body.cols } : {}),
+        ...(typeof body.rows === "number" ? { rows: body.rows } : {}),
+      });
+      return json(started, 201);
+    }
+    if (ptyId && ptyAction === "write" && request.method === "POST") {
+      const body = await readJsonObject(request);
+      if (!body || typeof body.data !== "string") return json({ error: "data is required" }, 400);
+      return json(await threadStub.writePty(ptyId, body.data));
+    }
+    if (ptyId && ptyAction === "resize" && request.method === "POST") {
+      const body = await readJsonObject(request);
+      if (!body || typeof body.cols !== "number" || typeof body.rows !== "number") {
+        return json({ error: "cols and rows are required" }, 400);
+      }
+      return json(await threadStub.resizePty(ptyId, body.cols, body.rows));
+    }
+    if (ptyId && !ptyAction && request.method === "DELETE") {
+      return json(await threadStub.killPty(ptyId));
+    }
+    return json({ error: "Not Found" }, 404);
+  }
+
+  // /api/dockyard/v2/threads/:threadId[/ws|/turns|/messages]
+  const threadMatch = /^threads\/([^/]+)(?:\/(ws|turns|messages))?$/.exec(subPath);
   if (threadMatch) {
     const threadId = decodeURIComponent(threadMatch[1]!);
     const action = threadMatch[2];
@@ -244,15 +381,23 @@ export async function handleHostRunnerApiRoutes(
       await threadStub.deleteThread();
       return json({ deleted: true });
     }
+    if (action === "messages" && request.method === "GET") {
+      const limitParam = Number(url.searchParams.get("limit") ?? 200);
+      const messages = await threadStub.getMigratedMessages(
+        Number.isFinite(limitParam) ? limitParam : 200,
+      );
+      return json({ messages });
+    }
     if (action === "ws") {
-      const forwarded = new Request(new URL("/ws", url.origin), {
-        method: request.method,
-        headers: request.headers,
-      });
-      return await threadStub.fetch(forwarded);
+      return await threadStub.fetch(
+        new Request(new URL("/ws", url.origin), {
+          method: request.method,
+          headers: request.headers,
+        }),
+      );
     }
     if (action === "turns" && request.method === "POST") {
-      const body = await readJsonBody(request);
+      const body = await readJsonObject(request);
       if (!body || typeof body.command !== "string" || body.command.trim().length === 0) {
         return json({ error: "command is required" }, 400);
       }

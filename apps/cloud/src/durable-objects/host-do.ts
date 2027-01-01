@@ -1,22 +1,25 @@
-/**
- * Stateless execution-host gateway Durable Object (1 per connected local Host Runner).
- *
- * Holds zero thread history — only the machine registration, live capabilities, and the
- * hibernatable outbound WebSocket from the local Host Runner daemon. Routes RPCs from
- * `ThreadDO` to the machine and forwards harness output/exit/MCP frames back to `ThreadDO`.
- */
+/** Stateless execution-host gateway DO: routes RPCs, harness streams, PTYs, and MCP calls with zero thread history. */
 import {
   CloudToHostFrameJson,
   HostCapabilities,
   HostToCloudFrameJson,
   type ActiveHarnessSummary,
+  type ActivePtySummary,
   type CloudToHostFrame,
+  type DiscoveredHostProvider,
   type FsListEntry,
   type FsListParams,
   type FsReadParams,
+  type FsSearchMatch,
+  type FsSearchParams,
   type FsWriteParams,
+  type GitBranchesParams,
+  type GitCheckpointCaptureParams,
+  type GitCheckpointRestoreParams,
   type GitDiffParams,
   type GitStatusParams,
+  type GitWorktreeCreateParams,
+  type GitWorktreeRemoveParams,
   type HarnessAckParams,
   type HarnessKillParams,
   type HarnessResumeParams,
@@ -26,6 +29,14 @@ import {
   type HarnessSpawnResult,
   type HostRpcMethod,
   type HostToCloudFrame,
+  type PtyAckParams,
+  type PtyKillParams,
+  type PtyResizeParams,
+  type PtyResumeParams,
+  type PtyResumeResult,
+  type PtySpawnParams,
+  type PtySpawnResult,
+  type PtyWriteParams,
 } from "@t3tools/contracts/hostRunner";
 import { DurableObject } from "cloudflare:workers";
 import * as Option from "effect/Option";
@@ -67,7 +78,7 @@ interface PendingRpc {
 
 export class HostDO extends DurableObject<AppEnv> {
   readonly #pending = new Map<string, PendingRpc>();
-  readonly #harnessQueues = new Map<string, Promise<void>>();
+  readonly #streamQueues = new Map<string, Promise<void>>();
 
   constructor(ctx: DurableObjectState, env: AppEnv) {
     super(ctx, env);
@@ -155,7 +166,6 @@ export class HostDO extends DurableObject<AppEnv> {
       const reg = this.#readRegistration();
       if (!reg) return new Response("Host not enrolled", { status: 404 });
 
-      // Replace any stale runner sockets so only the newest connection receives RPCs.
       for (const stale of this.ctx.getWebSockets("host")) {
         try {
           stale.close(1012, "Replaced by newer Host Runner connection");
@@ -209,13 +219,13 @@ export class HostDO extends DurableObject<AppEnv> {
     }
   }
 
-  #enqueueHarnessEvent(harnessId: string, run: () => Promise<void>): Promise<void> {
-    const prev = this.#harnessQueues.get(harnessId) ?? Promise.resolve();
+  #enqueueStreamEvent(key: string, run: () => Promise<void>): Promise<void> {
+    const prev = this.#streamQueues.get(key) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(run);
-    this.#harnessQueues.set(harnessId, next);
+    this.#streamQueues.set(key, next);
     void next.finally(() => {
-      if (this.#harnessQueues.get(harnessId) === next) {
-        this.#harnessQueues.delete(harnessId);
+      if (this.#streamQueues.get(key) === next) {
+        this.#streamQueues.delete(key);
       }
     });
     return next;
@@ -234,18 +244,30 @@ export class HostDO extends DurableObject<AppEnv> {
           encodeCapabilities(frame.capabilities),
           now,
         );
-        // Notify every ThreadDO that has a live or uncollected harness on this host so it can
-        // immediately send `harness.resume(fromSeq)` after a Cloud deploy or network reconnect.
         const threadNamespace = this.env.THREAD_DO;
-        if (threadNamespace && frame.capabilities.activeHarnesses.length > 0) {
-          const notify = Promise.allSettled(
-            frame.capabilities.activeHarnesses.map((summary: ActiveHarnessSummary) =>
+        if (threadNamespace) {
+          const wakeups: Array<Promise<unknown>> = [];
+          for (const summary of frame.capabilities
+            .activeHarnesses as ReadonlyArray<ActiveHarnessSummary>) {
+            wakeups.push(
               threadNamespace
                 .getByName(summary.threadId)
                 .onHostReconnected(frame.capabilities.hostId, summary),
-            ),
-          );
-          this.ctx.waitUntil(notify);
+            );
+          }
+          for (const pty of (frame.capabilities.activePtys ??
+            []) as ReadonlyArray<ActivePtySummary>) {
+            if (pty.threadId !== null) {
+              wakeups.push(
+                threadNamespace
+                  .getByName(pty.threadId)
+                  .onHostPtyReconnected(frame.capabilities.hostId, pty),
+              );
+            }
+          }
+          if (wakeups.length > 0) {
+            this.ctx.waitUntil(Promise.allSettled(wakeups));
+          }
         }
         return;
       }
@@ -266,7 +288,7 @@ export class HostDO extends DurableObject<AppEnv> {
       case "harness.output": {
         const threadNamespace = this.env.THREAD_DO;
         if (!threadNamespace) return;
-        await this.#enqueueHarnessEvent(frame.harnessId, () =>
+        await this.#enqueueStreamEvent(`harness:${frame.harnessId}`, () =>
           threadNamespace.getByName(frame.threadId).onHarnessOutput(frame),
         );
         return;
@@ -275,8 +297,39 @@ export class HostDO extends DurableObject<AppEnv> {
       case "harness.exit": {
         const threadNamespace = this.env.THREAD_DO;
         if (!threadNamespace) return;
-        await this.#enqueueHarnessEvent(frame.harnessId, () =>
+        await this.#enqueueStreamEvent(`harness:${frame.harnessId}`, () =>
           threadNamespace.getByName(frame.threadId).onHarnessExit(frame),
+        );
+        return;
+      }
+
+      case "pty.output": {
+        const threadNamespace = this.env.THREAD_DO;
+        if (!threadNamespace || frame.threadId === null) return;
+        const threadId = frame.threadId;
+        await this.#enqueueStreamEvent(`pty:${frame.ptyId}`, () =>
+          threadNamespace.getByName(threadId).onPtyOutput({
+            ptyId: frame.ptyId,
+            threadId,
+            seq: frame.seq,
+            data: frame.data,
+          }),
+        );
+        return;
+      }
+
+      case "pty.exit": {
+        const threadNamespace = this.env.THREAD_DO;
+        if (!threadNamespace || frame.threadId === null) return;
+        const threadId = frame.threadId;
+        await this.#enqueueStreamEvent(`pty:${frame.ptyId}`, () =>
+          threadNamespace.getByName(threadId).onPtyExit({
+            ptyId: frame.ptyId,
+            threadId,
+            seq: frame.seq,
+            exitCode: frame.exitCode,
+            signal: frame.signal,
+          }),
         );
         return;
       }
@@ -368,6 +421,34 @@ export class HostDO extends DurableObject<AppEnv> {
     return this.call<{ readonly ok: true }>("harness.kill", params);
   }
 
+  ptySpawn(params: PtySpawnParams): Promise<PtySpawnResult> {
+    return this.call<PtySpawnResult>("pty.spawn", params);
+  }
+
+  ptyWrite(params: PtyWriteParams): Promise<{ readonly ok: true }> {
+    return this.call<{ readonly ok: true }>("pty.write", params);
+  }
+
+  ptyResize(params: PtyResizeParams): Promise<{ readonly ok: true }> {
+    return this.call<{ readonly ok: true }>("pty.resize", params);
+  }
+
+  ptyResume(params: PtyResumeParams): Promise<PtyResumeResult> {
+    return this.call<PtyResumeResult>("pty.resume", params);
+  }
+
+  ptyAck(params: PtyAckParams): Promise<{ readonly trimmedToSeq: number }> {
+    return this.call<{ readonly trimmedToSeq: number }>("pty.ack", params);
+  }
+
+  ptyKill(params: PtyKillParams): Promise<{ readonly ok: true }> {
+    return this.call<{ readonly ok: true }>("pty.kill", params);
+  }
+
+  ptyList(): Promise<{ readonly ptys: ReadonlyArray<ActivePtySummary> }> {
+    return this.call<{ readonly ptys: ReadonlyArray<ActivePtySummary> }>("pty.list", {});
+  }
+
   fsList(params: FsListParams): Promise<{ readonly entries: ReadonlyArray<FsListEntry> }> {
     return this.call<{ readonly entries: ReadonlyArray<FsListEntry> }>("fs.list", params);
   }
@@ -384,6 +465,13 @@ export class HostDO extends DurableObject<AppEnv> {
     return this.call("fs.write", params);
   }
 
+  fsSearch(params: FsSearchParams): Promise<{
+    readonly matches: ReadonlyArray<FsSearchMatch>;
+    readonly truncated: boolean;
+  }> {
+    return this.call("fs.search", params);
+  }
+
   gitStatus(params: GitStatusParams): Promise<{
     readonly branch: string;
     readonly clean: boolean;
@@ -397,5 +485,38 @@ export class HostDO extends DurableObject<AppEnv> {
     readonly truncated: boolean;
   }> {
     return this.call("git.diff", params);
+  }
+
+  gitBranches(params: GitBranchesParams): Promise<{
+    readonly current: string;
+    readonly branches: ReadonlyArray<string>;
+  }> {
+    return this.call("git.branches", params);
+  }
+
+  gitWorktreeCreate(params: GitWorktreeCreateParams): Promise<{
+    readonly worktreePath: string;
+    readonly branch: string;
+  }> {
+    return this.call("git.worktreeCreate", params);
+  }
+
+  gitWorktreeRemove(params: GitWorktreeRemoveParams): Promise<{ readonly removed: true }> {
+    return this.call("git.worktreeRemove", params);
+  }
+
+  gitCheckpointCapture(params: GitCheckpointCaptureParams): Promise<{
+    readonly commitSha: string;
+    readonly refName: string;
+  }> {
+    return this.call("git.checkpointCapture", params);
+  }
+
+  gitCheckpointRestore(params: GitCheckpointRestoreParams): Promise<{ readonly restored: true }> {
+    return this.call("git.checkpointRestore", params);
+  }
+
+  discoverProviders(): Promise<{ readonly providers: ReadonlyArray<DiscoveredHostProvider> }> {
+    return this.call("host.discoverProviders", {});
   }
 }

@@ -492,8 +492,6 @@ export const ThreadClientEvent = Schema.Union([
 ]);
 export type ThreadClientEvent = typeof ThreadClientEvent.Type;
 
-// --- statev2.sqlite -> ThreadDO + ShellDO migration contracts ---
-
 export const MigrationSqlRow = Schema.Record(Schema.String, Schema.Unknown);
 export type MigrationSqlRow = typeof MigrationSqlRow.Type;
 

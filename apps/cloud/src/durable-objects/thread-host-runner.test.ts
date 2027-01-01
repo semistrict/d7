@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeZlib from "node:zlib";
 
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { HostId } from "@t3tools/contracts/hostRunner";
@@ -450,5 +451,273 @@ describe("ThreadDO + ShellDO + HostDO + local HostRunner", () => {
     } finally {
       await tunnel.stop();
     }
+  });
+
+  it("imports shell batches, gzip-compressed thread bundles into isolated ThreadDOs idempotently, and verifies digests", async () => {
+    const hostStates = new Map<string, ReturnType<typeof createDurableObjectState>>();
+    const shellStates = new Map<string, ReturnType<typeof createDurableObjectState>>();
+    const threadStates = new Map<string, ReturnType<typeof createDurableObjectState>>();
+    const hostInstances = new Map<string, InstanceType<typeof HostDO>>();
+    const shellInstances = new Map<string, InstanceType<typeof ShellDO>>();
+    const threadInstances = new Map<string, InstanceType<typeof ThreadDO>>();
+
+    const env = {
+      SESSION_SECRET: "test-session-secret-0123456789abcdef",
+      HOST_DO: {
+        getByName(name: string) {
+          let instance = hostInstances.get(name);
+          if (!instance) {
+            const state = createDurableObjectState();
+            hostStates.set(name, state);
+            instance = new HostDO(state, env);
+            hostInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      SHELL_DO: {
+        getByName(name: string) {
+          let instance = shellInstances.get(name);
+          if (!instance) {
+            const state = createDurableObjectState();
+            shellStates.set(name, state);
+            instance = new ShellDO(state, env);
+            shellInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      THREAD_DO: {
+        getByName(name: string) {
+          let instance = threadInstances.get(name);
+          if (!instance) {
+            const state = createDurableObjectState();
+            threadStates.set(name, state);
+            instance = new ThreadDO(state, env);
+            threadInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+    } as unknown as AppEnv;
+
+    const session = makeFakeSession("gh:ramon");
+    const hostId = "macbook-migrate" as HostId;
+
+    const enrollRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/hosts/enroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostId, label: "Migration Mac" }),
+      }),
+      env,
+      session,
+    );
+    const enrolled = (await enrollRes!.json()) as { readonly token: string };
+    const authHeaders = {
+      Authorization: `D7-Host ${enrolled.token}`,
+      "Content-Type": "application/json",
+    };
+
+    const now = "2027-01-01T10:00:00.000Z";
+    // Phase A: Shell batch import using D7-Host token (no browser session needed for headless CLI).
+    const shellRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/migrate/shell", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          hostId,
+          projects: [
+            {
+              projectId: "proj_d7",
+              hostId,
+              title: "d7",
+              workspaceRoot: "/Users/ramon/d7",
+              scriptsJson: "[]",
+              defaultModelSelectionJson: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              deletedAt: null,
+            },
+          ],
+          threads: [
+            {
+              threadId: "thr_legacy_1",
+              projectId: "proj_d7",
+              hostId,
+              workspacePath: "/Users/ramon/d7",
+              title: "Legacy SQLite Thread",
+              status: "idle",
+              unreadCount: 0,
+              lastMessagePreview: "Migrated cleanly",
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              deletedAt: null,
+              migrationState: "pending",
+            },
+          ],
+        }),
+      }),
+      env,
+      null,
+    );
+    expect(shellRes?.status).toBe(200);
+    expect(await shellRes!.json()).toEqual({ importedProjects: 1, importedThreads: 1 });
+
+    // Status shows 1 pending thread before Phase B.
+    const statusBefore = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/migrate/status", {
+        headers: { Authorization: `D7-Host ${enrolled.token}` },
+      }),
+      env,
+      null,
+    );
+    expect(await statusBefore!.json()).toEqual({
+      projects: 1,
+      totalThreads: 1,
+      nativeThreads: 0,
+      pendingThreads: 1,
+      migratedThreads: 0,
+    });
+
+    // Phase B: Gzip-compressed thread bundle import into its isolated ThreadDO.
+    const bundle = {
+      version: 1,
+      hostId,
+      threadId: "thr_legacy_1",
+      projectId: "proj_d7",
+      workspacePath: "/Users/ramon/d7",
+      title: "Legacy SQLite Thread",
+      status: "idle",
+      lastMessagePreview: "Migrated cleanly",
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+      deletedAt: null,
+      digest: "sha256-test-digest-1",
+      compactedOldSteps: false,
+      threadRow: {
+        thread_id: "thr_legacy_1",
+        project_id: "proj_d7",
+        title: "Legacy SQLite Thread",
+        default_provider: "claudeAgent",
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_at: now,
+        updated_at: now,
+        payload_json: JSON.stringify({ id: "thr_legacy_1", title: "Legacy SQLite Thread" }),
+      },
+      runs: [
+        {
+          run_id: "run_legacy_1",
+          thread_id: "thr_legacy_1",
+          ordinal: 1,
+          provider: "claudeAgent",
+          status: "completed",
+          requested_at: now,
+          created_at: now,
+          updated_at: now,
+          payload_json: JSON.stringify({ id: "run_legacy_1", status: "completed" }),
+        },
+      ],
+      nodes: [],
+      messages: [
+        {
+          message_id: "msg_legacy_1",
+          thread_id: "thr_legacy_1",
+          run_id: "run_legacy_1",
+          role: "user",
+          streaming: 0,
+          text: "Hello from 16GB local SQLite",
+          created_at: now,
+          updated_at: now,
+          payload_json: JSON.stringify({
+            id: "msg_legacy_1",
+            text: "Hello from 16GB local SQLite",
+          }),
+        },
+      ],
+      turnItems: [],
+      checkpoints: [],
+      plans: [],
+      providerSessions: [],
+    };
+    const gzipped = NodeZlib.gzipSync(Buffer.from(JSON.stringify(bundle), "utf8"));
+
+    const importRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/migrate/thread/thr_legacy_1", {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "Content-Encoding": "gzip",
+        },
+        body: gzipped,
+      }),
+      env,
+      null,
+    );
+    expect(importRes?.status).toBe(200);
+    expect(await importRes!.json()).toEqual({
+      threadId: "thr_legacy_1",
+      status: "imported",
+      digest: "sha256-test-digest-1",
+      counts: {
+        runs: 1,
+        nodes: 0,
+        messages: 1,
+        turnItems: 0,
+        checkpoints: 0,
+        plans: 0,
+      },
+    });
+
+    // Re-uploading the exact same digest is idempotent (`already_current`).
+    const repeatRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/migrate/thread/thr_legacy_1", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(bundle),
+      }),
+      env,
+      null,
+    );
+    expect(repeatRes?.status).toBe(200);
+    expect(((await repeatRes!.json()) as { readonly status: string }).status).toBe(
+      "already_current",
+    );
+
+    // Phase C: Verify digest & row counts + confirm ShellDO flipped pending -> migrated.
+    const verifyRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/migrate/verify/thr_legacy_1", {
+        headers: { Authorization: `D7-Host ${enrolled.token}` },
+      }),
+      env,
+      null,
+    );
+    expect(await verifyRes!.json()).toEqual({
+      threadId: "thr_legacy_1",
+      present: true,
+      digest: "sha256-test-digest-1",
+      messageCount: 1,
+      turnItemCount: 0,
+      runCount: 1,
+    });
+
+    const statusAfter = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/migrate/status", {
+        headers: { Authorization: `D7-Host ${enrolled.token}` },
+      }),
+      env,
+      null,
+    );
+    expect(await statusAfter!.json()).toEqual({
+      projects: 1,
+      totalThreads: 1,
+      nativeThreads: 0,
+      pendingThreads: 0,
+      migratedThreads: 1,
+    });
   });
 });
