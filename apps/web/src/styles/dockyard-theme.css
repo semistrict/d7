@@ -148,7 +148,7 @@ html:root.dark [data-app-sidebar] {
 [data-app-sidebar] [data-active="true"]:not([aria-label="Dockyard 7 home"]),
 [data-app-sidebar] a[aria-current="page"]:not([aria-label="Dockyard 7 home"]) {
   border-radius: 2px !important;
-  box-shadow: inset 3px 0 0 0 var(--primary) !important;
+  box-shadow: inset 3px 0 0 0 var(--workstream-tint, var(--primary)) !important;
   font-weight: 600 !important;
 }
 

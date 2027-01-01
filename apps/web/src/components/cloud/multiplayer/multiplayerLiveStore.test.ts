@@ -26,6 +26,7 @@ import {
   applyTaskSuggestionRemoved,
   applyTaskUpdated,
   applyThreadAccessUpdated,
+  applyWorkstreamMerged,
   clearComposerTyping,
   clearPendingDraftAccessMode,
   clearPendingDraftWorkstream,
@@ -40,6 +41,7 @@ import {
   getOrgPickupTasksSnapshot,
   getOutgoingAccessRequestForThreadSnapshot,
   getPendingDraftAccessMode,
+  getPendingDraftWorkstream,
   getPendingDraftWorkstreamTask,
   getPendingTaskSuggestionsSnapshot,
   getSharedThreadsSnapshot,
@@ -47,6 +49,7 @@ import {
   getThreadPeersSnapshot,
   getThreadPromptSuggestionsSnapshot,
   getThreadTypingPeersSnapshot,
+  getThreadWorkstreamHighlightSnapshot,
   getUnreadMentionCountSnapshot,
   getWorkstreamDetailSnapshot,
   getWorkstreamMergedIntoSnapshot,
@@ -1964,6 +1967,118 @@ describe("multiplayerLiveStore", () => {
     } finally {
       unsubStore();
       unsubMention();
+    }
+  });
+
+  it("honors authoritative membership on reconnect, shares highlight snapshots per workstream, and rewrites merged drafts", async () => {
+    const context = makeContext("org_acme", "acme", "usr_alice");
+    const wsA = makeWorkstream("ws_a", "Workstream A");
+    const wsB = makeWorkstream("ws_b", "Workstream B");
+    const wsC = makeWorkstream("ws_c", "Workstream C");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/dockyard/context")) return Response.json(context);
+        if (url.includes("/api/dockyard/tasks")) {
+          return Response.json({ tasks: [], pendingSuggestions: [] });
+        }
+        if (url.includes("/api/dockyard/mentions")) {
+          return Response.json({ mentions: [], unreadCount: 0 });
+        }
+        if (url.includes("/api/dockyard/workstreams/ws_a")) {
+          return Response.json({
+            workstream: wsA,
+            items: [],
+            threads: [
+              { threadId: "thr_1", environmentId: "env_1", title: "One", branch: null },
+              { threadId: "thr_2", environmentId: "env_1", title: "Two", branch: null },
+            ],
+          });
+        }
+        return Response.json({ workstreams: [wsA, wsB, wsC] });
+      }),
+    );
+
+    await refreshDockyardContextNow();
+    const unsub = subscribeMultiplayerLiveStore(() => {});
+    try {
+      const ws = MockWebSocket.instances[0]!;
+      ws.emitOpen();
+      ws.emitEvent({
+        type: "snapshot",
+        workstreams: [wsA, wsB, wsC],
+        peers: [],
+        threadAccess: [
+          {
+            threadId: "thr_1",
+            environmentId: "env_1",
+            title: "One",
+            accessMode: "private",
+            myRole: "owner",
+            ownerUserId: "usr_alice",
+            ownerDisplayName: "Alice",
+            collaboratorUserIds: [],
+            collaboratorTeamIds: [],
+            linkedWorkstreams: [{ id: "ws_a", title: "Workstream A" }],
+          },
+          {
+            threadId: "thr_2",
+            environmentId: "env_1",
+            title: "Two",
+            accessMode: "private",
+            myRole: "owner",
+            ownerUserId: "usr_alice",
+            ownerDisplayName: "Alice",
+            collaboratorUserIds: [],
+            collaboratorTeamIds: [],
+            linkedWorkstreams: [{ id: "ws_a", title: "Workstream A" }],
+          },
+        ],
+        workstreamThreadIds: { ws_a: ["thr_1", "thr_2"] },
+      });
+
+      // Sibling threads share one immutable highlight snapshot per workstream.
+      const snap1 = getThreadWorkstreamHighlightSnapshot("thr_1");
+      const snap2 = getThreadWorkstreamHighlightSnapshot("thr_2");
+      expect(snap1).not.toBeNull();
+      expect(snap2).toBe(snap1);
+      expect([...snap1!.threadIds].sort()).toEqual(["thr_1", "thr_2"]);
+
+      // Reconnect snapshot drops thr_2 from authoritative membership even if stale access/detail stayed cached.
+      await loadWorkstreamDetail("ws_a");
+      ws.emitEvent({
+        type: "snapshot",
+        workstreams: [wsA, wsB, wsC],
+        peers: [],
+        threadAccess: [],
+        workstreamThreadIds: { ws_a: ["thr_1"] },
+      });
+
+      const afterReconnect = getThreadWorkstreamHighlightSnapshot("thr_1");
+      expect(afterReconnect).not.toBeNull();
+      expect([...afterReconnect!.threadIds]).toEqual(["thr_1"]);
+      expect(getThreadWorkstreamHighlightSnapshot("thr_2")).toBeNull();
+
+      // Chained merges rewrite pending drafts so draft icons and highlight tints stay aligned.
+      setPendingDraftWorkstream("thr_draft", { id: "ws_a", title: "Workstream A" });
+      applyWorkstreamMerged("ws_a", "ws_b");
+      expect(getPendingDraftWorkstream("thr_draft")).toEqual({
+        id: "ws_b",
+        title: "Workstream B",
+      });
+      applyWorkstreamMerged("ws_b", "ws_c");
+      expect(getPendingDraftWorkstream("thr_draft")).toEqual({
+        id: "ws_c",
+        title: "Workstream C",
+      });
+      const draftHighlight = getThreadWorkstreamHighlightSnapshot("thr_draft");
+      expect(draftHighlight?.workstreamId).toBe("ws_c");
+      expect(draftHighlight?.threadIds.has("thr_draft")).toBe(true);
+    } finally {
+      unsub();
     }
   });
 });

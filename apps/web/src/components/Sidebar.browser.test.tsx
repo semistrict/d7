@@ -13,7 +13,11 @@ import {
 } from "@t3tools/client-runtime/environment";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
-import { NO_WORKSTREAM_SCOPE_ID } from "@t3tools/client-runtime/workstreams";
+import {
+  NO_WORKSTREAM_SCOPE_ID,
+  resolveWorkstreamCoordinatorAvatarSeed,
+} from "@t3tools/client-runtime/workstreams";
+import { resolvePersistentAgentAvatarTint } from "@t3tools/shared/persistentAgentAvatar";
 import * as shelfHooks from "../state/olderSettledShelf";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -58,6 +62,7 @@ import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
 import {
+  applyThreadAccessUpdated,
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
   resetMultiplayerLiveStoreForTests,
@@ -398,6 +403,155 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
   await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+});
+
+it("highlights the active thread and sibling threads in the same workstream with the workstream icon tint", async () => {
+  using stack = new DisposableStack();
+  setupWorkstreamScopeTest(stack);
+
+  const web = project("web");
+  const api = project("api");
+  const alphaActive = threadShell(web.id, 0);
+  const alphaPeer = threadShell(api.id, 1);
+  const outsideThread = threadShell(api.id, 2);
+  const workstream = {
+    id: "ws_alpha",
+    title: "Alpha launch",
+    goal: "Ship alpha",
+    status: "active" as const,
+    teamId: null,
+    teamSlug: null,
+    coordinator: {
+      threadId: alphaActive.id,
+      environmentId: alphaActive.environmentId,
+      ownerUserId: "user_1",
+      ownerDisplayName: "Ramon",
+      ownerAvatarUrl: null,
+      assignedAt: 1_700_000_000_000,
+      leaseState: "active" as const,
+      avatarSeed: "custom-alpha-seed",
+    },
+  };
+  const sharedThreadId = ThreadId.make("shared-alpha-thread");
+  applyThreadAccessUpdated({
+    threadId: sharedThreadId,
+    environmentId: EnvironmentId.make("peer-env"),
+    title: "Collaborator alpha thread",
+    accessMode: "org_view",
+    myRole: "view",
+    ownerUserId: "user_collab",
+    ownerDisplayName: "Collab",
+    ownerAvatarUrl: null,
+    collaboratorUserIds: [],
+    collaboratorTeamIds: [],
+    linkedWorkstreams: [{ id: workstream.id, title: workstream.title }],
+  });
+  applyWorkstreamThreadsUpdated(
+    workstream.id,
+    [
+      {
+        threadId: alphaActive.id,
+        environmentId: alphaActive.environmentId,
+        title: alphaActive.title,
+        branch: null,
+      },
+      {
+        threadId: alphaPeer.id,
+        environmentId: alphaPeer.environmentId,
+        title: alphaPeer.title,
+        branch: null,
+      },
+      {
+        threadId: sharedThreadId,
+        environmentId: EnvironmentId.make("peer-env"),
+        title: "Collaborator alpha thread",
+        branch: null,
+      },
+    ],
+    workstream,
+  );
+  vi.mocked(useQuietThreadShells).mockReturnValue([alphaActive, alphaPeer, outsideThread]);
+
+  const expectedTint = resolvePersistentAgentAvatarTint(
+    resolveWorkstreamCoordinatorAvatarSeed(workstream),
+  );
+  const root = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute: () => root, path: "/" }),
+      createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+    ]),
+    history: createMemoryHistory({ initialEntries: [`/local/${alphaActive.id}`] }),
+    disableGlobalCatchBoundary: true,
+  });
+
+  await using screen = await render(
+    <I18nProvider>
+      <RouterProvider router={router} />
+    </I18nProvider>,
+    { router: false },
+  );
+
+  // Shared Threads section starts collapsed; expand it to inspect shared peer/active tinting.
+  await screen.getByRole("button", { name: /Shared/i }).click();
+
+  const activeRow = () =>
+    screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${alphaActive.id}"]`)!;
+  const peerRow = () =>
+    screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${alphaPeer.id}"]`)!;
+  const outsideRow = () =>
+    screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${outsideThread.id}"]`)!;
+  const sharedRow = () =>
+    screen
+      .getByText("Collaborator alpha thread")
+      .first()
+      .element()
+      .closest<HTMLElement>('[data-sidebar="menu-button"]')!;
+
+  await expect
+    .element(page.elementLocator(activeRow()))
+    .toHaveAttribute("data-workstream-highlight", "active");
+  expect(activeRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
+  expect(peerRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(peerRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
+  expect(sharedRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(sharedRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
+  expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
+  expect(outsideRow().style.getPropertyValue("--workstream-tint")).toBe("");
+
+  await act(async () => {
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "peer-env", threadId: sharedThreadId },
+    });
+  });
+
+  await expect
+    .element(page.elementLocator(sharedRow()))
+    .toHaveAttribute("data-workstream-highlight", "active");
+  expect(sharedRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
+  expect(activeRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(peerRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
+
+  await act(async () => {
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "local", threadId: outsideThread.id },
+    });
+  });
+
+  await expect.element(page.elementLocator(outsideRow())).toHaveAttribute("aria-current", "page");
+  expect(activeRow().getAttribute("data-workstream-highlight")).toBeNull();
+  expect(peerRow().getAttribute("data-workstream-highlight")).toBeNull();
+  expect(sharedRow().getAttribute("data-workstream-highlight")).toBeNull();
+  expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
 });
 
 it("filters to threads without a workstream from the sidebar scope menu", async () => {

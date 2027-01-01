@@ -294,6 +294,7 @@ import {
   useWorkstreamById,
   useWorkstreamDetail,
   useWorkstreamDetails,
+  useThreadWorkstreamHighlight,
   useWorkstreamMergedInto,
   useWorkstreams,
   useWorkstreamsHydrated,
@@ -1483,10 +1484,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
-  const routeRowThreadKey =
-    routeThreadRef === null
+  const routeRowThreadRef =
+    routeThreadRef === null ? null : resolveListedAncestorThreadRef(routeThreadRef, threads);
+  const routeRowThreadKey = routeRowThreadRef === null ? null : scopedThreadKey(routeRowThreadRef);
+  const activeWorkstreamThreadId =
+    dockyardContext === null
       ? null
-      : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
+      : (routeRowThreadRef?.threadId ??
+        (routeTarget?.kind === "draft" ? (routeDraftThread?.threadId ?? null) : null));
+  const activeWorkstreamHighlight = useThreadWorkstreamHighlight(activeWorkstreamThreadId);
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
   const routeKeyInPlace = routeDraftThread?.promotedTo != null;
@@ -4430,6 +4436,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           excludedEnvironmentIds={excludedEnvironmentIds}
           searchQuery={threadSearchQuery}
           localProjects={projects}
+          activeWorkstreamHighlight={activeWorkstreamHighlight}
         />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (
@@ -4681,6 +4688,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           : isCard
                             ? "card"
                             : "slim";
+                      const isActiveRow = routeRowThreadKey === threadKey;
+                      const workstreamHighlight =
+                        activeWorkstreamHighlight === null ||
+                        !activeWorkstreamHighlight.threadIds.has(thread.id)
+                          ? undefined
+                          : isActiveRow
+                            ? "active"
+                            : "peer";
                       return (
                         <MemoSortableThreadRow
                           key={threadKey}
@@ -4741,8 +4756,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               : null
                           }
                           wokeAt={threadWokeAt(thread, { now: snoozeNow })}
-                          isActive={routeRowThreadKey === threadKey}
-                          revealRef={routeRowThreadKey === threadKey ? revealActiveRow : undefined}
+                          isActive={isActiveRow}
+                          workstreamHighlight={workstreamHighlight}
+                          workstreamTint={
+                            workstreamHighlight !== undefined
+                              ? activeWorkstreamHighlight?.tint
+                              : undefined
+                          }
+                          revealRef={isActiveRow ? revealActiveRow : undefined}
                           isRouteThread={routeThreadKey === threadKey}
                           readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
                           jumpLabel={showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null}
@@ -4799,6 +4820,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         projectIconFallbacksByKey={projectIconFallbacksByKey}
                         projectDisplayNameByKey={projectDisplayNameByKey}
                         routeDraftId={routeDraftIdForRows}
+                        activeWorkstreamHighlight={activeWorkstreamHighlight}
                         layout={rowLayout}
                         onNavigateToDraft={navigateToDraft}
                         onDraftContextMenu={handleDraftContextMenu}
