@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { DOCKYARD_PROTOCOL_VERSION } from "@t3tools/contracts/dockyardProtocol";
 import { buildWorkstreamWatchHold } from "@t3tools/contracts/workstreams";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
@@ -60,6 +61,43 @@ describe("Spec: Dockyard 7 And Threads", () => {
       Story.call(Provider.unloadThread, { threadId: asker }),
       Story.succeed(Provider.unloadThread),
     ),
+  );
+
+  it.effect(
+    "settles an idle thread on settle-thread but skips one that is running or resumed later",
+    () =>
+      story(
+        Story.when(Thread.create(other)),
+        Story.cloudSettlesThread(other, "ws_rollout"),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: `settle:ws_rollout:${other}`,
+          outcome: { type: "accepted" },
+        }),
+        Story.projection(other, ({ thread }) => assert.equal(thread.settledOverride, "settled")),
+        // Running thread must NOT be deferred-settled when a delayed settle-thread arrives.
+        Story.advance("1 minute"),
+        Story.runningTurn(asker, "Resumed new work"),
+        Story.cloudSettlesThread(asker, "ws_rollout", { id: "settle:ws_rollout:running" }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "settle:ws_rollout:running",
+          outcome: { type: "accepted" },
+        }),
+        Story.emit(Provider.turnCompleted(asker)),
+        Story.projection(asker, ({ thread }) => assert.notEqual(thread.settledOverride, "settled")),
+        // Idle thread whose run happened AFTER requestedAt must also stay open.
+        Story.cloudSettlesThread(asker, "ws_rollout", {
+          id: "settle:ws_rollout:stale",
+          requestedAt: "1970-01-01T00:00:10.000Z",
+        }),
+        Story.cloudHears({
+          type: "delivered",
+          deliveryId: "settle:ws_rollout:stale",
+          outcome: { type: "accepted" },
+        }),
+        Story.projection(asker, ({ thread }) => assert.notEqual(thread.settledOverride, "settled")),
+      ),
   );
 
   it.effect(
@@ -407,7 +445,7 @@ describe("Spec: Dockyard 7 And Threads", () => {
       return story(
         Story.runningTurn(asker, "Watch the Falsim workstream"),
         Story.emit(Provider.turnCompleted(asker)),
-        Story.cloudHears({ type: "hello", protocol: 4 }),
+        Story.cloudHears({ type: "hello", protocol: DOCKYARD_PROTOCOL_VERSION }),
         // A sync mentioning a not-yet-created thread (e.g. coordinator auto-start) never emits released.
         Story.cloudSyncsHolds({ [asker]: [watchHold], [missing]: [watchHold] }, 2),
         holds(1),

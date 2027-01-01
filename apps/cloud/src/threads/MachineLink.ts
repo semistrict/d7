@@ -11,6 +11,7 @@ import {
   type MachineFrame,
   MachineFrameJson,
   RetireCoordinator,
+  SettleThread,
   StartCoordinator,
   ThreadState,
   WORKSTREAM_PR_PREFIX,
@@ -27,7 +28,7 @@ const SOCKET_TAG = "threads";
 const encodeFrame = Schema.encodeSync(CloudFrameJson);
 const decodeFrame = Schema.decodeUnknownOption(MachineFrameJson);
 const DeliveryJson = Schema.fromJsonString(
-  Schema.Union([DeliverySchema, RetireCoordinator, StartCoordinator]),
+  Schema.Union([DeliverySchema, RetireCoordinator, StartCoordinator, SettleThread]),
 );
 const encodeDelivery = Schema.encodeSync(DeliveryJson);
 const decodeDelivery = Schema.decodeUnknownSync(DeliveryJson);
@@ -267,6 +268,7 @@ export class MachineLink {
     const delivery = decodeDelivery(row.body);
     if ("type" in delivery) {
       if (delivery.type === "start-coordinator" && (this.protocol ?? 0) < 3) return;
+      if (delivery.type === "settle-thread" && (this.protocol ?? 0) < 5) return;
       this.send(delivery);
       return;
     }
@@ -319,7 +321,7 @@ export class MachineLink {
       );
   }
 
-  deliver(delivery: Delivery | RetireCoordinator | StartCoordinator): void {
+  deliver(delivery: Delivery | RetireCoordinator | StartCoordinator | SettleThread): void {
     // Older desktops ignore new frame types. Keep those out of the normal message queue.
     const lane =
       "type" in delivery || delivery.policy ? "conditional:" + delivery.id : delivery.threadId;

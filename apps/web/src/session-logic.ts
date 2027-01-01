@@ -25,11 +25,13 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { nodesKeepAttempts } from "@t3tools/client-runtime/work-log/attempt-nodes";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
+import type { WorkstreamCloseSuggestion } from "@t3tools/contracts/workstreams";
 import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
+  workstreamCloseSuggestionFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
   contextCompactionLabel,
@@ -137,6 +139,13 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly widgetId: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "workstream-close-suggestion";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly suggestion: WorkstreamCloseSuggestion;
     }
   | {
       readonly id: string;
@@ -734,6 +743,23 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         historyOrdinal: item.ordinal,
         runId: item.runId,
         widgetId: homeWidgetId,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    const workstreamCloseSuggestion =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? workstreamCloseSuggestionFromToolItem(item)
+        : undefined;
+    if (workstreamCloseSuggestion !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "workstream-close-suggestion",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        suggestion: workstreamCloseSuggestion,
         ...attemptMetadata,
       });
       continue;

@@ -1406,6 +1406,8 @@
   "2c6c7e7387ca2f69": "När pull requests slås samman",
   "2c810fe24aa3cabc": "Hitta en gren",
   "2c8c9a369371dbc7": "Hemskärmswidgetar stöds inte i den här appen.",
+  "ea9118c9b84fc362": ["Stäng workstream ", { "i": 1, "v": "v" }, "?"],
+  "45d0681de0038a80": "Öppna Dockyard 7 på datorn eller webben för att stänga denna workstream och markera dess trådar som klara.",
   "2c8f22082a9342c3": "Ersätter de alternativ som modellen har nu.",
   "2c9688a7e941d0c6": "Kopiera citat",
   "2c9fe5d16838766f": "Lägg till server",
@@ -5094,6 +5096,8 @@
     ]
   ],
   "9993eae2878cea04": "Komprimerar kontext",
+  "3747e6e245d58110": "Stäng workstream {title}?",
+  "1cb2779cb2ec2161": "Öppna Dockyard 7 på datorn eller webben för att stänga denna workstream och markera dess trådar som klara.",
   "99944d312e54b4b7": "Lös alla diskussioner innan du mergar.",
   "999562c318a5feab": [["count", "plural", { "one": [["count"], " dag"], "other": [["count"], " dagar"] }]],
   "99bb2928628f0d6e": "grenprefix",

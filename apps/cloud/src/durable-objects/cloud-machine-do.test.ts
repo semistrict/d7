@@ -1413,6 +1413,7 @@ describe("CloudMachineDO", () => {
       "d7_delete_workstream_item",
       "d7_unlink_workstream_thread",
       "d7_suggest_task",
+      "d7_suggest_close_workstream",
       "d7_task_action",
       "d7_list_tasks",
       "d7_list_members",

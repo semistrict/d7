@@ -30,6 +30,7 @@ export const Story = {
   cloudDelivers: Step.cloudDelivers,
   cloudOffers: Step.cloudOffers,
   cloudRetiresCoordinator: Step.cloudRetiresCoordinator,
+  cloudSettlesThread: Step.cloudSettlesThread,
   cloudDescribes: Step.cloudDescribes,
   cloudFollows: Step.cloudFollows,
   cloudReconnects: Step.cloudReconnects,

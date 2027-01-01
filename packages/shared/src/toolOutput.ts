@@ -2,6 +2,7 @@ import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
+import type { WorkstreamCloseSuggestion } from "@t3tools/contracts/workstreams";
 import * as Predicate from "effect/Predicate";
 
 import {
@@ -19,8 +20,10 @@ import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 const HOME_WIDGET_SET_TOOL_NAME = "t3_widget_set";
+const WORKSTREAM_CLOSE_SUGGESTION_TOOL_NAME = "d7_suggest_close_workstream";
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
+const WORKSTREAM_CLOSE_SUMMARY_MAX_LENGTH = 2_000;
 
 const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
@@ -69,6 +72,7 @@ interface CompactToolOutput {
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
   homeWidgetId?: string;
+  workstreamCloseSuggestion?: WorkstreamCloseSuggestion;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -223,6 +227,8 @@ export function compactDynamicToolOutput(
       Predicate.isObject(data.widget) ? data.widget.id : data.homeWidgetId,
     );
     if (homeWidgetId !== undefined) output.homeWidgetId = homeWidgetId;
+    const closeSuggestion = readWorkstreamCloseSuggestion(data.workstreamCloseSuggestion);
+    if (closeSuggestion !== undefined) output.workstreamCloseSuggestion = closeSuggestion;
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
@@ -503,4 +509,52 @@ export function homeWidgetIdFromToolItem(item: {
   }
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.homeWidgetId;
+}
+
+function readWorkstreamCloseSuggestion(value: unknown): WorkstreamCloseSuggestion | undefined {
+  if (!Predicate.isObject(value)) return undefined;
+  const workstreamId = boundedId(value.workstreamId);
+  const rawTitle = typeof value.title === "string" ? value.title.trim() : "";
+  if (workstreamId === undefined || rawTitle.length === 0 || rawTitle.length > 240) {
+    return undefined;
+  }
+  const rawSummary = typeof value.summary === "string" ? value.summary.trim() : undefined;
+  const summary =
+    rawSummary && rawSummary.length > 0
+      ? rawSummary.slice(0, WORKSTREAM_CLOSE_SUMMARY_MAX_LENGTH)
+      : undefined;
+  const completedTaskCount =
+    typeof value.completedTaskCount === "number" &&
+    Number.isSafeInteger(value.completedTaskCount) &&
+    value.completedTaskCount >= 0
+      ? value.completedTaskCount
+      : undefined;
+  const openThreadCount =
+    typeof value.openThreadCount === "number" &&
+    Number.isSafeInteger(value.openThreadCount) &&
+    value.openThreadCount >= 0
+      ? value.openThreadCount
+      : undefined;
+  return {
+    workstreamId,
+    title: rawTitle,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(completedTaskCount !== undefined ? { completedTaskCount } : {}),
+    ...(openThreadCount !== undefined ? { openThreadCount } : {}),
+  };
+}
+
+/** The close-workstream suggestion returned by `d7_suggest_close_workstream`, shown as a clickable card. */
+export function workstreamCloseSuggestionFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): WorkstreamCloseSuggestion | undefined {
+  if (
+    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
+    resolveT3McpToolId(item.toolName) !== WORKSTREAM_CLOSE_SUGGESTION_TOOL_NAME
+  ) {
+    return undefined;
+  }
+  const output = compactDynamicToolOutput(item.output);
+  return output?.isError ? undefined : output?.workstreamCloseSuggestion;
 }

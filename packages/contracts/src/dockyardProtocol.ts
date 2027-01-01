@@ -30,7 +30,7 @@ export const DOCKYARD_CALL_PATH = "/_d7/call";
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
-export const DOCKYARD_PROTOCOL_VERSION = 4;
+export const DOCKYARD_PROTOCOL_VERSION = 5;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
 export const DOCKYARD_WATCH_HOLD_HEADER = "X-D7-Watch-Hold";
@@ -277,9 +277,21 @@ export const StartCoordinator = Schema.Struct({
 });
 export type StartCoordinator = typeof StartCoordinator.Type;
 
+/** Delivered until acknowledged to settle a linked thread on a v5+ machine when closing a workstream. */
+export const SettleThread = Schema.Struct({
+  type: Schema.Literal("settle-thread"),
+  id: DeliveryId,
+  threadId: ThreadId,
+  workstreamId: TrimmedNonEmptyString,
+  /** When workstream close was requested; machines skip settling if newer work started after this timestamp. */
+  requestedAt: Schema.optional(IsoDateTime),
+});
+export type SettleThread = typeof SettleThread.Type;
+
 export const CloudFrame = Schema.Union([
   RetireCoordinator,
   StartCoordinator,
+  SettleThread,
   /** Everything the machine should do for the cloud now, so nothing missed while apart matters. */
   Schema.Struct({
     type: Schema.Literal("welcome"),

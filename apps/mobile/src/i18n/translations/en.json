@@ -1379,6 +1379,8 @@
   "2c6c7e7387ca2f69": "When merging pull requests",
   "2c810fe24aa3cabc": "Find a branch",
   "2c8c9a369371dbc7": "Home Screen widgets aren't supported in this app.",
+  "ea9118c9b84fc362": ["Close workstream ", { "i": 1, "v": "v" }, "?"],
+  "45d0681de0038a80": "Open Dockyard 7 on desktop or web to close this workstream and settle its threads.",
   "2c8f22082a9342c3": "Replaces the options this model has now.",
   "2c9688a7e941d0c6": "Copy quote",
   "2c9fe5d16838766f": "Add server",
@@ -4970,6 +4972,8 @@
     ["status", "select", { "completed": "Used thread model settings", "declined": "Declined to use thread model settings", "failed": "Failed to use thread model settings", "inProgress": "Using thread model settings", "other": "Using thread model settings", "stopped": "Stopped using thread model settings" }]
   ],
   "9993eae2878cea04": "Compacting context",
+  "3747e6e245d58110": "Close workstream {title}?",
+  "1cb2779cb2ec2161": "Open Dockyard 7 on desktop or web to close this workstream and settle its threads.",
   "99944d312e54b4b7": "Resolve all threads before merging.",
   "999562c318a5feab": [["count", "plural", { "one": [["count"], " day"], "other": [["count"], " days"] }]],
   "99bb2928628f0d6e": "branch prefix",

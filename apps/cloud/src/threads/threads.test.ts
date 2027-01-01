@@ -554,6 +554,42 @@ describe("threads in workstreams", () => {
     expect(machine.frames().some((frame) => frame.type === "retire-coordinator")).toBe(false);
   });
 
+  it("keeps settle-thread until acknowledged on protocol v5+ and skips older machines", async () => {
+    const cloud = createCloud();
+    const v5 = await cloud.link("a");
+    await v5.connect(5);
+    v5.disconnect();
+    expect(
+      v5.record.settleWorkstreamThread(OWNER, "worker-1", "ws_rollout", {
+        requestedAt: "2026-12-25T12:00:00.000Z",
+      }),
+    ).toEqual({ queued: true });
+    await v5.connect(5);
+    const settleFrame = v5.frames().find((frame) => frame.type === "settle-thread");
+    expect(settleFrame).toMatchObject({
+      threadId: "worker-1",
+      workstreamId: "ws_rollout",
+      requestedAt: "2026-12-25T12:00:00.000Z",
+    });
+    expect(v5.deliveries()).toEqual([]);
+    v5.say({
+      type: "delivered",
+      deliveryId: settleFrame!.id,
+      outcome: { type: "accepted", sequence: 1 },
+    });
+    v5.disconnect();
+    await v5.connect(5);
+    expect(v5.frames().some((frame) => frame.type === "settle-thread")).toBe(false);
+
+    const v4 = await cloud.link("b");
+    await v4.connect(4);
+    expect(v4.record.settleWorkstreamThread(OWNER, "worker-2", "ws_rollout")).toEqual({
+      queued: false,
+      reason: "protocol_lt_5",
+    });
+    expect(v4.frames().some((frame) => frame.type === "settle-thread")).toBe(false);
+  });
+
   it("tells every organization of its threads, also one that was unreachable or came later", async () => {
     const cloud = createCloud();
     const acme = cloud.org("acme");

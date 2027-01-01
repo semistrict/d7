@@ -102,6 +102,7 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
+import type { WorkstreamCloseSuggestion } from "@t3tools/contracts/workstreams";
 import { isHostPath } from "@t3tools/shared/path";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
@@ -114,6 +115,7 @@ export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (
     entry.kind === "html-render" ||
     entry.kind === "home-widget" ||
+    entry.kind === "workstream-close-suggestion" ||
     entry.kind === "mcp-app" ||
     entry.kind === "sent-message"
   ) {
@@ -773,6 +775,12 @@ type MessagesTimelineRowContent =
       widgetId: string;
     }
   | {
+      kind: "workstream-close-suggestion";
+      id: string;
+      createdAt: string;
+      suggestion: WorkstreamCloseSuggestion;
+    }
+  | {
       kind: "mcp-app";
       id: string;
       createdAt: string;
@@ -973,6 +981,7 @@ function deriveSupersededAttemptFolds(
       (entry.kind === "event" && entry.projectedItem.item.type === "handoff") ||
       entry.kind === "html-render" ||
       entry.kind === "home-widget" ||
+      entry.kind === "workstream-close-suggestion" ||
       entry.kind === "mcp-app" ||
       entry.kind === "sent-message" ||
       timelineEntryIsPersistentResourceCard(entry) ||
@@ -2853,6 +2862,17 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    if (timelineEntry.kind === "workstream-close-suggestion") {
+      nextRows.push({
+        kind: "workstream-close-suggestion",
+        id: timelineEntry.id,
+        historyEndOrdinal: timelineEntry.historyOrdinal,
+        createdAt: timelineEntry.createdAt,
+        suggestion: timelineEntry.suggestion,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "sent-message") {
       nextRows.push({
         kind: "sent-message",
@@ -3621,6 +3641,18 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "home-widget": {
       const bw = b as typeof a;
       return a.createdAt === bw.createdAt && a.widgetId === bw.widgetId;
+    }
+
+    case "workstream-close-suggestion": {
+      const bc = b as typeof a;
+      return (
+        a.createdAt === bc.createdAt &&
+        a.suggestion.workstreamId === bc.suggestion.workstreamId &&
+        a.suggestion.title === bc.suggestion.title &&
+        a.suggestion.summary === bc.suggestion.summary &&
+        a.suggestion.completedTaskCount === bc.suggestion.completedTaskCount &&
+        a.suggestion.openThreadCount === bc.suggestion.openThreadCount
+      );
     }
 
     case "mcp-app": {

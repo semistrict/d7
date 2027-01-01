@@ -1538,6 +1538,8 @@
   "2c6c7e7387ca2f69": "Przy scalaniu pull requestów",
   "2c810fe24aa3cabc": "Znajdź gałąź",
   "2c8c9a369371dbc7": "Widżety ekranu głównego nie są obsługiwane w tej aplikacji.",
+  "ea9118c9b84fc362": ["Zamknąć workstream ", { "i": 1, "v": "v" }, "?"],
+  "45d0681de0038a80": "Otwórz Dockyard 7 na komputerze lub w przeglądarce, aby zamknąć ten workstream i zakończyć jego wątki.",
   "2c8f22082a9342c3": "Zastępuje opcje, które ten model ma teraz.",
   "2c9688a7e941d0c6": "Skopiuj cytat",
   "2c9fe5d16838766f": "Dodaj serwer",
@@ -5578,6 +5580,8 @@
     ]
   ],
   "9993eae2878cea04": "Kompaktowanie kontekstu",
+  "3747e6e245d58110": "Zamknąć workstream {title}?",
+  "1cb2779cb2ec2161": "Otwórz Dockyard 7 na komputerze lub w przeglądarce, aby zamknąć ten workstream i zakończyć jego wątki.",
   "99944d312e54b4b7": "Rozwiąż wszystkie dyskusje przed scaleniem.",
   "999562c318a5feab": [["count", "plural", { "one": [["count"], " dzień"], "other": [["count"], " dni"] }]],
   "99bb2928628f0d6e": "prefiks gałęzi",

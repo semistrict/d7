@@ -1470,6 +1470,8 @@
   "2c6c7e7387ca2f69": "Lors de la fusion des pull requests",
   "2c810fe24aa3cabc": "Trouver une branche",
   "2c8c9a369371dbc7": "Les widgets de l’écran d’accueil ne sont pas pris en charge dans cette app.",
+  "ea9118c9b84fc362": ["Clore le workstream ", { "i": 1, "v": "v" }, " ?"],
+  "45d0681de0038a80": "Ouvrez Dockyard 7 sur ordinateur ou sur le web pour clore ce workstream et ses fils.",
   "2c8f22082a9342c3": "Remplace les options actuelles de ce modèle.",
   "2c9688a7e941d0c6": "Copier la citation",
   "2c9fe5d16838766f": "Ajouter un serveur",
@@ -5240,6 +5242,8 @@
     ]
   ],
   "9993eae2878cea04": "Compactage du contexte",
+  "3747e6e245d58110": "Clore le workstream {title} ?",
+  "1cb2779cb2ec2161": "Ouvrez Dockyard 7 sur ordinateur ou sur le web pour clore ce workstream et ses fils.",
   "99944d312e54b4b7": "Résolvez toutes les discussions avant de fusionner.",
   "999562c318a5feab": [["count", "plural", { "one": [["count"], " jour"], "other": [["count"], " jours"] }]],
   "99bb2928628f0d6e": "préfixe de branche",

@@ -1457,6 +1457,8 @@
   "2c6c7e7387ca2f69": "Al fusionar pull requests",
   "2c810fe24aa3cabc": "Buscar una rama",
   "2c8c9a369371dbc7": "Los widgets de la pantalla de inicio no son compatibles con esta app.",
+  "ea9118c9b84fc362": ["¿Cerrar el workstream ", { "i": 1, "v": "v" }, "?"],
+  "45d0681de0038a80": "Abre Dockyard 7 en escritorio o web para cerrar este workstream y resolver sus hilos.",
   "2c8f22082a9342c3": "Reemplaza las opciones que este modelo tiene ahora.",
   "2c9688a7e941d0c6": "Copiar cita",
   "2c9fe5d16838766f": "Añadir servidor",
@@ -5219,6 +5221,8 @@
     ]
   ],
   "9993eae2878cea04": "Compactando el contexto",
+  "3747e6e245d58110": "¿Cerrar el workstream {title}?",
+  "1cb2779cb2ec2161": "Abre Dockyard 7 en escritorio o web para cerrar este workstream y resolver sus hilos.",
   "99944d312e54b4b7": "Resuelve todas las conversaciones antes de fusionar.",
   "999562c318a5feab": [["count", "plural", { "one": [["count"], " día"], "other": [["count"], " días"] }]],
   "99bb2928628f0d6e": "prefijo de ramas",

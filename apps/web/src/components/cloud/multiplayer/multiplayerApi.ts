@@ -442,6 +442,29 @@ export function getWorkstreamDetail(
   return fetchMultiplayerJson(`/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}`);
 }
 
+export function closeWorkstream(workstreamId: string): Promise<
+  DockyardApiResult<{
+    readonly workstream: WorkstreamSummary;
+    readonly settledThreadIds: ReadonlyArray<string>;
+    readonly unsettledThreads: ReadonlyArray<{
+      readonly threadId: string;
+      readonly environmentId: string | null;
+      readonly reason: string;
+    }>;
+    readonly threadsToSettle: ReadonlyArray<{
+      readonly threadId: string;
+      readonly environmentId: string | null;
+    }>;
+  }>
+> {
+  return fetchMultiplayerJson(
+    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/close`,
+    {
+      method: "POST",
+    },
+  );
+}
+
 export function updateWorkstream(
   workstreamId: string,
   input: {
