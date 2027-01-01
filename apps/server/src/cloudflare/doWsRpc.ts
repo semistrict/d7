@@ -96,8 +96,6 @@ export interface DoWsRpcThreadLifecycleEvent {
   readonly threadId: ThreadId;
   readonly status: "working" | "idle" | "failed" | "settled" | "archived" | "deleted";
   readonly deliveryId?: string | null;
-  readonly title?: string;
-  readonly branch?: string | null;
   readonly finishedAt?: number | null;
 }
 
@@ -292,6 +290,8 @@ export interface DoWsRpcContext {
   readonly onTurnFinalized?: (runId: RunId, status: "completed" | "failed" | "interrupted") => void;
   readonly ensureRecoveryAlarm?: () => Promise<void>;
   readonly onThreadLifecycle?: (event: DoWsRpcThreadLifecycleEvent) => void;
+  /** A question was posted or answered, which no run's lifecycle tells. */
+  readonly onUserInputRequestChanged?: (threadId: ThreadId) => void;
   readonly onThreadProjectionUpdated?: (
     threadId: ThreadId,
     snapshot: { readonly snapshotSequence: number; readonly projection: unknown },
@@ -1437,6 +1437,7 @@ export async function emitCloudUserInputQuestion(
   );
   await broadcastThreadUpdate(ctx, input.threadId);
   await broadcastShellUpdate(ctx);
+  ctx.onUserInputRequestChanged?.(input.threadId);
 }
 
 /** Resolves or marks inactive a pending Orchestration V2 `user_input` request on a cloud thread. */
@@ -2139,6 +2140,8 @@ async function handleDispatchCommand(
         }
         ctx.onRuntimeRequestDelivered?.(requestId);
       }
+      // Last, so that a thread whose next turn begins with the answer is never told to be at rest.
+      ctx.onUserInputRequestChanged?.(threadId);
     }
     const latest = await ctx.runtime.runPromise(
       Effect.gen(function* () {

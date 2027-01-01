@@ -14,12 +14,13 @@ import {
 } from "@earendil-works/pi-schema";
 import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
+import { orchestratorMcpSavedThreadCopy } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import { deriveStableUserQuestionId } from "@t3tools/shared/questionAnswers";
 import * as Effect from "effect/Effect";
 import { userProfileStub, type AppEnv } from "../env.ts";
-import { isCloudMachineId, machineStub } from "../http/machines.ts";
+import { isCloudMachineId, machineStub, readViewableThread } from "../http/machines.ts";
 import { randomToken } from "./crypto.ts";
 import { resolveCloudWorkstreamOrgCaller } from "./cloud-pi-workstream-tools.ts";
 import type { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
@@ -956,10 +957,49 @@ export async function runDueCloudScheduledTasks(input: {
   return nextCloudScheduledTaskWake(input.sql);
 }
 
+const MAX_RESULT_CHARS = 24_000;
+const MAX_MESSAGE_CHARS = 8_000;
+/** Leaves room in a result for the thread's own fields and the indentation of its messages. */
+const MAX_MESSAGE_PAGE_CHARS = 18_000;
+
 function formatJson(value: unknown): string {
   const text = JSON.stringify(value, null, 2);
-  if (text.length <= 24_000) return text;
-  return `${text.slice(0, 24_000)}\n... [truncated ${text.length - 24_000} chars]`;
+  if (text.length <= MAX_RESULT_CHARS) return text;
+  return `${text.slice(0, MAX_RESULT_CHARS)}\n... [truncated ${text.length - MAX_RESULT_CHARS} chars]`;
+}
+
+/**
+ * The newest messages before `beforePosition`, oldest first, that fit a tool result uncut.
+ * `earlierPosition` is the `beforePosition` of the page before this one.
+ */
+function messagePage(
+  messages: ReadonlyArray<{
+    readonly id: string;
+    readonly role: string;
+    readonly text: string;
+    readonly createdAt: string | number;
+  }>,
+  limit: number,
+  beforePosition = messages.length,
+) {
+  const end = Math.min(beforePosition, messages.length);
+  const page = [];
+  let size = 0;
+  let start = end;
+  for (; start > 0 && page.length < limit; start -= 1) {
+    const { id, role, text, createdAt } = messages[start - 1]!;
+    const message = {
+      id,
+      role,
+      text: text.slice(0, MAX_MESSAGE_CHARS),
+      ...(text.length > MAX_MESSAGE_CHARS ? { textTruncated: true } : {}),
+      createdAt,
+    };
+    size += JSON.stringify(message, null, 2).length;
+    if (size > MAX_MESSAGE_PAGE_CHARS && page.length > 0) break;
+    page.unshift(message);
+  }
+  return { ...(start > 0 ? { earlierPosition: start } : {}), messages: page };
 }
 
 async function listOwnerMachines(env: AppEnv, owner: string) {
@@ -1162,18 +1202,24 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
   const threadRead = defineTool({
     name: "t3_thread_read",
     description:
-      "Read messages or activity of a thread on this cloud environment or a linked machine (`environmentId`).",
+      "Read the newest messages of a thread on this cloud environment, a linked machine, or a teammate's machine if it is shared with you (`environmentId`). Threads elsewhere come from a saved copy: `savedCopy` says how recent it is and whether it is partial.",
     replay: "safe",
     parameters: obj({
       threadId: str({ description: "Thread ID to read." }),
-      environmentId: opt(str({ description: "Optional linked environment ID." })),
+      environmentId: opt(str({ description: "The thread's environment ID, when not this one." })),
       limit: opt(int({ minimum: 1, maximum: 100 })),
+      beforePosition: opt(
+        int({
+          minimum: 0,
+          description: "Read the messages before this: pass a result's `earlierPosition`.",
+        }),
+      ),
     }),
     execute: (args, api) =>
       runTool(
         "t3_thread_read",
         args,
-        async () => {
+        async (conversationId) => {
           const info = requireMachine();
           const targetEnvId = args.environmentId?.trim() || info.environmentId;
           const limit = Math.min(args.limit ?? 30, 100);
@@ -1187,10 +1233,10 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               }),
             );
             if (!proj) throw new Error(`Thread ${args.threadId} not found.`);
-            const messages = proj.messages.slice(-limit).map((m) => ({
+            const messages = proj.messages.map((m) => ({
               id: String(m.id),
               role: m.role,
-              text: m.text.slice(0, 8000),
+              text: m.text,
               createdAt: m.createdAt.epochMilliseconds,
             }));
             return {
@@ -1198,39 +1244,43 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               environmentId: info.environmentId,
               title: proj.thread.title,
               link: `t3-thread://v2/${info.environmentId}/${args.threadId}`,
-              messages,
+              ...messagePage(messages, limit, args.beforePosition),
             };
           }
 
-          const machines = await listOwnerMachines(host.env, info.owner);
-          const remote = machines.find((m) => m.environmentId === targetEnvId);
-          if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
-          const raw = await machineStub(host.env, remote.machineId).history(
-            info.owner,
-            `thread:${args.threadId}`,
+          const { org, viewer } = await resolveCloudWorkstreamOrgCaller(host, conversationId);
+          const source = await readViewableThread(
+            host.env,
+            org,
+            viewer,
+            args.threadId,
+            targetEnvId,
           );
-          if (!raw) throw new Error(`Thread ${args.threadId} not found on ${targetEnvId}.`);
-          const parsedRaw = JSON.parse(new TextDecoder().decode(raw)) as {
-            projection?: {
-              thread?: { title?: string };
-              messages?: Array<{ id?: string; role?: string; text?: string; createdAt?: string }>;
+          if (!source) throw new Error(`Thread ${args.threadId} not found on ${targetEnvId}.`);
+          const saved = JSON.parse(new TextDecoder().decode(source.snapshot)) as {
+            readonly projection: {
+              readonly thread: { readonly title: string };
+              readonly messages: ReadonlyArray<{
+                readonly id: string;
+                readonly role: string;
+                readonly text: string;
+                readonly createdAt: string;
+              }>;
+              readonly updatedAt: string;
             };
-            thread?: { title?: string };
-            messages?: Array<{ id?: string; role?: string; text?: string; createdAt?: string }>;
+            readonly hasMoreHistory?: boolean;
           };
-          const parsed = parsedRaw.projection ?? parsedRaw;
-          const messages = (parsed.messages ?? []).slice(-limit).map((m) => ({
-            id: m.id ?? "",
-            role: m.role ?? "unknown",
-            text: (m.text ?? "").slice(0, 8000),
-            createdAt: m.createdAt ?? null,
-          }));
+          const { thread, messages, updatedAt } = saved.projection;
           return {
             threadId: args.threadId,
             environmentId: targetEnvId,
-            title: parsed.thread?.title ?? "",
+            title: thread.title,
             link: `t3-thread://v2/${targetEnvId}/${args.threadId}`,
-            messages,
+            savedCopy: orchestratorMcpSavedThreadCopy({
+              partial: saved.hasMoreHistory === true,
+              asOf: updatedAt,
+            }),
+            ...messagePage(messages, limit, args.beforePosition),
           };
         },
         { conversationId: api?.conversationId },
@@ -1827,6 +1877,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               action: "resolve",
               answers: args.selections as ProviderUserInputAnswers,
             });
+            rpcCtx.onUserInputRequestChanged?.(ThreadId.make(threadId));
           }
           return { ok: true, questionId, status: "assumed", selections: args.selections };
         },

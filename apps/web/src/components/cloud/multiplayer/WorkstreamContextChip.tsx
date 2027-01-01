@@ -437,15 +437,6 @@ export function WorkstreamChipHoverCard(props: { readonly workstream: Workstream
           </div>
         ) : null}
       </div>
-    ) : summary.focusNote ? (
-      <div className="border-t border-border/60 pt-2 pl-0.5">
-        <p
-          dir={textDirection(summary.focusNote)}
-          className="line-clamp-2 wrap-break-word text-2xs leading-relaxed text-muted-foreground"
-        >
-          {summary.focusNote}
-        </p>
-      </div>
     ) : null;
 
   return (

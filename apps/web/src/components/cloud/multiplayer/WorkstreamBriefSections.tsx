@@ -1,18 +1,15 @@
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   buildWorkstreamHomeData,
   type WorkstreamHomeData,
+  type WorkstreamHomeEntry,
   type WorkstreamHomeSectionFilter,
 } from "@t3tools/client-runtime/workstreams";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import {
   formatWorkstreamHandoff,
   type BriefLine,
   type WorkstreamPullRequest,
 } from "@t3tools/shared/workstreamBrief";
-import { Link } from "@tanstack/react-router";
-import { part, plural, T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT } from "gt-react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -21,42 +18,33 @@ import {
   CircleCheckIcon,
   CircleDotIcon,
   ClipboardCopyIcon,
-  GitBranchIcon,
   HandIcon,
-  LockIcon,
+  ListTodoIcon,
   MessageSquareIcon,
-  UnlinkIcon,
 } from "lucide-react";
-import { useContext, useState, type MouseEvent, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
-import { pullRequestLinkPanelTarget, useOpenPrLink } from "~/lib/openPullRequestLink";
 import { cn } from "~/lib/utils";
-import {
-  selectActiveRightPanelSurface,
-  useRightPanelStore,
-  type PullRequestSurface,
-} from "~/rightPanelStore";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 import { textDirection } from "~/textDirection";
-import { preloadPullRequestDetailPanel } from "../../chat/rightPanelSurfacePreload";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
 import { PullRequestOpenThreadButton } from "../../pullRequest/PullRequestOpenThreadButton";
-import {
-  PullRequestReviewDecisionGlyph,
-  PullRequestStateGlyph,
-  pullRequestChecksStatePresentation,
-} from "../../pullRequest/pullRequestPresentation";
+import { PullRequestReviewDecisionGlyph } from "../../pullRequest/pullRequestPresentation";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
-import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import type {
   WorkstreamItemRecord,
   WorkstreamLinkedThread,
   WorkstreamSummary,
 } from "./multiplayerApi";
+import { useWorkstreamPullRequest } from "./useWorkstreamPullRequest";
+import { WorkstreamItemTitle } from "./WorkstreamItemTitle";
 import { RichText } from "../../RichText";
-import { WorkstreamPanelRefContext } from "./workstreamPanelRef";
+import {
+  WorkstreamPullRequestChecks,
+  WorkstreamPullRequestGlyph,
+} from "./WorkstreamPullRequestGlyphs";
+import { WorkstreamThreadRow } from "./WorkstreamThreadRow";
 
 function CollapsibleWorkstreamSection({
   heading,
@@ -106,395 +94,145 @@ function CollapsibleWorkstreamSection({
   );
 }
 
-function ThreadStatusBadge({ status }: { readonly status: WorkstreamThreadStatus }) {
-  switch (status) {
-    case "idle":
-      return null;
-    case "working":
-      return (
-        <Badge variant="info" size="sm">
-          <T>Working</T>
-        </Badge>
-      );
-    case "needs-user":
-      return (
-        <Badge variant="warning" size="sm">
-          <T>Waiting for an answer</T>
-        </Badge>
-      );
-    case "failed":
-      return (
-        <Badge variant="error" size="sm">
-          <T>Failed</T>
-        </Badge>
-      );
-    case "settled":
-      return (
-        <Badge variant="secondary" size="sm">
-          <T>Settled</T>
-        </Badge>
-      );
-    case "archived":
-      return (
-        <Badge variant="secondary" size="sm">
-          <T>Archived</T>
-        </Badge>
-      );
-    case "moved":
-      return (
-        <Badge variant="secondary" size="sm">
-          <T>Moved</T>
-        </Badge>
-      );
-    case "deleted":
-      return (
-        <Badge variant="secondary" size="sm">
-          <T>Deleted</T>
-        </Badge>
-      );
-  }
-}
-
-function useReasonText() {
+function useItemReasonText() {
   const gt = useGT();
-  return ({ reason, detail, person }: BriefLine): string | null => {
+  return ({ reason, person }: BriefLine): string | null => {
     switch (reason) {
-      case "finished":
-      case "blocked":
-        return null;
-      case "working":
-        return gt`Working now`;
-      case "paused":
-        return gt`Stopped with more to do`;
       case "claimed":
         return person === null ? null : gt`${{ person }} has it`;
-      case "failed":
-        return gt`Last turn failed`;
       case "check-failing":
         return gt`Check fails`;
-      case "waits-for-owner":
-        return person === null ? gt`Waits for its owner` : gt`Waits for ${{ person }}`;
-      case "asks-you":
-        return detail === null ? gt`Waits for your answer` : null;
       case "in-review":
         return gt`Ready for review`;
+      default:
+        // The detail says it, or the reason is one of a thread, which shows a badge instead.
+        return null;
     }
   };
 }
 
+/** A task or check people filed, which has no thread of its own to show. */
+function ItemRow({
+  line,
+  workstreamId,
+}: {
+  readonly line: BriefLine;
+  readonly workstreamId: string;
+}) {
+  const reason = useItemReasonText()(line);
+  const { detail } = line;
+  return (
+    <li className="flex gap-2 px-3 py-2 text-xs">
+      <ListTodoIcon aria-hidden className="mt-px size-3.5 shrink-0 text-muted-foreground" />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <WorkstreamItemTitle
+            line={line}
+            workstreamId={workstreamId}
+            className="min-w-0 truncate"
+          />
+          {reason === null ? null : (
+            <span className="shrink-0 text-2xs text-muted-foreground">{reason}</span>
+          )}
+        </div>
+        {detail === null ? null : (
+          <RichText
+            text={detail}
+            className="max-w-3xl text-xs leading-relaxed text-muted-foreground"
+          />
+        )}
+      </div>
+    </li>
+  );
+}
+
 interface ThreadRowActions {
-  readonly threadsById: ReadonlyMap<string, WorkstreamLinkedThread>;
+  readonly expandedThreadIds: ReadonlySet<string>;
+  readonly onToggleThread: (threadId: string) => void;
   readonly canUnlinkThread: (thread: WorkstreamLinkedThread) => boolean;
   readonly unlinkingThreadId: string | null;
   readonly onUnlinkThread: (threadId: string) => void;
 }
 
-/** Opens what the line is about: its thread, or its task in the Tasks tab. */
-function BriefLineTitle({
-  line: { source, title, reason },
-  workstreamId,
-  environmentId,
-}: {
-  readonly line: BriefLine;
-  readonly workstreamId: string;
-  readonly environmentId: string | undefined;
-}) {
-  const dir = textDirection(title);
-  if (source.type === "thread") {
-    return environmentId === undefined ? (
-      <span className="min-w-0 truncate text-foreground" dir={dir}>
-        {title}
-      </span>
-    ) : (
-      <Link
-        to="/$environmentId/$threadId"
-        params={{ environmentId, threadId: source.threadId }}
-        className="min-w-0 truncate text-foreground hover:underline"
-        dir={dir}
-      >
-        {title}
-      </Link>
-    );
-  }
-  // No tab lists checks, so there is nowhere to take the reader.
-  if (reason === "check-failing") {
-    return (
-      <span className="min-w-0 truncate text-foreground" dir={dir}>
-        <RichText text={title} inline />
-      </span>
-    );
-  }
-  return (
-    <Link
-      to="/workstreams/$workstreamId"
-      params={{ workstreamId }}
-      search={{ item: source.itemId }}
-      // Like the tabs, this moves within the page, so Back still leaves it.
-      replace
-      className="min-w-0 truncate text-foreground hover:underline"
-      dir={dir}
-    >
-      <RichText text={title} inline inert />
-    </Link>
-  );
-}
-
-function BriefLineList({
-  workstreamId,
-  lines,
-  environmentIds,
-  threadActions,
-}: {
-  readonly workstreamId: string;
-  readonly lines: ReadonlyArray<BriefLine>;
-  readonly environmentIds: ReadonlyMap<string, string>;
-  readonly threadActions?: ThreadRowActions;
-}) {
-  const gt = useGT();
-  const reasonText = useReasonText();
-  return (
-    <ul className="flex flex-col gap-1.5 ps-5 text-xs">
-      {lines.map((line) => {
-        const { source, detail } = line;
-        const threadId = source.type === "thread" ? source.threadId : null;
-        const environmentId = threadId === null ? undefined : environmentIds.get(threadId);
-        const linkedThread =
-          threadId === null || threadActions === undefined
-            ? undefined
-            : threadActions.threadsById.get(threadId);
-        const canUnlink =
-          linkedThread !== undefined &&
-          threadActions !== undefined &&
-          threadActions.canUnlinkThread(linkedThread);
-        const reason = reasonText(line);
-        return (
-          <li key={`${source.type === "thread" ? source.threadId : source.itemId}:${line.reason}`}>
-            <div className="flex min-w-0 items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                <BriefLineTitle
-                  line={line}
-                  workstreamId={workstreamId}
-                  environmentId={environmentId}
-                />
-                {linkedThread?.accessMode === "private" ? (
-                  <Badge variant="outline" size="sm">
-                    <LockIcon />
-                    <T>Private</T>
-                  </Badge>
-                ) : null}
-                {linkedThread?.branch ? (
-                  <Badge variant="outline" size="sm">
-                    <GitBranchIcon />
-                    <span dir="ltr" className="max-w-40 truncate sm:max-w-64">
-                      {linkedThread.branch}
-                    </span>
-                  </Badge>
-                ) : null}
-                {line.reason === "finished" &&
-                linkedThread?.report &&
-                linkedThread.report.status !== "settled" &&
-                linkedThread.report.status !== "idle" ? (
-                  <ThreadStatusBadge status={linkedThread.report.status} />
-                ) : null}
-                {reason === null ? null : (
-                  <span className="shrink-0 text-2xs text-muted-foreground">{reason}</span>
-                )}
-              </div>
-              {canUnlink && threadId !== null && threadActions !== undefined ? (
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  disabled={threadActions.unlinkingThreadId === threadId}
-                  aria-label={gt`Unlink thread`}
-                  onClick={() => threadActions.onUnlinkThread(threadId)}
-                >
-                  <UnlinkIcon />
-                </Button>
-              ) : null}
-            </div>
-            {detail === null ? null : (
-              <RichText text={detail} className="text-xs leading-relaxed text-muted-foreground" />
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function BriefLines({
+function SummaryGroup({
   workstreamId,
   label,
   icon,
-  lines,
-  environmentIds,
+  entries,
   threadActions,
+  collapse,
 }: {
   readonly workstreamId: string;
   readonly label: ReactNode;
   readonly icon: ReactNode;
-  readonly lines: ReadonlyArray<BriefLine>;
-  readonly environmentIds: ReadonlyMap<string, string>;
+  readonly entries: ReadonlyArray<WorkstreamHomeEntry>;
   readonly threadActions: ThreadRowActions;
-}) {
-  if (lines.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <h3 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-        {icon}
-        {label}
-      </h3>
-      <BriefLineList
-        workstreamId={workstreamId}
-        lines={lines}
-        environmentIds={environmentIds}
-        threadActions={threadActions}
-      />
-    </div>
-  );
-}
-
-function OtherLinkedThreads({
-  label,
-  threads,
-  canUnlinkThread,
-  unlinkingThreadId,
-  onUnlinkThread,
-}: {
-  readonly label: ReactNode;
-  readonly threads: ReadonlyArray<WorkstreamLinkedThread>;
-  readonly canUnlinkThread: (thread: WorkstreamLinkedThread) => boolean;
-  readonly unlinkingThreadId: string | null;
-  readonly onUnlinkThread: (threadId: string) => void;
-}) {
-  const gt = useGT();
-  if (threads.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <MessageSquareIcon aria-hidden className="size-3.5" />
-        {label}
-      </h3>
-      <ul className="flex flex-col gap-1.5 ps-5 text-xs">
-        {threads.map((thread) => {
-          const canOpen = thread.myRole !== "none";
-          const title = canOpen ? thread.title?.trim() || thread.threadId : gt`Private thread`;
-          const canUnlink = canUnlinkThread(thread);
-          const detail = canOpen ? thread.report?.recap?.done?.trim() || null : null;
-          return (
-            <li key={thread.threadId}>
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                  {canOpen ? null : (
-                    <LockIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-                  )}
-                  {canOpen && thread.environmentId ? (
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{ environmentId: thread.environmentId, threadId: thread.threadId }}
-                      className="min-w-0 truncate text-foreground hover:underline"
-                      dir={textDirection(title)}
-                    >
-                      {title}
-                    </Link>
-                  ) : (
-                    <span className="min-w-0 truncate text-foreground" dir={textDirection(title)}>
-                      {title}
-                    </span>
-                  )}
-                  {canOpen && thread.accessMode === "private" ? (
-                    <Badge variant="outline" size="sm">
-                      <LockIcon />
-                      <T>Private</T>
-                    </Badge>
-                  ) : null}
-                  {canOpen && thread.branch ? (
-                    <Badge variant="outline" size="sm">
-                      <GitBranchIcon />
-                      <span dir="ltr" className="max-w-40 truncate sm:max-w-64">
-                        {thread.branch}
-                      </span>
-                    </Badge>
-                  ) : null}
-                  {canOpen && thread.report ? (
-                    <ThreadStatusBadge status={thread.report.status} />
-                  ) : null}
-                </div>
-                {canUnlink ? (
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    disabled={unlinkingThreadId === thread.threadId}
-                    aria-label={gt`Unlink thread`}
-                    onClick={() => onUnlinkThread(thread.threadId)}
-                  >
-                    <UnlinkIcon />
-                  </Button>
-                ) : null}
-              </div>
-              {detail === null ? null : (
-                <RichText text={detail} className="text-xs leading-relaxed text-muted-foreground" />
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
-function CollapsibleDoneLines({
-  workstreamId,
-  lines,
-  environmentIds,
-  threadActions,
-  forceExpanded = false,
-}: {
-  readonly workstreamId: string;
-  readonly lines: ReadonlyArray<BriefLine>;
-  readonly environmentIds: ReadonlyMap<string, string>;
-  readonly threadActions: ThreadRowActions;
-  readonly forceExpanded?: boolean;
+  /** For a group that stays closed until someone wants it. */
+  readonly collapse?: { readonly forceExpanded: boolean } | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
+  if (entries.length === 0) return null;
+  const forceExpanded = collapse === undefined || collapse.forceExpanded;
   const isExpanded = forceExpanded || expanded;
-  if (lines.length === 0) return null;
+  const heading = (
+    <>
+      {icon}
+      {label}
+      <span className="text-2xs font-normal text-muted-foreground tabular-nums">
+        {entries.length}
+      </span>
+    </>
+  );
   return (
-    <div className="flex flex-col gap-1.5">
-      <button
-        type="button"
-        disabled={forceExpanded}
-        aria-expanded={isExpanded}
-        data-workstream-summary-done-toggle="true"
-        onClick={() => {
-          if (forceExpanded) return;
-          setExpanded((value) => !value);
-        }}
-        className={cn(
-          "flex w-fit items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors",
-          !forceExpanded && "cursor-pointer hover:text-foreground",
-        )}
-      >
-        <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />
-        <T>Done</T>
-        <span className="text-2xs tabular-nums">{lines.length}</span>
-        {forceExpanded ? null : isExpanded ? (
-          <ChevronDownIcon aria-hidden className="size-3.5" />
+    <section className="border-t border-border first:border-t-0">
+      <h3 className="bg-muted/40 text-xs font-medium text-foreground">
+        {collapse === undefined ? (
+          <span className="flex items-center gap-1.5 px-3 py-1.5">{heading}</span>
         ) : (
-          <ChevronRightIcon aria-hidden className="size-3.5" />
+          <button
+            type="button"
+            disabled={forceExpanded}
+            aria-expanded={isExpanded}
+            data-workstream-summary-done-toggle="true"
+            onClick={() => setExpanded((value) => !value)}
+            className="flex w-full items-center gap-1.5 px-3 py-1.5 transition-colors enabled:cursor-pointer enabled:hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            {heading}
+            {forceExpanded ? null : isExpanded ? (
+              <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
+            ) : (
+              <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+            )}
+          </button>
         )}
-      </button>
+      </h3>
       {isExpanded ? (
-        <BriefLineList
-          workstreamId={workstreamId}
-          lines={lines}
-          environmentIds={environmentIds}
-          threadActions={threadActions}
-        />
+        <ul className="divide-y divide-border/60 border-t border-border/60">
+          {entries.map((entry) => {
+            if (entry.type === "item") {
+              const { source, reason } = entry.line;
+              const id = source.type === "item" ? source.itemId : source.threadId;
+              return (
+                <ItemRow key={`${id}:${reason}`} line={entry.line} workstreamId={workstreamId} />
+              );
+            }
+            const { thread } = entry;
+            return (
+              <WorkstreamThreadRow
+                key={thread.threadId}
+                workstreamId={workstreamId}
+                entry={entry}
+                isExpanded={threadActions.expandedThreadIds.has(thread.threadId)}
+                onToggle={() => threadActions.onToggleThread(thread.threadId)}
+                canUnlink={threadActions.canUnlinkThread(thread)}
+                isUnlinking={threadActions.unlinkingThreadId === thread.threadId}
+                onUnlink={() => threadActions.onUnlinkThread(thread.threadId)}
+              />
+            );
+          })}
+        </ul>
       ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -523,26 +261,27 @@ function WorkstreamSummarySection({
     memberThreads: threads,
     visible,
     briefItems: items,
-    environmentIds,
-    threadsById,
     needsYou,
     blocked,
     inProgress,
-    doneLines,
+    done,
     otherThreads,
     hasAnySummaryContent,
     hasFiltersApplied,
     autoExpandDone,
   } = data;
-  const hasVisibleLines =
-    needsYou.length > 0 ||
-    blocked.length > 0 ||
-    inProgress.length > 0 ||
-    doneLines.length > 0 ||
-    otherThreads.length > 0;
-  const hasActiveLines = needsYou.length > 0 || blocked.length > 0 || inProgress.length > 0;
+  // Kept above the groups, so that a thread stays open when its state moves it to another one.
+  const [expandedThreadIds, setExpandedThreadIds] = useState<ReadonlySet<string>>(new Set());
+  const hasActiveEntries = needsYou.length + blocked.length + inProgress.length > 0;
+  const hasEntries = hasActiveEntries || done.length + otherThreads.length > 0;
   const threadActions: ThreadRowActions = {
-    threadsById,
+    expandedThreadIds,
+    onToggleThread: (threadId) =>
+      setExpandedThreadIds((current) => {
+        const next = new Set(current);
+        if (!next.delete(threadId)) next.add(threadId);
+        return next;
+      }),
     canUnlinkThread,
     unlinkingThreadId,
     onUnlinkThread,
@@ -583,87 +322,63 @@ function WorkstreamSummarySection({
         </>
       }
     >
-      <div className="flex flex-col gap-3.5 rounded-lg border border-border bg-card p-4">
+      <div className="overflow-hidden rounded-lg border border-border bg-card">
         {quickThreadComposer}
-        {!hasVisibleLines ? (
-          hasFiltersApplied ? (
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>
-                <T>No summary items match the current search or filters.</T>
-              </span>
-              {onClearFilters ? (
-                <Button type="button" size="xs" variant="ghost-muted" onClick={onClearFilters}>
-                  <T>Clear filters</T>
-                </Button>
-              ) : null}
-            </div>
-          ) : threads.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              <T>No threads linked to this workstream yet.</T>
-            </p>
-          ) : null
+        {hasEntries ? null : hasFiltersApplied ? (
+          <div className="flex items-center justify-between gap-2 border-t border-border p-3 text-xs text-muted-foreground first:border-t-0">
+            <span>
+              <T>No summary items match the current search or filters.</T>
+            </span>
+            {onClearFilters ? (
+              <Button type="button" size="xs" variant="ghost-muted" onClick={onClearFilters}>
+                <T>Clear filters</T>
+              </Button>
+            ) : null}
+          </div>
+        ) : threads.length === 0 ? (
+          <p className="border-t border-border p-3 text-xs text-muted-foreground first:border-t-0">
+            <T>No threads linked to this workstream yet.</T>
+          </p>
         ) : null}
-        <BriefLines
+        <SummaryGroup
           workstreamId={workstream.id}
           label={<T>Needs you</T>}
           icon={<HandIcon aria-hidden className="size-3.5 text-warning-foreground" />}
-          lines={needsYou}
-          environmentIds={environmentIds}
+          entries={needsYou}
           threadActions={threadActions}
         />
-        <BriefLines
+        <SummaryGroup
           workstreamId={workstream.id}
           label={<T>Blocked</T>}
           icon={<CircleAlertIcon aria-hidden className="size-3.5 text-destructive" />}
-          lines={blocked}
-          environmentIds={environmentIds}
+          entries={blocked}
           threadActions={threadActions}
         />
-        <BriefLines
+        <SummaryGroup
           workstreamId={workstream.id}
           label={<T>In progress</T>}
           icon={<CircleDotIcon aria-hidden className="size-3.5 text-info-foreground" />}
-          lines={inProgress}
-          environmentIds={environmentIds}
+          entries={inProgress}
           threadActions={threadActions}
         />
-        <OtherLinkedThreads
-          label={hasActiveLines ? <T>Other threads</T> : <T>Threads</T>}
-          threads={otherThreads}
-          canUnlinkThread={canUnlinkThread}
-          unlinkingThreadId={unlinkingThreadId}
-          onUnlinkThread={onUnlinkThread}
+        <SummaryGroup
+          workstreamId={workstream.id}
+          label={hasActiveEntries ? <T>Other threads</T> : <T>Threads</T>}
+          icon={<MessageSquareIcon aria-hidden className="size-3.5 text-muted-foreground" />}
+          entries={otherThreads}
+          threadActions={threadActions}
         />
-        <CollapsibleDoneLines
+        <SummaryGroup
           key={workstream.id}
           workstreamId={workstream.id}
-          lines={doneLines}
-          environmentIds={environmentIds}
+          label={<T>Done</T>}
+          icon={<CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />}
+          entries={done}
           threadActions={threadActions}
-          forceExpanded={autoExpandDone}
+          collapse={{ forceExpanded: autoExpandDone }}
         />
       </div>
     </CollapsibleWorkstreamSection>
-  );
-}
-
-function matchesPullRequestSurface(
-  surface: PullRequestSurface,
-  pullRequest: Pick<WorkstreamPullRequest, "url" | "repository" | "number">,
-): boolean {
-  if (surface.url === pullRequest.url) return true;
-  if (
-    surface.number !== pullRequest.number ||
-    surface.repository.toLowerCase() !== pullRequest.repository.toLowerCase()
-  ) {
-    return false;
-  }
-  const link = sourceControlClients.parseChangeRequestUrl(pullRequest.url)?.link;
-  const pullRequestHost = (link?.authority ?? link?.host)?.toLowerCase();
-  return (
-    surface.host === undefined ||
-    pullRequestHost === undefined ||
-    surface.host.toLowerCase() === pullRequestHost
   );
 }
 
@@ -674,41 +389,16 @@ function PullRequestRow({
   readonly pullRequest: WorkstreamPullRequest;
   readonly environmentIds: ReadonlyMap<string, string>;
 }) {
-  const m = useMessages();
-  const panelRef = useContext(WorkstreamPanelRefContext);
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const openPrLink = useOpenPrLink(undefined, panelRef ?? undefined);
-  const { url, repository, number, title, state, isDraft, review, threads } = pullRequest;
+  const { url, repository, number, title, state, review, threads } = pullRequest;
   const reference = `${repository}#${number}`;
-  const isActive = useRightPanelStore((store) => {
-    const surface = selectActiveRightPanelSurface(store.byThreadKey, panelRef);
-    return surface?.kind === "pull-request" && matchesPullRequestSurface(surface, pullRequest);
-  });
-  const checks =
-    state === "open" && pullRequest.checks !== null
-      ? pullRequestChecksStatePresentation(pullRequest.checks, m)
-      : null;
   const explicitThreads = threads.flatMap((thread) => {
     const environmentId = environmentIds.get(thread.threadId);
     return environmentId ? [{ environmentId, threadId: thread.threadId, title: thread.title }] : [];
   });
-  const handleOpenPullRequest = (event: MouseEvent<HTMLAnchorElement>) => {
-    // Prefer a linked thread's own environment when it is connected with this repository;
-    // otherwise leave environment unset so teammates' PRs resolve through the viewer's client.
-    const preferredEnvironmentId = explicitThreads
-      .map((thread) => EnvironmentId.make(thread.environmentId))
-      .find(
-        (environmentId) =>
-          pullRequestLinkPanelTarget({
-            url,
-            environmentId,
-            projectId: undefined,
-            primaryEnvironmentId,
-            lendHostProject: false,
-          }) !== null,
-      );
-    openPrLink(event, url, undefined, preferredEnvironmentId);
-  };
+  const { isActive, linkProps } = useWorkstreamPullRequest(
+    pullRequest,
+    explicitThreads.map(({ environmentId }) => environmentId),
+  );
   return (
     <li
       className={cn(
@@ -717,23 +407,10 @@ function PullRequestRow({
       )}
     >
       <a
-        href={url}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-current={isActive ? "true" : undefined}
-        onPointerEnter={preloadPullRequestDetailPanel}
-        onFocus={preloadPullRequestDetailPanel}
-        onClick={handleOpenPullRequest}
+        {...linkProps}
         className="group flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        {state === null ? (
-          <PullRequestGlyph.pullRequest
-            aria-hidden
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-        ) : (
-          <PullRequestStateGlyph state={state} isDraft={isDraft} />
-        )}
+        <WorkstreamPullRequestGlyph pullRequest={pullRequest} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span
             className="min-w-0 truncate font-medium text-foreground group-hover:underline"
@@ -754,18 +431,7 @@ function PullRequestRow({
           <PullRequestReviewDecisionGlyph decision={review} labeled />
         </span>
       ) : null}
-      {checks ? (
-        <SharedTooltipTrigger
-          render={<span className="inline-flex shrink-0" />}
-          label={checks.label}
-        >
-          <checks.Icon
-            role="img"
-            aria-label={checks.label}
-            className={cn("size-3.5", checks.toneClassName)}
-          />
-        </SharedTooltipTrigger>
-      ) : null}
+      <WorkstreamPullRequestChecks pullRequest={pullRequest} />
       <PullRequestOpenThreadButton
         threads={explicitThreads}
         target={{ url, repository, number }}

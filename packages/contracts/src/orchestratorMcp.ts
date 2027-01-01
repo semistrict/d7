@@ -764,6 +764,31 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
+/**
+ * Marks a read answered from the copy Dockyard 7 keeps of a thread, because the thread's machine
+ * could not be read. `partial`: the thread has older items the copy does not hold. `asOf`: the last
+ * change in the copy.
+ */
+export const OrchestratorMcpSavedThreadCopy = Schema.Struct({
+  partial: Schema.Boolean,
+  asOf: IsoDateTime,
+  note: Schema.String,
+});
+export type OrchestratorMcpSavedThreadCopy = typeof OrchestratorMcpSavedThreadCopy.Type;
+
+export const orchestratorMcpSavedThreadCopy = ({
+  partial,
+  asOf,
+}: Pick<OrchestratorMcpSavedThreadCopy, "partial" | "asOf">): OrchestratorMcpSavedThreadCopy => ({
+  partial,
+  asOf,
+  note: `${
+    partial
+      ? "PARTIAL saved copy: only the newest part of this thread. Its older items are only on its machine."
+      : "Saved copy of this thread, complete up to its last change."
+  } Dockyard 7 saved it; the thread's machine could not be read directly. Anything after ${asOf} may be missing, and a run shown as running may have ended. Positions count from the start of this copy, so never mix them with positions from a live read.`,
+});
+
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
@@ -774,6 +799,8 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
   /** How to read the rest of cut-off items; present only when an item has `textTruncated`. */
   note: Schema.optional(Schema.String),
+  /** Absent from a live read. */
+  savedCopy: Schema.optional(OrchestratorMcpSavedThreadCopy),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
@@ -799,7 +826,7 @@ export type OrchestratorMcpThreadReadItem = typeof OrchestratorMcpThreadReadItem
 /**
  * What `t3_thread_read` returns. Clients outside a thread (the CLI, linked environments on other
  * versions) get every `OrchestratorMcpThreadReadResult` field. An agent's items are short, and its
- * later pages only identify the thread.
+ * later pages only identify the thread. A `savedCopy` has only the thread fields the copy can vouch for.
  */
 export const OrchestratorMcpThreadReadPage = Schema.Struct({
   ...OrchestratorMcpThreadReadResult.fields,

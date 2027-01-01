@@ -524,16 +524,14 @@ describe("deriveWorkstreamHoverSummary", () => {
       state: "watching",
       ownerDisplayName: "Ramon",
       queuedEvents: 0,
-      currentFocus: null,
     });
     expect(summary.highlights.map((item) => item.title)).toEqual([
       "Add eBPF BTF/JIT bridge",
       "Making better use of Falsim",
     ]);
-    expect(summary.focusNote).toBeNull();
   });
 
-  it("compacts same-owner multi-repo lists and surfaces coordinator focus when active with no running items", () => {
+  it("compacts same-owner multi-repo lists", () => {
     const workstream: WorkstreamSummary = {
       id: "ws_sec",
       title: "Security Minder",
@@ -563,14 +561,6 @@ describe("deriveWorkstreamHoverSummary", () => {
         assignedAt: 1000,
         leaseState: "active",
         unreadEventCount: 18,
-        checkpoint: {
-          summary: "19 findings filed.",
-          currentFocus: "Watching for task claims and fix evidence across 19 open High findings.",
-          nextSteps: [],
-          openQuestions: [],
-          updatedAt: 1000,
-          updatedByThreadId: "t_sec",
-        },
       },
     };
 
@@ -586,9 +576,6 @@ describe("deriveWorkstreamHoverSummary", () => {
       inReview: 0,
       ready: 19,
     });
-    expect(summary.focusNote).toBe(
-      "Watching for task claims and fix evidence across 19 open High findings.",
-    );
     expect(summary.isEmpty).toBe(false);
   });
 
@@ -668,7 +655,7 @@ describe("deriveWorkstreamHoverSummary", () => {
     expect(summary.highlightsOverflowCount).toBe(2);
   });
 
-  it("marks a blank workstream as empty and hides focusNote on completed workstreams", () => {
+  it("marks a blank workstream as empty", () => {
     const empty = deriveWorkstreamHoverSummary({
       workstream: {
         id: "ws_empty",
@@ -680,36 +667,6 @@ describe("deriveWorkstreamHoverSummary", () => {
       },
     });
     expect(empty.isEmpty).toBe(true);
-
-    const completed = deriveWorkstreamHoverSummary({
-      workstream: {
-        id: "ws_done",
-        title: "Done stream",
-        goal: "Shipped it.",
-        status: "completed",
-        teamId: null,
-        teamSlug: null,
-        coordinator: {
-          avatarSeed: "workstream-coordinator:ws_done",
-          threadId: "t_done",
-          environmentId: "env_1",
-          ownerUserId: "u1",
-          ownerDisplayName: "Ramon",
-          ownerAvatarUrl: null,
-          assignedAt: 100,
-          leaseState: "active",
-          checkpoint: {
-            summary: "Completed.",
-            currentFocus: "Complete. No further monitoring required.",
-            nextSteps: [],
-            openQuestions: [],
-            updatedAt: 100,
-            updatedByThreadId: "t_done",
-          },
-        },
-      },
-    });
-    expect(completed.focusNote).toBeNull();
   });
 
   it("excludes collaborator needs-user from reader count, requires full thread count for allSettled, and skips private coordinator shell fallback", () => {
