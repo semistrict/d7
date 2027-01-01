@@ -150,7 +150,7 @@ function makeDefaultHostRunnerSpawner(input: {
         "start",
         "--host-id",
         spec.hostId,
-        "--cloud-url",
+        "--cloud",
         spec.cloudOrigin,
         ...workspaceArgs,
       ];

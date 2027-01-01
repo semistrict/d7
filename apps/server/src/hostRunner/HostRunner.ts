@@ -83,6 +83,8 @@ export interface HostRunnerConfig {
   readonly ptyMaxBufferBytes?: number;
   readonly mcpTimeoutMs?: number;
   readonly enableLoopback?: boolean;
+  readonly loopbackPort?: number;
+  readonly loopbackToken?: string;
   readonly loadNodePty?: NodePtyLoader;
 }
 
@@ -137,7 +139,10 @@ export class HostRunner {
       ...(config.loadNodePty !== undefined ? { loadNodePty: config.loadNodePty } : {}),
     });
     this.#loopbackServer = config.enableLoopback
-      ? new LoopbackServer((method, params) => this.#dispatchRpc(method, params))
+      ? new LoopbackServer((method, params) => this.#dispatchRpc(method, params), {
+          ...(config.loopbackPort !== undefined ? { port: config.loopbackPort } : {}),
+          ...(config.loopbackToken !== undefined ? { token: config.loopbackToken } : {}),
+        })
       : null;
   }
 

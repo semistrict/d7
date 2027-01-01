@@ -52,15 +52,22 @@ function timingSafeEqual(a: string, b: string): boolean {
  * Allows a thin same-machine Electron shell to invoke low-latency `fs.*`, `git.*`, `pty.*`,
  * and `host.discoverProviders` RPCs without round-tripping through Cloudflare.
  */
+export interface LoopbackServerOptions {
+  readonly port?: number;
+  readonly token?: string;
+}
+
 export class LoopbackServer {
   readonly #dispatch: LoopbackRpcDispatcher;
+  readonly #port: number;
   readonly #token: string;
   #server: NodeHttp.Server | null = null;
   #url: string | null = null;
 
-  constructor(dispatch: LoopbackRpcDispatcher) {
+  constructor(dispatch: LoopbackRpcDispatcher, options?: LoopbackServerOptions) {
     this.#dispatch = dispatch;
-    this.#token = NodeCrypto.randomBytes(32).toString("base64url");
+    this.#port = options?.port ?? 0;
+    this.#token = options?.token?.trim() || NodeCrypto.randomBytes(32).toString("base64url");
   }
 
   get url(): string | null {
@@ -81,7 +88,7 @@ export class LoopbackServer {
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => resolve());
+      server.listen(this.#port, "127.0.0.1", () => resolve());
     });
     const address = server.address();
     if (!address || typeof address === "string") {

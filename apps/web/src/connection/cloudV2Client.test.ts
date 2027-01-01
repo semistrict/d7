@@ -83,4 +83,56 @@ describe("CloudV2Client", () => {
       "https://semistrict.d7.semistrict.com/api/dockyard/v2/shell/threads?q=thin+shell&includeArchived=true",
     ]);
   });
+
+  it("wires CloudV2Client.fromDesktopBridge directly to desktopBridge.cloudShell.getState()", async () => {
+    const fetchImpl: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return Response.json({
+        ok: true,
+        result: { viaUrl: url },
+      });
+    };
+
+    const client = CloudV2Client.fromDesktopBridge({
+      cloudOrigin: "https://semistrict.d7.semistrict.com",
+      fetchImpl,
+      bridge: {
+        cloudShell: {
+          getState: async () => ({
+            enabled: true,
+            cloudOrigin: "https://d7.semistrict.com",
+            runner: {
+              status: "running",
+              hostId: "macbook-thin",
+              loopbackUrl: "http://127.0.0.1:49001",
+              loopbackToken: "tok-xyz",
+              error: null,
+            },
+            legacyStateDb: {
+              exists: true,
+              path: "/Users/ramon/.d7/userdata/statev2.sqlite",
+              sizeBytes: 16_000_000_000,
+            },
+          }),
+          setEnabled: async () => {
+            throw new Error("unused");
+          },
+          configureHostRunner: async () => {
+            throw new Error("unused");
+          },
+          onStateChange: () => () => {},
+        },
+      },
+    });
+
+    const res = await client.callHostRpc<{ readonly viaUrl: string }>(
+      "macbook-thin" as HostId,
+      "git.status",
+      { workspacePath: "/repo" },
+    );
+    expect(res).toEqual({
+      via: "loopback",
+      result: { viaUrl: "http://127.0.0.1:49001/rpc" },
+    });
+  });
 });

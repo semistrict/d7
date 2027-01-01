@@ -8,6 +8,7 @@ import type {
   ShellProjectRecord,
   ShellThreadHeader,
 } from "@t3tools/contracts/hostRunner";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 
 export interface LocalHostRunnerFastPath {
   readonly hostId: string;
@@ -45,6 +46,37 @@ export class CloudV2Client {
     this.#cloudOrigin = options.cloudOrigin.replace(/\/+$/g, "");
     this.#fetch = options.fetchImpl ?? globalThis.fetch;
     this.#resolveFastPath = options.resolveFastPath ?? (async () => null);
+  }
+
+  static fromDesktopBridge(options: {
+    readonly cloudOrigin: string;
+    readonly bridge?: Pick<DesktopBridge, "cloudShell"> | undefined;
+    readonly fetchImpl?: typeof globalThis.fetch;
+  }): CloudV2Client {
+    const resolveBridge = () =>
+      options.bridge ?? (typeof window !== "undefined" ? window.desktopBridge : undefined);
+    return new CloudV2Client({
+      cloudOrigin: options.cloudOrigin,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      resolveFastPath: async () => {
+        const cloudShell = resolveBridge()?.cloudShell;
+        if (!cloudShell) return null;
+        const state = await cloudShell.getState();
+        if (
+          state.runner.status === "running" &&
+          state.runner.hostId &&
+          state.runner.loopbackUrl &&
+          state.runner.loopbackToken
+        ) {
+          return {
+            hostId: state.runner.hostId,
+            loopbackUrl: state.runner.loopbackUrl,
+            loopbackToken: state.runner.loopbackToken,
+          };
+        }
+        return null;
+      },
+    });
   }
 
   async listShell(options?: {
