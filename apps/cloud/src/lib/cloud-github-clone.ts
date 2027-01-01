@@ -10,7 +10,7 @@ import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import * as Option from "effect/Option";
 
 import type { DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop.ts";
-import { userProfileStub, type AppEnv, type LinuxVmDoStub } from "../env.ts";
+import { userProfileStub, type AppEnv } from "../env.ts";
 
 export const CLOUD_WORKSPACE_BASE_DIR = "/home/agent/workspace";
 
@@ -471,87 +471,55 @@ export async function listCloudGitHubBranches(
   }
 }
 
-function redactSecret(text: string, token: string | null): string {
-  let out = withoutRemoteUrlCredentials(text);
-  if (token) {
-    out = out.replaceAll(token, "[redacted]");
-    const basic = btoa(`x-access-token:${token}`);
-    out = out.replaceAll(basic, "[redacted]");
-  }
-  return out;
+const CLONE_TIMEOUT_MS = 10 * 60_000;
+
+/** The owner's GitHub token for git in the guest, for repositories that are projects of this machine. */
+export async function readProjectGitHubToken(
+  env: AppEnv,
+  ownerUserId: string,
+  sql: DoSqlStorage,
+  repository: string,
+): Promise<string | null> {
+  const isProject =
+    sql
+      .exec(
+        "SELECT 1 FROM d7_cloud_do_project_repos WHERE canonical_key = ? LIMIT 1",
+        `github.com/${repository.toLowerCase()}`,
+      )
+      .toArray().length > 0;
+  return isProject ? (await readOwnerGitHubToken(env, ownerUserId)).token : null;
 }
 
-function resolveGitHubApiBaseUrl(env: AppEnv): string {
-  const host = env.GITHUB_HOST?.trim().replace(/\/+$/, "");
-  if (!host || host === "https://github.com" || host === "github.com") {
-    return "https://api.github.com";
-  }
-  const normalized = host.startsWith("http") ? host : `https://${host}`;
-  return `${normalized}/api/v3`;
-}
-
-/**
- * Materializes or clones a GitHub repository over HTTPS inside the Linux 7.4 guest without
- * persisting tokens into `.git/config`, process argv, or returned error messages.
- */
+/** Clones the newest commit of a GitHub repository in the guest, from where git can fetch the others. */
 export async function cloneGitHubRepoIntoVm(input: {
   readonly vm: DoAgentToolExec;
-  readonly linuxVmStub?: LinuxVmDoStub | null;
   readonly env: AppEnv;
   readonly ownerUserId: string;
-  readonly httpsUrl: string;
+  readonly spec: ParsedGitHubRepoSpec;
   readonly destinationPath: string;
-  readonly spec?: ParsedGitHubRepoSpec;
-  readonly ref?: string | null;
-}): Promise<{ readonly detail?: string }> {
-  const { token } = await readOwnerGitHubToken(input.env, input.ownerUserId);
-
-  if (input.linuxVmStub && typeof input.linuxVmStub.materializeGitHubRepo === "function") {
-    const spec = input.spec ?? parseGitHubRepoSpec(input.httpsUrl);
-    if (!spec) {
-      throw new Error("Invalid GitHub repository URL.");
-    }
-    try {
-      const result = await input.linuxVmStub.materializeGitHubRepo({
-        owner: spec.owner,
-        repo: spec.name,
-        ...(input.ref ? { ref: input.ref } : {}),
-        destinationPath: input.destinationPath,
-        token,
-        apiBaseUrl: resolveGitHubApiBaseUrl(input.env),
-      });
-      return result.detail ? { detail: result.detail } : {};
-    } catch (err) {
-      const detail = redactSecret(err instanceof Error ? err.message : String(err), token);
-      // oxlint-disable-next-line eslint/preserve-caught-error -- drop raw error so GitHub tokens cannot leak in cause
-      throw new Error(detail || "Failed to materialize GitHub repository in Linux workspace.");
-    }
-  }
-
-  const authEnv: Record<string, string> = {
-    GIT_TERMINAL_PROMPT: "0",
-  };
-  if (token) {
-    const basic = btoa(`x-access-token:${token}`);
-    authEnv.GIT_CONFIG_COUNT = "1";
-    authEnv.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
-    authEnv.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
-  }
-
-  const parentDir = input.destinationPath.slice(0, input.destinationPath.lastIndexOf("/")) || "/";
-  await input.vm.exec("mkdir", ["-p", parentDir], { timeout: 10_000 });
+  readonly ref: string | null;
+}): Promise<void> {
   const result = await input.vm.exec(
     "git",
-    ["clone", "--", input.httpsUrl, input.destinationPath],
+    [
+      "clone",
+      "--depth=1",
+      ...(input.ref ? [`--branch=${input.ref}`] : []),
+      "--",
+      input.spec.httpsUrl,
+      input.destinationPath,
+    ],
     {
-      cwd: parentDir,
-      env: authEnv,
-      timeout: 120_000,
+      timeout: CLONE_TIMEOUT_MS,
+      githubToken: async (repository) =>
+        repository.toLowerCase() === input.spec.nameWithOwner.toLowerCase()
+          ? (await readOwnerGitHubToken(input.env, input.ownerUserId)).token
+          : null,
     },
   );
-  if ((result.exitCode ?? 1) !== 0) {
-    const detail = redactSecret((result.stderr || result.stdout || "").trim(), token);
-    throw new Error(detail || `git clone failed with exit code ${result.exitCode ?? 1}`);
+  if (result.exitCode !== 0) {
+    throw new Error(
+      (result.stderr || result.stdout).trim() || `git clone failed (exit ${result.exitCode}).`,
+    );
   }
-  return {};
 }

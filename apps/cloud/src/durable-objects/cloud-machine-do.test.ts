@@ -18,7 +18,7 @@ import {
 } from "@t3tools/shared/dpop";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PiTurn } from "@t3tools/contracts/cloudPiProcess";
-import type { AppEnv } from "../env.ts";
+import type { AppEnv, LinuxVmDoExecOptions } from "../env.ts";
 import {
   buildCloudPiServerProvider,
   createCloudPiModels,
@@ -2409,19 +2409,20 @@ describe("CloudMachineDO", () => {
         ],
       });
 
-      const execCalls: Array<{
-        cmd: string;
-        args: ReadonlyArray<string>;
-        env?: Record<string, string>;
-      }> = [];
+      const execCalls: Array<{ cmd: string; args: ReadonlyArray<string> }> = [];
+      const cloneTokens: Array<string | null | undefined> = [];
       const writeChunks: Array<string> = [];
       registerCloudMachineVmFactory(async () => ({
         exec: async (cmd, args, opts) => {
-          execCalls.push({ cmd, args, ...(opts?.env ? { env: opts.env } : {}) });
+          execCalls.push({ cmd, args });
           if (cmd === "git") {
+            cloneTokens.push(
+              await opts?.githubToken?.("semistrict/d7"),
+              await opts?.githubToken?.("semistrict/other"),
+            );
             return {
               stdout: "",
-              stderr: "fatal: auth failed for gho_cloud_secret_token",
+              stderr: "fatal: github.com answered 404 for /semistrict/d7.git",
               exitCode: 128,
             };
           }
@@ -2440,15 +2441,17 @@ describe("CloudMachineDO", () => {
         },
       );
       expect(directCloneFail?._tag).toBe("Failure");
-      expect(JSON.stringify(directCloneFail)).not.toContain("gho_cloud_secret_token");
+      expect(JSON.stringify(directCloneFail)).toContain("github.com answered 404");
       const gitCall = execCalls.find((c) => c.cmd === "git");
       expect(gitCall?.args).toEqual([
         "clone",
+        "--depth=1",
+        "--branch=main",
         "--",
         "https://github.com/semistrict/d7.git",
         "/home/agent/workspace/d7-vm",
       ]);
-      expect(gitCall?.env?.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
+      expect(cloneTokens).toEqual(["gho_cloud_secret_token", null]);
 
       // Out-of-workspace absolute destination paths are rejected rather than silently remapped.
       const outOfWorkspace = await rpcCall("clone-bad-path", WS_METHODS.projectCloneStart, {
@@ -2747,7 +2750,7 @@ describe("CloudMachineDO", () => {
     registerCloudMachineVmFactory(null);
     const ctx = createDurableObjectState();
     const writtenFiles = new Map<string, string>();
-    const materializedCalls: Array<{ owner: string; repo: string; destinationPath: string }> = [];
+    const gitTokens: Array<string | null | undefined> = [];
     let destroyedCount = 0;
 
     const turns: PiTurn[] = [];
@@ -2761,8 +2764,14 @@ describe("CloudMachineDO", () => {
         }
         return { stdout: "Linux Pi reply", stderr: "", exitCode: 0, signal: null };
       },
-      async exec(cmd: string, args: ReadonlyArray<string> = []) {
+      async exec(cmd: string, args: ReadonlyArray<string> = [], opts?: LinuxVmDoExecOptions) {
         if (cmd === "/bin/bash" && args[1] === "pwd") shellCalls.push(args[1]);
+        if (cmd === "git" || args[1] === "git fetch") {
+          gitTokens.push(
+            await opts?.githubToken?.("Semistrict/d7"),
+            await opts?.githubToken?.("semistrict/other"),
+          );
+        }
         return {
           stdout: `linux-vm-do:${cmd} ${args.join(" ")}`,
           stderr: "",
@@ -2784,27 +2793,13 @@ describe("CloudMachineDO", () => {
           truncated: false,
         };
       },
-      async materializeGitHubRepo(input: { owner: string; repo: string; destinationPath: string }) {
-        materializedCalls.push({
-          owner: input.owner,
-          repo: input.repo,
-          destinationPath: input.destinationPath,
-        });
-        return {
-          status: "skipped_too_large" as const,
-          fileCount: 0,
-          byteCount: 0,
-          skippedFiles: 0,
-          detail: "Large repository browsable via GitHub tools.",
-        };
-      },
       async flush() {},
       async status() {
         return {
           booted: true,
           cellId: "0000000000001/0000000000001",
           cladefsBacked: true,
-          diskSizeBytes: 128 * 1024 * 1024,
+          diskSizeBytes: 32 * 1024 ** 3,
           memoryMiB: 48,
         };
       },
@@ -2968,16 +2963,30 @@ describe("CloudMachineDO", () => {
         readOnly: false,
       });
 
-      // Cloning uses LINUX_VM_DO.materializeGitHubRepo and handles skipped_too_large gracefully.
-      const cloneRes = await rpcCall("c1", WS_METHODS.sourceControlCloneRepository, {
-        provider: "github",
-        repository: "semistrict/d7",
-        destinationPath: "/home/agent/workspace/d7",
+      // git in the guest gets the owner's token for the repository it clones, and then for projects only.
+      const projectId = "proj-cloned";
+      const cloneRes = await rpcCall("c1", WS_METHODS.projectCloneStart, {
+        projectId,
+        title: "d7",
+        createdAt: "2026-12-29T00:00:00.000Z",
+        remoteUrl: "https://github.com/semistrict/d7.git",
+        destinationPath: "/home/agent/workspace/cloned",
       });
       expect(cloneRes?._tag).toBe("Success");
-      expect(materializedCalls).toEqual([
-        { owner: "semistrict", repo: "d7", destinationPath: "/home/agent/workspace/d7" },
-      ]);
+      await ctx.background();
+      expect(gitTokens).toEqual(["gho_vm_token", null]);
+      await machineDo.fetch(
+        new Request(execUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `DPoP ${accessToken}`,
+            DPoP: await key.sign({ method: "POST", url: execUrl, accessToken }),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ cmd: "/bin/bash", args: ["-c", "git fetch"] }),
+        }),
+      );
+      expect(gitTokens).toEqual(["gho_vm_token", null, "gho_vm_token", null]);
 
       // Prefixed GitHub workspace tools coexist cleanly with Linux tools.
       const ghExt = createCloudPiGithubWorkspaceExtension({

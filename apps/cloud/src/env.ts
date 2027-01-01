@@ -12,6 +12,8 @@ export interface LinuxVmDoExecOptions {
   readonly env?: Record<string, string>;
   readonly timeout?: number;
   readonly input?: string | Uint8Array;
+  /** For git's requests to github.com while the command runs. The guest does not see the token. */
+  readonly githubToken?: (repository: string) => Promise<string | null>;
 }
 
 export interface LinuxVmDoExecResult {
@@ -27,27 +29,6 @@ export interface LinuxVmDoReadFileResult {
   readonly contentBase64?: string;
   readonly sizeBytes?: number;
   readonly truncated?: boolean;
-}
-
-export interface LinuxVmDoMaterializeGitHubInput {
-  readonly owner: string;
-  readonly repo: string;
-  readonly ref?: string;
-  readonly destinationPath: string;
-  readonly token?: string | null;
-  readonly apiBaseUrl?: string;
-  readonly maxFiles?: number;
-  readonly maxTotalBytes?: number;
-  readonly maxCompressedBytes?: number;
-  readonly maxUncompressedTarBytes?: number;
-}
-
-export interface LinuxVmDoMaterializeGitHubResult {
-  readonly status: "complete" | "partial" | "skipped_too_large";
-  readonly fileCount: number;
-  readonly byteCount: number;
-  readonly skippedFiles: number;
-  readonly detail?: string;
 }
 
 export interface LinuxVmDoStatus {
@@ -70,9 +51,6 @@ export interface LinuxVmDoStub {
   ): Promise<LinuxVmDoExecResult>;
   writeFile(path: string, contentBase64: string): Promise<void>;
   readFile(path: string, opts?: { readonly maxBytes?: number }): Promise<LinuxVmDoReadFileResult>;
-  materializeGitHubRepo(
-    input: LinuxVmDoMaterializeGitHubInput,
-  ): Promise<LinuxVmDoMaterializeGitHubResult>;
   flush(): Promise<void>;
   status(): Promise<LinuxVmDoStatus>;
   destroy(): Promise<void>;

@@ -89,6 +89,7 @@ import {
   normalizeCloudCloneDestinationPath,
   readCloudProjectRepoByProjectId,
   readCloudProjectRepoByWorkspaceRoot,
+  readProjectGitHubToken,
   upsertCloudProjectRepo,
   type ParsedGitHubRepoSpec,
 } from "../lib/cloud-github-clone.ts";
@@ -725,6 +726,18 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return this.env.LINUX_VM_DO.get(this.env.LINUX_VM_DO.idFromName(vmKey));
   }
 
+  /** Runs commands in the guest, whose git may read this machine's projects on GitHub. */
+  #linuxVmExec(stub: LinuxVmDoStub, piRunId?: string): DoAgentToolExec {
+    const githubToken = async (repository: string) => {
+      const owner = this.#machine?.owner;
+      return owner ? readProjectGitHubToken(this.env, owner, this.#sql, repository) : null;
+    };
+    return {
+      exec: (cmd, args, opts) =>
+        stub.exec(cmd, args, { githubToken, ...opts, ...(piRunId ? { piRunId } : {}) }),
+    };
+  }
+
   #hasVm(): boolean {
     return registeredVmFactory !== null || this.env.LINUX_VM_DO !== undefined;
   }
@@ -741,16 +754,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
     const stub = this.#linuxVmStub();
     if (stub) {
-      const p = Promise.resolve<DoAgentToolExec>({
-        exec: async (cmd, args, opts) => {
-          const res = await stub.exec(cmd, args, opts);
-          return {
-            exitCode: res.exitCode,
-            stdout: res.stdout,
-            stderr: res.stderr,
-          };
-        },
-      });
+      const p = Promise.resolve(this.#linuxVmExec(stub));
       this.#vmPromise = p;
       return p;
     }
@@ -1947,9 +1951,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const extensions: Extension[] = [];
     const getActiveThreadId = () => String(input.threadId);
     const activeRunId = String(input.runId);
-    const getVm = async (): Promise<DoAgentToolExec> => ({
-      exec: (cmd, args, opts) => vm.exec(cmd, args, { ...opts, piRunId: activeRunId }),
-    });
+    const getVm = async () => this.#linuxVmExec(vm, activeRunId);
     let sequence = 0;
     const activeToolIds = new Map<string, string>();
     const onToolStart = (call: { name: string; input: string }) => {
@@ -2690,7 +2692,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     const cleanupPartialCheckout = async (vm: DoAgentToolExec) => {
       await vm
-        .exec("rm", ["-rf", "--", input.destinationPath], { timeout: 15_000 })
+        .exec("rm", ["-rf", "--", input.destinationPath], { timeout: 120_000 })
         .catch(() => {});
     };
 
@@ -2720,12 +2722,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             endedAt: null,
             sequence: NonNegativeInt.make(++this.#projectCloneSeq),
           });
-          const cloneRes = await cloneGitHubRepoIntoVm({
+          await cloneGitHubRepoIntoVm({
             vm,
-            linuxVmStub: registeredVmFactory ? null : this.#linuxVmStub(),
             env: this.env,
             ownerUserId: machine.owner,
-            httpsUrl: input.spec.httpsUrl,
             destinationPath: input.destinationPath,
             spec: input.spec,
             ref: input.defaultBranch,
@@ -2749,7 +2749,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             phase: "done",
             stage: "checkout",
             percent: 100,
-            detail: cloneRes.detail ?? null,
+            detail: null,
             error: null,
             startedAt: input.startedAt,
             endedAt: IsoDateTime.make(new Date().toISOString()),
@@ -2825,10 +2825,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           const vm = await this.#getVm();
           await cloneGitHubRepoIntoVm({
             vm,
-            linuxVmStub: registeredVmFactory ? null : this.#linuxVmStub(),
             env: this.env,
             ownerUserId: machine.owner,
-            httpsUrl: lookedUp.spec.httpsUrl,
             destinationPath,
             spec: lookedUp.spec,
             ref: lookedUp.defaultBranch,

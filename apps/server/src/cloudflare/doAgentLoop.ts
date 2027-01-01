@@ -7,7 +7,13 @@ export interface DoAgentToolExec {
   exec(
     cmd: string,
     args: string[],
-    opts?: { cwd?: string; env?: Record<string, string>; timeout?: number },
+    opts?: {
+      cwd?: string;
+      env?: Record<string, string>;
+      timeout?: number;
+      /** For git's requests to github.com while the command runs. */
+      githubToken?: (repository: string) => Promise<string | null>;
+    },
   ): Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
 }
 
@@ -71,7 +77,7 @@ interface OpenAiMessage {
 
 const DEFAULT_SYSTEM_PROMPT =
   "You are a coding agent running inside a durable Cloudflare Durable Object Linux workspace (/home/agent/workspace). " +
-  "You have real GNU bash (with fork, pipes, subshells, coreutils, grep, sed, diff, patch, jq) and the `hotbed` CLI " +
+  "You have real GNU bash (with fork, pipes, subshells, coreutils, grep, sed, diff, patch, jq, tar, git) and the `hotbed` CLI " +
   "for remote builds, tests, CI, and board coordination. Use the `bash` tool to inspect, edit, and run commands.";
 
 const AGENT_TOOLS = [
