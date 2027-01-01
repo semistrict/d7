@@ -30,6 +30,7 @@ export default defineConfig((ctx) => {
       },
       env: {
         ASSETS: bindings.assets(),
+        LOADER: bindings.workerLoader(),
         ...(isGiteaMode
           ? {}
           : {

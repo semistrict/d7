@@ -45,6 +45,8 @@ export interface CloudSession {
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   /** Runtime-only: orgId sealed inside the incoming browser cookie before host-org binding. */
   readonly cookieOrgId?: string;
+  /** Runtime-only: actions that a machine's call must not take here, as they may belong elsewhere. */
+  readonly misplacedActions?: ReadonlyArray<string>;
 }
 
 export function parseCookies(cookieHeader: string | null): Record<string, string> {

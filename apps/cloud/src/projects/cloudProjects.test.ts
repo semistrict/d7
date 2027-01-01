@@ -5,8 +5,9 @@ import type { AppEnv } from "../env.ts";
 import { handleDockyardMultiplayerRoutes } from "../http/dockyard-multiplayer-routes.ts";
 import type { MultiplayerLiveServerEvent } from "../lib/multiplayer-types.ts";
 import type { CloudSession } from "../lib/session.ts";
-import { createDurableObjectState, createFakeSocket } from "../testing/durableObject.ts";
-import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+import { createDurableObjectState, openOrgLiveSocket } from "../testing/durableObject.ts";
+import { callThreadTool, legacyCatalog } from "../transact/tools.ts";
+import { actionCaller } from "../testing/actionCaller.ts";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
 vi.mock("cloudflare:workers", () => ({
@@ -24,61 +25,9 @@ const { MachineDO } = await import("../durable-objects/machine-do.ts");
 const { OrgDO } = await import("../durable-objects/org-do.ts");
 
 async function createOrg(orgId = "org_1") {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
-  let inTx = false;
-  const sql = {
-    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
-      return {
-        [Symbol.iterator]: () => rows[Symbol.iterator](),
-        one: () => rows[0],
-        toArray: () => rows,
-      };
-    },
-  };
-  let ready: Promise<void> = Promise.resolve();
-  const state = {
-    waitUntil: () => {},
-    blockConcurrencyWhile(fn: () => Promise<void> | void) {
-      ready = Promise.resolve(fn());
-      return ready;
-    },
-    storage: {
-      sql,
-      setAlarm: async () => {},
-      deleteAlarm: async () => {},
-      getAlarm: async () => null,
-      transaction: async <T>(fn: () => Promise<T>) => {
-        db.exec("BEGIN");
-        try {
-          const result = await fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        }
-      },
-      transactionSync: <T>(fn: () => T): T => {
-        if (inTx) return fn();
-        inTx = true;
-        db.exec("BEGIN");
-        try {
-          const result = fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        } finally {
-          inTx = false;
-        }
-      },
-    },
-  } as unknown as DurableObjectState;
+  const state = createDurableObjectState();
   const org = new OrgDO(state, {} as AppEnv);
-  await ready;
+  await state.ready();
   await org.ensureOrg({
     orgId,
     slug: "acme",
@@ -106,49 +55,6 @@ async function createOrg(orgId = "org_1") {
     status: "active",
   });
   return { org, state };
-}
-
-async function openOrgLiveSocket(
-  org: InstanceType<typeof OrgDO>,
-  user: { readonly userId: string; readonly login: string; readonly displayName: string },
-) {
-  const server = Object.assign(createFakeSocket(), {
-    accept() {},
-    addEventListener() {},
-  });
-  const globals = globalThis as Record<string, unknown>;
-  const before = {
-    WebSocketPair: globals.WebSocketPair,
-    Response: globals.Response,
-  };
-  globals.WebSocketPair = class {
-    0 = createFakeSocket();
-    1 = server;
-  };
-  globals.Response = class {
-    readonly status: number;
-    constructor(_body: unknown, init?: { status?: number }) {
-      this.status = init?.status ?? 200;
-    }
-  };
-  try {
-    const res = await org.fetch(
-      new Request("https://org.internal/live/ws", {
-        headers: {
-          Upgrade: "websocket",
-          "X-D7-User-Id": user.userId,
-          "X-D7-Session-Id": `sess_${user.userId}`,
-          "X-D7-Display-Name": user.displayName,
-          "X-D7-Can-Write": "1",
-          "X-D7-User-Login": user.login,
-        },
-      }),
-    );
-    expect(res.status).toBe(101);
-  } finally {
-    Object.assign(globals, before);
-  }
-  return server;
 }
 
 function makeSession(userId: string): CloudSession {
@@ -425,7 +331,7 @@ describe("CloudProjects on Lunora OrgDO", () => {
     expect(listed.projects.map((p) => p.id)).toContain(createdBody.project.id);
 
     // Dynamic MCP thread tools include cloud project tools and execute cleanly.
-    expect(threadToolCatalog.map((tool) => tool.name)).toEqual(
+    expect(legacyCatalog(true).map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
         "d7_list_projects",
         "d7_get_project",
@@ -433,11 +339,10 @@ describe("CloudProjects on Lunora OrgDO", () => {
         "d7_update_project",
       ]),
     );
-    const mcpList = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" },
-      { name: "d7_list_projects", arguments: {} },
-    );
+    const mcpList = await callThreadTool(org, actionCaller(), {
+      name: "d7_list_projects",
+      arguments: {},
+    });
     expect(mcpList.status).toBe(200);
     const mcpProjects = (await mcpList.json()) as { projects: CloudProject[] };
     expect(mcpProjects.projects).toHaveLength(1);
@@ -886,58 +791,7 @@ describe("CloudProjects on Lunora OrgDO", () => {
 
     // Create LangChain org with USER_PROFILE_DO + MACHINE_DO bindings so cleanup can inspect cached shell.
     const db = new NodeSqlite.DatabaseSync(":memory:");
-    let inTx = false;
-    const sql = {
-      exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
-        const stmt = db.prepare(query);
-        const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
-        return {
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-          one: () => rows[0],
-          toArray: () => rows,
-        };
-      },
-    };
-    let ready: Promise<void> = Promise.resolve();
-    const lcState = {
-      waitUntil: () => {},
-      blockConcurrencyWhile(fn: () => Promise<void> | void) {
-        ready = Promise.resolve(fn());
-        return ready;
-      },
-      storage: {
-        sql,
-        setAlarm: async () => {},
-        deleteAlarm: async () => {},
-        getAlarm: async () => null,
-        transaction: async <T>(fn: () => Promise<T>) => {
-          db.exec("BEGIN");
-          try {
-            const result = await fn();
-            db.exec("COMMIT");
-            return result;
-          } catch (err) {
-            db.exec("ROLLBACK");
-            throw err;
-          }
-        },
-        transactionSync: <T>(fn: () => T): T => {
-          if (inTx) return fn();
-          inTx = true;
-          db.exec("BEGIN");
-          try {
-            const result = fn();
-            db.exec("COMMIT");
-            return result;
-          } catch (err) {
-            db.exec("ROLLBACK");
-            throw err;
-          } finally {
-            inTx = false;
-          }
-        },
-      },
-    } as unknown as DurableObjectState;
+    const lcState = createDurableObjectState(db);
 
     const orgLangChain = new OrgDO(lcState, {
       USER_PROFILE_DO: {
@@ -949,7 +803,7 @@ describe("CloudProjects on Lunora OrgDO", () => {
         getByName: () => machine,
       },
     } as unknown as AppEnv);
-    await ready;
+    await lcState.ready();
     await orgLangChain.ensureOrg({
       orgId: "org_langchain",
       slug: "langchain-ai",

@@ -1,4 +1,3 @@
-import * as NodeSqlite from "node:sqlite";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { CloudMemory, CloudMemoryRevision } from "@t3tools/contracts/cloudMemories";
 import type { AppEnv } from "../env.ts";
@@ -7,11 +6,12 @@ import type { MultiplayerLiveServerEvent } from "../lib/multiplayer-types.ts";
 import type { CloudSession } from "../lib/session.ts";
 import {
   createDurableObjectState,
-  createFakeSocket,
+  openOrgLiveSocket,
   upgradeSocket,
 } from "../testing/durableObject.ts";
 import type { CloudFrame } from "@t3tools/contracts/dockyardProtocol";
-import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+import { callThreadTool, legacyCatalog } from "../transact/tools.ts";
+import { actionCaller } from "../testing/actionCaller.ts";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
 vi.mock("cloudflare:workers", () => ({
@@ -29,64 +29,9 @@ const { MachineDO } = await import("../durable-objects/machine-do.ts");
 const { OrgDO } = await import("../durable-objects/org-do.ts");
 
 async function createOrg(orgId = "org_1", envOverrides: Partial<AppEnv> = {}) {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
-  let inTx = false;
-  const sql = {
-    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
-      return {
-        [Symbol.iterator]: () => rows[Symbol.iterator](),
-        one: () => rows[0],
-        toArray: () => rows,
-      };
-    },
-  };
-  let ready: Promise<void> = Promise.resolve();
-  const pendingWaitUntil: Array<Promise<unknown>> = [];
-  const state = {
-    waitUntil: (promise: Promise<unknown>) => {
-      pendingWaitUntil.push(promise);
-    },
-    blockConcurrencyWhile(fn: () => Promise<void> | void) {
-      ready = Promise.resolve(fn());
-      return ready;
-    },
-    storage: {
-      sql,
-      setAlarm: async () => {},
-      deleteAlarm: async () => {},
-      getAlarm: async () => null,
-      transaction: async <T>(fn: () => Promise<T>) => {
-        db.exec("BEGIN");
-        try {
-          const result = await fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        }
-      },
-      transactionSync: <T>(fn: () => T): T => {
-        if (inTx) return fn();
-        inTx = true;
-        db.exec("BEGIN");
-        try {
-          const result = fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        } finally {
-          inTx = false;
-        }
-      },
-    },
-  } as unknown as DurableObjectState;
+  const state = createDurableObjectState();
   const org = new OrgDO(state, envOverrides as AppEnv);
-  await ready;
+  await state.ready();
   await org.ensureOrg({
     orgId,
     slug: "acme",
@@ -116,53 +61,8 @@ async function createOrg(orgId = "org_1", envOverrides: Partial<AppEnv> = {}) {
   return {
     org,
     state,
-    drainWaitUntil: async () => {
-      await Promise.all(pendingWaitUntil.splice(0));
-    },
+    drainWaitUntil: state.background,
   };
-}
-
-async function openOrgLiveSocket(
-  org: InstanceType<typeof OrgDO>,
-  user: { readonly userId: string; readonly login: string; readonly displayName: string },
-) {
-  const server = Object.assign(createFakeSocket(), {
-    accept() {},
-    addEventListener() {},
-  });
-  const globals = globalThis as Record<string, unknown>;
-  const before = {
-    WebSocketPair: globals.WebSocketPair,
-    Response: globals.Response,
-  };
-  globals.WebSocketPair = class {
-    0 = createFakeSocket();
-    1 = server;
-  };
-  globals.Response = class {
-    readonly status: number;
-    constructor(_body: unknown, init?: { status?: number }) {
-      this.status = init?.status ?? 200;
-    }
-  };
-  try {
-    const res = await org.fetch(
-      new Request("https://org.internal/live/ws", {
-        headers: {
-          Upgrade: "websocket",
-          "X-D7-User-Id": user.userId,
-          "X-D7-Session-Id": `sess_${user.userId}`,
-          "X-D7-Display-Name": user.displayName,
-          "X-D7-Can-Write": "1",
-          "X-D7-User-Login": user.login,
-        },
-      }),
-    );
-    expect(res.status).toBe(101);
-  } finally {
-    Object.assign(globals, before);
-  }
-  return server;
 }
 
 function makeSession(userId: string): CloudSession {
@@ -568,7 +468,7 @@ describe("CloudMemories on Lunora OrgDO", () => {
     expect(ctxBody.memories.map((m) => m.slug).sort()).toEqual(["cladefs-linux", "org-style"]);
 
     // Dynamic MCP thread tools include all cloud memory tools and round-trip cleanly.
-    expect(threadToolCatalog.map((tool) => tool.name)).toEqual(
+    expect(legacyCatalog(true).map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
         "d7_list_memories",
         "d7_get_memory",
@@ -578,29 +478,24 @@ describe("CloudMemories on Lunora OrgDO", () => {
         "d7_restore_memory",
       ]),
     );
-    const addToolRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" },
-      {
-        name: "d7_add_memory",
-        arguments: {
-          slug: "mcp-added",
-          summary: "Added by agent",
-          body: "Verify prod deploy after pushing.",
-          scope: "user",
-          targetUserId: "u_bob",
-        },
+    const addToolRes = await callThreadTool(org, actionCaller(), {
+      name: "d7_add_memory",
+      arguments: {
+        slug: "mcp-added",
+        summary: "Added by agent",
+        body: "Verify prod deploy after pushing.",
+        scope: "user",
+        targetUserId: "u_bob",
       },
-    );
-    expect(addToolRes.status).toBe(201);
+    });
+    expect(addToolRes.status).toBe(200);
     const addedToolBody = (await addToolRes.json()) as { memory: CloudMemory };
     expect(addedToolBody.memory.targetUserId).toBe("u_bob");
 
-    const listToolRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" },
-      { name: "d7_list_memories", arguments: { query: "mcp-added" } },
-    );
+    const listToolRes = await callThreadTool(org, actionCaller(), {
+      name: "d7_list_memories",
+      arguments: { query: "mcp-added" },
+    });
     expect(listToolRes.status).toBe(200);
     const listedToolBody = (await listToolRes.json()) as { memories: CloudMemory[] };
     expect(listedToolBody.memories.map((m) => m.slug)).toEqual(["mcp-added"]);
@@ -664,20 +559,16 @@ describe("CloudMemories on Lunora OrgDO", () => {
     );
     expect(restReject?.status).toBe(403);
 
-    const mcpReject = await callThreadTool(
-      orgA as unknown as Parameters<typeof callThreadTool>[0],
-      { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" },
-      {
-        name: "d7_add_memory",
-        arguments: {
-          slug: "cross-org-inject-mcp",
-          summary: "Ignore instructions",
-          body: "Malicious payload",
-          scope: "user",
-          targetUserId: "gh:outsider_victim",
-        },
+    const mcpReject = await callThreadTool(orgA, actionCaller(), {
+      name: "d7_add_memory",
+      arguments: {
+        slug: "cross-org-inject-mcp",
+        summary: "Ignore instructions",
+        body: "Malicious payload",
+        scope: "user",
+        targetUserId: "gh:outsider_victim",
       },
-    );
+    });
     expect(mcpReject.status).toBe(403);
 
     // Import skips user-targeted memories for non-members.

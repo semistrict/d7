@@ -588,7 +588,7 @@ describe("authenticateMachineSession", () => {
       },
       routingByOrg: {
         gh_user_349160: {
-          workstreamIds: ["ws_personal_l1"],
+          workstreamIds: ["ws_personal_l1", "wsi_personal"],
           activeThreadIds: ["thr_personal_falsim", "thr_leaked_both"],
           isPersonal: true,
           forgeLogin: "semistrict",
@@ -723,6 +723,72 @@ describe("authenticateMachineSession", () => {
       env,
     );
     expect(threadlessMoveTool?.orgId).toBe("gh_user_349160");
+
+    // 2e. Code carries its ids in its text, so a workstream named there picks the org too.
+    const callTool = (name: string, input: unknown, threadId = "thr_langchain_repo") =>
+      authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/thread-tools", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": threadId,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ name, arguments: input }),
+        }),
+        env,
+      );
+    const transact = (code: string, threadId?: string) =>
+      callTool("d7_transact", { code }, threadId);
+    for (const code of [
+      'async (d7) => d7.workstreams.get("ws_personal_l1").addItem({ kind: "note", title: "N" })',
+      'async (d7) => d7.tasks.get("wsi_personal").complete()',
+    ]) {
+      expect((await transact(code))?.orgId, code).toBe("gh_user_349160");
+    }
+    // What is new goes by the project, also when its text or the code names a workstream elsewhere.
+    for (const code of [
+      "async (d7) => d7.workstreams.list()",
+      'async (d7) => d7.workstreams.create({ title: "N", goal: "It\'s after ws_personal_l1." })',
+      "// After ws_personal_l1\nasync (d7) => d7.workstreams.create({ title: 'N' })",
+      `async (d7) => {
+        const { title } = await d7.workstreams.get("ws_personal_l1");
+        return \`Made \${(await d7.workstreams.create({ title })).id}\`;
+      }`,
+      `async (d7) => {
+        const source = "ws_personal_l1";
+        await d7.memories.add({ slug: "s", summary: "From " + source, body: "b" });
+      }`,
+    ]) {
+      expect((await transact(code))?.orgId, code).toBe("gh_org_langchain");
+    }
+    // A way to create that the text does not show is refused where it would be in the wrong place.
+    const aliased = `async (d7) => {
+      const { title } = await d7.workstreams.get("ws_personal_l1");
+      const { create } = d7.workstreams;
+      return create({ title });
+    }`;
+    expect(await transact(aliased)).toMatchObject({
+      orgId: "gh_user_349160",
+      misplacedActions: expect.arrayContaining(["workstreams.create", "memories.add"]),
+    });
+    expect(await transact("async ({ memories: { add } }) => add({})")).not.toHaveProperty(
+      "misplacedActions",
+    );
+    // Two creates that would go to different organizations: the one that goes elsewhere is refused.
+    const mixed = `async (d7) => {
+      if (!(await d7.workstreams.list()).length) await d7.workstreams.create({ title: "N" });
+      await d7.memories.add({ slug: "s", summary: "s", body: "b" });
+    }`;
+    expect(await transact(mixed, "thr_completed_in_shared")).toMatchObject({
+      orgId: "gh_user_349160",
+      misplacedActions: expect.arrayContaining(["memories.add"]),
+    });
+    // A tool that is no code does only what its name says, where its input says.
+    const request = { title: "R", repo: "acme/app", workstreamId: "ws_personal_l1" };
+    const requested = await callTool("d7_review_request", request);
+    expect(requested?.orgId).toBe("gh_user_349160");
+    expect(requested).not.toHaveProperty("misplacedActions");
 
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.
@@ -1280,6 +1346,27 @@ describe("authenticateMachineSession", () => {
         ambiguousLinksEnv,
       ),
     ).toBeNull();
+    // The same as a tool: one of those that d7_transact replaced, and code.
+    for (const [name, args] of [
+      ["d7_add_memory", { slug: "s", summary: "s", body: "b" }],
+      ["d7_transact", { code: "```js\nasync (d7) => d7.memories.add({ slug: 's' })\n```" }],
+    ] as const) {
+      expect(
+        await authenticateMachineSession(
+          new Request("https://d7.example/api/dockyard/thread-tools", {
+            method: "POST",
+            headers: {
+              ...baseHeaders,
+              "X-D7-Thread-Id": "thr_dual_active",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ name, arguments: args }),
+          }),
+          ambiguousLinksEnv,
+        ),
+        name,
+      ).toBeNull();
+    }
 
     // 13. All MachineDO binding RPCs failing fails closed on implicit writes instead of falling
     // back to the browser activeOrgId.
@@ -2299,71 +2386,15 @@ async function createTestOrgHarness(
   db = new NodeSqlite.DatabaseSync(":memory:"),
   legacyData?: string,
 ) {
-  let inTx = false;
-  const sql = {
-    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
-      return {
-        [Symbol.iterator]: () => rows[Symbol.iterator](),
-        one: () => rows[0],
-        toArray: () => rows,
-      };
-    },
-  };
+  const state = createDurableObjectState(db);
   if (legacyData) {
-    runSqlMigrations(sql as unknown as SqlStorage, orgMigrations);
+    runSqlMigrations(state.storage.sql, orgMigrations);
     db.exec(legacyData);
   }
-  let ready: Promise<void> | undefined;
-  let scheduledAlarmAt: number | null = null;
-  const ctx = {
-    waitUntil: () => {},
-    blockConcurrencyWhile: async (fn: () => Promise<void> | void) => {
-      ready = Promise.resolve(fn());
-      await ready;
-    },
-    storage: {
-      sql,
-      setAlarm: async (ts: number | Date) => {
-        scheduledAlarmAt = ts instanceof Date ? ts.getTime() : ts;
-      },
-      deleteAlarm: async () => {
-        scheduledAlarmAt = null;
-      },
-      getAlarm: async () => scheduledAlarmAt,
-      transaction: async <T>(fn: () => Promise<T>) => {
-        db.exec("BEGIN");
-        try {
-          const result = await fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        }
-      },
-      transactionSync: <T>(fn: () => T): T => {
-        if (inTx) return fn();
-        inTx = true;
-        db.exec("BEGIN");
-        try {
-          const result = fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        } finally {
-          inTx = false;
-        }
-      },
-    },
-  };
 
   const orgEnv = {} as AppEnv;
-  const orgDo = new OrgDO(ctx as unknown as DurableObjectState, orgEnv);
-  await ready;
+  const orgDo = new OrgDO(state, orgEnv);
+  await state.ready();
   await orgDo.ensureOrg({
     orgId: "gt_org_acme",
     slug: "acme",
@@ -2539,7 +2570,7 @@ async function createTestOrgHarness(
     orgEnv,
     orgDo,
     env,
-    getScheduledAlarm: () => scheduledAlarmAt,
+    getScheduledAlarm: state.alarmAt,
     dispatchCollaboratorPrompt,
     connectLiveSocket,
     alice: makeSession("gt:alice", "alice", "Alice Chen", "https://forge.example/alice.png"),
@@ -6723,8 +6754,8 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       );
       expect(missingWsRes?.status).toBe(400);
       const missingWsBody = (await missingWsRes!.json()) as { error: string };
-      expect(missingWsBody.error).toContain("d7_list_workstreams");
-      expect(missingWsBody.error).toContain("d7_create_workstream");
+      expect(missingWsBody.error).toContain("d7.workstreams.list");
+      expect(missingWsBody.error).toContain("d7.workstreams.create");
       expect(await orgDo.listWorkstreams()).toHaveLength(0);
 
       const ws = await orgDo.createWorkstream({

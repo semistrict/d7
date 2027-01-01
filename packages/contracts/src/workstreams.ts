@@ -376,22 +376,23 @@ export function buildWorkstreamCoordinatorResponsibilities(input: {
   readonly isPersistentAgent?: boolean | undefined;
 }): ReadonlyArray<string> {
   const { workstreamId, autoStarted = false, isPersistentAgent = false } = input;
+  const workstream = `d7.workstreams.get(${JSON.stringify(workstreamId)})`;
   const lines: string[] = [
     autoStarted
-      ? `Call \`d7_get_workstream\` and \`d7_list_workstream_events\` with \`workstreamId: ${JSON.stringify(workstreamId)}\` right now to inspect all tasks, checks, notes, pull requests, recent events, and linked threads.`
-      : `Call \`d7_get_workstream\` with \`workstreamId: ${JSON.stringify(workstreamId)}\` right now to inspect all tasks, checks, notes, pull requests, and linked threads.`,
+      ? `Call \`d7_transact\` right now and read \`${workstream}\` and its \`events()\` to inspect all tasks, checks, notes, pull requests, recent events, and linked threads.`
+      : `Call \`d7_transact\` right now and read \`${workstream}\` to inspect all tasks, checks, notes, pull requests, and linked threads.`,
     autoStarted
-      ? 'Act on the triggering event and maintain the task list: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7_task_action` (`action: "complete"`) once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.'
-      : 'Maintain the task list and close out completed work: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7_task_action` (`action: "complete"`) once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.',
+      ? 'Act on the triggering event and maintain the task list: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7.tasks.get("wsi_…").complete()` once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.'
+      : 'Maintain the task list and close out completed work: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7.tasks.get("wsi_…").complete()` once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.',
     "Keep the task list moving by starting threads for ready tasks: triage newly filed tasks, launch new threads (`t3_thread_launch`) for unblocked, unclaimed tasks within the goal, nudge stalled threads, follow up on failing checks, and surface real blockers that need a human decision concisely. By default, keep at least one thread running whenever there are outstanding tasks that can start (respecting task blockers/dependencies and schedules).",
   ];
   if (!isPersistentAgent) {
     lines.push(
-      "Suggest closing the workstream when it is done: once the goal is complete, every task is completed (or removed if won't do), and no other threads are working, call `d7_suggest_close_workstream` so the user can close the workstream and settle all its threads in one click (do not close it directly with `d7_update_workstream` unless the user asks).",
+      "Suggest closing the workstream when it is done: once the goal is complete, every task is completed (or removed if won't do), and no other threads are working, call `suggestClose` on the workstream so the user can close it and settle all its threads in one click (do not close it directly with `update` unless the user asks).",
     );
   }
   lines.push(
-    'Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`). The next coordinator picks up from this thread, so say in your replies when your focus, plan, or open questions change.',
+    'Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`addItem({ kind: "note", … })` on the workstream, `update` on the note). The next coordinator picks up from this thread, so say in your replies when your focus, plan, or open questions change.',
     "Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
   );
   return lines.map((line, index) => `${index + 1}. ${line}`);

@@ -69,8 +69,8 @@ describe("compactDynamicToolOutput", () => {
       completedTaskCount: 4,
       openThreadCount: 2,
     };
-    const content = JSON.stringify({ ok: true, workstreamCloseSuggestion: suggestion });
-    const toolName = "mcp__t3-code__d7_suggest_close_workstream";
+    const content = JSON.stringify({ result: null, workstreamCloseSuggestion: suggestion });
+    const toolName = "mcp__t3-code__d7_transact";
     const wire = compactDynamicToolOutput({ content }, toolName);
     expect(workstreamCloseSuggestionFromToolItem({ toolName, output: wire })).toEqual(suggestion);
     expect(workstreamCloseSuggestionFromToolItem({ toolName: "execute", output: content })).toEqual(

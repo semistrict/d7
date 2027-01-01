@@ -48,6 +48,7 @@ import {
   machineTransport,
 } from "../http/machines.ts";
 import { createDurableObjectState, upgradeSocket } from "../testing/durableObject.ts";
+import type { TransactReply, TransactRequest } from "../transact/transact.ts";
 
 const decodeThreadProjection = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
@@ -1292,14 +1293,12 @@ describe("CloudMachineDO", () => {
     expect(collabWs.sent.some((raw) => raw.includes('"type":"revoked"'))).toBe(true);
   });
 
-  it("wires full d7_*, t3_*, forge, cron alarm, and env.BROWSER preview extensions", async () => {
+  it("wires d7_transact, t3_*, forge, cron alarm, and env.BROWSER preview extensions", async () => {
     const state = createDurableObjectState();
     runSqlMigrations(state.storage.sql, [...CLOUD_THREAD_TOOLS_MIGRATIONS]);
 
-    // 1. Workstream extension registers all d7_* tools (including coordinator & events) with role enforcement.
-    const createdItems: Array<string> = [];
-    const suggestedTitles: Array<string> = [];
-    const unlinkedWorkstreams: Array<string> = [];
+    // 1. The workstream extension runs code against the organization as the cloud thread.
+    const transactions: Array<TransactRequest> = [];
     const orgMock = {
       getActiveMemberAccess: async () => ({
         role: "admin",
@@ -1307,69 +1306,18 @@ describe("CloudMachineDO", () => {
         permissions: ["org:manage", "threads:read", "threads:write"],
         isAdmin: true,
       }),
-      listWorkstreams: async () => [{ id: "ws_1", title: "Alpha" }],
-      listWorkstreamsWithThreads: async () => [{ id: "ws_1", title: "Alpha", threads: [] }],
-      createWorkstream: async (input: { title: string }) => ({ id: "ws_new", title: input.title }),
-      deleteWorkstream: async () => true,
-      addWorkstreamItem: async (_wsId: string, input: { title: string }) => {
-        createdItems.push(input.title);
-        return {
-          item: { id: `item_${createdItems.length}`, title: input.title },
-          workstream: { id: "ws_1" },
-        };
+      transact: async (request: TransactRequest): Promise<TransactReply> => {
+        transactions.push(request);
+        return transactions.length === 1
+          ? {
+              ok: true,
+              result: JSON.stringify(["ws_1"]),
+              extras: { machine: { createdWorkstreamIds: ["ws_1"] } },
+              watchHolds: null,
+            }
+          : { ok: false, status: 400, error: "Workstream not found. Nothing was changed." };
       },
-      deleteWorkstreamItem: async () => ({ itemId: "item_1", workstream: { id: "ws_1" } }),
-      moveWorkstreamItems: async (
-        _sourceWsId: string,
-        input: { destinationWorkstreamId: string; itemIds: ReadonlyArray<string> },
-      ) => ({
-        ok: true,
-        movedItems: input.itemIds.map((id) => ({
-          id,
-          workstreamId: input.destinationWorkstreamId,
-        })),
-        clearedDependencyItemIds: [],
-        sourceWorkstream: { id: "ws_1" },
-        destinationWorkstream: { id: input.destinationWorkstreamId },
-      }),
-      reorderWorkstreamTasks: async (wsId: string, input: { taskIds: ReadonlyArray<string> }) => ({
-        ok: true,
-        workstream: { id: wsId },
-        taskIds: input.taskIds,
-        itemOrders: input.taskIds.map((id, sortOrder) => ({ id, sortOrder })),
-        updatedAt: 1,
-      }),
-      linkWorkstreamThread: async (wsId: string) =>
-        wsId === "ws_missing" ? null : { threads: [], workstream: { id: wsId } },
-      listThreadWorkstreamLinks: async () => [
-        { workstreamId: "ws_old_1", title: "Old 1", status: "active" },
-        { workstreamId: "ws_old_2", title: "Old 2", status: "active" },
-      ],
-      unlinkWorkstreamThread: async (wsId: string) => {
-        unlinkedWorkstreams.push(wsId);
-        return { threads: [], workstream: { id: wsId } };
-      },
-      suggestTask: async (input: { title: string }) => {
-        suggestedTitles.push(input.title);
-        return {
-          item: { id: "item_sug", title: input.title },
-          workstream: { id: "ws_1" },
-          task: { id: "item_sug" },
-        };
-      },
-      listOrgTasks: async () => ({ tasks: [], pendingSuggestions: [] }),
-      listMembers: async () => [{ userId: "usr_alice", githubLogin: "alice" }],
-      listTeams: async () => [{ teamId: "team_1", slug: "core" }],
-      catchUp: async () => [{ workstreamId: "ws_1", title: "Alpha", summary: "All green" }],
-      mergeWorkstreams: async () => ({ workstream: { id: "ws_target" } }),
-      updateWorkstreamParticipants: async () => ({ id: "ws_1" }),
-      claimWorkstreamTask: async () => ({
-        ok: true,
-        item: { id: "item_1" },
-        workstream: { id: "ws_1" },
-        task: {},
-      }),
-      listWorkstreamEvents: async () => ({ events: [], latestSeq: 0 }),
+      listThreadWorkstreamLinks: async () => [],
       getThreadAccess: async (threadId: string) =>
         threadId === "thr_bob" ? { myRole: "view", ownerUserId: "usr_bob" } : null,
     };
@@ -1416,6 +1364,7 @@ describe("CloudMachineDO", () => {
       } as unknown as AppEnv["ORG_DO"],
     });
 
+    let mayChange = true;
     const wsExt = createCloudPiWorkstreamExtension({
       env,
       getMachineInfo: () => ({
@@ -1424,106 +1373,32 @@ describe("CloudMachineDO", () => {
         machineId: `cloud-${"3".repeat(42)}`,
       }),
       getActiveThreadId: () => "thr_active",
+      canMutate: () => mayChange,
     });
-    expect(wsExt.sections?.length).toBe(1);
-    const wsToolNames = new Set((wsExt.tools ?? []).map((t) => t.name));
-    for (const required of [
-      "d7_create_workstream",
-      "d7_delete_workstream",
-      "d7_move_workstream_items",
-      "d7_reorder_workstream_tasks",
-      "d7_delete_workstream_item",
-      "d7_unlink_workstream_thread",
-      "d7_suggest_task",
-      "d7_suggest_close_workstream",
-      "d7_task_action",
-      "d7_list_tasks",
-      "d7_list_members",
-      "d7_catch_up",
-      "d7_merge_workstreams",
-      "d7_update_workstream_participants",
-      "d7_schedule_rollout",
-      "d7_set_workstream_coordinator",
-      "d7_list_workstream_events",
-      "d7_list_projects",
-      "d7_get_project",
-      "d7_create_project",
-      "d7_update_project",
-    ]) {
-      expect(wsToolNames.has(required)).toBe(true);
-    }
-
+    expect(wsExt.tools.map(({ name }) => name)).toEqual(["d7_transact"]);
     const firstOutputText = (res: {
       readonly output?: ReadonlyArray<{ readonly text?: string }>;
     }) => res.output?.[0]?.text ?? "";
-
-    const suggestTool = wsExt.tools!.find((t) => t.name === "d7_suggest_task")!;
-    const blankSuggestRes = await suggestTool.execute(
-      { workstreamId: "   ", title: "Should fail", prompt: "Do not call OrgDO" },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(blankSuggestRes.isError).toBe(true);
-    expect(firstOutputText(blankSuggestRes as never)).toContain("workstreamId is required");
-    expect(suggestedTitles).toEqual([]);
-
-    const rolloutTool = wsExt.tools!.find((t) => t.name === "d7_schedule_rollout")!;
-    const rolloutRes = await rolloutTool.execute(
-      {
-        workstreamId: "ws_1",
-        stages: [
-          { title: "Stage 10%", prompt: "Roll out 10%" },
-          { title: "Stage 100%", prompt: "Roll out 100%", delayHoursAfterPrevious: 24 },
-        ],
-      },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(rolloutRes.isError).toBeUndefined();
-    expect(createdItems).toEqual(["Stage 10%", "Stage 100%"]);
-
-    const moveTool = wsExt.tools!.find((t) => t.name === "d7_move_workstream_items")!;
-    const moveRes = await moveTool.execute(
-      {
-        sourceWorkstreamId: "ws_1",
-        destinationWorkstreamId: "ws_2",
-        itemIds: ["item_1", "item_2"],
-      },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(moveRes.isError).toBeUndefined();
-    expect(JSON.parse(firstOutputText(moveRes as never))).toMatchObject({
-      movedItems: [
-        { id: "item_1", workstreamId: "ws_2" },
-        { id: "item_2", workstreamId: "ws_2" },
-      ],
+    const code = "async (d7) => (await d7.workstreams.list()).map(({ id }) => id)";
+    const call = { conversationId: "test", callId: "test" };
+    const reply = await wsExt.tools[0]!.execute({ code }, call);
+    expect(reply.isError).toBeUndefined();
+    expect(JSON.parse(firstOutputText(reply as never))).toEqual({
+      result: ["ws_1"],
     });
-
-    const reorderTool = wsExt.tools!.find((t) => t.name === "d7_reorder_workstream_tasks")!;
-    const reorderRes = await reorderTool.execute(
-      {
-        workstreamId: "ws_1",
-        taskIds: ["item_2", "item_1"],
-      },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(reorderRes.isError).toBeUndefined();
-    expect(JSON.parse(firstOutputText(reorderRes as never))).toMatchObject({
-      taskIds: ["item_2", "item_1"],
+    expect(transactions[0]).toMatchObject({
+      work: { code },
+      caller: { userId: "usr_alice", threadId: "thr_active", canWrite: true },
+      local: { threads: [{ threadId: "thr_active", environmentId: "env_cloud_1" }] },
     });
+    expect(transactions[0]?.local.limit).toBeUndefined();
 
-    const linkTool = wsExt.tools!.find((t) => t.name === "d7_link_workstream_thread")!;
-    const missingLinkRes = await linkTool.execute(
-      { workstreamId: "ws_missing", threadIds: ["thr_active"], move: true },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(missingLinkRes.isError).toBe(true);
-    expect(unlinkedWorkstreams).toEqual([]);
-
-    const moveThreadRes = await linkTool.execute(
-      { workstreamId: "ws_2", threadIds: ["thr_active"], move: true },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(moveThreadRes.isError).toBeUndefined();
-    expect(unlinkedWorkstreams).toEqual(["ws_old_1", "ws_old_2"]);
+    mayChange = false;
+    expect(await wsExt.tools[0]!.execute({ code }, call)).toMatchObject({
+      isError: true,
+      output: [{ text: "Error: Workstream not found. Nothing was changed." }],
+    });
+    expect(transactions[1]?.local.limit).toMatchObject({ to: "reads" });
 
     // 2. Cron helper computes exact next UTC minute.
     const nextCron = computeNextCronRunAt("30 9 * * *", Date.UTC(2026, 0, 1, 9, 0, 0));
@@ -2938,7 +2813,7 @@ describe("CloudMachineDO", () => {
       expect(shellCalls).toEqual(["pwd"]);
       expect(turns.map((t) => t.prompt)).toEqual(["first", "second"]);
       expect(turns[0]?.tools.map((t) => t.name)).toEqual(
-        expect.arrayContaining(["bash", "d7_list_tasks", "t3_thread_read", "preview_open"]),
+        expect.arrayContaining(["bash", "d7_transact", "t3_thread_read", "preview_open"]),
       );
       expect(JSON.parse(turns[1]!.history)).toMatchObject([
         { role: "user", content: "first" },
