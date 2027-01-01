@@ -311,56 +311,6 @@ const eventsTool: BoundThreadTool = {
   },
 };
 
-const saveCoordinatorStateTool: BoundThreadTool = {
-  name: "d7_save_coordinator_state",
-  description:
-    "Save a compact running-state checkpoint for this workstream's coordinator persistent agent so another environment can take over cleanly if this machine goes offline.",
-  annotations: { idempotentHint: true, destructiveHint: false },
-  inputSchema: {
-    type: "object",
-    properties: {
-      workstreamId: { type: "string", minLength: 1 },
-      summary: {
-        type: "string",
-        minLength: 1,
-        maxLength: 2000,
-        description: "Concise summary of the coordinator's current working state and findings.",
-      },
-      currentFocus: {
-        type: ["string", "null"],
-        maxLength: 400,
-        description: "What the coordinator is actively driving or waiting on right now.",
-      },
-      nextSteps: {
-        type: "array",
-        items: { type: "string", maxLength: 300 },
-        maxItems: 10,
-        description: "Up to 10 concrete next steps.",
-      },
-      openQuestions: {
-        type: "array",
-        items: { type: "string", maxLength: 300 },
-        maxItems: 10,
-        description: "Up to 10 open questions or blockers.",
-      },
-    },
-    required: ["workstreamId", "summary"],
-    additionalProperties: false,
-  },
-  async execute(org, caller, args) {
-    const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
-    if (!id) return Response.json({ error: "workstreamId is required." }, { status: 400 });
-    const result = await org.saveCoordinatorCheckpoint(id, args, caller);
-    if (!result.ok) {
-      return Response.json({ error: result.error }, { status: result.status });
-    }
-    return Response.json({
-      workstreamId: id,
-      checkpoint: result.checkpoint,
-    });
-  },
-};
-
 const listProjects: BoundThreadTool = {
   name: "d7_list_projects",
   description:
@@ -1842,7 +1792,6 @@ const tools: ReadonlyArray<ThreadTool> = [
   select,
   coordinator,
   eventsTool,
-  saveCoordinatorStateTool,
   suggestCloseWorkstreamTool,
   moveWorkstreamItemsTool,
   reorderWorkstreamTasksTool,

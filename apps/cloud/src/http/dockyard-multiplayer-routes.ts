@@ -61,7 +61,7 @@ import { handleDockyardReviewRoutes } from "./dockyard-review-routes.ts";
 import {
   machineStub,
   requestingMachineId,
-  readOwnerThreadForkSource,
+  readViewableThread,
   resolveOwnerMachine,
 } from "./machines.ts";
 
@@ -310,20 +310,6 @@ export async function handleDockyardMultiplayerRoutes(
       },
     );
     return result ? json(result, 200) : json({ error: "Workstream not found." }, 404);
-  }
-
-  // PUT /api/dockyard/workstreams/:id/coordinator/checkpoint
-  const coordinatorCheckpointMatch =
-    /^\/api\/dockyard\/workstreams\/([^/]+)\/coordinator\/checkpoint$/.exec(pathname);
-  if (coordinatorCheckpointMatch?.[1]) {
-    if (method !== "PUT") return json({ error: "Method not allowed." }, 405);
-    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
-    const wsId = decodeURIComponent(coordinatorCheckpointMatch[1]);
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    const saved = await orgDo.saveCoordinatorCheckpoint(wsId, body, source);
-    return saved.ok
-      ? json({ workstreamId: wsId, checkpoint: saved.checkpoint }, 200)
-      : json({ error: saved.error }, saved.status);
   }
 
   // PUT / DELETE /api/dockyard/workstreams/:id/coordinator
@@ -2503,26 +2489,14 @@ export async function handleDockyardMultiplayerRoutes(
   if (forkSourceMatch?.[1]) {
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const threadId = decodeURIComponent(forkSourceMatch[1]);
-    const access = await orgDo.getThreadAccess(
-      threadId,
-      session.userId,
-      canWrite,
-      session.githubLogin,
-    );
-    if (!access || access.myRole === "none" || !access.ownerUserId) {
-      return json({ error: "Thread not found." }, 404);
-    }
-    const requestedEnvId =
-      url.searchParams.get("environmentId")?.trim() || access.environmentId || null;
-    const source = await readOwnerThreadForkSource(
+    const source = await readViewableThread(
       env,
-      access.ownerUserId,
+      orgDo,
+      { userId: session.userId, userLogin: session.githubLogin, canWrite },
       threadId,
-      requestedEnvId,
+      url.searchParams.get("environmentId")?.trim() || null,
     );
-    if (!source) {
-      return json({ error: "Shared thread history not found." }, 404);
-    }
+    if (!source) return json({ error: "Thread not found." }, 404);
     // The snapshot is already JSON and can be large, so it is spliced in without a parse.
     return new Response(
       new Blob([

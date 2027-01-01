@@ -2526,14 +2526,6 @@ describe("sidebar thread hover card", () => {
         ownerAvatarUrl: null,
         assignedAt: 1000,
         leaseState: "active",
-        checkpoint: {
-          summary: "19 findings filed.",
-          currentFocus: "Watching for task claims and fix evidence across all 19 findings.",
-          nextSteps: [],
-          openQuestions: [],
-          updatedAt: 1000,
-          updatedByThreadId: "coord_sec",
-        },
       },
     });
 
@@ -2603,9 +2595,6 @@ describe("sidebar thread hover card", () => {
     expect(popup?.textContent).toContain("2/2 checks passing");
     expect(popup?.textContent).toContain("4 threads");
     expect(popup?.textContent).toContain("Coordinator watching · Ramon");
-    expect(popup?.textContent).toContain(
-      "Watching for task claims and fix evidence across all 19 findings.",
-    );
   });
 });
 

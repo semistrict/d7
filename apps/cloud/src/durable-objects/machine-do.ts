@@ -56,7 +56,7 @@ import {
   type ThreadProjectRepoBinding,
 } from "../lib/synced-shell.ts";
 import { selectionPrefix, watchPrefix } from "../workstreams/workstreamWatches.ts";
-import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
+import { parseWatchDeliverySeq } from "../workstreams/watchDeliverySeq.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
   type QuestionHandover,

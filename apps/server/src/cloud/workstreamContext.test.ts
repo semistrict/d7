@@ -209,7 +209,7 @@ describe("buildWorkstreamContext", () => {
     );
     expect(asCoord.persistentAgents.text).toContain("<your_persistent_identity>");
     expect(asCoord.persistentAgents.text).toContain("@hotbed-fixer");
-    expect(asCoord.persistentAgents.text).toContain("d7_save_coordinator_state");
+    expect(asCoord.persistentAgents.text).toContain("d7_add_workstream_item");
     expect(asCoord.persistentAgents.text).toContain("<persistent_agents>");
     expect(asCoord.persistentAgents.text).toContain("@security-minder");
     const rosterSection = asCoord.persistentAgents.text.split("<persistent_agents>")[1] ?? "";
