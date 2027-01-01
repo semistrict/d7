@@ -1,9 +1,6 @@
 /**
- * Wire contract for the Dockyard 7 Host Runner <-> Cloud (`HostDO` / `ThreadDO` / `ShellDO`) seam.
- *
- * The local Host Runner holds zero thread history and offers only narrow, local-machine abilities:
- * supervised harness processes with sequence-numbered output replay, workspace-scoped FS/Git RPCs,
- * and a localhost MCP HTTP bridge forwarding tool calls straight into `ThreadDO`.
+ * Wire contract for the Dockyard 7 Host Runner <-> Cloud (`HostDO` / `ThreadDO` / `ShellDO`) seam
+ * and the `statev2.sqlite` -> per-thread `ThreadDO` + `ShellDO` migration protocol.
  */
 import * as Schema from "effect/Schema";
 
@@ -16,7 +13,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 
-export const HOST_RUNNER_PROTOCOL_VERSION = 1;
+export const HOST_RUNNER_PROTOCOL_VERSION = 2;
 export const HOST_RUNNER_WS_PATH = "/_d7/host";
 
 export const HostId = TrimmedNonEmptyString;
@@ -24,6 +21,9 @@ export type HostId = typeof HostId.Type;
 
 export const HarnessId = TrimmedNonEmptyString;
 export type HarnessId = typeof HarnessId.Type;
+
+export const PtyId = TrimmedNonEmptyString;
+export type PtyId = typeof PtyId.Type;
 
 export const HostWorkspaceRoot = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -43,6 +43,27 @@ export const ActiveHarnessSummary = Schema.Struct({
 });
 export type ActiveHarnessSummary = typeof ActiveHarnessSummary.Type;
 
+export const ActivePtySummary = Schema.Struct({
+  ptyId: PtyId,
+  threadId: Schema.NullOr(ThreadId),
+  cwd: TrimmedNonEmptyString,
+  cols: Schema.Int,
+  rows: Schema.Int,
+  lastSeq: NonNegativeInt,
+  exited: Schema.Boolean,
+  exitCode: Schema.NullOr(Schema.Int),
+});
+export type ActivePtySummary = typeof ActivePtySummary.Type;
+
+export const DiscoveredHostProvider = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  command: TrimmedNonEmptyString,
+  installed: Schema.Boolean,
+  resolvedPath: Schema.NullOr(Schema.String),
+  version: Schema.NullOr(Schema.String),
+});
+export type DiscoveredHostProvider = typeof DiscoveredHostProvider.Type;
+
 export const HostCapabilities = Schema.Struct({
   protocolVersion: Schema.Int,
   hostId: HostId,
@@ -52,6 +73,8 @@ export const HostCapabilities = Schema.Struct({
   workspaces: Schema.Array(HostWorkspaceRoot),
   harnesses: Schema.Array(TrimmedNonEmptyString),
   activeHarnesses: Schema.Array(ActiveHarnessSummary),
+  activePtys: Schema.optional(Schema.Array(ActivePtySummary)),
+  loopbackUrl: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type HostCapabilities = typeof HostCapabilities.Type;
 
@@ -61,11 +84,25 @@ export const HostRpcMethod = Schema.Literals([
   "harness.resume",
   "harness.ack",
   "harness.kill",
+  "pty.spawn",
+  "pty.write",
+  "pty.resize",
+  "pty.resume",
+  "pty.ack",
+  "pty.kill",
+  "pty.list",
   "fs.list",
   "fs.read",
   "fs.write",
+  "fs.search",
   "git.status",
   "git.diff",
+  "git.branches",
+  "git.worktreeCreate",
+  "git.worktreeRemove",
+  "git.checkpointCapture",
+  "git.checkpointRestore",
+  "host.discoverProviders",
 ]);
 export type HostRpcMethod = typeof HostRpcMethod.Type;
 
@@ -123,6 +160,67 @@ export const HarnessKillParams = Schema.Struct({
 });
 export type HarnessKillParams = typeof HarnessKillParams.Type;
 
+export const PtySpawnParams = Schema.Struct({
+  ptyId: PtyId,
+  threadId: Schema.optional(Schema.NullOr(ThreadId)),
+  workspacePath: TrimmedNonEmptyString,
+  shell: Schema.optional(TrimmedNonEmptyString),
+  args: Schema.optional(Schema.Array(Schema.String)),
+  cols: Schema.optional(Schema.Int),
+  rows: Schema.optional(Schema.Int),
+  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+export type PtySpawnParams = typeof PtySpawnParams.Type;
+
+export const PtySpawnResult = Schema.Struct({
+  ptyId: PtyId,
+  pid: Schema.Int,
+  cols: Schema.Int,
+  rows: Schema.Int,
+});
+export type PtySpawnResult = typeof PtySpawnResult.Type;
+
+export const PtyWriteParams = Schema.Struct({
+  ptyId: PtyId,
+  data: Schema.String,
+});
+export type PtyWriteParams = typeof PtyWriteParams.Type;
+
+export const PtyResizeParams = Schema.Struct({
+  ptyId: PtyId,
+  cols: Schema.Int,
+  rows: Schema.Int,
+});
+export type PtyResizeParams = typeof PtyResizeParams.Type;
+
+export const PtyResumeParams = Schema.Struct({
+  ptyId: PtyId,
+  fromSeq: NonNegativeInt,
+});
+export type PtyResumeParams = typeof PtyResumeParams.Type;
+
+export const PtyResumeResult = Schema.Struct({
+  ptyId: PtyId,
+  replayedCount: NonNegativeInt,
+  lastSeq: NonNegativeInt,
+  exited: Schema.Boolean,
+  exitCode: Schema.NullOr(Schema.Int),
+  truncated: Schema.Boolean,
+});
+export type PtyResumeResult = typeof PtyResumeResult.Type;
+
+export const PtyAckParams = Schema.Struct({
+  ptyId: PtyId,
+  seq: NonNegativeInt,
+});
+export type PtyAckParams = typeof PtyAckParams.Type;
+
+export const PtyKillParams = Schema.Struct({
+  ptyId: PtyId,
+  signal: Schema.optional(Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"])),
+});
+export type PtyKillParams = typeof PtyKillParams.Type;
+
 export const FsListParams = Schema.Struct({
   workspacePath: TrimmedNonEmptyString,
   relativePath: Schema.optional(Schema.String),
@@ -151,6 +249,20 @@ export const FsWriteParams = Schema.Struct({
 });
 export type FsWriteParams = typeof FsWriteParams.Type;
 
+export const FsSearchParams = Schema.Struct({
+  workspacePath: TrimmedNonEmptyString,
+  query: TrimmedNonEmptyString,
+  maxResults: Schema.optional(NonNegativeInt),
+});
+export type FsSearchParams = typeof FsSearchParams.Type;
+
+export const FsSearchMatch = Schema.Struct({
+  path: Schema.String,
+  line: Schema.Int,
+  text: Schema.String,
+});
+export type FsSearchMatch = typeof FsSearchMatch.Type;
+
 export const GitStatusParams = Schema.Struct({
   workspacePath: TrimmedNonEmptyString,
 });
@@ -163,6 +275,39 @@ export const GitDiffParams = Schema.Struct({
   maxBytes: Schema.optional(NonNegativeInt),
 });
 export type GitDiffParams = typeof GitDiffParams.Type;
+
+export const GitBranchesParams = Schema.Struct({
+  workspacePath: TrimmedNonEmptyString,
+});
+export type GitBranchesParams = typeof GitBranchesParams.Type;
+
+export const GitWorktreeCreateParams = Schema.Struct({
+  workspacePath: TrimmedNonEmptyString,
+  branch: TrimmedNonEmptyString,
+  baseRef: Schema.optional(TrimmedNonEmptyString),
+  worktreePath: TrimmedNonEmptyString,
+});
+export type GitWorktreeCreateParams = typeof GitWorktreeCreateParams.Type;
+
+export const GitWorktreeRemoveParams = Schema.Struct({
+  workspacePath: TrimmedNonEmptyString,
+  worktreePath: TrimmedNonEmptyString,
+  force: Schema.optional(Schema.Boolean),
+});
+export type GitWorktreeRemoveParams = typeof GitWorktreeRemoveParams.Type;
+
+export const GitCheckpointCaptureParams = Schema.Struct({
+  workspacePath: TrimmedNonEmptyString,
+  refName: TrimmedNonEmptyString,
+  message: Schema.optional(Schema.String),
+});
+export type GitCheckpointCaptureParams = typeof GitCheckpointCaptureParams.Type;
+
+export const GitCheckpointRestoreParams = Schema.Struct({
+  workspacePath: TrimmedNonEmptyString,
+  commitSha: TrimmedNonEmptyString,
+});
+export type GitCheckpointRestoreParams = typeof GitCheckpointRestoreParams.Type;
 
 export const CloudToHostFrame = Schema.Union([
   Schema.Struct({
@@ -223,6 +368,21 @@ export const HostToCloudFrame = Schema.Union([
     signal: Schema.NullOr(Schema.String),
   }),
   Schema.Struct({
+    type: Schema.Literal("pty.output"),
+    ptyId: PtyId,
+    threadId: Schema.NullOr(ThreadId),
+    seq: NonNegativeInt,
+    data: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("pty.exit"),
+    ptyId: PtyId,
+    threadId: Schema.NullOr(ThreadId),
+    seq: NonNegativeInt,
+    exitCode: Schema.NullOr(Schema.Int),
+    signal: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
     type: Schema.Literal("host.mcp.request"),
     callId: TrimmedNonEmptyString,
     harnessId: HarnessId,
@@ -238,6 +398,20 @@ export const HostToCloudFrameJson = Schema.fromJsonString(HostToCloudFrame);
 export const ShellThreadStatus = Schema.Literals(["idle", "working", "waiting", "failed"]);
 export type ShellThreadStatus = typeof ShellThreadStatus.Type;
 
+export const ShellProjectRecord = Schema.Struct({
+  projectId: ProjectId,
+  hostId: HostId,
+  title: Schema.String,
+  workspaceRoot: TrimmedNonEmptyString,
+  scriptsJson: Schema.String,
+  defaultModelSelectionJson: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  archivedAt: Schema.NullOr(IsoDateTime),
+  deletedAt: Schema.NullOr(IsoDateTime),
+});
+export type ShellProjectRecord = typeof ShellProjectRecord.Type;
+
 export const ShellThreadHeader = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
@@ -251,13 +425,19 @@ export const ShellThreadHeader = Schema.Struct({
   updatedAt: IsoDateTime,
   archivedAt: Schema.NullOr(IsoDateTime),
   deletedAt: Schema.NullOr(IsoDateTime),
+  migrationState: Schema.optional(Schema.Literals(["native", "pending", "migrated"])),
 });
 export type ShellThreadHeader = typeof ShellThreadHeader.Type;
 
 export const ShellClientEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("shell.snapshot"),
+    projects: Schema.optional(Schema.Array(ShellProjectRecord)),
     threads: Schema.Array(ShellThreadHeader),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("shell.project.upserted"),
+    project: ShellProjectRecord,
   }),
   Schema.Struct({
     type: Schema.Literal("shell.thread.upserted"),
@@ -281,6 +461,21 @@ export const ThreadClientEvent = Schema.Union([
     data: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.pty.output"),
+    threadId: ThreadId,
+    ptyId: PtyId,
+    seq: NonNegativeInt,
+    data: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.pty.exit"),
+    threadId: ThreadId,
+    ptyId: PtyId,
+    seq: NonNegativeInt,
+    exitCode: Schema.NullOr(Schema.Int),
+    signal: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.mcp.call"),
     threadId: ThreadId,
     runId: RunId,
@@ -296,3 +491,72 @@ export const ThreadClientEvent = Schema.Union([
   }),
 ]);
 export type ThreadClientEvent = typeof ThreadClientEvent.Type;
+
+// --- statev2.sqlite -> ThreadDO + ShellDO migration contracts ---
+
+export const MigrationSqlRow = Schema.Record(Schema.String, Schema.Unknown);
+export type MigrationSqlRow = typeof MigrationSqlRow.Type;
+
+export const MigrationShellBatchRequest = Schema.Struct({
+  hostId: HostId,
+  projects: Schema.Array(ShellProjectRecord),
+  threads: Schema.Array(ShellThreadHeader),
+});
+export type MigrationShellBatchRequest = typeof MigrationShellBatchRequest.Type;
+
+export const MigrationShellBatchResponse = Schema.Struct({
+  importedProjects: NonNegativeInt,
+  importedThreads: NonNegativeInt,
+});
+export type MigrationShellBatchResponse = typeof MigrationShellBatchResponse.Type;
+
+export const MigrationThreadBundle = Schema.Struct({
+  version: Schema.Literal(1),
+  hostId: HostId,
+  threadId: ThreadId,
+  projectId: ProjectId,
+  workspacePath: TrimmedNonEmptyString,
+  title: Schema.String,
+  status: ShellThreadStatus,
+  lastMessagePreview: Schema.String,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  archivedAt: Schema.NullOr(IsoDateTime),
+  deletedAt: Schema.NullOr(IsoDateTime),
+  digest: TrimmedNonEmptyString,
+  compactedOldSteps: Schema.Boolean,
+  threadRow: MigrationSqlRow,
+  runs: Schema.Array(MigrationSqlRow),
+  nodes: Schema.Array(MigrationSqlRow),
+  messages: Schema.Array(MigrationSqlRow),
+  turnItems: Schema.Array(MigrationSqlRow),
+  checkpoints: Schema.Array(MigrationSqlRow),
+  plans: Schema.Array(MigrationSqlRow),
+  providerSessions: Schema.Array(MigrationSqlRow),
+});
+export type MigrationThreadBundle = typeof MigrationThreadBundle.Type;
+
+export const MigrationThreadImportResult = Schema.Struct({
+  threadId: ThreadId,
+  status: Schema.Literals(["imported", "already_current"]),
+  digest: TrimmedNonEmptyString,
+  counts: Schema.Struct({
+    runs: NonNegativeInt,
+    nodes: NonNegativeInt,
+    messages: NonNegativeInt,
+    turnItems: NonNegativeInt,
+    checkpoints: NonNegativeInt,
+    plans: NonNegativeInt,
+  }),
+});
+export type MigrationThreadImportResult = typeof MigrationThreadImportResult.Type;
+
+export const MigrationThreadVerifySummary = Schema.Struct({
+  threadId: ThreadId,
+  present: Schema.Boolean,
+  digest: Schema.NullOr(Schema.String),
+  messageCount: NonNegativeInt,
+  turnItemCount: NonNegativeInt,
+  runCount: NonNegativeInt,
+});
+export type MigrationThreadVerifySummary = typeof MigrationThreadVerifySummary.Type;
