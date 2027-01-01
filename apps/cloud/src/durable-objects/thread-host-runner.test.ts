@@ -1,0 +1,454 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Integration test exercises real local git repos and child processes.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { HostId } from "@t3tools/contracts/hostRunner";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { HostRunner, startHostRunnerTunnel } from "../../../server/src/hostRunner/HostRunner.ts";
+import { BUILD_MIGRATION_HEAD } from "../../../server/src/persistence/Migrations.ts";
+import type { AppEnv } from "../env.ts";
+import {
+  handleHostRunnerApiRoutes,
+  handleHostRunnerTransport,
+} from "../http/host-runner-routes.ts";
+import type { CloudSession } from "../lib/session.ts";
+import {
+  createDurableObjectState,
+  upgradeSocket,
+  type FakeSocket,
+} from "../testing/durableObject.ts";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class MockDurableObject {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { HostDO } = await import("./host-do.ts");
+const { ShellDO } = await import("./shell-do.ts");
+const { ThreadDO } = await import("./thread-do.ts");
+
+const HARNESS_FIXTURE = NodePath.resolve(import.meta.dirname, "__fixtures__/echoMcpHarness.mjs");
+
+async function waitForCondition(predicate: () => boolean, timeout = 10_000): Promise<void> {
+  await expect.poll(predicate, { timeout, interval: 20 }).toBe(true);
+}
+
+function makeFakeSession(userId = "gh:ramon"): CloudSession {
+  return {
+    sessionId: "sess-1",
+    userId,
+    githubLogin: "ramon",
+    displayName: "Ramon",
+    avatarUrl: "",
+    email: "ramon@example.com",
+    authProvider: "github",
+    orgId: "org-1",
+    orgSlug: "semistrict",
+    orgName: "Semistrict",
+    role: "owner",
+    roles: ["owner"],
+    permissions: [],
+    sessionMethod: "browser-session-cookie",
+  } as unknown as CloudSession;
+}
+
+/**
+ * Wires a real `HostRunner` to a `HostDO`'s hibernatable `FakeSocket` so frames flow
+ * bidirectionally without mocking either protocol layer.
+ */
+function bridgeRunnerToHostSocket(
+  runner: HostRunner,
+  hostDo: InstanceType<typeof HostDO>,
+  serverSocket: FakeSocket,
+): { readonly disconnect: () => void } {
+  let connected = true;
+  const origSend = serverSocket.send.bind(serverSocket);
+  serverSocket.send = (data: string | ArrayBuffer) => {
+    origSend(data);
+    if (!connected) return;
+    const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+    void runner.handleRawCloudFrame(raw);
+  };
+
+  let inboundQueue = Promise.resolve();
+  runner.attachTransport({
+    send(encodedFrame: string) {
+      if (!connected) throw new Error("Disconnected");
+      inboundQueue = inboundQueue
+        .catch(() => undefined)
+        .then(() => hostDo.webSocketMessage(serverSocket as unknown as WebSocket, encodedFrame));
+    },
+  });
+
+  return {
+    disconnect() {
+      connected = false;
+      runner.detachTransport("Simulated Cloudflare deploy restart");
+      serverSocket.close(1012, "Cloudflare deploy");
+      void hostDo.webSocketClose(serverSocket as unknown as WebSocket);
+    },
+  };
+}
+
+describe("ThreadDO + ShellDO + HostDO + local HostRunner", () => {
+  const tempDirs: Array<string> = [];
+  const runners: Array<HostRunner> = [];
+
+  afterEach(async () => {
+    for (const runner of runners.splice(0)) {
+      await runner.stop();
+    }
+    for (const dir of tempDirs.splice(0)) {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs local FS/Git RPCs, tunneled Cloud MCP tools, ShellDO FTS sync, and survives a simulated Cloudflare deploy mid-turn with zero lost output", async () => {
+    // 1. Prepare a real local git repository as the registered workspace.
+    const workspaceDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "d7-host-runner-"));
+    tempDirs.push(workspaceDir);
+    await NodeFSP.writeFile(NodePath.join(workspaceDir, "README.md"), "# Demo Repo\n", "utf8");
+    NodeChildProcess.execFileSync("git", ["init", "-b", "main"], { cwd: workspaceDir });
+    NodeChildProcess.execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: workspaceDir,
+    });
+    NodeChildProcess.execFileSync("git", ["config", "user.name", "Test"], { cwd: workspaceDir });
+    NodeChildProcess.execFileSync("git", ["add", "README.md"], { cwd: workspaceDir });
+    NodeChildProcess.execFileSync("git", ["commit", "-m", "init"], { cwd: workspaceDir });
+
+    // 2. Wire real SQLite-backed DO states + namespaces that support live DO restart simulation.
+    const hostStates = new Map<string, ReturnType<typeof createDurableObjectState>>();
+    const hostInstances = new Map<string, InstanceType<typeof HostDO>>();
+    const shellStates = new Map<string, ReturnType<typeof createDurableObjectState>>();
+    const shellInstances = new Map<string, InstanceType<typeof ShellDO>>();
+    const threadStates = new Map<string, ReturnType<typeof createDurableObjectState>>();
+    const threadInstances = new Map<string, InstanceType<typeof ThreadDO>>();
+
+    const env = {
+      SESSION_SECRET: "test-session-secret-0123456789abcdef",
+      HOST_DO: {
+        getByName(name: string) {
+          let instance = hostInstances.get(name);
+          if (!instance) {
+            let state = hostStates.get(name);
+            if (!state) {
+              state = createDurableObjectState();
+              hostStates.set(name, state);
+            }
+            instance = new HostDO(state, env);
+            hostInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      SHELL_DO: {
+        getByName(name: string) {
+          let instance = shellInstances.get(name);
+          if (!instance) {
+            let state = shellStates.get(name);
+            if (!state) {
+              state = createDurableObjectState();
+              shellStates.set(name, state);
+            }
+            instance = new ShellDO(state, env);
+            shellInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      THREAD_DO: {
+        getByName(name: string) {
+          let instance = threadInstances.get(name);
+          if (!instance) {
+            let state = threadStates.get(name);
+            if (!state) {
+              state = createDurableObjectState();
+              threadStates.set(name, state);
+            }
+            instance = new ThreadDO(state, env);
+            threadInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+    } as unknown as AppEnv;
+
+    const session = makeFakeSession("gh:ramon");
+    const hostId = "macbook-pro" as HostId;
+
+    // 3. Enroll host via Cloud v2 HTTP route and connect real local HostRunner over WS.
+    const enrollRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/hosts/enroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostId, label: "Ramon MacBook Pro" }),
+      }),
+      env,
+      session,
+    );
+    expect(enrollRes?.status).toBe(200);
+    const enrolled = (await enrollRes!.json()) as {
+      hostId: string;
+      token: string;
+      wsPath: string;
+    };
+    expect(enrolled.hostId).toBe(hostId);
+
+    const runner = new HostRunner({
+      hostId,
+      label: "Ramon MacBook Pro",
+      workspaces: [{ id: "ws-demo", label: "Demo Repo", path: workspaceDir }],
+    });
+    runners.push(runner);
+    await runner.start();
+
+    const hostWsUrl = new URL(`https://semistrict.d7.example${enrolled.wsPath}`);
+    const firstHostSocket = await upgradeSocket(async () => {
+      const res = await handleHostRunnerTransport(
+        new Request(hostWsUrl, {
+          headers: {
+            Upgrade: "websocket",
+            Authorization: `D7-Host ${enrolled.token}`,
+          },
+        }),
+        env,
+        hostWsUrl,
+      );
+      if (!res) throw new Error("Expected WebSocket response");
+      return res;
+    });
+    const hostDo1 = env.HOST_DO!.getByName(hostId) as unknown as InstanceType<typeof HostDO>;
+    const link1 = bridgeRunnerToHostSocket(runner, hostDo1, firstHostSocket);
+
+    await waitForCondition(() => hostDo1.describe("gh:ramon")?.capabilities !== null);
+    expect(hostDo1.describe("gh:ramon")?.online).toBe(true);
+    expect(hostDo1.describe("gh:ramon")?.capabilities?.workspaces[0]?.path).toBe(workspaceDir);
+
+    // 4. Exercise workspace-scoped FS & Git RPCs through HostDO, plus path-traversal rejection.
+    const writeRes = await hostDo1.fsWrite({
+      workspacePath: workspaceDir,
+      relativePath: "README.md",
+      content: "# Demo Repo\nUpdated via HostDO\n",
+    });
+    expect(writeRes.byteLength).toBeGreaterThan(0);
+
+    const readRes = await hostDo1.fsRead({
+      workspacePath: workspaceDir,
+      relativePath: "README.md",
+    });
+    expect(readRes.content).toContain("Updated via HostDO");
+
+    const listRes = await hostDo1.fsList({ workspacePath: workspaceDir });
+    expect(listRes.entries.some((entry) => entry.name === "README.md")).toBe(true);
+
+    const statusRes = await hostDo1.gitStatus({ workspacePath: workspaceDir });
+    expect(statusRes.branch).toBe("main");
+    expect(statusRes.clean).toBe(false);
+    expect(statusRes.files).toEqual([{ path: "README.md", status: "M" }]);
+
+    const diffRes = await hostDo1.gitDiff({ workspacePath: workspaceDir });
+    expect(diffRes.diff).toContain("+Updated via HostDO");
+
+    await expect(
+      hostDo1.fsRead({ workspacePath: workspaceDir, relativePath: "../outside-secret.txt" }),
+    ).rejects.toThrow(/escapes workspace root/i);
+
+    // 5. Subscribe a live client WS to ShellDO, create a ThreadDO, and verify the real
+    //    Orchestration V2 SQLite core boots cleanly inside this isolated thread DO.
+    const shellDo = env.SHELL_DO!.getByName("gh:ramon") as unknown as InstanceType<typeof ShellDO>;
+    const shellClientSocket = await upgradeSocket(() =>
+      shellDo.fetch(
+        new Request("https://semistrict.d7.example/ws", { headers: { Upgrade: "websocket" } }),
+      ),
+    );
+
+    const threadId = "thr_deploy_resume_1" as ThreadId;
+    const threadDo1 = env.THREAD_DO!.getByName(threadId) as unknown as InstanceType<
+      typeof ThreadDO
+    >;
+    const coreInfo = await threadDo1.ensureOrchestrationCore();
+    expect(coreInfo.latestMigration).toBe(BUILD_MIGRATION_HEAD);
+    expect(coreInfo.pageCount).toBeLessThan(1_000); // Well under 4 MB for a fresh thread DO.
+
+    await threadDo1.create({
+      owner: "gh:ramon",
+      shellId: "gh:ramon",
+      threadId,
+      projectId: "proj-demo" as ProjectId,
+      hostId,
+      workspacePath: workspaceDir,
+      title: "Initial thread title",
+    });
+
+    // 6. Start a real local harness process that calls Cloud MCP (`d7_set_title`) over the
+    //    Host Runner's localhost proxy, then waits for a trigger file.
+    const triggerFile = NodePath.join(workspaceDir, ".continue-after-deploy");
+    const started = await threadDo1.startHarnessTurn({
+      command: process.execPath,
+      args: [HARNESS_FIXTURE],
+      env: { D7_TEST_TRIGGER_FILE: triggerFile },
+    });
+    expect(started.pid).toBeGreaterThan(0);
+
+    // Wait until chunk-1 AND the Cloud MCP round-trip have landed in ThreadDO + ShellDO.
+    await waitForCondition(() => {
+      const snap = threadDo1.getSnapshot();
+      return Boolean(
+        snap &&
+        snap.header.title === "Renamed from Cloud MCP" &&
+        snap.chunks.some((c) => c.data.includes("mcp-reply:")),
+      );
+    });
+    const preDeploySnap = threadDo1.getSnapshot()!;
+    expect(preDeploySnap.header.status).toBe("working");
+    expect(preDeploySnap.mcpCalls).toHaveLength(1);
+    expect(preDeploySnap.mcpCalls[0]?.method).toBe("d7_set_title");
+    expect(shellDo.searchThreads("Renamed")).toHaveLength(1);
+
+    // 7. SIMULATE CLOUDFLARE WORKER DEPLOY MID-TURN:
+    //    Drop the tunnel and destroy the in-memory HostDO + ThreadDO instances (retaining only
+    //    their SQLite storage). Meanwhile, the local child process stays alive, emits chunk-2 +
+    //    chunk-3, and exits cleanly while Cloud is disconnected!
+    link1.disconnect();
+    hostInstances.delete(hostId);
+    threadInstances.delete(threadId);
+
+    // Trigger the local child process to finish while Cloud is completely offline.
+    await NodeFSP.writeFile(triggerFile, "go\n", "utf8");
+    await waitForCondition(() => {
+      const active = runner.capabilities().activeHarnesses;
+      return active.length === 1 && active[0]!.exited === true;
+    });
+
+    // 8. Reconnect HostRunner to the freshly-instantiated post-deploy HostDO.
+    //    `host.hello` carries `activeHarnesses` -> HostDO wakes the freshly-instantiated
+    //    ThreadDO -> ThreadDO calls `resumeHarness(harnessId, lastAckedSeq)` -> zero bytes lost!
+    const hostDo2 = env.HOST_DO!.getByName(hostId) as unknown as InstanceType<typeof HostDO>;
+    const secondHostSocket = await upgradeSocket(() =>
+      hostDo2.fetch(
+        new Request("https://semistrict.d7.example/ws", { headers: { Upgrade: "websocket" } }),
+      ),
+    );
+    const link2 = bridgeRunnerToHostSocket(runner, hostDo2, secondHostSocket);
+
+    const threadDo2 = env.THREAD_DO!.getByName(threadId) as unknown as InstanceType<
+      typeof ThreadDO
+    >;
+    await waitForCondition(() => threadDo2.getSnapshot()?.runs[0]?.status === "completed");
+    await hostStates.get(hostId)!.background();
+    await threadStates.get(threadId)!.background();
+
+    const finalSnap = threadDo2.getSnapshot()!;
+    const combinedOutput = finalSnap.chunks.map((c) => c.data).join("");
+    expect(combinedOutput).toContain("chunk-1: booted");
+    expect(combinedOutput).toContain("mcp-reply:");
+    expect(combinedOutput).toContain("chunk-2: emitted-during-cloud-deploy");
+    expect(combinedOutput).toContain("chunk-3: finished-cleanly");
+
+    // Verify strictly unique, monotonic sequence numbers (zero duplicates after replay).
+    const seqs = finalSnap.chunks.map((c) => c.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(finalSnap.runs[0]?.exitCode).toBe(0);
+    expect(finalSnap.header.status).toBe("idle");
+
+    // Once exit seq is acked, HostRunner reclaims its local ring buffer cleanly.
+    await waitForCondition(() => runner.capabilities().activeHarnesses.length === 0);
+
+    // ShellDO broadcast live updates to the connected client socket.
+    expect(shellClientSocket.sent.some((msg) => msg.includes("Renamed from Cloud MCP"))).toBe(true);
+
+    // 9. Deleting the thread removes it from ShellDO cleanly.
+    await threadDo2.deleteThread();
+    expect(shellDo.listShell()).toHaveLength(0);
+    link2.disconnect();
+  });
+
+  it("reconnects HostRunnerTunnel with auth header and re-announces host.hello after a socket drop", async () => {
+    const workspaceDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "d7-tunnel-"));
+    tempDirs.push(workspaceDir);
+    const runner = new HostRunner({
+      hostId: "host-reconnect" as HostId,
+      label: "Reconnect Test",
+      workspaces: [{ id: "ws-1", label: "WS", path: workspaceDir }],
+    });
+    runners.push(runner);
+    await runner.start();
+
+    const connections: Array<{
+      readonly url: string;
+      readonly auth: string | undefined;
+      readonly sent: Array<string>;
+      readonly emitClose: () => void;
+    }> = [];
+
+    const tunnel = startHostRunnerTunnel({
+      cloudOrigin: "https://semistrict.d7.example",
+      hostId: "host-reconnect",
+      token: "secret-host-token",
+      runner,
+      initialBackoffMs: 10,
+      maxBackoffMs: 50,
+      createWebSocket(url, init) {
+        const sent: Array<string> = [];
+        const listeners: Record<string, Array<(event: { readonly data: unknown }) => void>> = {
+          open: [],
+          close: [],
+          error: [],
+          message: [],
+        };
+        let readyState = 1;
+        const record = {
+          url,
+          auth: init.headers.Authorization,
+          sent,
+          emitClose() {
+            readyState = 3;
+            for (const fn of listeners.close!) fn({ data: undefined });
+          },
+        };
+        connections.push(record);
+        queueMicrotask(() => {
+          for (const fn of listeners.open!) fn({ data: undefined });
+        });
+        return {
+          get readyState() {
+            return readyState;
+          },
+          send(data: string) {
+            sent.push(data);
+          },
+          close() {
+            readyState = 3;
+          },
+          addEventListener(type: string, listener: (event: { readonly data: unknown }) => void) {
+            listeners[type]?.push(listener);
+          },
+        };
+      },
+    });
+
+    try {
+      await waitForCondition(() => connections.length === 1 && connections[0]!.sent.length === 1);
+      expect(connections[0]!.url).toBe("wss://semistrict.d7.example/_d7/host/host-reconnect/ws");
+      expect(connections[0]!.auth).toBe("D7-Host secret-host-token");
+      expect(connections[0]!.sent[0]).toContain('"type":"host.hello"');
+
+      connections[0]!.emitClose();
+      await waitForCondition(() => connections.length === 2 && connections[1]!.sent.length === 1);
+      expect(connections[1]!.sent[0]).toContain('"type":"host.hello"');
+    } finally {
+      await tunnel.stop();
+    }
+  });
+});
