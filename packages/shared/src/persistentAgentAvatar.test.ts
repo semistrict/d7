@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildPersistentAgentAvatar,
   resolvePersistentAgentAvatarSeed,
+  resolvePersistentAgentAvatarTint,
 } from "./persistentAgentAvatar.ts";
 
 describe("persistentAgentAvatar", () => {
@@ -12,6 +13,20 @@ describe("persistentAgentAvatar", () => {
     expect(first).toEqual(second);
     expect(first.viewBox).toBe("0 0 32 32");
     expect(first.shapes.length).toBeGreaterThan(5);
+  });
+
+  it("derives a deterministic hex tint color matching the seed palette", () => {
+    const first = resolvePersistentAgentAvatarTint("workstream:ws_alpha");
+    const second = resolvePersistentAgentAvatarTint("workstream:ws_alpha");
+    expect(first).toBe(second);
+    expect(first).toMatch(/^#[0-9A-F]{6}$/i);
+
+    const tints = new Set(
+      Array.from({ length: 64 }, (_, index) =>
+        resolvePersistentAgentAvatarTint(`workstream:ws_${index}`),
+      ),
+    );
+    expect(tints.size).toBe(12);
   });
 
   it("varies palettes and traits across different seeds", () => {

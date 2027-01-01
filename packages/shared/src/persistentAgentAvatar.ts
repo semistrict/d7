@@ -78,6 +78,8 @@ interface FunkyPalette {
   readonly ink: string;
   readonly eyeWhite: string;
   readonly cheek: string;
+  /** Dominant surface tint color matched to how the avatar reads at small sizes. */
+  readonly tint: string;
 }
 
 // High-contrast retro-pop & synth palettes tuned to pop cleanly at 16px-48px on dark and light surfaces.
@@ -92,6 +94,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#1B102E",
     eyeWhite: "#FFFDF7",
     cheek: "#FF6B9D",
+    tint: "#8B5CF6",
   },
   {
     bgStart: "#0B3954",
@@ -103,6 +106,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#091E2C",
     eyeWhite: "#FFFFFF",
     cheek: "#FF9F1C",
+    tint: "#14B8A6",
   },
   {
     bgStart: "#1A1423",
@@ -114,6 +118,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#12101A",
     eyeWhite: "#FAFFF5",
     cheek: "#FF70A6",
+    tint: "#22C55E",
   },
   {
     bgStart: "#FF512F",
@@ -125,6 +130,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#1C1026",
     eyeWhite: "#FFFFFF",
     cheek: "#FF85A1",
+    tint: "#F43F5E",
   },
   {
     bgStart: "#14213D",
@@ -136,6 +142,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#0D1526",
     eyeWhite: "#FFFDF5",
     cheek: "#FF595E",
+    tint: "#F59E0B",
   },
   {
     bgStart: "#240046",
@@ -147,6 +154,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#190033",
     eyeWhite: "#FFFFFF",
     cheek: "#FFD166",
+    tint: "#A855F7",
   },
   {
     bgStart: "#064E3B",
@@ -158,6 +166,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#052E24",
     eyeWhite: "#FFFFFF",
     cheek: "#FB7185",
+    tint: "#10B981",
   },
   {
     bgStart: "#3B0764",
@@ -169,6 +178,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#1E0736",
     eyeWhite: "#F8FAFC",
     cheek: "#F472B6",
+    tint: "#EC4899",
   },
   {
     bgStart: "#1E1B4B",
@@ -180,6 +190,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#131130",
     eyeWhite: "#FFFFFF",
     cheek: "#F43F5E",
+    tint: "#6366F1",
   },
   {
     bgStart: "#0F172A",
@@ -191,6 +202,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#0B1120",
     eyeWhite: "#FFFFFF",
     cheek: "#FB7185",
+    tint: "#D946EF",
   },
   {
     bgStart: "#7C2D12",
@@ -202,6 +214,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#2A1205",
     eyeWhite: "#FFFBEB",
     cheek: "#FB7185",
+    tint: "#F97316",
   },
   {
     bgStart: "#134E4A",
@@ -213,6 +226,7 @@ const PALETTES: ReadonlyArray<FunkyPalette> = [
     ink: "#0F1D3A",
     eyeWhite: "#FFFFFF",
     cheek: "#FDBA74",
+    tint: "#3B82F6",
   },
 ];
 
@@ -945,6 +959,14 @@ function mouthShapes(style: number, p: FunkyPalette, yOffset: number): ReadonlyA
         { kind: "ellipse", cx: 16, cy: y + 0.6, rx: 0.8, ry: 0.7, fill: p.cheek },
       ];
   }
+}
+
+/**
+ * Returns the surface tint color matching the palette `buildPersistentAgentAvatar(seed)` chooses.
+ */
+export function resolvePersistentAgentAvatarTint(seed: string): string {
+  const rng = createRng(seed);
+  return pick(rng, PALETTES).tint;
 }
 
 export function buildPersistentAgentAvatar(seed: string): PersistentAgentAvatarSpec {

@@ -1554,6 +1554,38 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+@layer components {
+  /* Workstream-tinted sidebar rows: active thread takes a richer wash of its
+     workstream icon's palette while sibling threads in the same workstream take
+     a quiet tint. Uses sRGB alpha mixing so warm hues never shift toward purple
+     on cool dark sidebars, and lives in @layer components so utility rings
+     (focus-visible, file drag-over, drag elevation) always win. */
+  .sidebar-row-workstream-active {
+    background-color: color-mix(in srgb, var(--workstream-tint) 17%, transparent);
+    --tw-ring-color: color-mix(in srgb, var(--workstream-tint) 24%, transparent);
+
+    @variant dark {
+      background-color: color-mix(in srgb, var(--workstream-tint) 26%, transparent);
+    }
+  }
+
+  .sidebar-row-workstream-peer {
+    background-color: color-mix(in srgb, var(--workstream-tint) 6.5%, transparent);
+
+    &:hover {
+      background-color: color-mix(in srgb, var(--workstream-tint) 11.5%, transparent);
+    }
+
+    @variant dark {
+      background-color: color-mix(in srgb, var(--workstream-tint) 9%, transparent);
+
+      &:hover {
+        background-color: color-mix(in srgb, var(--workstream-tint) 14.5%, transparent);
+      }
+    }
+  }
+}
+
 /* Modified files get a muted blue so added and deleted files lead. Built from the info token,
    which themes do not override, so it stays blue in every theme. */
 :root {
