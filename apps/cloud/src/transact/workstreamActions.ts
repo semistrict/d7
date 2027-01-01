@@ -143,6 +143,18 @@ export const workstreamActions = {
       ),
   }),
 
+  /** For code that did not ask to read: the thread's watch still tells it the news. */
+  peek: action({
+    doc: "The same, without it counting as seen by this thread's watch.",
+    input: { workstreamId: Id },
+    returns: "WorkstreamDetail",
+    run: async ({ workstreamId }, context) =>
+      found(
+        await context.org.getWorkstream(workstreamId, viewerOf(context), context.source),
+        "Workstream",
+      ),
+  }),
+
   catchUp: action({
     doc: "Where work stands, in Markdown, for 'catch me up' and handovers. Without workstreamId: this thread's workstreams; with `all`, or if it has none, all the user's active ones.",
     input: { workstreamId: opt(Id), all: opt(Flag) },

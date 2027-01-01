@@ -760,6 +760,19 @@ describe("authenticateMachineSession", () => {
     ]) {
       expect((await transact(code))?.orgId, code).toBe("gh_org_langchain");
     }
+    // A way to create that the text does not show is refused where it would be in the wrong place.
+    const aliased = `async (d7) => {
+      const { title } = await d7.workstreams.get("ws_personal_l1");
+      const { create } = d7.workstreams;
+      return create({ title });
+    }`;
+    expect(await transact(aliased)).toMatchObject({
+      orgId: "gh_user_349160",
+      misplacedActions: expect.arrayContaining(["workstreams.create", "memories.add"]),
+    });
+    expect(await transact("async ({ memories: { add } }) => add({})")).not.toHaveProperty(
+      "misplacedActions",
+    );
 
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.

@@ -270,6 +270,7 @@ export async function handleDockyardMultiplayerRoutes(
           machineId: machine,
           environmentId: triggeringEnvironmentId,
           threadId: source?.watcher ?? null,
+          ...(session.misplacedActions ? { misplaced: session.misplacedActions } : {}),
         },
         await readOptionalJsonObject(request),
       );

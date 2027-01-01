@@ -395,8 +395,18 @@ const TOOLS = {
     properties: {
       workstreamId: text("Workstream id filter."),
       status: choice(
-        ["ready", "scheduled", "claimed", "todo", "in_progress", "review", "done", "all"],
-        "Task status filter.",
+        [
+          "ready",
+          "scheduled",
+          "claimed",
+          "todo",
+          "in_progress",
+          "review",
+          "done",
+          "all",
+          "suggested",
+        ],
+        "Task status filter. 'suggested': the user's suggestions that are not filed yet.",
       ),
       priority: choice(
         [...WORKSTREAM_TASK_PRIORITIES, "none"],

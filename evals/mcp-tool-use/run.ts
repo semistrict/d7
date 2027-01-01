@@ -3448,7 +3448,7 @@ const transact = async (sample: Sample, code: string): Promise<Record<string, un
   const output = await executeCodex(
     `${connectSource}
     const me = { userId: "u_user", login: "user", threadId: "thread-1", environmentId: null };
-    const d7 = connect((path, input) => tools["d7." + path](input), { me, api: {} });
+    const d7 = connect((path, input) => tools["d7." + path](input), { me, api: {} }, async () => null);
     try {
       text({ result: (await (${code.trim().replace(/;$/, "")}\n)(d7)) ?? null });
     } catch (error) {

@@ -21,15 +21,17 @@ import { loadScript, type ScriptHost, type ScriptReply } from "./sandbox.ts";
 const MAX_RESULT_CHARS = 60_000;
 
 export interface TransactRequest {
-  readonly work:
+  readonly work: (
     | { readonly code: string }
     | {
         /** One action, for callers that do not write code. */
         readonly path: string;
         readonly input: unknown;
-        /** The tools the calling agent knows the actions by, where it cannot write code. */
-        readonly legacyNames?: Readonly<Record<string, string>>;
-      };
+      }
+  ) & {
+    /** The tools that agents on the calling machine know the actions by, where it is an old one. */
+    readonly legacyNames?: Readonly<Record<string, string>>;
+  };
   readonly caller: ActionCaller;
   readonly local: ThreadToolContext;
 }
@@ -68,9 +70,20 @@ function refusalOf(error: unknown): ActionError {
   return refusal(400, message || "The call failed.");
 }
 
-function checkAllowed(action: Action, canWrite: boolean, limit: ThreadToolContext["limit"]) {
+function checkAllowed(
+  path: string,
+  action: Action,
+  { canWrite, misplaced }: ActionCaller,
+  limit: ThreadToolContext["limit"],
+) {
   if (action.writes && !canWrite) {
     throw refusal(403, "Your role in this organization may read but not change things.");
+  }
+  if (misplaced?.includes(path)) {
+    throw refusal(
+      409,
+      `It is not clear which organization this is for. Write it out as d7.${path}(…), in code of its own.`,
+    );
   }
   if (limit && (limit.to === "reads" ? action.writes : action.topLevel)) {
     throw refusal(403, limit.reason);
@@ -105,13 +118,13 @@ export async function transact(
     watchesChanged: () => {
       watchesChanged = true;
     },
-    legacyNames: "legacyNames" in work ? work.legacyNames : undefined,
+    legacyNames: work.legacyNames,
   };
 
   const call: ScriptHost = async (path, input) => {
     const action = actions.get(path);
     if (!action) throw refusal(404, `There is no action ${path}.`);
-    checkAllowed(action, caller.canWrite, local.limit);
+    checkAllowed(path, action, caller, local.limit);
     // Code may handle a refusal and go on, so what a refused call already did must not stay.
     const left = { ...extras };
     try {

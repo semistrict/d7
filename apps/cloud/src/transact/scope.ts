@@ -27,8 +27,14 @@ const COMMENT_OR_TEXT =
   /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g;
 /** A text that is an id and nothing else. One among other words is only written about. */
 const PLACE_ID = /^["'`](wsi?_[\w-]+)["'`]$/;
-const CREATES_WORKSTREAM = /\bworkstreams\s*\.\s*create\b/;
-const ADDS = /\b(?:memories|projects|reviews)\s*\.\s*(?:add|create|request)\b/;
+
+export const CREATE_WORKSTREAM_ACTIONS = ["workstreams.create"];
+/** The actions that add something which is in no workstream. */
+export const ADD_UNPLACED_ACTIONS = ["memories.add", "projects.create", "reviews.request"];
+const callOf = (paths: ReadonlyArray<string>) =>
+  new RegExp(`\\b(?:${paths.join("|").replaceAll(".", "\\s*\\.\\s*")})\\b`);
+const CREATES_WORKSTREAM = callOf(CREATE_WORKSTREAM_ACTIONS);
+const ADDS_UNPLACED = callOf(ADD_UNPLACED_ACTIONS);
 
 /** What the code calls, and the places it passes on, without what its text only mentions. */
 function readCode(code: string): { readonly calls: string; readonly ids: ReadonlyArray<string> } {
@@ -65,6 +71,6 @@ export function toolCallScope(body: Readonly<Record<string, unknown>>): ToolCall
     ),
     createsWorkstream: CREATES_WORKSTREAM.test(calls),
     // An id in code may be there for anything, also for a text to add.
-    addsUnplaced: given === null && ADDS.test(calls),
+    addsUnplaced: given === null && ADDS_UNPLACED.test(calls),
   };
 }

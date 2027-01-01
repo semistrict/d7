@@ -5515,16 +5515,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     };
   }
 
-  /** An item by its id alone. A suggestion still counting down is only its author's to see. */
+  /** An item by its id alone. Who sees a suggestion is as in `listOrgTasks`. */
   getWorkstreamItem(itemId: string, viewerUserId: string): WorkstreamItemRecord | null {
     const row = this.ctx.storage.sql
-      .exec<WorkstreamItemRow>(
-        "SELECT * FROM org_workstream_items WHERE id = ? AND (filing_state = 'filed' OR author_user_id = ?)",
-        itemId,
-        viewerUserId,
-      )
+      .exec<WorkstreamItemRow>("SELECT * FROM org_workstream_items WHERE id = ?", itemId)
       .toArray()[0];
-    return row ? this.mapWorkstreamItemRow(row) : null;
+    const visible =
+      row !== undefined &&
+      (row.filing_state === "filed" ||
+        row.author_user_id === viewerUserId ||
+        this.getControllingUserIdSync(row) === viewerUserId);
+    return visible ? this.mapWorkstreamItemRow(row) : null;
   }
 
   async updateWorkstream(

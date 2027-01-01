@@ -22,6 +22,8 @@ export interface Method {
   readonly args?: ReadonlyArray<Argument>;
   /** Fields to give in one object after the arguments. Unset: all that are left. */
   readonly options?: ReadonlyArray<string>;
+  /** Its reply does not say all that became of the object, which is then read again. */
+  readonly rereads?: true;
   /** Unset: as the action says. */
   readonly doc?: string;
   readonly returns?: string;
@@ -35,6 +37,14 @@ export interface Kind {
   readonly self: Readonly<Record<string, string>>;
   /** Fields whose name on the wire is that of a method. */
   readonly rename?: Readonly<Record<string, string>>;
+  /** How its objects are read again. */
+  readonly read?: {
+    readonly action: string;
+    /** The field for its id. */
+    readonly id: string;
+    /** What only this has: an object from a list goes on without it. */
+    readonly details?: ReadonlyArray<string>;
+  };
   readonly methods: Readonly<Record<string, Method>>;
 }
 
@@ -91,6 +101,7 @@ export const kinds: Readonly<Record<string, Kind>> = {
     prefix: "wsi_",
     self: { workstreamId: "workstreamId", itemId: "id" },
     rename: { claim: "claimedBy" },
+    read: { action: "tasks.get", id: "itemId" },
     methods: {
       update: { action: "items.update" },
       delete: { action: "items.delete" },
@@ -111,6 +122,7 @@ export const kinds: Readonly<Record<string, Kind>> = {
       linkTo: {
         action: "tasks.link",
         self: { taskId: "id" },
+        rereads: true,
         args: [
           { field: "otherTaskId", name: "other", type: "Item | string" },
           { field: "relation" },
@@ -122,32 +134,39 @@ export const kinds: Readonly<Record<string, Kind>> = {
     type: "Workstream",
     prefix: "ws_",
     self: { workstreamId: "id" },
+    read: {
+      action: "workstreams.peek",
+      id: "workstreamId",
+      details: ["items", "threads", "coordinatorThread"],
+    },
     methods: {
-      addItem: { action: "items.add" },
-      suggestTask: { action: "tasks.suggest" },
+      addItem: { action: "items.add", rereads: true },
+      suggestTask: { action: "tasks.suggest", rereads: true },
       update: { action: "workstreams.update" },
       delete: { action: "workstreams.delete" },
       reorder: {
         action: "tasks.reorder",
+        rereads: true,
         args: [{ field: "taskIds", name: "tasks", type: ITEMS }],
       },
       moveItems: {
         action: "items.move",
         self: { sourceWorkstreamId: "id" },
+        rereads: true,
         args: [
           { field: "itemIds", name: "items", type: ITEMS },
           { field: "destinationWorkstreamId", name: "to", type: "Workstream | string" },
         ],
       },
-      linkThreads: { action: "threads.link" },
-      unlinkThreads: { action: "threads.unlink" },
+      linkThreads: { action: "threads.link", rereads: true },
+      unlinkThreads: { action: "threads.unlink", rereads: true },
       mergeFrom: {
         action: "workstreams.merge",
         self: { intoWorkstreamId: "id" },
         args: [{ field: "workstreamIds", name: "others", type: "(Workstream | string)[]" }],
       },
       updateParticipants: { action: "workstreams.updateParticipants" },
-      setCoordinator: { action: "workstreams.setCoordinator" },
+      setCoordinator: { action: "workstreams.setCoordinator", rereads: true },
       events: { action: "workstreams.events" },
       watch: {
         action: "workstreams.watch",
@@ -189,12 +208,18 @@ export const kinds: Readonly<Record<string, Kind>> = {
     type: "Review",
     prefix: "rev_",
     self: { reviewId: "id" },
+    read: {
+      action: "reviews.show",
+      id: "reviewId",
+      details: ["responses", "events", "walkthrough"],
+    },
     methods: {
-      start: { action: "reviews.start" },
-      report: { action: "reviews.findings", args: [{ field: "findings" }] },
-      finish: { action: "reviews.finish" },
+      start: { action: "reviews.start", rereads: true },
+      report: { action: "reviews.findings", args: [{ field: "findings" }], rereads: true },
+      finish: { action: "reviews.finish", rereads: true },
       triage: {
         action: "reviews.triage",
+        rereads: true,
         args: [
           { field: "findingIds", name: "findings", type: "(Finding | number)[]" },
           { field: "decision" },
@@ -203,12 +228,13 @@ export const kinds: Readonly<Record<string, Kind>> = {
       ...Object.fromEntries(
         ["close", "reopen", "cancel"].map((action) => [
           action,
-          { action: "reviews.lifecycle", fixed: { action }, doc: "" },
+          { action: "reviews.lifecycle", fixed: { action }, rereads: true, doc: "" },
         ]),
       ),
       comment: {
         action: "reviews.respond",
         fixed: { mode: "comment" },
+        rereads: true,
         args: [{ field: "body" }],
         options: ["findingId", "stepIndex", "hunkId", "path", "line", "asUser"],
         doc: "On the review, a finding, or a walkthrough step, hunk or line. asUser only records the user's explicit word.",
@@ -216,6 +242,7 @@ export const kinds: Readonly<Record<string, Kind>> = {
       submit: {
         action: "reviews.respond",
         fixed: { mode: "submit" },
+        rereads: true,
         args: [{ field: "verdict" }],
         options: ["body", "comments", "asUser"],
         doc: "Gives a verdict with comments.",
@@ -223,12 +250,14 @@ export const kinds: Readonly<Record<string, Kind>> = {
       readResponses: {
         action: "reviews.respond",
         fixed: { mode: "list" },
+        rereads: true,
         options: ["unreadOnly", "markRead"],
         doc: "",
       },
       setWalkthrough: {
         action: "reviews.walkthrough",
         fixed: { action: "set" },
+        rereads: true,
         args: [{ field: "steps" }],
         doc: "Writes the narrated walkthrough, which get() returns.",
       },
@@ -238,9 +267,10 @@ export const kinds: Readonly<Record<string, Kind>> = {
 
 /**
  * JavaScript that makes `d7` of a function that calls an action by its path. It is text because it
- * runs beside the agent's code, where nothing can be imported. The tool-use evals run it too.
+ * runs beside the agent's code, where nothing can be imported. The tool-use evals run it too, on
+ * mocks that cannot be read again.
  */
-export const connectSource = `const connect = (call, constants) => {
+export const connectSource = `const connect = (call, constants, readAgain = call) => {
   const collections = ${JSON.stringify(collections)};
   const kinds = ${JSON.stringify(kinds)};
 
@@ -251,12 +281,14 @@ export const connectSource = `const connect = (call, constants) => {
     },
   });
 
-  /** Objects can go wherever an id is asked. */
-  const idOf = (value) => Array.isArray(value)
-    ? value.map(idOf)
-    : value?.id ?? value?.threadId ?? value?.userId ?? value?.teamId ?? value;
+  /** Objects can go wherever an id is asked. Some have several, such as a user in a thread. */
+  const idOf = (field, value) => {
+    if (Array.isArray(value)) return value.map((one) => idOf(field, one));
+    const whose = /(user|thread|team)Ids?$/i.exec(field)?.[1].toLowerCase();
+    return (whose ? value?.[whose + "Id"] : value?.id ?? value?.threadId ?? value?.userId ?? value?.teamId) ?? value;
+  };
   const plain = (input) =>
-    JSON.parse(JSON.stringify(input, (key, value) => (/Ids?$/.test(key) ? idOf(value) : value)));
+    JSON.parse(JSON.stringify(input, (key, value) => (/Ids?$/.test(key) ? idOf(key, value) : value)));
 
   /** A promise whose value's fields and methods can be used before it is there. */
   const chain = (promise) => new Proxy({}, {
@@ -274,7 +306,42 @@ export const connectSource = `const connect = (call, constants) => {
     },
   });
 
-  const invoke = (label, { action, args = [], fixed }, self, own, given) => chain((async () => {
+  const kindOf = (value) =>
+    Object.keys(kinds).find((name) => value && Object.getPrototypeOf(value) === prototypes[name]);
+
+  const update = (own, newer) => {
+    // The one field that is left out where it is empty.
+    if (!("links" in newer)) delete own.links;
+    for (const [key, value] of Object.entries(newer)) {
+      // What the code already took out of a list stays what is in it.
+      own[key] = Array.isArray(value) && Array.isArray(own[key])
+        ? value.map((next) => {
+            const held = next?.id && own[key].find((one) => one.id === next.id);
+            return held ? update(held, next) : next;
+          })
+        : value;
+    }
+    return own;
+  };
+
+  /** After an object's method, it and the objects given to the method are as the cloud has them. */
+  const keepUp = async (own, given, replied, rereads) => {
+    const kind = kindOf(own);
+    await Promise.all([own, ...given.flat()].filter(kindOf).map(async (object) => {
+      if (!rereads || kindOf(object) !== kind) {
+        if (replied.has(object.id)) update(object, replied.get(object.id));
+        return;
+      }
+      const { action, id, details = [] } = kinds[kind].read;
+      // One that cannot be read by now is gone, which the call itself did not mind.
+      const newer = objects(await readAgain(action, { [id]: object.id }).catch(() => null));
+      if (!newer) return;
+      for (const key of details) if (!(key in object)) delete newer[key];
+      update(object, newer);
+    }));
+  };
+
+  const invoke = (label, { action, args = [], fixed, rereads }, self, own, given) => chain((async () => {
     try {
       if (given.length > args.length + 1) throw new Error("too many arguments.");
       const values = await Promise.all(given);
@@ -285,9 +352,9 @@ export const connectSource = `const connect = (call, constants) => {
       const input = { ...fixed, ...options };
       for (const [field, property] of Object.entries(self)) input[field] ??= own[property];
       args.forEach(({ field }, index) => { input[field] = values[index]; });
-      const result = objects(await call(action, plain(input)));
-      // What an object's own method returns is the newer state of it.
-      if (own && result?.id === own.id) Object.assign(own, result);
+      const replied = new Map();
+      const result = objects(await call(action, plain(input)), replied);
+      if (own) await keepUp(own, values, replied, rereads);
       return result;
     } catch (error) {
       throw new Error(label + ": " + error.message);
@@ -302,15 +369,19 @@ export const connectSource = `const connect = (call, constants) => {
     ]))),
   ]));
 
-  /** Gives each record in a reply its methods. A record and what came with it are one object. */
-  const objects = (value) => {
+  /**
+   * Gives each record in a reply its methods, and notes it under its id. A record and what came
+   * with it are one object.
+   */
+  const objects = (value, noted = new Map()) => {
     if (value === null || typeof value !== "object") return value;
-    for (const [key, field] of Object.entries(value)) value[key] = objects(field);
+    for (const [key, field] of Object.entries(value)) value[key] = objects(field, noted);
     for (const [name, { prefix, rename = {} }] of Object.entries(kinds)) {
       if (String(value.id).startsWith(prefix)) {
         for (const [from, to] of Object.entries(rename)) {
           if (from in value) { value[to] = value[from]; delete value[from]; }
         }
+        noted.set(value.id, value);
         return Object.setPrototypeOf(value, prototypes[name]);
       }
       if (value.id === undefined && value[name]?.id !== undefined) {

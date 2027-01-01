@@ -110,7 +110,9 @@ function requestOf(
     if (typeof given.code !== "string" || given.code.trim().length === 0) {
       throw refusal(400, "code is required: async (d7) => { ... }");
     }
-    return { work: { code: given.code }, caller, local };
+    // A machine that sends no context is an old one, whose reviewers have only the old tools.
+    const old = body?.context === undefined;
+    return { work: { code: given.code, ...(old ? { legacyNames } : {}) }, caller, local };
   }
   const path = legacyPaths.get(name);
   if (path !== undefined) {

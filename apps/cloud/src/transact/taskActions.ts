@@ -322,7 +322,7 @@ const RolloutStage = Schema.Struct({
 
 export const taskActions = {
   list: action({
-    doc: "Tasks of the organization or one workstream. `ready`: can be picked up now.",
+    doc: "Tasks of the organization or one workstream. `ready`: can be picked up now. `suggested`: this user's suggestions that are not filed yet, in no other list.",
     input: {
       workstreamId: opt(Id),
       status: opt(
@@ -335,6 +335,7 @@ export const taskActions = {
           "review",
           "done",
           "all",
+          "suggested",
         ]),
       ),
       priority: opt(PriorityOrNone),
@@ -343,8 +344,14 @@ export const taskActions = {
       search: opt(filled(200)),
     },
     returns: "(Item & { workstreamTitle: string })[]",
-    run: async (filters, { org, caller }) =>
-      (await org.listOrgTasks(caller.userId, defined(filters))).tasks,
+    run: async ({ status, ...filters }, { org, caller }) => {
+      const suggested = status === "suggested";
+      const { tasks, pendingSuggestions } = await org.listOrgTasks(
+        caller.userId,
+        defined({ ...filters, status: suggested ? undefined : status }),
+      );
+      return suggested ? pendingSuggestions : tasks;
+    },
   }),
 
   get: action({

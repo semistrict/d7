@@ -158,6 +158,125 @@ describe("transactional code", () => {
     }
   });
 
+  it("keeps an object, and those given to its methods, as the cloud has them", async () => {
+    const { org, run, id, wakeDue } = await createOrg();
+    const context = { threads: [{ threadId: "t1", title: "Mine" }] };
+    const reply = await run(
+      `async (d7) => {
+      const from = await d7.workstreams.get("${id}");
+      const [listed] = await d7.workstreams.list();
+      const to = await d7.workstreams.get(
+        await d7.workstreams.create({ title: "To", linkCurrentThread: false }),
+      );
+      for (const title of ["A", "B", "C"]) await from.addItem({ kind: "task", title });
+      await listed.addItem({ kind: "task", title: "D" });
+      const [a, b] = from.items;
+      await a.linkTo(b, "blocks");
+      const linked = [a.links.length, b.links.length];
+      await a.linkTo(b, "blocks", { remove: true });
+      await from.reorder([b], { position: "top" });
+      const first = from.items[0].title;
+      await from.moveItems([a], to);
+      await a.complete();
+      await to.linkThreads();
+      const same = async (object) =>
+        JSON.stringify(object) === JSON.stringify(await d7.workstreams.get(object));
+      return {
+        linked,
+        unlinked: [a.links, b.links].filter(Boolean).length,
+        first,
+        counts: [from.taskCount, to.doneTaskCount, to.threads.length],
+        listed: [listed.taskCount, "items" in listed],
+        same: [await same(from), await same(to)],
+      };
+    }`,
+      { context },
+    );
+    expect(reply.body).toEqual({
+      result: {
+        linked: [1, 1],
+        unlinked: 0,
+        first: "B",
+        counts: [3, 1, 1],
+        listed: [4, false],
+        same: [true, true],
+      },
+    });
+
+    // Reading an object again by itself does not count as the thread having seen the news in it.
+    const thread = { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" };
+    await org.setWorkstreamWatch(id, thread, true);
+    await org.addWorkstreamItem(id, {
+      kind: "note",
+      title: "News",
+      author: { userId: "u_bob", displayName: "Bob", avatarUrl: null },
+    });
+    await run(`async (d7) => {
+      const workstream = (await d7.workstreams.list()).find(({ id }) => id === "${id}");
+      await workstream.addItem({ kind: "note", title: "Mine" });
+    }`);
+    expect(wakeDue()).toBe(true);
+  });
+
+  it("takes from an object the id that is asked for", async () => {
+    const { run, id } = await createOrg();
+    const people = await run(`async (d7) => {
+      const workstream = await d7.workstreams.get("${id}");
+      const { members } = await d7.members.list();
+      await workstream.updateParticipants({ addUserIds: [d7.me, members.find(({ login }) => login === "bob")] });
+      return workstream.participantUserIds;
+    }`);
+    expect(people.body.result).toEqual(["u_alice", "u_bob"]);
+    const thread = await run(
+      `async (d7) => {
+        const workstream = await d7.workstreams.get("${id}");
+        return (await workstream.linkThreads({ threadIds: [d7.me] })).map(({ threadId }) => threadId);
+      }`,
+      { context: { threads: [{ threadId: "t1", title: "Mine" }] } },
+    );
+    expect(thread.body).toEqual({ result: ["t1"] });
+  });
+
+  it("finds a held suggestion again, for who may file it", async () => {
+    const { run, id } = await createOrg();
+    await run(`async (d7) => {
+      const workstream = await d7.workstreams.get("${id}");
+      await (await workstream.suggestTask({ title: "Later", prompt: "Do it" })).hold();
+    }`);
+    const suggested = `async (d7) => (await d7.tasks.list({ status: "suggested", search: "later" }))
+      .map(({ title, filingState }) => [title, filingState])`;
+    expect((await run(suggested)).body.result).toEqual([["Later", "pending"]]);
+    expect(
+      (await run(suggested, { caller: { userId: "u_bob", login: "bob" } })).body.result,
+    ).toEqual([]);
+    expect(
+      (
+        await run(`async (d7) => {
+          const [task] = await d7.tasks.list({ status: "suggested" });
+          return (await task.file()).filingState;
+        }`)
+      ).body.result,
+    ).toBe("filed");
+  });
+
+  it("creates nothing that may belong in another organization, however it is called", async () => {
+    const { run } = await createOrg();
+    const caller = { misplaced: ["memories.add"] };
+    const reply = await run(
+      `async (d7) => { const { add } = d7.memories; await add({ slug: "s", summary: "s", body: "b" }); }`,
+      { caller },
+    );
+    expect(reply.body.error).toContain("It is not clear which organization this is for");
+    expect((await run("async (d7) => d7.memories.list()", { caller })).body.result).toEqual([]);
+  });
+
+  it("names the tools a machine's reviewers have", async () => {
+    const { run } = await createOrg();
+    const request = `async (d7) => (await d7.reviews.request({ title: "R", repo: "acme/app" })).guidance`;
+    expect((await run(request)).body.result).toContain("call d7_review_start, d7_review_findings");
+    expect((await run(request, { context: {} })).body.result).toContain("record it in d7_transact");
+  });
+
   it("gives each kind of object its methods, which no field of it hides", async () => {
     const { run, id } = await createOrg();
     const reply = await run(`async (d7) => {

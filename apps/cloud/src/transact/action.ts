@@ -20,6 +20,8 @@ export interface ActionCaller {
   readonly environmentId: string | null;
   /** Null for a caller outside any thread, such as an MCP client of the machine. */
   readonly threadId: string | null;
+  /** Actions that would put something in this organization which may belong in another. */
+  readonly misplaced?: ReadonlyArray<string>;
 }
 
 /** What a call leaves beside its result. */
@@ -40,7 +42,7 @@ export interface ActionContext {
   readonly extras: ActionExtras;
   /** The machine then hears which threads have a watch that holds them. */
   readonly watchesChanged: () => void;
-  /** The tools the calling agent knows the actions by, where it cannot write code. */
+  /** The tools that agents on the calling machine know the actions by, where it is an old one. */
   readonly legacyNames: Readonly<Record<string, string>> | undefined;
 }
 
