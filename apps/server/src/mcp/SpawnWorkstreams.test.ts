@@ -36,6 +36,7 @@ interface FakeWorkstream {
 const fakeDockyard = (options?: {
   readonly workstreams?: ReadonlyArray<FakeWorkstream>;
   readonly refuses?: string;
+  readonly refusesClaimTaskId?: string;
   readonly createGate?: Effect.Effect<void>;
 }) => {
   const workstreams = new Map((options?.workstreams ?? []).map((entry) => [entry.id, entry]));
@@ -95,10 +96,17 @@ const fakeDockyard = (options?: {
       action: DockyardTaskClient.WorkstreamTaskAction,
       payload: Readonly<Record<string, unknown>>,
     ) =>
-      Effect.sync(() => {
-        taskActions.push({ workstreamId, itemId, action, payload });
-        return {};
-      }),
+      itemId === options?.refusesClaimTaskId
+        ? Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Task is already claimed by Alice.",
+            }),
+          )
+        : Effect.sync(() => {
+            taskActions.push({ workstreamId, itemId, action, payload });
+            return {};
+          }),
   } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
   return {
     follows,
@@ -408,5 +416,29 @@ it.effect("workstream.taskId claims the task for the newly launched thread", () 
         },
       },
     ]);
+  }).pipe(Effect.provide(dockyard.layer));
+});
+
+it.effect("workstream.taskId reports a rejected claim alongside the joined workstream", () => {
+  const dockyard = fakeDockyard({
+    workstreams: [{ id: "ws_tasks", title: "Tasks WS", status: "active", threads: [PARENT] }],
+    refusesClaimTaskId: "wsi_taken",
+  });
+  return Effect.gen(function* () {
+    expect(
+      yield* share({
+        parent: shell,
+        child: {
+          threadId: ThreadId.make("thread-worker"),
+          environmentId: EnvironmentId.make("env-worker"),
+          title: "Worker",
+        },
+        request: { taskId: "wsi_taken" },
+      }),
+    ).toEqual({
+      workstream: { id: "ws_tasks", title: "Tasks WS", created: false },
+      workstreamError:
+        "Thread joined the workstream, but could not claim task wsi_taken: Task is already claimed by Alice.",
+    });
   }).pipe(Effect.provide(dockyard.layer));
 });

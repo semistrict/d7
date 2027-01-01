@@ -7043,6 +7043,33 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
         linkedEnvironmentId: "env_remote_worker",
       });
 
+      // Linking/re-claiming a task already in review preserves review status.
+      const toReviewRes = await handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "review" }),
+        }),
+        env,
+        bob,
+      );
+      expect(toReviewRes?.status).toBe(200);
+      const reviewRelinkRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/claim`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ linkedThreadId: "thr_remote_worker" }),
+          },
+        ),
+        env,
+        bob,
+      );
+      expect(reviewRelinkRes?.status).toBe(200);
+      const reviewRelinked = (await reviewRelinkRes!.json()) as { item: WorkstreamItemRecord };
+      expect(reviewRelinked.item.status).toBe("review");
+
       // Admin (Alice) CAN release Bob's claim
       const adminRelease = await handleDockyardRoutes(
         new Request(

@@ -9506,6 +9506,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     threadId: string,
     actorUserId: string,
   ): string | null {
+    const viewerTeamIds = this.getUserTeamIds(actorUserId);
     const wsThread = this.ctx.storage.sql
       .exec<WorkstreamThreadRow>(
         "SELECT * FROM org_workstream_threads WHERE workstream_id = ? AND thread_id = ? LIMIT 1",
@@ -9513,17 +9514,23 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         threadId,
       )
       .toArray()[0];
-    const access = this.readThreadAccessRowSync(threadId);
-    if (access) {
-      const role = this.resolveEffectiveThreadRoleSync(access, {
-        viewerUserId: actorUserId,
-        viewerTeamIds: this.getUserTeamIds(actorUserId),
-        viewerCanWrite: true,
-      });
-      if (role === "none") return null;
-      return cleanOptionalId(wsThread?.environment_id ?? access.environmentId);
+    if (wsThread) {
+      const resolved = this.linkedThreadSync(
+        wsThread,
+        { userId: actorUserId, canWrite: true },
+        viewerTeamIds,
+      );
+      return cleanOptionalId(resolved.environmentId);
     }
-    return cleanOptionalId(wsThread?.environment_id);
+    const access = this.readThreadAccessRowSync(threadId);
+    if (!access) return null;
+    const role = this.resolveEffectiveThreadRoleSync(access, {
+      viewerUserId: actorUserId,
+      viewerTeamIds,
+      viewerCanWrite: true,
+    });
+    if (role === "none") return null;
+    return cleanOptionalId(access.environmentId);
   }
 
   async claimWorkstreamTask(
@@ -9657,7 +9664,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         claim_expires_at: claimExpiresAt,
         linked_thread_id: linkedThreadId,
         linked_environment_id: linkedEnvironmentId,
-        status: "in_progress",
+        status: row.status === "review" ? "review" : "in_progress",
         schedule_state: nextScheduleState,
         schedule_json: nextSchedule ? JSON.stringify(nextSchedule) : null,
         updated_at: now,

@@ -256,14 +256,53 @@ const make = Effect.gen(function* () {
         ? joinExplicit(input, explicitWorkstreamId!)
         : parents.withLock(parent.id, join({ ...input, parent }));
 
-    const sharing = yield* runJoin.pipe(
+    const taskId = request?.taskId?.trim();
+    const runJoinAndClaim = Effect.gen(function* () {
+      const workstream = yield* runJoin;
+      if (workstream === undefined) {
+        return { workstreamError: "D7 returned a workstream this version cannot read." } as Spawned;
+      }
+      if (!taskId) {
+        return { workstream } as Spawned;
+      }
+      const linkedEnvironmentId =
+        "environmentId" in child
+          ? child.environmentId
+          : ((yield* client.describeThread(child.threadId))?.environmentId ?? null);
+      const claimOutcome = yield* client
+        .runTaskAction(workstream.id, taskId, "claim", {
+          linkedThreadId: child.threadId,
+          linkedEnvironmentId,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(claimOutcome)) {
+        const { message } = claimOutcome.failure;
+        yield* Effect.logWarning("Could not claim workstream task for launched thread", {
+          workstreamId: workstream.id,
+          taskId,
+          threadId: child.threadId,
+          message,
+        });
+        return {
+          workstream,
+          workstreamError: `Thread joined the workstream, but could not claim task ${taskId}: ${message}`,
+        } as Spawned;
+      }
+      return { workstream } as Spawned;
+    });
+
+    const sharing = yield* runJoinAndClaim.pipe(
       Effect.provideService(CallingThread, parent?.id),
       Effect.result,
       Effect.forkIn(layerScope, { startImmediately: true }),
     );
     const outcome = yield* Fiber.join(sharing).pipe(Effect.timeoutOption(LAUNCH_WAIT));
     if (Option.isNone(outcome)) {
-      return { workstreamError: "D7 is slow to answer. The thread joins its workstream later." };
+      return {
+        workstreamError: taskId
+          ? "D7 is slow to answer. The thread joins its workstream and claims its task later."
+          : "D7 is slow to answer. The thread joins its workstream later.",
+      };
     }
     if (Result.isFailure(outcome.value)) {
       const { message } = outcome.value.failure;
@@ -274,35 +313,7 @@ const make = Effect.gen(function* () {
       });
       return { workstreamError: message };
     }
-    const workstream = outcome.value.success;
-    if (workstream === undefined) {
-      return { workstreamError: "D7 returned a workstream this version cannot read." };
-    }
-    const taskId = request?.taskId?.trim();
-    if (taskId) {
-      const linkedEnvironmentId =
-        "environmentId" in child
-          ? child.environmentId
-          : ((yield* client.describeThread(child.threadId))?.environmentId ?? null);
-      yield* client
-        .runTaskAction(workstream.id, taskId, "claim", {
-          linkedThreadId: child.threadId,
-          linkedEnvironmentId,
-        })
-        .pipe(
-          Effect.provideService(CallingThread, parent?.id),
-          Effect.tapError((cause) =>
-            Effect.logWarning("Could not claim workstream task for launched thread", {
-              workstreamId: workstream.id,
-              taskId,
-              threadId: child.threadId,
-              cause,
-            }),
-          ),
-          Effect.ignore,
-        );
-    }
-    return { workstream };
+    return outcome.value.success;
   });
 
   return SpawnWorkstreams.of({ share, remember });

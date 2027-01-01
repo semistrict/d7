@@ -970,7 +970,9 @@ function WorkstreamTaskRow({
   const linkedThreadStatus = linkedThread?.report?.status ?? null;
   const canStartThread = status === "todo" && !canOpenLinkedThread;
   const canLinkWorkingThread =
-    !isDone && assignableThreads.length > 0 && (!claim || canReleaseClaim);
+    !isDone &&
+    assignableThreads.length > 0 &&
+    (!claim || (currentUserId !== null && claim.userId === currentUserId));
   const hasSchedule = schedule !== null && schedule.state !== "none";
   const canSnooze = !isDone && (schedule?.state === "ready" || schedule?.state === "scheduled");
   const hasTaskLifecycleMenuItems =
@@ -1202,9 +1204,6 @@ function WorkstreamTaskRow({
           ? {
               linkedThreadId: thread.threadId,
               linkedEnvironmentId: thread.environmentId,
-              ...(claim !== null && claim.userId !== currentUserId && isAdmin
-                ? { forceTakeover: true }
-                : {}),
             }
           : undefined,
       );
@@ -1456,7 +1455,7 @@ function WorkstreamTaskRow({
                     Claimed by <Var>{claim.displayName}</Var>
                   </T>
                 </span>
-                {canOpenLinkedThread && linkedThreadTitle ? (
+                {canOpenLinkedThread && (linkedThreadTitle || isDone) ? (
                   <>
                     <span aria-hidden="true">·</span>
                     <Link
@@ -1469,7 +1468,7 @@ function WorkstreamTaskRow({
                       className="inline-flex min-w-0 max-w-72 items-center gap-1 font-medium text-primary hover:underline"
                     >
                       <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
-                      <span className="truncate">{linkedThreadTitle}</span>
+                      <span className="truncate">{linkedThreadTitle ?? gt`Open thread`}</span>
                     </Link>
                   </>
                 ) : null}
