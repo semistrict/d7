@@ -9,14 +9,7 @@ import {
 } from "@t3tools/contracts/workstreams";
 import * as Schema from "effect/Schema";
 
-import {
-  action,
-  refusal,
-  defined,
-  found,
-  viewerOf,
-  type ActionContext,
-} from "./action.ts";
+import { action, refusal, defined, found, viewerOf, type ActionContext } from "./action.ts";
 import { filledList, Flag, Id, list, named, note, opt, Repos, text, Title } from "./fields.ts";
 
 const Template = named(
