@@ -3,7 +3,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DOCKYARD_PEERS_PATH } from "@t3tools/contracts/dockyardProtocol";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
@@ -171,13 +171,18 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
 
 export type ServedPeer = Effect.Success<ReturnType<typeof servePeer>>;
 
-/** In-process test hub mimicking D7 Cloud's `/_d7/peers` discovery and proxy endpoints. */
+/** In-process test hub mimicking D7 Cloud's peer discovery and proxy, and its saved threads. */
 export class TestCloudPeerHub extends Context.Service<
   TestCloudPeerHub,
   {
     readonly origin: string;
     readonly register: (peer: ServedPeer, access?: CloudPeerAccess) => Effect.Effect<void>;
     readonly unregister: (environmentId: EnvironmentId) => Effect.Effect<void>;
+    readonly saveThread: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      snapshot: unknown,
+    ) => Effect.Effect<void>;
   }
 >()("t3/peer/PeerLinks.testkit/TestCloudPeerHub") {}
 
@@ -187,6 +192,7 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
   Effect.gen(function* () {
     const httpClient = yield* HttpClient.HttpClient;
     const registered = yield* Ref.make<ReadonlyMap<EnvironmentId, ServedPeer>>(new Map());
+    const savedThreads = yield* Ref.make<ReadonlyMap<string, unknown>>(new Map());
     const proxyHandler = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const auth = request.headers.authorization;
@@ -214,6 +220,18 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
           }),
         );
         return HttpServerResponse.jsonUnsafe({ peers });
+      }
+      const saved = /^\/api\/dockyard\/threads\/([^/]+)\/fork-source$/.exec(parsed.pathname);
+      if (saved) {
+        const key = `${parsed.searchParams.get("environmentId")}/${decodeURIComponent(saved[1]!)}`;
+        // Dockyard 7 looks in the calling thread's organization, so a request must name it.
+        const snapshot =
+          request.headers["x-d7-thread-id"] === undefined
+            ? undefined
+            : (yield* Ref.get(savedThreads)).get(key);
+        return snapshot === undefined
+          ? HttpServerResponse.jsonUnsafe({ error: "Thread not found." }, { status: 404 })
+          : HttpServerResponse.jsonUnsafe({ repository: null, snapshot });
       }
       const match = /^\/_d7\/peers\/([^/]+)(\/.*)$/.exec(parsed.pathname);
       if (!match) return HttpServerResponse.empty({ status: 404 });
@@ -316,6 +334,10 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
           next.delete(environmentId);
           return next;
         }),
+      saveThread: (environmentId, threadId, snapshot) =>
+        Ref.update(savedThreads, (current) =>
+          new Map(current).set(`${environmentId}/${threadId}`, snapshot),
+        ),
     });
   });
 
@@ -396,4 +418,19 @@ export const unlinkFrom = (links: PeerLinks.PeerLinks["Service"], environmentId:
       return Effect.die("unlinkFrom requires a PeerLinks built with layerLinkingEnvironment");
     }
     return hub.unregister(environmentId);
+  });
+
+/** Gives the D7 Cloud hub a saved copy of a thread, as its machine uploads it. */
+export const saveThread = (
+  links: PeerLinks.PeerLinks["Service"],
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  snapshot: unknown,
+) =>
+  Effect.suspend(() => {
+    const hub = hubsByPeerLinks.get(links);
+    if (!hub) {
+      return Effect.die("saveThread requires a PeerLinks built with layerLinkingEnvironment");
+    }
+    return hub.saveThread(environmentId, threadId, snapshot);
   });

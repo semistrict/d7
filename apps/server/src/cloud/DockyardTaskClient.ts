@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type EnvironmentId,
   type ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -14,6 +15,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH,
   PERSISTENT_THREAD_NAME_MAX_LENGTH,
+  OrchestrationV2ThreadProjectionJson,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -34,6 +36,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -278,11 +281,22 @@ const decodeThreadAccess = Schema.decodeUnknownOption(
   }),
 );
 
+/** What Dockyard 7 keeps of a thread: the newest part of it, as its machine last uploaded it. */
+const SavedThread = Schema.Struct({
+  projection: OrchestrationV2ThreadProjectionJson.mapFields(
+    Struct.pick(["thread", "runs", "providerTurns", "messages", "visibleTurnItems", "updatedAt"]),
+  ),
+  /** Absent from cloud machines, which answer with the whole thread. */
+  hasMoreHistory: Schema.optional(Schema.Boolean),
+});
+export type SavedThread = typeof SavedThread.Type;
+const decodeSavedThread = Schema.decodeUnknownEffect(Schema.Struct({ snapshot: SavedThread }));
+
 const workstreamPath = (workstreamId: string, ...segments: ReadonlyArray<string>) =>
   [WORKSTREAMS_PATH, ...[workstreamId, ...segments].map(encodeURIComponent)].join("/");
 const threadPath = (
   threadId: string,
-  resource: "access" | "workstream-context",
+  resource: "access" | "fork-source" | "workstream-context",
   workstreamId?: string,
   extraParams?: Readonly<Record<string, string>>,
 ) => {
@@ -596,6 +610,11 @@ export class DockyardTaskClient extends Context.Service<
       threadId: string,
       options?: { readonly workstreamId?: string | undefined },
     ) => Effect.Effect<DockyardLinkWorkstreamThreadPayload | null, OrchestratorMcpFailure>;
+    /** The copy Dockyard 7 keeps of a thread, or null when it has none this account may read. */
+    readonly getSavedThread: (
+      threadId: ThreadId,
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<SavedThread | null, OrchestratorMcpFailure>;
     /** How a thread on this machine is linked, or null when no such thread is here. */
     readonly describeThread: (threadId: ThreadId) => Effect.Effect<DescribedLocalThread | null>;
     /** The active organization, its members and its teams. */
@@ -1286,6 +1305,31 @@ const make = Effect.gen(function* () {
         ...(access.title ? { title: access.title } : {}),
       };
     }),
+    getSavedThread: Effect.fn("DockyardTaskClient.getSavedThread")(
+      function* (threadId, environmentId) {
+        const reply = yield* request(
+          "GET",
+          threadPath(threadId, "fork-source", undefined, { environmentId }),
+        );
+        if (reply.status === 404) return null;
+        const { snapshot } = yield* decodeSavedThread(yield* parseReply(reply)).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Dockyard 7's saved copy of a thread is unreadable", {
+              threadId,
+              cause,
+            }),
+          ),
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Dockyard 7's saved copy of this thread is unreadable.",
+              }),
+          ),
+        );
+        return snapshot;
+      },
+    ),
     describeThread: Effect.fn("DockyardTaskClient.describeThread")(function* (threadId) {
       const thread = Option.isSome(orchestrator)
         ? yield* orchestrator.value.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null))

@@ -69,7 +69,6 @@ import {
   type OrchestratorMcpThreadReadInput,
   type OrchestratorMcpThreadReadItem,
   type OrchestratorMcpThreadReadPage,
-  type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
@@ -236,10 +235,10 @@ const SECRET_REQUEST_POLL_INTERVAL_MS = 500;
 const SECRET_REQUEST_STEER_DELIVERY_WAIT_MS = 500;
 const MAX_LISTED_TASKS = 10;
 const DEFAULT_THREAD_LIST_LIMIT = 10;
-const DEFAULT_THREAD_READ_LIMIT = 10;
-const DEFAULT_THREAD_RUN_LIMIT = 1;
-const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
-const THREAD_READ_TRUNCATED_NOTE =
+export const DEFAULT_THREAD_READ_LIMIT = 10;
+export const DEFAULT_THREAD_RUN_LIMIT = 1;
+export const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
+export const THREAD_READ_TRUNCATED_NOTE =
   "Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that `itemId` and `textOffset=nextTextOffset`.";
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
@@ -1614,7 +1613,7 @@ function runExecutedModel(
     : (latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.model ?? null);
 }
 
-function threadRun(
+export function threadRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
 ): OrchestratorMcpThreadRun {
@@ -1917,11 +1916,11 @@ function timelineItemWithin(
  * THREAD_RESULT_MAX_BYTES as `pageFor` returns it; `start` is the first kept index. Never empty
  * for a non-empty page.
  */
-function timelineItemsWithinBudget(
-  envelope: Omit<OrchestratorMcpThreadReadResult, "items">,
+export function timelineItemsWithinBudget(
+  envelope: Omit<OrchestratorMcpThreadReadPage, "items">,
   inputs: ReadonlyArray<Parameters<typeof prepareTimelineItem>[0]>,
   newestFirst: boolean,
-  pageFor: (read: OrchestratorMcpThreadReadResult) => OrchestratorMcpThreadReadPage,
+  pageFor: (read: OrchestratorMcpThreadReadPage) => OrchestratorMcpThreadReadPage,
 ): { readonly items: Array<OrchestratorMcpThreadTimelineItem>; readonly start: number } {
   // An oversized envelope (say, a huge thread title) must not starve items to one char per read.
   const emptyBytes = jsonBytes(pageFor({ ...envelope, items: [] }));
@@ -4936,7 +4935,7 @@ const make = Effect.gen(function* () {
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
               .map((run) => threadRun(target, run));
-      const pageFor = (read: OrchestratorMcpThreadReadResult) =>
+      const pageFor = (read: OrchestratorMcpThreadReadPage) =>
         threadReadPageFor(scope, input, read);
       const { items, start } = timelineItemsWithinBudget(
         {
