@@ -237,6 +237,20 @@ export class UserProfileDO extends DurableObject<AppEnv> {
     return accountPreferences(this.ctx.storage, patch, seed);
   }
 
+  hasExistingAccount(): boolean {
+    const row = this.ctx.storage.sql
+      .exec<{ present: number }>(
+        `SELECT 1 AS present
+         WHERE EXISTS (SELECT 1 FROM forge_oauth WHERE id = 'primary')
+            OR EXISTS (SELECT 1 FROM github_oauth WHERE id = 'primary')
+            OR EXISTS (SELECT 1 FROM user_profile_info WHERE id = 'primary')
+            OR EXISTS (SELECT 1 FROM user_forge_meta WHERE id = 'primary')
+            OR EXISTS (SELECT 1 FROM user_orgs_cache LIMIT 1)`,
+      )
+      .toArray()[0];
+    return Boolean(row?.present);
+  }
+
   getProfile(): {
     readonly displayName: string | null;
     readonly avatarUrl: string | null;
