@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -3910,6 +3911,7 @@ export default function ChatView(props: ChatViewProps) {
       title: candidatesToAdd.some((candidate) => !candidate.hasAccess)
         ? gt`Added to thread and notified`
         : gt`Added to thread`,
+      data: { about: formatThreadLink(scopeThreadRef(environmentId, promptState.threadId)) },
     });
   };
 

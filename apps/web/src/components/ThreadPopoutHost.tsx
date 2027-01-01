@@ -4,18 +4,18 @@ import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
-import { type NavigateOptions, RouterContextProvider, useRouter } from "@tanstack/react-router";
+import { RouterContextProvider, useRouter } from "@tanstack/react-router";
 import { T } from "gt-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ComposerHandleContext } from "../composerHandleContext";
 import { OwnerWindowContext } from "../lib/ownerWindow";
+import { createPopoutRouter } from "../lib/popoutRouter";
 import { isBrowserSurfaceFocused } from "../lib/previewFocus";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { startSecureInputHygiene } from "../lib/secureInput";
 import { usePanelAnimationSettings } from "../panelAnimations";
-import type { AppRouter } from "../router";
 import {
   type CommandHandlers,
   registerCommands,
@@ -24,11 +24,7 @@ import {
 import { useQuietThreadShell } from "../state/entities";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
-import {
-  isThreadRoutePathname,
-  isThreadRouteSnapshotAuthoritative,
-  resolveThreadRouteRenderState,
-} from "../threadRoutes";
+import { isThreadRouteSnapshotAuthoritative, resolveThreadRouteRenderState } from "../threadRoutes";
 import {
   closeAllThreadPopouts,
   closeThreadPopout,
@@ -45,28 +41,6 @@ import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { dispatchPreviewAction, type PreviewAction } from "./preview/previewActionBus";
 import { PortalContainerContext } from "./ui/portal-container";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
-
-/**
- * The router as a pop-out's chat uses it. The app has one router, and its location is what the
- * main window shows, so a pop-out never follows it. Going somewhere from a pop-out is a request
- * to show that place: in the window of the thread it names, or else in the main window, which
- * comes to the front.
- */
-function createPopoutRouter(router: AppRouter): AppRouter {
-  const navigate = (options: NavigateOptions) => {
-    const location = router.buildLocation(options);
-    const target = useThreadPopoutStore
-      .getState()
-      .popouts.find((popout) => isThreadRoutePathname(location.pathname, popout.threadRef));
-    if (target === undefined) {
-      void window.desktopBridge?.revealWindow();
-      return router.navigate(options);
-    }
-    revealThreadPopout(target.threadRef);
-    return Promise.resolve();
-  };
-  return Object.create(router, { navigate: { value: navigate } });
-}
 
 // The app-wide commands a pop-out has no place for. Their keys bring the main window forward.
 const MAIN_WINDOW_COMMANDS = [

@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -103,6 +104,7 @@ export function useThreadLinkedPullRequest(input: {
           title: readMessages()(msg("Unable to update the thread pull request")),
           description:
             thrownErrorMessage(error, readMessages()) ?? readMessages()(msg("An error occurred.")),
+          data: { about: formatThreadLink(serverThreadRef) },
         }),
       );
     });

@@ -62,6 +62,8 @@ import {
   MessageSquareIcon,
 } from "lucide-react";
 
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { RichText } from "../RichText";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -169,6 +171,15 @@ export function V2LifecycleRow(props: {
     );
   }
   if (item.type === "thread_created") {
+    const thread = (
+      <RichText
+        text={formatThreadLink(
+          scopeThreadRef(props.environmentId, item.targetThreadId),
+          item.title ?? undefined,
+        )}
+        inline
+      />
+    );
     if (props.resourceSummary) {
       return (
         <div
@@ -182,7 +193,7 @@ export function V2LifecycleRow(props: {
             className="min-w-0 flex-1 truncate text-sm font-medium"
             dir={item.title ? textDirection(item.title) : undefined}
           >
-            {item.title ?? gt`Created thread`}
+            {thread}
           </span>
           <Button
             size="xs"
@@ -202,13 +213,9 @@ export function V2LifecycleRow(props: {
         data-v2-item-type={item.type}
         icon={<T3Wordmark className="size-4 text-icon-muted" aria-hidden />}
         label={
-          item.title ? (
-            <T>
-              Created thread · <Var>{item.title}</Var>
-            </T>
-          ) : (
-            <T>Created thread</T>
-          )
+          <T>
+            Created thread · <Var>{thread}</Var>
+          </T>
         }
         trailing={
           <InlineButton

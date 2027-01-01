@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import {
   gitCommandErrorDetail,
   markedTextEnglish,
@@ -249,6 +250,7 @@ function useMarkThreadUnread() {
             description:
               thrownErrorMessage(squashAtomCommandFailure(result), m) ??
               m(msg("An error occurred.")),
+            data: { about: formatThreadLink(target, thread?.title) },
           }),
         );
       });

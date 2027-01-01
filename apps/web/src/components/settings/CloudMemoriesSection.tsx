@@ -17,6 +17,7 @@ import {
   UploadIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { RichText } from "../RichText";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { getCloudMemoryDetail } from "../cloud/multiplayer/multiplayerApi";
 import {
@@ -493,8 +494,11 @@ export function CloudMemoriesSection({
                               </Badge>
                             ) : null}
                           </div>
-                          <p className="font-medium text-foreground/90">{memory.summary}</p>
-                          <p className="whitespace-pre-wrap text-muted-foreground">{memory.body}</p>
+                          <RichText
+                            text={memory.summary}
+                            className="font-medium text-foreground/90"
+                          />
+                          <RichText text={memory.body} className="text-muted-foreground" />
                           <p className="text-2xs text-muted-foreground/80">
                             {gt`Added by ${{ author: memory.authorDisplayName }} · r${{
                               revision: memory.revision,

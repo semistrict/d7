@@ -55,8 +55,8 @@ import type {
   WorkstreamLinkedThread,
   WorkstreamSummary,
 } from "./multiplayerApi";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
-import { WorkstreamPanelRefContext } from "./WorkstreamPullRequestPanel";
+import { RichText } from "../../RichText";
+import { WorkstreamPanelRefContext } from "./workstreamPanelRef";
 
 function CollapsibleWorkstreamSection({
   heading,
@@ -220,7 +220,7 @@ function BriefLineTitle({
   if (reason === "check-failing") {
     return (
       <span className="min-w-0 truncate text-foreground" dir={dir}>
-        <WorkstreamMarkdown text={title} inline />
+        <RichText text={title} inline />
       </span>
     );
   }
@@ -234,7 +234,7 @@ function BriefLineTitle({
       className="min-w-0 truncate text-foreground hover:underline"
       dir={dir}
     >
-      <WorkstreamMarkdown text={title} inline inert />
+      <RichText text={title} inline inert />
     </Link>
   );
 }
@@ -314,10 +314,7 @@ function BriefLineList({
               ) : null}
             </div>
             {detail === null ? null : (
-              <WorkstreamMarkdown
-                text={detail}
-                className="text-xs leading-relaxed text-muted-foreground"
-              />
+              <RichText text={detail} className="text-xs leading-relaxed text-muted-foreground" />
             )}
           </li>
         );
@@ -438,10 +435,7 @@ function OtherLinkedThreads({
                 ) : null}
               </div>
               {detail === null ? null : (
-                <WorkstreamMarkdown
-                  text={detail}
-                  className="text-xs leading-relaxed text-muted-foreground"
-                />
+                <RichText text={detail} className="text-xs leading-relaxed text-muted-foreground" />
               )}
             </li>
           );

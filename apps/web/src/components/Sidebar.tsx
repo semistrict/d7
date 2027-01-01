@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isScopedSelectAllEvent } from "../lib/selectAll";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -2244,6 +2245,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             type: "error",
             title: gt`Failed to rename thread`,
             description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+            data: { about: formatThreadLink(threadRef) },
           }),
         );
       }
@@ -2384,6 +2386,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               type: "error",
               title: gt`Failed to settle thread`,
               description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+              data: { about: formatThreadLink(threadRef) },
             }),
           );
         }
@@ -2432,6 +2435,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             type: "error",
             title: gt`Failed to un-settle thread`,
             description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+            data: { about: formatThreadLink(threadRef) },
           }),
         );
       }
@@ -2447,6 +2451,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             type: "error",
             title: gt`Failed to wake thread`,
             description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+            data: { about: formatThreadLink(threadRef) },
           }),
         );
       }
@@ -2755,6 +2760,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             type: "error",
             title: gt`Failed to pin thread`,
             description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+            data: { about: formatThreadLink(threadRef) },
           }),
         );
       }
@@ -2773,6 +2779,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             type: "error",
             title: gt`Failed to unpin thread`,
             description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+            data: { about: formatThreadLink(threadRef) },
           }),
         );
       }
@@ -3412,6 +3419,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               type: "error",
               title: gt`Failed to snooze thread`,
               description: thrownErrorMessage(outcome.error, messages) ?? gt`An error occurred.`,
+              data: { about: formatThreadLink(threadRef) },
             }),
           );
           return;
@@ -3985,7 +3993,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               toastManager.add({
                 type: "success",
                 title: gt`Project created`,
-                description: thread.title,
+                description: formatThreadLink(threadRef, thread.title),
               });
             } else if (!isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
@@ -3994,6 +4002,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   type: "error",
                   title: gt`Could not turn thread into a project`,
                   description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+                  data: { about: formatThreadLink(threadRef, thread.title) },
                 }),
               );
             }
@@ -4021,6 +4030,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 }),
               ],
               messages,
+              threadRef,
             );
             if (toast) toastManager.add(toast);
             return;
@@ -4035,6 +4045,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   type: "error",
                   title: gt`Path unavailable`,
                   description: gt`This thread does not have a workspace path to copy.`,
+                  data: { about: formatThreadLink(threadRef, thread.title) },
                 }),
               );
               return;
@@ -4076,6 +4087,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     ? gt`Thread archived, but navigation failed`
                     : gt`Failed to archive thread`,
                   description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+                  data: { about: formatThreadLink(threadRef, thread.title) },
                 }),
               );
               return;
@@ -4103,6 +4115,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   type: "error",
                   title: gt`Failed to delete thread`,
                   description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+                  data: { about: formatThreadLink(threadRef, thread.title) },
                 }),
               );
               return;

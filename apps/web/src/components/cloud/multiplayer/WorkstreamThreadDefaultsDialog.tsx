@@ -1,3 +1,4 @@
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -180,6 +181,12 @@ function WorkstreamThreadDefaultsForm({
         type: "error",
         title: gt`Could not save thread defaults`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }

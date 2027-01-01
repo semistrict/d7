@@ -1,6 +1,7 @@
 import { Spinner } from "~/components/ui/spinner";
 
 import { Toast } from "@base-ui/react/toast";
+import { RouterContextProvider, useRouter } from "@tanstack/react-router";
 import { msg, useGT } from "gt-react";
 import {
   useEffect,
@@ -36,13 +37,20 @@ import {
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
-import { useWorkingThreadPopout } from "~/threadPopoutStore";
+import { type ThreadPopout, useWorkingThreadPopout } from "~/threadPopoutStore";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
+import { createPopoutRouter } from "~/lib/popoutRouter";
+import { RichContent } from "../richContent";
 import { PortalContainerContext } from "./portal-container";
 import { SharedTooltipTrigger } from "./shared-tooltip";
 
 export type ThreadToastData = {
   threadRef?: ScopedThreadRef | null;
   threadId?: ThreadId | null;
+  /** A link to what the toast is about, when its text does not hold one; rendered as rich text. */
+  about?: string | undefined;
+  /** The description is machine text, such as a path, and shows as written. Errors always do. */
+  literalDescription?: boolean;
   leadingIcon?: ReactNode;
   tooltipStyle?: boolean;
   onClose?: (() => void) | undefined;
@@ -131,6 +139,26 @@ function errorDescriptionClampClass(
   return !fullDescription && isLongErrorToastDescription(type, description)
     ? "line-clamp-4"
     : undefined;
+}
+
+function ToastDescription({
+  description,
+  className,
+  inert,
+  literal,
+}: {
+  description: ReactNode;
+  className?: string | undefined;
+  inert?: boolean;
+  literal: boolean;
+}) {
+  return (
+    <Toast.Description className={className} data-slot="toast-description" render={<div />}>
+      <RichContent inert={inert} literal={literal} className="leading-5 text-inherit">
+        {description}
+      </RichContent>
+    </Toast.Description>
+  );
 }
 
 const toastCornerDismissClass = "absolute z-20 -top-1.5 -right-1.5";
@@ -234,18 +262,19 @@ function ToastExpandableSection({
   );
 }
 
-function ToastLongErrorDescription() {
+function ToastLongErrorDescription({ description }: { description: ReactNode }) {
   const [open, setOpen] = useState(false);
   const gt = useGT();
 
   return (
     <div className="min-w-0">
-      <Toast.Description
+      <ToastDescription
         className={cn(
           "min-w-0 select-text wrap-break-word text-muted-foreground",
           open ? "max-h-48 overflow-y-auto overscroll-contain pr-0.5" : "line-clamp-4",
         )}
-        data-slot="toast-description"
+        description={description}
+        literal
       />
       <ToastExpandToggle
         collapseLabel={gt`Show less`}
@@ -263,12 +292,13 @@ function ToastDescriptionAndExpandable({
   toastType,
 }: {
   toastData: ThreadToastData | undefined;
-  toastDescription: unknown;
+  toastDescription: ReactNode;
   toastType: unknown;
 }) {
   const expandableContent = toastData?.expandableContent;
   const labels = toastData?.expandableLabels ?? {};
   const descriptionTrigger = toastData?.expandableDescriptionTrigger ?? false;
+  const literal = toastType === "error" || toastData?.literalDescription === true;
   const gt = useGT();
   const descriptionClassName = cn(
     "min-w-0 select-text wrap-break-word text-muted-foreground",
@@ -278,15 +308,25 @@ function ToastDescriptionAndExpandable({
 
   if (!expandableContent) {
     if (!toastData?.fullDescription && isLongErrorToastDescription(toastType, toastDescription)) {
-      return <ToastLongErrorDescription />;
+      return <ToastLongErrorDescription description={toastDescription} />;
     }
-    return <Toast.Description className={descriptionClassName} data-slot="toast-description" />;
+    return toastDescription ? (
+      <ToastDescription
+        className={descriptionClassName}
+        description={toastDescription}
+        literal={literal}
+      />
+    ) : null;
   }
 
   if (!descriptionTrigger) {
     return (
       <>
-        <Toast.Description className={descriptionClassName} data-slot="toast-description" />
+        <ToastDescription
+          className={descriptionClassName}
+          description={toastDescription}
+          literal={literal}
+        />
         <ToastExpandableSection labels={labels}>{expandableContent}</ToastExpandableSection>
       </>
     );
@@ -324,13 +364,15 @@ function ToastDescriptionAndExpandable({
         label={open ? collapseLabel : expandLabel}
       >
         <div className="min-w-0 flex-1">
-          <Toast.Description
+          <ToastDescription
+            inert
+            literal={literal}
+            description={toastDescription}
             className={cn(
               "min-w-0 select-none wrap-break-word text-muted-foreground",
               errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
               "underline-offset-2 decoration-muted-foreground/60 group-hover:underline",
             )}
-            data-slot="toast-description"
           />
         </div>
         {open ? (
@@ -403,7 +445,8 @@ function deriveToastBodyDescriptor(toast: {
 interface ToastBodyContentProps extends ToastBodyDescriptor {
   readonly actionProps: { readonly children?: ReactNode } | undefined;
   readonly toastData: ThreadToastData | undefined;
-  readonly toastDescription: unknown;
+  readonly toastTitle: ReactNode;
+  readonly toastDescription: ReactNode;
   readonly toastType: unknown;
 }
 
@@ -416,6 +459,7 @@ function ToastBodyContent({
   secondaryActionVariant,
   hasTrailingControls,
   toastData,
+  toastTitle,
   toastDescription,
   toastType,
 }: ToastBodyContentProps) {
@@ -454,8 +498,15 @@ function ToastBodyContent({
               <Icon className="in-data-[type=error]:text-destructive in-data-[type=info]:text-info in-data-[type=success]:text-success in-data-[type=warning]:text-warning in-data-[type=loading]:opacity-80" />
             </div>
           ) : null}
-          <Toast.Title className="min-w-0 wrap-break-word font-medium" data-slot="toast-title" />
+          <Toast.Title className="min-w-0 wrap-break-word font-medium" data-slot="toast-title">
+            <RichContent inline>{toastTitle}</RichContent>
+          </Toast.Title>
         </div>
+        {toastData?.about ? (
+          <div className="min-w-0" data-slot="toast-about">
+            <RichContent inline>{toastData.about}</RichContent>
+          </div>
+        ) : null}
         <ToastDescriptionAndExpandable
           toastData={toastData}
           toastDescription={toastDescription}
@@ -637,14 +688,21 @@ function ToastProvider({ children, position = "top-right", ...props }: ToastProv
   );
 }
 
+/** Draws toasts in the pop-out the user works in, where their links act as that window's own do. */
 function ToastWindowPortal({
-  container,
+  popout,
   ...props
-}: Omit<Toast.Portal.Props, "container"> & { container: HTMLElement | undefined }) {
+}: Omit<Toast.Portal.Props, "container"> & { popout: ThreadPopout | undefined }) {
+  const router = useRouter();
+  const [popoutRouter] = useState(() => createPopoutRouter(router));
   return (
-    <PortalContainerContext value={container}>
-      <Toast.Portal container={container} {...props} />
-    </PortalContainerContext>
+    <RouterContextProvider router={popout ? popoutRouter : router}>
+      <OwnerWindowContext value={popout?.window ?? null}>
+        <PortalContainerContext value={popout?.popups}>
+          <Toast.Portal container={popout?.popups} {...props} />
+        </PortalContainerContext>
+      </OwnerWindowContext>
+    </RouterContextProvider>
   );
 }
 
@@ -672,7 +730,7 @@ function Toasts({ position }: { position: ToastPosition }) {
   }, [toasts]);
 
   return (
-    <ToastWindowPortal data-slot="toast-portal" container={workingPopout?.popups}>
+    <ToastWindowPortal data-slot="toast-portal" popout={workingPopout}>
       <Toast.Viewport
         aria-label={gt({ context: "screen reader name of the toast area" })`Notifications`}
         className={cn(
@@ -791,6 +849,7 @@ function Toasts({ position }: { position: ToastPosition }) {
                   {...bodyDescriptor}
                   actionProps={toast.actionProps}
                   toastData={toast.data}
+                  toastTitle={toast.title}
                   toastDescription={toast.description}
                   toastType={toast.type}
                 />
@@ -828,11 +887,7 @@ function AnchoredToasts() {
   return (
     // Chromium exposes clickable or focusable empty divs, which NVDA browse mode reads as blank lines.
     // React marks portal containers and onClick elements clickable; onClickCapture is delegated only.
-    <ToastWindowPortal
-      data-slot="toast-portal-anchored"
-      container={workingPopout?.popups}
-      role="none"
-    >
+    <ToastWindowPortal data-slot="toast-portal-anchored" popout={workingPopout} role="none">
       <Toast.Viewport
         aria-label={undefined}
         className="outline-none"
@@ -865,7 +920,9 @@ function AnchoredToasts() {
               >
                 {tooltipStyle ? (
                   <Toast.Content className="pointer-events-auto px-2 py-1">
-                    <Toast.Title data-slot="toast-title" />
+                    <Toast.Title data-slot="toast-title">
+                      <RichContent inline>{toast.title}</RichContent>
+                    </Toast.Title>
                   </Toast.Content>
                 ) : (
                   <>
@@ -902,6 +959,7 @@ function AnchoredToasts() {
                         {...bodyDescriptor}
                         actionProps={toast.actionProps}
                         toastData={toast.data}
+                        toastTitle={toast.title}
                         toastDescription={toast.description}
                         toastType={toast.type}
                       />

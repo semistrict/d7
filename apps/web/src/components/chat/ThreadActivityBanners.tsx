@@ -42,6 +42,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { Fragment } from "react";
+import { RichText } from "../RichText";
 import type { MessageResolver } from "~/i18n/messages";
 import { tickLiveDuration } from "~/lib/tickTextContent";
 import { isMacPlatform } from "~/lib/utils";
@@ -170,7 +171,7 @@ export function goalNowItem(
           padding="compact"
           aria-label={resolve(msg("Goal objective"))}
         >
-          <p className="whitespace-pre-wrap wrap-anywhere text-sm">{presentation.objective}</p>
+          <RichText text={presentation.objective} className="text-sm" />
         </PopoverPopup>
       </Popover>
     ),

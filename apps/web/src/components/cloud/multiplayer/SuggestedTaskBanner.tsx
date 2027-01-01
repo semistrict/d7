@@ -1,3 +1,4 @@
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { BotIcon, CalendarClockIcon, CheckIcon, PlayIcon, XIcon } from "lucide-react";
@@ -39,7 +40,7 @@ import { TaskProjectPill, TaskTagPill } from "./TaskMetadataBadges";
 import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { TaskProvenanceDetails } from "./TaskProvenanceDetails";
 import { WorkstreamAvatar } from "./WorkstreamAvatar";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { RichText } from "../../RichText";
 
 const AUTO_FILE_WINDOW_MS = 6_000;
 const COUNTDOWN_TICK_MS = 100;
@@ -196,6 +197,13 @@ function SuggestedTaskCard({
         type: "error",
         title: gt`Could not file suggested task`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: task.workstreamId,
+            itemId: task.item.id,
+            title: task.item.title,
+          }),
+        },
       });
       return;
     }
@@ -204,7 +212,7 @@ function SuggestedTaskCard({
     holdControllerRef.current?.markFinalized();
     toastManager.add({
       type: "success",
-      title: gt`Filed "${{ title: result.data.item.title }}" to ${{ workstream: task.workstreamTitle }}`,
+      title: gt`Filed ${{ title: formatWorkstreamMarkdownLink({ workstreamId: task.workstreamId, itemId: result.data.item.id, title: result.data.item.title }) }} to ${{ workstream: formatWorkstreamMarkdownLink({ workstreamId: task.workstreamId, title: task.workstreamTitle }) }}`,
     });
   });
 
@@ -304,6 +312,13 @@ function SuggestedTaskCard({
         type: "error",
         title: gt`Could not file task`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: task.workstreamId,
+            itemId: task.item.id,
+            title: task.item.title,
+          }),
+        },
       });
       return;
     }
@@ -312,7 +327,7 @@ function SuggestedTaskCard({
     holdControllerRef.current?.markFinalized();
     toastManager.add({
       type: "success",
-      title: gt`Filed "${{ title: result.data.item.title }}"`,
+      title: gt`Filed ${{ title: formatWorkstreamMarkdownLink({ workstreamId: task.workstreamId, itemId: result.data.item.id, title: result.data.item.title }) }}`,
     });
   };
 
@@ -334,6 +349,13 @@ function SuggestedTaskCard({
         type: "error",
         title: gt`Could not schedule task`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: task.workstreamId,
+            itemId: task.item.id,
+            title: task.item.title,
+          }),
+        },
       });
       return;
     }
@@ -343,7 +365,7 @@ function SuggestedTaskCard({
     holdControllerRef.current?.markFinalized();
     toastManager.add({
       type: "success",
-      title: gt`Scheduled "${{ title: result.data.item.title }}"`,
+      title: gt`Scheduled ${{ title: formatWorkstreamMarkdownLink({ workstreamId: task.workstreamId, itemId: result.data.item.id, title: result.data.item.title }) }}`,
     });
   };
 
@@ -359,6 +381,13 @@ function SuggestedTaskCard({
         type: "error",
         title: gt`Could not dismiss suggested task`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: task.workstreamId,
+            itemId: task.item.id,
+            title: task.item.title,
+          }),
+        },
       });
       return;
     }
@@ -427,11 +456,11 @@ function SuggestedTaskCard({
               </span>
             </div>
             <div className="text-xs font-medium text-foreground">
-              <WorkstreamMarkdown text={task.item.title} inline />
+              <RichText text={task.item.title} inline />
             </div>
             {task.item.body ? (
               <div className="line-clamp-2 text-2xs text-muted-foreground">
-                <WorkstreamMarkdown text={task.item.body} inline />
+                <RichText text={task.item.body} inline />
               </div>
             ) : null}
             {(task.item.projectRepos && task.item.projectRepos.length > 0) ||

@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
@@ -124,7 +125,12 @@ export function useForkSharedThread(source: {
     const failure = await fork(target);
     inFlightRef.current = false;
     if (failure !== null) {
-      toastManager.add({ type: "error", title: gt`Could not fork thread`, description: failure });
+      toastManager.add({
+        type: "error",
+        title: gt`Could not fork thread`,
+        description: failure,
+        data: { about: formatThreadLink(source, source.title) },
+      });
     }
   });
 }

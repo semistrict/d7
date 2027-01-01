@@ -50,9 +50,8 @@ import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useAssetUrl } from "../../state/assets";
-import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { QuestionText } from "./PendingUserInputCard";
 import { orchestrationDispatchCommand } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -362,7 +361,6 @@ export function AnsweredQuestionSheet(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const markdownStyles = useMarkdownPreviewStyles();
   const { target } = props;
   const environmentId = target.environmentId;
   const liveRecord = useAtomValue(
@@ -371,6 +369,7 @@ export function AnsweredQuestionSheet(props: {
       : NO_QUESTION_ATOM,
   );
   const record = target.kind === "record" ? (liveRecord ?? target.question) : null;
+  const threadId = target.kind === "record" ? target.question.threadId : target.threadId;
   const questions = record ? record.questions : target.kind === "native" ? target.questions : [];
   const baselineAnswers = record
     ? (record.answer?.answers ?? record.assumption?.selections)
@@ -626,7 +625,13 @@ export function AnsweredQuestionSheet(props: {
               <T>Agent is waiting for your answer</T>
             </Text>
             {record.waitingReason ? (
-              <Text className="text-xs text-foreground-muted">{record.waitingReason}</Text>
+              <QuestionText
+                markdown={record.waitingReason}
+                environmentId={environmentId}
+                threadId={threadId}
+                workspaceRoot={null}
+                preserveSoftBreaks
+              />
             ) : null}
           </View>
         ) : null}
@@ -643,7 +648,13 @@ export function AnsweredQuestionSheet(props: {
                 ) || gt`Custom assumption`}
               </Text>
             ) : null}
-            <Text className="text-xs text-foreground-muted">{record.assumption.reasoning}</Text>
+            <QuestionText
+              markdown={record.assumption.reasoning}
+              environmentId={environmentId}
+              threadId={threadId}
+              workspaceRoot={null}
+              preserveSoftBreaks
+            />
           </View>
         ) : null}
 
@@ -653,9 +664,11 @@ export function AnsweredQuestionSheet(props: {
               {activeQuestion.question}
             </Text>
             {activeQuestion.body ? (
-              <SelectableMarkdownText
+              <QuestionText
                 markdown={activeQuestion.body}
-                textStyle={markdownStyles.nativeTextStyle}
+                environmentId={environmentId}
+                threadId={threadId}
+                workspaceRoot={null}
                 preserveSoftBreaks
               />
             ) : null}
@@ -751,9 +764,11 @@ export function AnsweredQuestionSheet(props: {
                       ) : null}
                       {option.preview ? (
                         <View className="mt-1.5 rounded-lg border border-border-subtle bg-subtle px-2.5 py-2">
-                          <SelectableMarkdownText
+                          <QuestionText
                             markdown={option.preview}
-                            textStyle={markdownStyles.nativeTextStyle}
+                            environmentId={environmentId}
+                            threadId={threadId}
+                            workspaceRoot={null}
                             preserveSoftBreaks
                           />
                         </View>

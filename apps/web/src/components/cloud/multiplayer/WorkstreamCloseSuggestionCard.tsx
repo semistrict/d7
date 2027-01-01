@@ -1,3 +1,4 @@
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
 import { Link } from "@tanstack/react-router";
 import {
   isClosedWorkstreamStatus,
@@ -11,6 +12,7 @@ import { part, plural, T, useGT, Var } from "gt-react";
 import { CheckCircle2Icon, CheckIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { RichText } from "../../RichText";
 import { useQuietThreadShells } from "~/state/entities";
 import { useConnectedEnvironmentIds } from "~/state/environments";
 import { threadEnvironment } from "~/state/threads";
@@ -171,12 +173,23 @@ export function WorkstreamCloseSuggestionCard({
             other: part`${{ count: remainingUnsettled }} threads on other or older machines could not be settled automatically.`,
           },
         )}`,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: suggestion.workstreamId,
+            title: result.data.workstream.title,
+          }),
+        },
       });
     } else {
       toastManager.add({
         type: "success",
         title: gt`Closed workstream`,
-        description: result.data.workstream.title,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: suggestion.workstreamId,
+            title: result.data.workstream.title,
+          }),
+        },
       });
     }
   };
@@ -210,9 +223,7 @@ export function WorkstreamCloseSuggestionCard({
       </div>
       <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-background px-3 py-2.5">
         {suggestion.summary ? (
-          <p className="min-w-0 whitespace-pre-wrap text-sm text-foreground">
-            {suggestion.summary}
-          </p>
+          <RichText text={suggestion.summary} className="min-w-0 text-sm text-foreground" />
         ) : null}
         {hasBlockers ? (
           <p className="min-w-0 text-xs text-muted-foreground">

@@ -27,6 +27,8 @@ import { useEnvironmentQuery } from "../../state/query";
 import { environmentThreadShells } from "../../state/threads";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { UnresolvedChip } from "../contextChipParts";
+import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
+import { useThreadAccess } from "../cloud/multiplayer/multiplayerLiveStore";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -63,6 +65,9 @@ export function MarkdownThreadLink(props: {
   const messages = useMessages();
   const navigate = useNavigate();
   const trigger = useSideThreadTrigger();
+  const dockyard = useDockyardContext();
+  // Null once D7 Cloud has said this account cannot open it.
+  const sharedAccess = useThreadAccess(props.link.threadId);
   const panelRef = props.threadRef ?? null;
   const candidates = threadLinkCandidates(props.link, props.environmentId);
   const writtenRef = candidates[0]!;
@@ -150,7 +155,14 @@ export function MarkdownThreadLink(props: {
       />
     );
   }
-  if (missing && resolved === null) {
+  // D7 Cloud can show a teammate's thread from a machine this client does not know.
+  const sharedThread =
+    missing &&
+    !saved &&
+    props.link.environmentId !== null &&
+    dockyard !== null &&
+    sharedAccess !== null;
+  if (missing && resolved === null && !sharedThread) {
     const unknown = unknownThreadLinkLabel(props.link, props.environmentId, messages);
     return <UnresolvedChip label={props.label ?? unknown} tooltip={unknown} />;
   }

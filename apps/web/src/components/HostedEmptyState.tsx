@@ -1,3 +1,7 @@
+import {
+  formatWorkstreamMarkdownLink,
+  sharedThreadLink,
+} from "@t3tools/client-runtime/dockyard-references";
 import { isTaskBlocked } from "@t3tools/contracts/workstreams";
 import { useAuth } from "@clerk/react";
 import {
@@ -53,7 +57,7 @@ import type {
 import { PeerAvatarStack } from "./cloud/multiplayer/PeerAvatarStack";
 import { useBeginWorkstreamTask } from "./cloud/multiplayer/taskExecution";
 import { TaskProvenanceDetails } from "./cloud/multiplayer/TaskProvenanceDetails";
-import { WorkstreamMarkdown } from "./cloud/multiplayer/WorkstreamMarkdown";
+import { RichText } from "./RichText";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -176,7 +180,7 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
         </div>
         {workstream.goal ? (
           <p className="line-clamp-2 text-2xs text-muted-foreground">
-            <WorkstreamMarkdown text={workstream.goal} inline inert />
+            <RichText text={workstream.goal} inline inert />
           </p>
         ) : null}
       </div>
@@ -299,11 +303,18 @@ function OrgHubPickupTaskRow({
           ) : null}
         </div>
         <p className="font-medium text-foreground">
-          <WorkstreamMarkdown text={task.item.title} inline />
+          <RichText
+            text={formatWorkstreamMarkdownLink({
+              workstreamId: task.workstreamId,
+              itemId: task.item.id,
+              title: task.item.title,
+            })}
+            inline
+          />
         </p>
         {task.item.body ? (
           <p className="line-clamp-2 text-2xs text-muted-foreground">
-            <WorkstreamMarkdown text={task.item.body} inline />
+            <RichText text={task.item.body} inline />
           </p>
         ) : null}
         {task.item.provenance ? (
@@ -416,8 +427,13 @@ function OrgLiveHub({
                   ? (getThreadAccessSnapshot(peer.threadId) ?? undefined)
                   : undefined;
                 const locationLabel = peerWorkstream
-                  ? peerWorkstream.title
-                  : peerThread?.title?.trim() || null;
+                  ? formatWorkstreamMarkdownLink({
+                      workstreamId: peerWorkstream.id,
+                      title: peerWorkstream.title,
+                    })
+                  : peerThread?.title?.trim()
+                    ? sharedThreadLink(peerThread, peerThread.title.trim())
+                    : null;
                 return (
                   <div
                     key={peer.userId}
@@ -441,7 +457,7 @@ function OrgLiveHub({
                       </div>
                       {locationLabel ? (
                         <div className="max-w-40 truncate text-2xs text-muted-foreground">
-                          {locationLabel}
+                          <RichText text={locationLabel} inline />
                         </div>
                       ) : peer.threadId ? (
                         <div className="text-2xs text-muted-foreground">

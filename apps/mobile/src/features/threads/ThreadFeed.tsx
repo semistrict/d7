@@ -10,6 +10,10 @@ import {
 import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import {
+  buildWorkstreamShareUrl,
+  DOCKYARD_ORIGIN,
+} from "@t3tools/client-runtime/dockyard-references";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
@@ -282,6 +286,7 @@ import {
   useReviewCommentColors,
   type ReviewCommentColors,
 } from "../review/ReviewCommentCard";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { cn } from "../../lib/cn";
 import {
   deriveCenteredContentHorizontalPadding,
@@ -1928,17 +1933,46 @@ function ThreadHomeWidgetUnsupported() {
 }
 
 function ThreadWorkstreamCloseSuggestionCard(props: {
+  readonly workstreamId: string;
   readonly title: string;
   readonly summary?: string | undefined;
+  readonly environmentId: EnvironmentId;
+  readonly markdownStyles: MarkdownStyleSet;
+  readonly linkHandlers: MarkdownLinkHandlers;
+  readonly renderImage: MarkdownImageRenderer;
 }) {
+  const workstream = (
+    <Text
+      accessibilityRole="link"
+      className="underline"
+      onPress={() =>
+        void tryOpenExternalUrl(
+          buildWorkstreamShareUrl({
+            workstreamId: props.workstreamId,
+            origin: DOCKYARD_ORIGIN,
+          }),
+        )
+      }
+    >
+      {props.title}
+    </Text>
+  );
   return (
     <View className="mb-3 gap-1 rounded-[20px] border border-border bg-card-alt p-4">
       <Text className="font-t3-medium text-sm text-foreground">
         <T>
-          Close workstream <Var>{props.title}</Var>?
+          Close workstream <Var>{workstream}</Var>?
         </T>
       </Text>
-      {props.summary ? <Text className="text-xs text-foreground">{props.summary}</Text> : null}
+      {props.summary ? (
+        <AssistantMarkdownContent
+          markdown={props.summary}
+          environmentId={props.environmentId}
+          markdownStyles={props.markdownStyles}
+          linkHandlers={props.linkHandlers}
+          renderImage={props.renderImage}
+        />
+      ) : null}
       <Text className="text-xs text-foreground-secondary">
         <T>Open Dockyard 7 on desktop or web to close this workstream and settle its threads.</T>
       </Text>
@@ -2558,8 +2592,13 @@ function renderFeedEntry(
   if (entry.type === "workstream-close-suggestion") {
     return (
       <ThreadWorkstreamCloseSuggestionCard
+        workstreamId={entry.suggestion.workstreamId}
         title={entry.suggestion.title}
         summary={entry.suggestion.summary}
+        environmentId={props.environmentId}
+        markdownStyles={markdownStyles.assistant}
+        linkHandlers={props.markdownLinkHandlers}
+        renderImage={props.renderMarkdownImage}
       />
     );
   }

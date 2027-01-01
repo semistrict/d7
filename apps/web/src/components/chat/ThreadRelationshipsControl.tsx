@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -470,7 +471,11 @@ function DelegatedFromRow(props: {
     // The read can outlast the user's stay on this thread; a late answer must not pull them back.
     if (router.latestLocation !== location) return;
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt`Could not open the parent thread` });
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open the parent thread`,
+        data: { about: formatThreadLink(parentRef, title) },
+      });
       return;
     }
     // Deleted and unknown threads are absent from the titles.

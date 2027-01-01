@@ -1,5 +1,6 @@
 import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { RichText } from "../RichText";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
 import { useGT } from "gt-react";
 import { CheckIcon, PenLineIcon } from "lucide-react";
@@ -490,12 +491,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                             ) : null}
                           </div>
                           {option.description && option.description !== option.label ? (
-                            <span
+                            <RichText
+                              text={option.description}
+                              inline
+                              inert
                               className="text-secondary-label text-2xs"
-                              dir={textDirection(option.description)}
-                            >
-                              {option.description}
-                            </span>
+                            />
                           ) : null}
                         </div>
                         {index < 9 && !embedded ? (

@@ -1,3 +1,6 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   buildPersistentAgentRestartPrompt,
@@ -69,10 +72,16 @@ export function useRestartPersistentAgent() {
       (anyCoordinatedWorkstreams.length > 0 && coordinatedWorkstreams.length === 0) ||
       (isWorkstreamCoordinatorThreadId(thread.id) && targetWorkstreams.length === 0);
     if (isClosedOnlyCoordinator) {
+      const closed = anyCoordinatedWorkstreams[0];
       toastManager.add({
         type: "info",
         title: gt`Workstream is closed`,
         description: gt`Reopen this workstream before restarting its coordinator.`,
+        data: {
+          about: closed
+            ? formatWorkstreamMarkdownLink({ workstreamId: closed.id, title: closed.title })
+            : formatThreadLink(scopeThreadRef(thread.environmentId, thread.id), thread.title),
+        },
       });
       return false;
     }
@@ -115,6 +124,9 @@ export function useRestartPersistentAgent() {
         type: "error",
         title: gt`Could not restart persistent agent`,
         description: gt`Failed to start a new thread on this environment.`,
+        data: {
+          about: formatThreadLink(scopeThreadRef(thread.environmentId, thread.id), thread.title),
+        },
       });
       return false;
     }
@@ -131,6 +143,9 @@ export function useRestartPersistentAgent() {
         type: "error",
         title: gt`Could not transfer agent identity`,
         description: gt`The new thread started, but the persistent identity could not be moved.`,
+        data: {
+          about: formatThreadLink(scopeThreadRef(thread.environmentId, thread.id), thread.title),
+        },
       });
       return false;
     }
@@ -182,6 +197,9 @@ export function useRestartPersistentAgent() {
         type: "error",
         title: gt`Could not restart persistent agent`,
         description: gt`The workstream is no longer open for coordinator assignment.`,
+        data: {
+          about: formatThreadLink(scopeThreadRef(thread.environmentId, thread.id), thread.title),
+        },
       });
       return false;
     }

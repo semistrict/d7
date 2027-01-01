@@ -1,3 +1,4 @@
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
 import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -320,6 +321,13 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                     ? m(msg`Already claimed by ${{ name: claimer }}`)
                     : m(msg("Task is already claimed")),
                   description: claimResult.error,
+                  data: {
+                    about: formatWorkstreamMarkdownLink({
+                      workstreamId: pendingTask.workstreamId,
+                      itemId: pendingTask.itemId,
+                      title: pendingTask.title,
+                    }),
+                  },
                 }),
               );
               void loadOrgTasks({ force: true });

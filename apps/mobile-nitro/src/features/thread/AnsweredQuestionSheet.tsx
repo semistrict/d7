@@ -725,9 +725,13 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
               {m(msg("Agent is waiting for your answer"))}
             </Text>
             {record.waitingReason ? (
-              <Text fontSize={12} color={theme.muted}>
-                {record.waitingReason}
-              </Text>
+              threadRef ? (
+                <MessageMarkdown threadRef={threadRef} text={record.waitingReason} />
+              ) : (
+                <Text fontSize={12} color={theme.muted}>
+                  {record.waitingReason}
+                </Text>
+              )
             ) : null}
           </View>
         ) : null}
@@ -751,9 +755,13 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                 ) || m(msg("Custom assumption"))}
               </Text>
             ) : null}
-            <Text fontSize={12} color={theme.muted}>
-              {record.assumption.reasoning}
-            </Text>
+            {threadRef ? (
+              <MessageMarkdown threadRef={threadRef} text={record.assumption.reasoning} />
+            ) : (
+              <Text fontSize={12} color={theme.muted}>
+                {record.assumption.reasoning}
+              </Text>
+            )}
           </View>
         ) : null}
 

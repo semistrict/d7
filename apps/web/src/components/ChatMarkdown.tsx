@@ -1407,6 +1407,7 @@ function useChatMarkdownState(
     fileLinkChip,
     sourceControlContent,
     sourceControlMediaRepository,
+    primaryEnvironmentId,
     renderContextReference,
     headingLevelOffset,
     homeDirectory,
@@ -1571,11 +1572,17 @@ const CHAT_MARKDOWN_COMPONENTS = {
     return <div {...props}>{children}</div>;
   },
   p: function MarkdownParagraph({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId, renderOrgMentions, renderDockyardReferences } = use(
-      ChatMarkdownRendererContext,
-    );
+    const {
+      inline,
+      skills,
+      threadRef,
+      environmentId,
+      renderOrgMentions,
+      renderDockyardReferences,
+    } = use(ChatMarkdownRendererContext);
+    const Paragraph = inline ? "span" : "p";
     return (
-      <p {...props}>
+      <Paragraph {...props}>
         {renderSkillInlineMarkdownChildren(
           children,
           skills,
@@ -1584,7 +1591,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           renderOrgMentions,
           renderDockyardReferences,
         )}
-      </p>
+      </Paragraph>
     );
   },
   blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
@@ -1734,6 +1741,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       issuesEnabled,
       updateThreadPullRequestLink,
       fileLinkChip,
+      primaryEnvironmentId,
       renderContextReference,
       windowsDrivePaths,
     } = use(ChatMarkdownRendererContext);
@@ -1765,9 +1773,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
       // An autolink's text is its own URL, which is no label.
       const label =
         written && parseChatThreadLinkHref(written, environmentId) === null ? written : null;
-      return environmentId ? (
+      // Text outside a thread, such as a toast, names no environment of its own.
+      const linkEnvironmentId = environmentId ?? primaryEnvironmentId ?? threadLink.environmentId;
+      return linkEnvironmentId ? (
         <MarkdownThreadLink
-          environmentId={environmentId}
+          environmentId={linkEnvironmentId}
           threadRef={threadRef}
           link={threadLink}
           label={label}
@@ -2061,8 +2071,20 @@ const CHAT_MARKDOWN_COMPONENTS = {
         const written = hastPlainTextDeep(node);
         const label =
           written && parseWorkstreamLinkHref(written, workstreamOrigins) === null ? written : null;
-        const fallback =
-          faviconHost && href ? <SharedTooltipTrigger render={link} label={href} /> : link;
+        // A link this app wrote opens here, also before the workstream has loaded.
+        const fallback = href?.startsWith("/") ? (
+          <Link
+            to="/workstreams/$workstreamId"
+            params={{ workstreamId: workstreamLink.workstreamId }}
+            search={{ item: workstreamLink.itemId }}
+          >
+            {linkChildren}
+          </Link>
+        ) : faviconHost && href ? (
+          <SharedTooltipTrigger render={link} label={href} />
+        ) : (
+          link
+        );
         return workstreamLink.itemId ? (
           <WorkstreamItemContextChip
             itemId={workstreamLink.itemId}
@@ -2821,7 +2843,10 @@ function ChatMarkdown({
   const markdown = parseOptions(extensions, {
     math: componentState.mathEnabled,
     mathSearch: searching && componentState.mathEnabled && /[$\\]/.test(text),
-    localFileLinks: !componentState.sourceControlContent,
+    // Without an environment or a folder there is nothing to open a path with.
+    localFileLinks:
+      !componentState.sourceControlContent &&
+      (props.cwd !== undefined || componentState.environmentId !== null),
     breaks: lineBreaks,
     escapeHtml: !parseRawHtml,
     speechOffsets,

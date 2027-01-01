@@ -73,5 +73,6 @@ it("lays a right-to-left diff comment with inline code out right to left", async
       onComment={() => {}}
     />,
   );
-  await expect.element(page.getByText(RTL_COMMENT_WITH_CODE)).toHaveAttribute("dir", "rtl");
+  await expect.element(page.getByRole("paragraph")).toHaveAttribute("dir", "rtl");
+  await expect.element(page.getByText("const user = await fetchUser(id)")).toBeVisible();
 });
