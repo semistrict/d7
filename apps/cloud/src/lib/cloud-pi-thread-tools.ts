@@ -14,12 +14,13 @@ import {
 } from "@earendil-works/pi-schema";
 import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
+import { orchestratorMcpSavedThreadCopy } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import { deriveStableUserQuestionId } from "@t3tools/shared/questionAnswers";
 import * as Effect from "effect/Effect";
 import { userProfileStub, type AppEnv } from "../env.ts";
-import { isCloudMachineId, machineStub } from "../http/machines.ts";
+import { isCloudMachineId, machineStub, readViewableThread } from "../http/machines.ts";
 import { randomToken } from "./crypto.ts";
 import { resolveCloudWorkstreamOrgCaller } from "./cloud-pi-workstream-tools.ts";
 import type { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
@@ -1162,18 +1163,18 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
   const threadRead = defineTool({
     name: "t3_thread_read",
     description:
-      "Read messages or activity of a thread on this cloud environment or a linked machine (`environmentId`).",
+      "Read the newest messages of a thread on this cloud environment, a linked machine, or a teammate's machine if it is shared with you (`environmentId`). Threads elsewhere come from a saved copy: `savedCopy` says how recent it is and whether it is partial.",
     replay: "safe",
     parameters: obj({
       threadId: str({ description: "Thread ID to read." }),
-      environmentId: opt(str({ description: "Optional linked environment ID." })),
+      environmentId: opt(str({ description: "The thread's environment ID, when not this one." })),
       limit: opt(int({ minimum: 1, maximum: 100 })),
     }),
     execute: (args, api) =>
       runTool(
         "t3_thread_read",
         args,
-        async () => {
+        async (conversationId) => {
           const info = requireMachine();
           const targetEnvId = args.environmentId?.trim() || info.environmentId;
           const limit = Math.min(args.limit ?? 30, 100);
@@ -1202,35 +1203,45 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             };
           }
 
-          const machines = await listOwnerMachines(host.env, info.owner);
-          const remote = machines.find((m) => m.environmentId === targetEnvId);
-          if (!remote) throw new Error(`Linked environment ${targetEnvId} not found.`);
-          const raw = await machineStub(host.env, remote.machineId).history(
-            info.owner,
-            `thread:${args.threadId}`,
+          const { org, viewer } = await resolveCloudWorkstreamOrgCaller(host, conversationId);
+          const source = await readViewableThread(
+            host.env,
+            org,
+            viewer,
+            args.threadId,
+            targetEnvId,
           );
-          if (!raw) throw new Error(`Thread ${args.threadId} not found on ${targetEnvId}.`);
-          const parsedRaw = JSON.parse(new TextDecoder().decode(raw)) as {
-            projection?: {
-              thread?: { title?: string };
-              messages?: Array<{ id?: string; role?: string; text?: string; createdAt?: string }>;
+          if (!source) throw new Error(`Thread ${args.threadId} not found on ${targetEnvId}.`);
+          const saved = JSON.parse(new TextDecoder().decode(source.snapshot)) as {
+            readonly projection: {
+              readonly thread: { readonly title: string };
+              readonly messages: ReadonlyArray<{
+                readonly id: string;
+                readonly role: string;
+                readonly text: string;
+                readonly createdAt: string;
+              }>;
+              readonly updatedAt: string;
             };
-            thread?: { title?: string };
-            messages?: Array<{ id?: string; role?: string; text?: string; createdAt?: string }>;
+            readonly hasMoreHistory?: boolean;
           };
-          const parsed = parsedRaw.projection ?? parsedRaw;
-          const messages = (parsed.messages ?? []).slice(-limit).map((m) => ({
-            id: m.id ?? "",
-            role: m.role ?? "unknown",
-            text: (m.text ?? "").slice(0, 8000),
-            createdAt: m.createdAt ?? null,
-          }));
+          const { thread, messages, updatedAt } = saved.projection;
           return {
             threadId: args.threadId,
             environmentId: targetEnvId,
-            title: parsed.thread?.title ?? "",
+            title: thread.title,
             link: `t3-thread://v2/${targetEnvId}/${args.threadId}`,
-            messages,
+            // Before the messages, which a long result cuts short.
+            savedCopy: orchestratorMcpSavedThreadCopy({
+              partial: saved.hasMoreHistory === true,
+              asOf: updatedAt,
+            }),
+            messages: messages.slice(-limit).map(({ id, role, text, createdAt }) => ({
+              id,
+              role,
+              text: text.slice(0, 8000),
+              createdAt,
+            })),
           };
         },
         { conversationId: api?.conversationId },

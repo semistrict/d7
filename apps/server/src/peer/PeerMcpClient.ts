@@ -150,6 +150,15 @@ export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTran
 }
 export const isPeerTransportFailure = Schema.is(PeerTransportFailure);
 
+/** This machine has no link to that environment: a teammate's machine, or one hosted by Dockyard 7. */
+class PeerNotLinked extends OrchestratorMcpFailure.extend<PeerNotLinked>("PeerNotLinked")({}) {}
+
+const isPeerNotLinked = Schema.is(PeerNotLinked);
+
+/** The call found no way to the environment. Nothing there refused it. */
+export const isPeerUnreachable = (failure: OrchestratorMcpFailure): boolean =>
+  isPeerTransportFailure(failure) || isPeerNotLinked(failure);
+
 /** The handshake's own transport failure, kept apart from one after the tool request left. */
 class PeerSessionNotStarted extends Schema.TaggedError<PeerSessionNotStarted>()(
   "PeerSessionNotStarted",
@@ -170,20 +179,20 @@ const fromLinkError = (error: PeerLinkError) =>
         { kind: "unreachable", label: error.label, urls: error.urls },
         error,
       )
-    : ToolFailures.atStage(
-        new OrchestratorMcpFailure({
-          code:
-            error.reason === "unknown_link"
-              ? "invalid_request"
-              : error.reason === "expired" ||
-                  error.reason === "incompatible" ||
-                  error.reason === "disabled"
+    : error.reason === "unknown_link"
+      ? new PeerNotLinked({ code: "invalid_request", message: error.message })
+      : ToolFailures.atStage(
+          new OrchestratorMcpFailure({
+            code:
+              error.reason === "expired" ||
+              error.reason === "incompatible" ||
+              error.reason === "disabled"
                 ? "capability_denied"
                 : "orchestration_error",
-          message: error.message,
-        }),
-        "discovery",
-      );
+            message: error.message,
+          }),
+          "discovery",
+        );
 
 /** A peer whose inbound peer access is off, by policy or in Settings → Environments. */
 const linkedEnvironmentsOffThere = ToolFailures.atStage(

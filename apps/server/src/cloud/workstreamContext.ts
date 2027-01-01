@@ -448,7 +448,7 @@ function buildPersistentAgentsContext(
         `You are the persistent-agent coordinator for **${title}** (\`@${slug}\`, workstreamId: \`${workstreamId}\`, ${scopePart}).`,
         `Role: ${description}`,
         "Other threads across all projects in this organization see this workstream in their startup prompt and file tasks in it for related issues, bugs, or requests (or contact you via `t3_thread_send`).",
-        'Keep durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) and maintain your running-state checkpoint with `d7_save_coordinator_state` so context survives compactions, restarts, and takeovers.',
+        'Keep durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) so they survive compactions, restarts, and takeovers.',
         "</your_persistent_identity>",
       ].join("\n"),
     );

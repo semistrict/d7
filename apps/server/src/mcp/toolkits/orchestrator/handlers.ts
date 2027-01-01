@@ -8,6 +8,7 @@ import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { readSavedThread } from "../../savedThreadRead.ts";
 import { selectWatches } from "./select.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
@@ -196,6 +197,7 @@ const handlers = {
         const page = OrchestratorMcpService.threadReadPageFor(scope, input, read);
         return scope.threadGroups === true ? page : { ...page, thread: withoutGroup(page.thread) };
       }),
+    readSavedThread,
   ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],

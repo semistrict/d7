@@ -1295,7 +1295,7 @@ describe("CloudMachineDO", () => {
     const state = createDurableObjectState();
     runSqlMigrations(state.storage.sql, [...CLOUD_THREAD_TOOLS_MIGRATIONS]);
 
-    // 1. Workstream extension registers all d7_* tools (including coordinator checkpoint & events) with role enforcement.
+    // 1. Workstream extension registers all d7_* tools (including coordinator & events) with role enforcement.
     const createdItems: Array<string> = [];
     const suggestedTitles: Array<string> = [];
     const unlinkedWorkstreams: Array<string> = [];
@@ -1369,9 +1369,34 @@ describe("CloudMachineDO", () => {
         task: {},
       }),
       listWorkstreamEvents: async () => ({ events: [], latestSeq: 0 }),
-      saveCoordinatorCheckpoint: async () => ({ ok: true, checkpoint: { summary: "ok" } }),
+      getThreadAccess: async (threadId: string) =>
+        threadId === "thr_bob" ? { myRole: "view", ownerUserId: "usr_bob" } : null,
+    };
+    const bobThread = {
+      projection: {
+        thread: { title: "Release Coordinator" },
+        messages: [
+          {
+            id: "m1",
+            role: "assistant",
+            text: "Next: publish.",
+            createdAt: "2026-12-31T09:59:00Z",
+          },
+        ],
+        updatedAt: "2026-12-31T10:00:00.000Z",
+      },
+      hasMoreHistory: true,
     };
     const env = makeTestEnv({
+      MACHINE_DO: {
+        getByName: () => ({
+          describe: async () => ({ environmentId: "env_bob", label: "Bob's Mac", online: false }),
+          history: async (owner: string, name: string) =>
+            owner === "usr_bob" && name === "thread:thr_bob"
+              ? new TextEncoder().encode(JSON.stringify(bobThread)).buffer
+              : null,
+        }),
+      } as unknown as AppEnv["MACHINE_DO"],
       USER_PROFILE_DO: {
         getByName: () => ({
           getProfile: async () => ({ login: "alice", displayName: "Alice", avatarUrl: null }),
@@ -1384,9 +1409,7 @@ describe("CloudMachineDO", () => {
             expiresAt: 1_900_000_000_000,
             scope: "repo",
           }),
-          machineList: async () => [
-            { id: `cloud-${"3".repeat(42)}`, linked_at: "2026-01-01T00:00:00Z" },
-          ],
+          machineList: async () => [{ id: "m_bob", linked_at: "2026-01-01T00:00:00Z" }],
         }),
       } as unknown as AppEnv["USER_PROFILE_DO"],
       ORG_DO: {
@@ -1423,7 +1446,6 @@ describe("CloudMachineDO", () => {
       "d7_schedule_rollout",
       "d7_set_workstream_coordinator",
       "d7_list_workstream_events",
-      "d7_save_coordinator_state",
       "d7_list_projects",
       "d7_get_project",
       "d7_create_project",
@@ -1556,6 +1578,23 @@ describe("CloudMachineDO", () => {
     ]) {
       expect(threadToolNames.has(required)).toBe(true);
     }
+
+    // A teammate's shared thread on an offline machine comes from the saved copy, marked as one.
+    const readTool = threadExt.tools!.find((t) => t.name === "t3_thread_read")!;
+    const readRes = await readTool.execute(
+      { threadId: "thr_bob", environmentId: "env_bob" },
+      { conversationId: "test", callId: "test" },
+    );
+    expect(JSON.parse(firstOutputText(readRes as never))).toMatchObject({
+      title: "Release Coordinator",
+      savedCopy: { partial: true, asOf: "2026-12-31T10:00:00.000Z" },
+      messages: [{ text: "Next: publish." }],
+    });
+    const unsharedRes = await readTool.execute(
+      { threadId: "thr_private", environmentId: "env_bob" },
+      { conversationId: "test", callId: "test" },
+    );
+    expect(unsharedRes.isError).toBe(true);
 
     const schedTool = threadExt.tools!.find((t) => t.name === "schedule_task")!;
     const badCronRes = await schedTool.execute(
