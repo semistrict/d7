@@ -486,6 +486,7 @@ it("highlights the active thread and sibling threads in the same workstream with
     routeTree: root.addChildren([
       createRoute({ getParentRoute: () => root, path: "/" }),
       createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      createRoute({ getParentRoute: () => root, path: "/workstreams/$workstreamId" }),
     ]),
     history: createMemoryHistory({ initialEntries: [`/local/${alphaActive.id}`] }),
     disableGlobalCatchBoundary: true,
@@ -513,6 +514,10 @@ it("highlights the active thread and sibling threads in the same workstream with
       .first()
       .element()
       .closest<HTMLElement>('[data-sidebar="menu-button"]')!;
+  const workstreamRow = () =>
+    screen.container.querySelector<HTMLElement>(
+      `[data-sidebar="menu-button"][href="/workstreams/${workstream.id}"]`,
+    )!;
 
   await expect
     .element(page.elementLocator(activeRow()))
@@ -522,6 +527,8 @@ it("highlights the active thread and sibling threads in the same workstream with
   expect(peerRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
   expect(sharedRow().getAttribute("data-workstream-highlight")).toBe("peer");
   expect(sharedRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
+  expect(workstreamRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(workstreamRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
   expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
   expect(outsideRow().style.getPropertyValue("--workstream-tint")).toBe("");
 
@@ -538,6 +545,7 @@ it("highlights the active thread and sibling threads in the same workstream with
   expect(sharedRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
   expect(activeRow().getAttribute("data-workstream-highlight")).toBe("peer");
   expect(peerRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(workstreamRow().getAttribute("data-workstream-highlight")).toBe("peer");
   expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
 
   await act(async () => {
@@ -551,7 +559,20 @@ it("highlights the active thread and sibling threads in the same workstream with
   expect(activeRow().getAttribute("data-workstream-highlight")).toBeNull();
   expect(peerRow().getAttribute("data-workstream-highlight")).toBeNull();
   expect(sharedRow().getAttribute("data-workstream-highlight")).toBeNull();
+  expect(workstreamRow().getAttribute("data-workstream-highlight")).toBeNull();
   expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
+
+  await act(async () => {
+    await router.navigate({
+      to: "/workstreams/$workstreamId",
+      params: { workstreamId: workstream.id },
+    });
+  });
+
+  await expect
+    .element(page.elementLocator(workstreamRow()))
+    .toHaveAttribute("data-workstream-highlight", "active");
+  expect(workstreamRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
 });
 
 it("filters to threads without a workstream from the sidebar scope menu", async () => {

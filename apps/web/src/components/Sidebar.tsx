@@ -4418,6 +4418,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           searchQuery={threadSearchQuery}
           threads={threads}
           localProjects={projects}
+          activeWorkstreamHighlight={activeWorkstreamHighlight}
         />
         <SidebarQuestionsSection
           scopedProjectKeys={effectiveScopedProjectKeys}
