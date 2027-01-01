@@ -90,9 +90,8 @@ export function LinkedEnvironmentsSettings({
           description: error instanceof Error ? error.message : gt`Try again.`,
         }),
       );
-    } finally {
-      setSavingAccess(false);
     }
+    setSavingAccess(false);
   };
 
   return (
