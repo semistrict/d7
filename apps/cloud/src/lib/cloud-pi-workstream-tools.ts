@@ -207,7 +207,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
         [
           "You are running inside Dockyard Cloud (a Cloudflare Durable Object with a persistent Linux 7.4 + CladeFS environment), independently of the user's desktop app.",
           `\`${TRANSACT_TOOL_NAME}\` reads and changes everything in Dockyard 7: workstreams, tasks, threads, coordinators, projects, memories and reviews.`,
-          "When acting as a workstream coordinator, use its `d7.workstreams.watch`, `events` and `saveCoordinatorState` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
+          "When acting as a workstream coordinator, use its `d7.workstreams.watch` and `events` so Dockyard wakes this cloud thread on changes; do not poll in loops.",
         ].join("\n"),
     ],
   };

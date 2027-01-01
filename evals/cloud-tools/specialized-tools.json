@@ -1122,50 +1122,6 @@
     }
   },
   {
-    "name": "d7_save_coordinator_state",
-    "description": "Save a compact running-state checkpoint for this workstream's coordinator persistent agent so another environment can take over cleanly if this machine goes offline.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "workstreamId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "summary": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2000,
-          "description": "Concise summary of the coordinator's current working state and findings."
-        },
-        "currentFocus": {
-          "type": ["string", "null"],
-          "maxLength": 400,
-          "description": "What the coordinator is actively driving or waiting on right now."
-        },
-        "nextSteps": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "maxLength": 300
-          },
-          "maxItems": 10,
-          "description": "Up to 10 concrete next steps."
-        },
-        "openQuestions": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "maxLength": 300
-          },
-          "maxItems": 10,
-          "description": "Up to 10 open questions or blockers."
-        }
-      },
-      "required": ["workstreamId", "summary"],
-      "additionalProperties": false
-    }
-  },
-  {
     "name": "d7_schedule_rollout",
     "description": "Schedule a multi-stage team rollout (e.g. 10% -> 50% -> 100% over several days) inside a workstream so any teammate can pick up each stage when due.",
     "inputSchema": {

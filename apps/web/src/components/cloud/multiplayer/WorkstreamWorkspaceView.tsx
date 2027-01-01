@@ -1827,6 +1827,7 @@ export function WorkstreamWorkspaceView({
     : null;
   const focusedItemKey = focusedItem ? `${workstreamId}:${focusedItem.id}` : null;
   const [appliedFocusedItemKey, setAppliedFocusedItemKey] = useState<string | null>(null);
+  if (focusedItemId === undefined && appliedFocusedItemKey !== null) setAppliedFocusedItemKey(null);
   if (focusedItemKey !== null && focusedItemKey !== appliedFocusedItemKey) {
     setAppliedFocusedItemKey(focusedItemKey);
     if (focusedItem!.kind === "task") setFiltersState(createEmptyWorkstreamFilters(workstreamId));
@@ -2112,6 +2113,10 @@ export function WorkstreamWorkspaceView({
   };
   const selectTab = (nextTab: WorkstreamTab) => {
     setActiveTab(nextTab);
+    // A link to the item the URL already names would not navigate, so leaving the item drops it.
+    if (focusedItemId !== undefined) {
+      void navigate({ to: "/workstreams/$workstreamId", params: { workstreamId }, replace: true });
+    }
     if (nextTab !== "home") {
       setDraft((current) =>
         current.workstreamId === workstreamId && current.tab === nextTab

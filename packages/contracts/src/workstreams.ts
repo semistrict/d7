@@ -391,7 +391,7 @@ export function buildWorkstreamCoordinatorResponsibilities(input: {
     );
   }
   lines.push(
-    'Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7.items.add` / `d7.items.update` with `kind: "note"`) and save a brief running-state checkpoint with `d7.workstreams.saveCoordinatorState` whenever your focus, plan, or pending questions shift so another machine or fresh thread can take over seamlessly.',
+    'Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7.items.add` / `d7.items.update` with `kind: "note"`). The next coordinator picks up from this thread, so say in your replies when your focus, plan, or open questions change.',
     "Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
   );
   return lines.map((line, index) => `${index + 1}. ${line}`);
@@ -624,6 +624,7 @@ export type WorkstreamEventType =
   | "workstream.coordinator_assigned"
   | "workstream.coordinator_cleared"
   | "workstream.coordinator_lease_released"
+  // No longer recorded; older workstreams still list them.
   | "workstream.coordinator_checkpoint_updated"
   | "task.created"
   | "task.updated"
@@ -871,31 +872,17 @@ export function formatWorkstreamCoordinatorDescription(
 
 export type WorkstreamCoordinatorLeaseState = "active" | "offline_grace" | "released";
 
-/** Structured running-state checkpoint persisted by a coordinator for seamless takeover. */
-export interface WorkstreamCoordinatorCheckpoint {
-  readonly summary: string;
-  readonly currentFocus: string | null;
-  readonly nextSteps: ReadonlyArray<string>;
-  readonly openQuestions: ReadonlyArray<string>;
-  readonly updatedAt: number;
-  readonly updatedByThreadId: string | null;
-}
-
-export interface WorkstreamCoordinatorHandoffMessage {
-  readonly role: "user" | "assistant";
-  readonly text: string;
-  readonly createdAt: string | null;
-}
-
-/** Hybrid handoff snapshot delivered to a newly started or taking-over coordinator. */
+/** What a newly started or taking-over coordinator is told about the one before it. */
 export interface WorkstreamCoordinatorHandoff {
   readonly previousThreadId: string | null;
+  /** Where that thread is, when the new coordinator's owner may read it. Older clouds omit it. */
+  readonly previousEnvironmentId?: string | null;
   readonly previousOwnerDisplayName: string | null;
   readonly previousStatus: WorkstreamThreadStatus | null;
   readonly disconnectedMidTurn: boolean;
-  readonly checkpoint: WorkstreamCoordinatorCheckpoint | null;
   readonly recap: ThreadRecap | null;
-  readonly recentMessages: ReadonlyArray<WorkstreamCoordinatorHandoffMessage>;
+  /** Always empty: clients that showed these messages still read its length. */
+  readonly recentMessages: readonly [];
   readonly unreadEvents: ReadonlyArray<WorkstreamEventRecord>;
   readonly lastAckedEventSeq: number;
   readonly latestEventSeq: number;
@@ -917,7 +904,6 @@ export interface WorkstreamCoordinator {
   readonly lastAckedEventSeq?: number;
   readonly unreadEventCount?: number;
   readonly previousOwnerDisplayName?: string | null;
-  readonly checkpoint?: WorkstreamCoordinatorCheckpoint | null;
 }
 
 /** How a thread is shared within its Dockyard 7 organization. */

@@ -48,7 +48,6 @@ export interface TransactHost {
   readonly org: OrgDO;
   readonly loader: WorkerLoader | undefined;
   readonly transaction: <A>(body: () => Promise<A>) => Promise<A>;
-  readonly afterCommit: (effect: () => unknown) => void;
 }
 
 const STATUS_BY_PREFIX: ReadonlyArray<readonly [prefix: RegExp, status: number]> = [
@@ -104,7 +103,6 @@ export async function transact(
       if (!source) throw refusal(400, "This needs an open thread to act for.");
       return source;
     },
-    afterCommit: host.afterCommit,
     watchesChanged: () => {
       watchesChanged = true;
     },

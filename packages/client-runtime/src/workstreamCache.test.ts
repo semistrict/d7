@@ -465,23 +465,16 @@ it("ignores stale optimistic commits after cache close or workstream removal and
   expect(closeSpy).not.toHaveBeenCalled();
 });
 
-it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent history, and unread events", () => {
+it("tells a coordinator taking over to read its predecessor's thread, with the recap and unread events", () => {
   const prompt = buildWorkstreamCoordinatorPrompt({
     workstream: { id: "ws_1", title: "Release", goal: "Ship v2" },
     mode: "takeover",
     handoff: {
       previousThreadId: "coord-1",
+      previousEnvironmentId: "env_alice",
       previousOwnerDisplayName: "Alice",
       previousStatus: "working",
       disconnectedMidTurn: true,
-      checkpoint: {
-        summary: "Waiting for staging smoke tests.",
-        currentFocus: "PR #99",
-        nextSteps: ["Promote to prod"],
-        openQuestions: ["Rollback window?"],
-        updatedAt: 1000,
-        updatedByThreadId: "coord-1",
-      },
       recap: {
         turnId: "t1",
         done: "Opened PR #99.",
@@ -489,9 +482,7 @@ it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent h
         blocked: null,
         needsUser: null,
       },
-      recentMessages: [
-        { role: "assistant", text: "CI checks started on PR #99.", createdAt: null },
-      ],
+      recentMessages: [],
       unreadEvents: [
         {
           id: "evt_1",
@@ -516,11 +507,11 @@ it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent h
 
   expect(prompt).toContain("<coordinator_handoff>");
   expect(prompt).toContain("went offline mid-turn");
-  expect(prompt).toContain("Waiting for staging smoke tests.");
+  expect(prompt).toContain(
+    '`t3_thread_read` with {"environmentId":"env_alice","threadId":"coord-1"}',
+  );
   expect(prompt).toContain("Opened PR #99.");
-  expect(prompt).toContain("CI checks started on PR #99.");
   expect(prompt).toContain('#5 [task.created] Task created: "Verify canary"');
-  expect(prompt).toContain("d7.workstreams.saveCoordinatorState");
   expect(prompt).toContain("d7.tasks.act");
   expect(prompt).toContain("t3_thread_launch");
   expect(prompt).toContain("at least one thread running");

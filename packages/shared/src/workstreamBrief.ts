@@ -1,5 +1,9 @@
 import type { ReportedPullRequest } from "@t3tools/contracts/dockyardProtocol";
-import type { WorkstreamTaskLink, WorkstreamThreadReport } from "@t3tools/contracts/workstreams";
+import type {
+  WorkstreamCoordinatorHandoff,
+  WorkstreamTaskLink,
+  WorkstreamThreadReport,
+} from "@t3tools/contracts/workstreams";
 
 const MAX_DONE_LINES = 8;
 
@@ -241,4 +245,51 @@ export function formatWorkstreamHandoff(
     ...(goal === "" ? [] : [goal]),
     ...(sections.length === 0 ? ["Nothing has been reported yet."] : sections),
   ].join("\n\n");
+}
+
+/** The `<coordinator_handoff>` block of a new coordinator's prompt, or null with nothing to hand over. */
+export function formatCoordinatorHandoff(
+  handoff: WorkstreamCoordinatorHandoff | null | undefined,
+): string | null {
+  if (!handoff) return null;
+  const sections: string[] = [];
+
+  if (handoff.disconnectedMidTurn) {
+    sections.push(
+      "Warning: the previous coordinator went offline mid-turn. Inspect current workstream tasks, PRs, and linked threads before repeating any action.",
+    );
+  }
+
+  if (handoff.previousThreadId && handoff.previousEnvironmentId) {
+    const target = {
+      environmentId: handoff.previousEnvironmentId,
+      threadId: handoff.previousThreadId,
+    };
+    sections.push(
+      `First read the previous coordinator's thread for its plan, decisions, and open questions: \`t3_thread_read\` with ${JSON.stringify(target)}. Page back until they are clear. A result with \`savedCopy\` comes from Dockyard 7 because that machine is unreachable, and says whether it is partial.`,
+    );
+  }
+
+  if (handoff.recap) {
+    const lines: string[] = ["Last turn recap:"];
+    if (handoff.recap.done) lines.push(`- Done: ${handoff.recap.done}`);
+    if (handoff.recap.next) lines.push(`- Next: ${handoff.recap.next}`);
+    if (handoff.recap.blocked) lines.push(`- Blocked: ${handoff.recap.blocked}`);
+    if (handoff.recap.needsUser) lines.push(`- Needs user: ${handoff.recap.needsUser}`);
+    if (lines.length > 1) sections.push(lines.join("\n"));
+  }
+
+  if (handoff.unreadEvents.length > 0) {
+    const lines = handoff.unreadEvents.map((evt) => `- #${evt.seq} [${evt.type}] ${evt.summary}`);
+    const omitted = Math.max(
+      0,
+      handoff.latestEventSeq - handoff.lastAckedEventSeq - handoff.unreadEvents.length,
+    );
+    sections.push(
+      `Unread workstream events since seq #${handoff.lastAckedEventSeq}${omitted > 0 ? ` (showing ${handoff.unreadEvents.length}; call d7.workstreams.events in d7_transact with sinceSeq ${handoff.lastAckedEventSeq} for full history)` : ""}:\n${lines.join("\n")}`,
+    );
+  }
+
+  if (sections.length === 0) return null;
+  return `<coordinator_handoff>\n${sections.join("\n\n")}\n</coordinator_handoff>`;
 }

@@ -58,6 +58,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { foldSearchText } from "@t3tools/shared/path";
 import {
   buildWorkstreamBrief,
+  formatCoordinatorHandoff,
   workstreamPullRequests,
   type BriefItem,
   type BriefLine,
@@ -706,60 +707,6 @@ export function buildWorkstreamCoordinatorIdentity(workstream: {
   return { name, description, avatarSeed };
 }
 
-function formatCoordinatorHandoffBlock(
-  handoff: WorkstreamCoordinatorHandoff | null | undefined,
-): string | null {
-  if (!handoff) return null;
-  const sections: string[] = [];
-
-  if (handoff.disconnectedMidTurn) {
-    sections.push(
-      "Warning: the previous coordinator went offline mid-turn. Inspect current workstream tasks, PRs, and linked threads before repeating any action.",
-    );
-  }
-
-  if (handoff.checkpoint) {
-    const cp = handoff.checkpoint;
-    const lines = [`Saved checkpoint: ${cp.summary}`];
-    if (cp.currentFocus) lines.push(`Current focus: ${cp.currentFocus}`);
-    if (cp.nextSteps.length > 0) {
-      lines.push(`Next steps:\n${cp.nextSteps.map((step) => `- ${step}`).join("\n")}`);
-    }
-    if (cp.openQuestions.length > 0) {
-      lines.push(`Open questions:\n${cp.openQuestions.map((q) => `- ${q}`).join("\n")}`);
-    }
-    sections.push(lines.join("\n"));
-  }
-
-  if (handoff.recap) {
-    const lines: string[] = ["Last turn recap:"];
-    if (handoff.recap.done) lines.push(`- Done: ${handoff.recap.done}`);
-    if (handoff.recap.next) lines.push(`- Next: ${handoff.recap.next}`);
-    if (handoff.recap.blocked) lines.push(`- Blocked: ${handoff.recap.blocked}`);
-    if (handoff.recap.needsUser) lines.push(`- Needs user: ${handoff.recap.needsUser}`);
-    if (lines.length > 1) sections.push(lines.join("\n"));
-  }
-
-  if (handoff.recentMessages.length > 0) {
-    const lines = handoff.recentMessages.map((msg) => `[${msg.role}] ${msg.text.trim()}`);
-    sections.push(`Recent messages from the previous coordinator:\n${lines.join("\n\n")}`);
-  }
-
-  if (handoff.unreadEvents.length > 0) {
-    const lines = handoff.unreadEvents.map((evt) => `- #${evt.seq} [${evt.type}] ${evt.summary}`);
-    const omitted = Math.max(
-      0,
-      handoff.latestEventSeq - handoff.lastAckedEventSeq - handoff.unreadEvents.length,
-    );
-    sections.push(
-      `Unread workstream events since seq #${handoff.lastAckedEventSeq}${omitted > 0 ? ` (showing ${handoff.unreadEvents.length}; call d7.workstreams.events in d7_transact with sinceSeq ${handoff.lastAckedEventSeq} for full history)` : ""}:\n${lines.join("\n")}`,
-    );
-  }
-
-  if (sections.length === 0) return null;
-  return `<coordinator_handoff>\n${sections.join("\n\n")}\n</coordinator_handoff>`;
-}
-
 export function buildWorkstreamCoordinatorPrompt(input: {
   readonly workstream: Pick<WorkstreamSummary, "id" | "title" | "goal" | "persistentAgent">;
   readonly mode: "start" | "restart" | "takeover";
@@ -775,11 +722,11 @@ export function buildWorkstreamCoordinatorPrompt(input: {
   const persistentAgent = workstream.persistentAgent ?? null;
   const intro =
     mode === "restart"
-      ? `You are continuing as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}) in a fresh thread.${effectivePreviousThreadId ? ` Your previous thread was ${effectivePreviousThreadId} (read it with t3_thread_read only if you need prior details beyond the handoff snapshot and workstream state).` : ""}`
+      ? `You are continuing as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}) in a fresh thread.${effectivePreviousThreadId ? ` Your previous thread was ${effectivePreviousThreadId}.` : ""}`
       : mode === "takeover"
         ? `You are taking over as the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id})${effectivePreviousOwner ? ` from ${effectivePreviousOwner}` : ""}.${effectivePreviousThreadId ? ` The prior coordinator thread was ${effectivePreviousThreadId}.` : ""}`
         : `You are the coordinator for Dockyard 7 workstream "${workstream.title}" (${workstream.id}).`;
-  const handoffBlock = formatCoordinatorHandoffBlock(handoff);
+  const handoffBlock = formatCoordinatorHandoff(handoff);
 
   return [
     intro,
@@ -1923,7 +1870,6 @@ export interface WorkstreamHoverCoordinatorSummary {
   readonly state: WorkstreamHoverCoordinatorState;
   readonly ownerDisplayName: string | null;
   readonly queuedEvents: number;
-  readonly currentFocus: string | null;
 }
 
 export type WorkstreamHoverHighlightKind = "needs-you" | "blocked" | "in-progress";
@@ -1975,7 +1921,6 @@ export interface WorkstreamHoverSummary {
   readonly coordinator: WorkstreamHoverCoordinatorSummary | null;
   readonly highlights: ReadonlyArray<WorkstreamHoverHighlight>;
   readonly highlightsOverflowCount: number;
-  readonly focusNote: string | null;
   readonly isEmpty: boolean;
 }
 
@@ -2081,10 +2026,7 @@ export function deriveWorkstreamHoverSummary(input: {
   const connectedIds = input.connectedEnvironmentIds ?? EMPTY_ENVIRONMENT_IDS;
 
   const repos = summarizeWorkstreamRepos(workstream.projectRepos);
-  const currentFocus = workstream.coordinator?.checkpoint?.currentFocus?.trim() || null;
-  const checkpointSummary = workstream.coordinator?.checkpoint?.summary?.trim() || null;
-  const goal = workstream.goal.trim();
-  const description = goal || currentFocus || checkpointSummary || null;
+  const description = workstream.goal.trim() || null;
 
   const filedItems = detail ? detail.items.filter((item) => item.filingState !== "pending") : [];
   const filedTasks = filedItems.filter((item) => item.kind === "task");
@@ -2214,7 +2156,6 @@ export function deriveWorkstreamHoverSummary(input: {
         leaseState === "offline_grace" || leaseState === "released"
           ? (coord.unreadEventCount ?? 0)
           : 0,
-      currentFocus,
     };
   }
 
@@ -2250,13 +2191,6 @@ export function deriveWorkstreamHoverSummary(input: {
 
   const highlights = allHighlights.slice(0, MAX_HOVER_HIGHLIGHTS);
   const highlightsOverflowCount = Math.max(0, allHighlights.length - highlights.length);
-  const focusNote =
-    highlights.length === 0 &&
-    workstream.status === "active" &&
-    currentFocus !== null &&
-    currentFocus !== description
-      ? currentFocus
-      : null;
 
   const isEmpty =
     description === null &&
@@ -2266,8 +2200,7 @@ export function deriveWorkstreamHoverSummary(input: {
     threadsTotal === 0 &&
     prs.length === 0 &&
     coordinator === null &&
-    highlights.length === 0 &&
-    focusNote === null;
+    highlights.length === 0;
 
   return {
     status: workstream.status,
@@ -2305,7 +2238,6 @@ export function deriveWorkstreamHoverSummary(input: {
     coordinator,
     highlights,
     highlightsOverflowCount,
-    focusNote,
     isEmpty,
   };
 }

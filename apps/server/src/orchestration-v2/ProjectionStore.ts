@@ -200,6 +200,7 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import { resumingMessageCondition } from "./resumingMessage.ts";
+import { selectTimelinePage } from "./timelinePage.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
@@ -3470,30 +3471,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )
     `;
 
-    const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
+    // A lifecycle write may come from a reader that did not know these fields, so it keeps the stored
+    // ones it leaves out. `json_insert` never replaces, so a field it has wins and '$' is a no-op.
+    // One flat call: nesting a CASE per field doubles the SQL each time, and a Durable Object
+    // allows only 100 bound parameters per statement.
+    const recordedRunFieldPaths = [
+      "$.delegatedCompletion",
+      "$.restartCancelledBackgroundWork",
+      "$.restartNoteRead",
+      "$.explicitQueue",
+    ];
+    const storedRunPayload = sql`orchestration_v2_projection_runs.payload_json`;
+    const mergedRunPayload = sql`json_insert(
+      -- Only a submission sets the output; a lifecycle write carries it as it was when read.
       CASE
-        WHEN json_type(excluded.payload_json, ${path}) IS NULL
-          AND json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
-        ELSE ${payload}
-      END
-    `;
-    // Only a submission sets the output; a lifecycle write carries it as it was when read.
-    const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
-      CASE
-        WHEN json_type(orchestration_v2_projection_runs.payload_json, '$.output') IS NOT NULL
-        THEN json_set(
-          ${payload},
-          '$.output',
-          json_extract(orchestration_v2_projection_runs.payload_json, '$.output')
-        )
-        ELSE ${payload}
-      END
-    `;
+        WHEN json_type(${storedRunPayload}, '$.output') IS NOT NULL
+        THEN json_set(excluded.payload_json, '$.output', ${storedRunPayload} -> '$.output')
+        ELSE excluded.payload_json
+      END,
+      ${sql.csv(
+        recordedRunFieldPaths.map(
+          (path) => sql`
+            CASE WHEN json_type(${storedRunPayload}, ${path}) IS NULL THEN '$' ELSE ${path} END,
+            ${storedRunPayload} -> ${path}
+          `,
+        ),
+      )}
+    )`;
 
     // Shared SQL predicates for turn-fold metadata so bounded snapshots and paged history agree.
     const assistantHasAttachmentsSql = (itemAlias: Statement.Fragment) => sql`
@@ -3913,18 +3917,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
-                payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
-                    keepRecordedRunField(
-                      keepRecordedRunField(
-                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                        "$.restartCancelledBackgroundWork",
-                      ),
-                      "$.restartNoteRead",
-                    ),
-                    "$.explicitQueue",
-                  ),
-                )}
+                payload_json = ${mergedRunPayload}
             `);
               break;
             }
@@ -13308,39 +13301,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         (row) => `${row.thread_id}:${row.turn_item_id}`,
                       ),
                     );
-              const inView = index.visible
+              const timeline = index.visible
                 .map((row, position) => ({ ...row, position }))
-                .filter((row) =>
-                  options.itemId === undefined
-                    ? options.view === "activity" ||
-                      ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type)
-                    : row.sourceItemId === options.itemId,
-                )
                 .filter(
                   (row) =>
                     attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true,
                 );
-              const before = options.beforePosition ?? Number.POSITIVE_INFINITY;
-              const matching =
-                options.itemId === undefined
-                  ? inView.filter(
-                      (row) =>
-                        row.position > (options.afterPosition ?? -1) && row.position < before,
-                    )
-                  : inView;
-              const page =
-                options.beforePosition === undefined
-                  ? matching.slice(0, options.limit)
-                  : matching.slice(Math.max(0, matching.length - options.limit));
-              const pageStart = page[0]?.position ?? (options.afterPosition ?? -1) + 1;
               return {
-                page,
+                ...selectTimelinePage(timeline, options),
                 totalItems: index.visible.length,
-                hasMore:
-                  options.beforePosition === undefined
-                    ? matching.length > page.length
-                    : (inView.at(-1)?.position ?? -1) >= before,
-                hasEarlier: (inView[0]?.position ?? Number.POSITIVE_INFINITY) < pageStart,
               };
             });
             const { page, totalItems, hasMore, hasEarlier } =

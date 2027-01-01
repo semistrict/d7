@@ -189,11 +189,63 @@ interface ThreadRowActions {
   readonly onUnlinkThread: (threadId: string) => void;
 }
 
+/** Opens what the line is about: its thread, or its task in the Tasks tab. */
+function BriefLineTitle({
+  line: { source, title, reason },
+  workstreamId,
+  environmentId,
+}: {
+  readonly line: BriefLine;
+  readonly workstreamId: string;
+  readonly environmentId: string | undefined;
+}) {
+  const dir = textDirection(title);
+  if (source.type === "thread") {
+    return environmentId === undefined ? (
+      <span className="min-w-0 truncate text-foreground" dir={dir}>
+        {title}
+      </span>
+    ) : (
+      <Link
+        to="/$environmentId/$threadId"
+        params={{ environmentId, threadId: source.threadId }}
+        className="min-w-0 truncate text-foreground hover:underline"
+        dir={dir}
+      >
+        {title}
+      </Link>
+    );
+  }
+  // No tab lists checks, so there is nowhere to take the reader.
+  if (reason === "check-failing") {
+    return (
+      <span className="min-w-0 truncate text-foreground" dir={dir}>
+        <WorkstreamMarkdown text={title} inline />
+      </span>
+    );
+  }
+  return (
+    <Link
+      to="/workstreams/$workstreamId"
+      params={{ workstreamId }}
+      search={{ item: source.itemId }}
+      // Like the tabs, this moves within the page, so Back still leaves it.
+      replace
+      className="min-w-0 truncate text-foreground hover:underline"
+      dir={dir}
+    >
+      <WorkstreamMarkdown text={title} inline inert />
+    </Link>
+  );
+}
+
 function BriefLineList({
+  workstreamId,
   lines,
   environmentIds,
   threadActions,
 }: {
+  readonly workstreamId: string;
   readonly lines: ReadonlyArray<BriefLine>;
   readonly environmentIds: ReadonlyMap<string, string>;
   readonly threadActions?: ThreadRowActions;
@@ -203,7 +255,7 @@ function BriefLineList({
   return (
     <ul className="flex flex-col gap-1.5 ps-5 text-xs">
       {lines.map((line) => {
-        const { source, title, detail } = line;
+        const { source, detail } = line;
         const threadId = source.type === "thread" ? source.threadId : null;
         const environmentId = threadId === null ? undefined : environmentIds.get(threadId);
         const linkedThread =
@@ -219,20 +271,11 @@ function BriefLineList({
           <li key={`${source.type === "thread" ? source.threadId : source.itemId}:${line.reason}`}>
             <div className="flex min-w-0 items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                {threadId !== null && environmentId !== undefined ? (
-                  <Link
-                    to="/$environmentId/$threadId"
-                    params={{ environmentId, threadId }}
-                    className="min-w-0 truncate text-foreground hover:underline"
-                    dir={textDirection(title)}
-                  >
-                    {title}
-                  </Link>
-                ) : (
-                  <span className="min-w-0 truncate text-foreground" dir={textDirection(title)}>
-                    {source.type === "thread" ? title : <WorkstreamMarkdown text={title} inline />}
-                  </span>
-                )}
+                <BriefLineTitle
+                  line={line}
+                  workstreamId={workstreamId}
+                  environmentId={environmentId}
+                />
                 {linkedThread?.accessMode === "private" ? (
                   <Badge variant="outline" size="sm">
                     <LockIcon />
@@ -284,12 +327,14 @@ function BriefLineList({
 }
 
 function BriefLines({
+  workstreamId,
   label,
   icon,
   lines,
   environmentIds,
   threadActions,
 }: {
+  readonly workstreamId: string;
   readonly label: ReactNode;
   readonly icon: ReactNode;
   readonly lines: ReadonlyArray<BriefLine>;
@@ -303,7 +348,12 @@ function BriefLines({
         {icon}
         {label}
       </h3>
-      <BriefLineList lines={lines} environmentIds={environmentIds} threadActions={threadActions} />
+      <BriefLineList
+        workstreamId={workstreamId}
+        lines={lines}
+        environmentIds={environmentIds}
+        threadActions={threadActions}
+      />
     </div>
   );
 }
@@ -402,11 +452,13 @@ function OtherLinkedThreads({
 }
 
 function CollapsibleDoneLines({
+  workstreamId,
   lines,
   environmentIds,
   threadActions,
   forceExpanded = false,
 }: {
+  readonly workstreamId: string;
   readonly lines: ReadonlyArray<BriefLine>;
   readonly environmentIds: ReadonlyMap<string, string>;
   readonly threadActions: ThreadRowActions;
@@ -442,6 +494,7 @@ function CollapsibleDoneLines({
       </button>
       {isExpanded ? (
         <BriefLineList
+          workstreamId={workstreamId}
           lines={lines}
           environmentIds={environmentIds}
           threadActions={threadActions}
@@ -557,6 +610,7 @@ function WorkstreamSummarySection({
           ) : null
         ) : null}
         <BriefLines
+          workstreamId={workstream.id}
           label={<T>Needs you</T>}
           icon={<HandIcon aria-hidden className="size-3.5 text-warning-foreground" />}
           lines={needsYou}
@@ -564,6 +618,7 @@ function WorkstreamSummarySection({
           threadActions={threadActions}
         />
         <BriefLines
+          workstreamId={workstream.id}
           label={<T>Blocked</T>}
           icon={<CircleAlertIcon aria-hidden className="size-3.5 text-destructive" />}
           lines={blocked}
@@ -571,6 +626,7 @@ function WorkstreamSummarySection({
           threadActions={threadActions}
         />
         <BriefLines
+          workstreamId={workstream.id}
           label={<T>In progress</T>}
           icon={<CircleDotIcon aria-hidden className="size-3.5 text-info-foreground" />}
           lines={inProgress}
@@ -586,6 +642,7 @@ function WorkstreamSummarySection({
         />
         <CollapsibleDoneLines
           key={workstream.id}
+          workstreamId={workstream.id}
           lines={doneLines}
           environmentIds={environmentIds}
           threadActions={threadActions}

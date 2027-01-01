@@ -1,5 +1,5 @@
 /**
- * The tools `d7_transact` replaced. Their definitions are as agents saw them at e5f9683ce23, since
+ * The tools `d7_transact` replaced. Their definitions are as agents saw them at dfa62abc867, since
  * the source is gone; what they do is the same code the new tool runs.
  */
 import { voiceWorkstreamTool } from "@t3tools/shared/realtimeVoiceWorkstreamTools";

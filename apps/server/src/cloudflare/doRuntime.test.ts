@@ -10,12 +10,30 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { DoAgentLoop } from "./doAgentLoop.ts";
 import { makeDoServerCoreRuntime } from "./doRuntime.ts";
+import {
+  type CloudDoTurnIntent,
+  type DoWsRpcContext,
+  dispatchCloudDoCommand,
+  executeCloudDoTurn,
+} from "./doWsRpc.ts";
 
 function makeStrictDoSql(): {
   readonly sql: DoSqlStorage;
   readonly transactionSync: <A>(fn: () => A) => A;
 } {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
+  // The limits workerd sets on a Durable Object's database; Node's defaults are far higher.
+  const options: NodeSqlite.DatabaseSyncOptions & { readonly limits: Record<string, number> } = {
+    limits: {
+      sqlLength: 100_000,
+      column: 100,
+      exprDepth: 100,
+      compoundSelect: 5,
+      functionArg: 127,
+      likePatternLength: 50,
+      variableNumber: 100,
+    },
+  };
+  const db = new NodeSqlite.DatabaseSync(":memory:", options);
   let inTx = false;
   const sql: DoSqlStorage = {
     exec(query: string, ...bindings: ReadonlyArray<unknown>) {
@@ -90,6 +108,77 @@ describe("apps/server Cloudflare DO core runtime", () => {
       NodeAssert.equal(result.seq, 0);
       NodeAssert.equal(result.projectCount, 0);
       NodeAssert.equal(result.shellThreads, 0);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("runs a cloud thread's message to completion within Durable Object SQLite limits", async () => {
+    const { sql, transactionSync } = makeStrictDoSql();
+    const runtime = makeDoServerCoreRuntime({ sql, transactionSync });
+    const turns: Array<CloudDoTurnIntent> = [];
+    const ctx: DoWsRpcContext = {
+      environmentId: "env-cloud",
+      label: "Cloud",
+      runtime,
+      agentLoop: new DoAgentLoop({
+        sql,
+        scheduleAlarm: async () => {},
+        getApiKey: () => undefined,
+        getVm: () => Promise.reject(new Error("This turn needs no VM.")),
+      }),
+      enqueueDurableTurn: (intent) => turns.push(intent),
+      runTurn: async (input) => {
+        await input.onToolExecution?.({
+          id: "tool-1",
+          name: "bash",
+          input: "ls",
+          output: "README.md",
+          status: "completed",
+        });
+        return { text: "Done." };
+      },
+    };
+    try {
+      await dispatchCloudDoCommand(ctx, {
+        type: "project.create",
+        commandId: "cmd-project",
+        projectId: "project-1",
+        title: "Project",
+        workspaceRoot: "/home/agent/workspace",
+      });
+      await dispatchCloudDoCommand(ctx, {
+        type: "thread.create",
+        commandId: "cmd-thread",
+        threadId: "thread-1",
+        projectId: "project-1",
+      });
+      await dispatchCloudDoCommand(ctx, {
+        type: "message.dispatch",
+        commandId: "cmd-message",
+        threadId: "thread-1",
+        text: "list recent changes",
+      });
+      NodeAssert.equal(turns.length, 1);
+      await executeCloudDoTurn(ctx, turns[0]!);
+
+      const projection = await runtime.runPromise(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          return yield* projections.getThreadProjection(turns[0]!.threadId);
+        }),
+      );
+      NodeAssert.deepEqual(
+        projection.runs.map((run) => run.status),
+        ["completed"],
+      );
+      NodeAssert.deepEqual(
+        projection.messages.map((message) => [message.role, message.text]),
+        [
+          ["user", "list recent changes"],
+          ["assistant", "Done."],
+        ],
+      );
     } finally {
       await runtime.dispose();
     }

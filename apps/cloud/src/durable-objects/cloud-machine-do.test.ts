@@ -1317,8 +1317,32 @@ describe("CloudMachineDO", () => {
           : { ok: false, status: 400, error: "Workstream not found. Nothing was changed." };
       },
       listThreadWorkstreamLinks: async () => [],
+      getThreadAccess: async (threadId: string) =>
+        threadId === "thr_bob" ? { myRole: "view", ownerUserId: "usr_bob" } : null,
+    };
+    const bobThread = {
+      projection: {
+        thread: { title: "Release Coordinator" },
+        messages: Array.from({ length: 12 }, (_, index) => ({
+          id: `m${index}`,
+          role: "assistant",
+          text: `Step ${index}. ${"Checked the build. ".repeat(160)}`,
+          createdAt: "2026-12-31T09:59:00Z",
+        })),
+        updatedAt: "2026-12-31T10:00:00.000Z",
+      },
+      hasMoreHistory: true,
     };
     const env = makeTestEnv({
+      MACHINE_DO: {
+        getByName: () => ({
+          describe: async () => ({ environmentId: "env_bob", label: "Bob's Mac", online: false }),
+          history: async (owner: string, name: string) =>
+            owner === "usr_bob" && name === "thread:thr_bob"
+              ? new TextEncoder().encode(JSON.stringify(bobThread)).buffer
+              : null,
+        }),
+      } as unknown as AppEnv["MACHINE_DO"],
       USER_PROFILE_DO: {
         getByName: () => ({
           getProfile: async () => ({ login: "alice", displayName: "Alice", avatarUrl: null }),
@@ -1331,9 +1355,7 @@ describe("CloudMachineDO", () => {
             expiresAt: 1_900_000_000_000,
             scope: "repo",
           }),
-          machineList: async () => [
-            { id: `cloud-${"3".repeat(42)}`, linked_at: "2026-01-01T00:00:00Z" },
-          ],
+          machineList: async () => [{ id: "m_bob", linked_at: "2026-01-01T00:00:00Z" }],
         }),
       } as unknown as AppEnv["USER_PROFILE_DO"],
       ORG_DO: {
@@ -1429,6 +1451,43 @@ describe("CloudMachineDO", () => {
     ]) {
       expect(threadToolNames.has(required)).toBe(true);
     }
+
+    // A teammate's shared thread on an offline machine comes from the saved copy, marked as one.
+    const readTool = threadExt.tools!.find((t) => t.name === "t3_thread_read")!;
+    const readPage = async (beforePosition?: number) => {
+      const page = JSON.parse(
+        firstOutputText(
+          (await readTool.execute(
+            {
+              threadId: "thr_bob",
+              environmentId: "env_bob",
+              ...(beforePosition === undefined ? {} : { beforePosition }),
+            },
+            { conversationId: "test", callId: "test" },
+          )) as never,
+        ),
+      ) as { messages: Array<{ id: string }>; earlierPosition?: number };
+      expect(page).toMatchObject({
+        title: "Release Coordinator",
+        savedCopy: { partial: true, asOf: "2026-12-31T10:00:00.000Z" },
+      });
+      return page;
+    };
+    // The newest messages come first, and paging back reaches every older one.
+    let page = await readPage();
+    const read = page.messages.map(({ id }) => id);
+    expect(read.at(-1)).toBe("m11");
+    expect(read.length).toBeLessThan(12);
+    while (page.earlierPosition !== undefined) {
+      page = await readPage(page.earlierPosition);
+      read.unshift(...page.messages.map(({ id }) => id));
+    }
+    expect(read).toEqual(bobThread.projection.messages.map(({ id }) => id));
+    const unsharedRes = await readTool.execute(
+      { threadId: "thr_private", environmentId: "env_bob" },
+      { conversationId: "test", callId: "test" },
+    );
+    expect(unsharedRes.isError).toBe(true);
 
     const schedTool = threadExt.tools!.find((t) => t.name === "schedule_task")!;
     const badCronRes = await schedTool.execute(

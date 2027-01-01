@@ -733,7 +733,6 @@ const D7_METHOD_TOOLS: Readonly<Record<string, T3McpToolId>> = {
   "workstreams.merge": "d7_merge_workstreams",
   "workstreams.updateParticipants": "d7_update_workstream_participants",
   "workstreams.setCoordinator": "d7_set_workstream_coordinator",
-  "workstreams.saveCoordinatorState": "d7_save_coordinator_state",
   "workstreams.events": "d7_list_workstream_events",
   "workstreams.watch": "d7_watch_workstream",
   "workstreams.suggestClose": "d7_suggest_close_workstream",

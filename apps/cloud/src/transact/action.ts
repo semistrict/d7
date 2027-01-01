@@ -25,7 +25,6 @@ export interface ActionCaller {
 /** What a call leaves beside its result. */
 export interface ActionExtras {
   workstreamCloseSuggestion?: WorkstreamCloseSuggestion;
-  previousCoordinatorMessages?: ReadonlyArray<unknown>;
   /** People who were mentioned but cannot open the workstream. */
   uninvitedMentions?: ReadonlyArray<unknown>;
   machine?: ThreadToolMachineReply;
@@ -39,8 +38,6 @@ export interface ActionContext {
   readonly thread: () => Watcher;
   readonly source: Watcher | undefined;
   readonly extras: ActionExtras;
-  /** Runs once the transaction has committed. */
-  readonly afterCommit: (effect: () => Promise<void> | void) => void;
   /** The machine then hears which threads have a watch that holds them. */
   readonly watchesChanged: () => void;
   /** How the calling agent writes a call to an action. */

@@ -14,7 +14,6 @@ import {
   refusal,
   defined,
   found,
-  granted,
   viewerOf,
   type ActionContext,
 } from "./action.ts";
@@ -369,33 +368,7 @@ export const workstreamActions = {
           },
         };
       }
-      context.afterCommit(() => {
-        if (handoff?.recentMessages.length) {
-          extras.previousCoordinatorMessages = handoff.recentMessages;
-        }
-      });
       return { ...assigned, previousThreadId, handoff: handoff ?? null };
-    },
-  }),
-
-  saveCoordinatorState: action({
-    doc: "Saves a checkpoint so that another machine can take over coordinating.",
-    writes: true,
-    topLevel: true,
-    legacy: { name: "d7_save_coordinator_state" },
-    input: {
-      workstreamId: Id,
-      summary: Id.check(Schema.isMaxLength(2_000)),
-      currentFocus: opt(Schema.NullOr(text(400))),
-      nextSteps: opt(list(text(300), 10)),
-      openQuestions: opt(list(text(300), 10)),
-    },
-    returns: "{ workstreamId: string; checkpoint: object }",
-    run: async ({ workstreamId, ...checkpoint }, context) => {
-      const saved = granted(
-        await context.org.saveCoordinatorCheckpoint(workstreamId, checkpoint, context.thread()),
-      );
-      return { workstreamId, checkpoint: saved.checkpoint };
     },
   }),
 

@@ -663,30 +663,18 @@ export function WorkstreamCoordinatorCard({
                 )}
               </span>
             </div>
-            {coordinator?.checkpoint?.currentFocus ? (
-              <p className="truncate text-2xs text-muted-foreground">
-                {coordinator.checkpoint.currentFocus}
-              </p>
-            ) : null}
           </div>
         ) : isReleased ? (
-          <div className="flex flex-col gap-0.5">
-            <p className="text-xs text-muted-foreground">
-              {coordinator?.previousOwnerDisplayName ? (
-                <T>
-                  Previous machine offline (<Var>{coordinator.previousOwnerDisplayName}</Var>).
-                  Ready to resume with saved state.
-                </T>
-              ) : (
-                <T>Previous machine offline. Ready to resume with saved state.</T>
-              )}
-            </p>
-            {coordinator?.checkpoint?.currentFocus ? (
-              <p className="truncate text-2xs text-muted-foreground">
-                {coordinator.checkpoint.currentFocus}
-              </p>
-            ) : null}
-          </div>
+          <p className="text-xs text-muted-foreground">
+            {coordinator?.previousOwnerDisplayName ? (
+              <T>
+                Previous machine offline (<Var>{coordinator.previousOwnerDisplayName}</Var>). Ready
+                to resume.
+              </T>
+            ) : (
+              <T>Previous machine offline. Ready to resume.</T>
+            )}
+          </p>
         ) : persistentAgent ? (
           <p className="truncate text-xs text-muted-foreground">{persistentAgent.description}</p>
         ) : (

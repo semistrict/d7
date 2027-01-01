@@ -1301,7 +1301,7 @@ export async function resolveOwnerMachine(
 }
 
 /** A thread's whole synced history and its repository: what a teammate's fork starts from. */
-export async function readOwnerThreadForkSource(
+async function readOwnerThreadForkSource(
   env: AppEnv,
   ownerUserId: string,
   threadId: string,
@@ -1326,6 +1326,32 @@ export async function readOwnerThreadForkSource(
     if (cleanEnvId) return null;
   }
   return null;
+}
+
+/**
+ * {@link readOwnerThreadForkSource} for a thread `viewer` may read: one shared with them in `org`,
+ * or one on their own machines, which needs no sharing.
+ */
+export async function readViewableThread(
+  env: AppEnv,
+  org: Pick<ReturnType<typeof orgStub>, "getThreadAccess">,
+  viewer: { readonly userId: string; readonly userLogin: string; readonly canWrite: boolean },
+  threadId: string,
+  environmentId: string | null,
+) {
+  const access = await org.getThreadAccess(
+    threadId,
+    viewer.userId,
+    viewer.canWrite,
+    viewer.userLogin,
+  );
+  const shared = access && access.myRole !== "none" && access.ownerUserId ? access : null;
+  return readOwnerThreadForkSource(
+    env,
+    shared?.ownerUserId ?? viewer.userId,
+    threadId,
+    environmentId ?? shared?.environmentId ?? null,
+  );
 }
 
 const RELAY_CORS_HEADERS: Record<string, string> = {

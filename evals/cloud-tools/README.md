@@ -1,7 +1,7 @@
 # Cloud tools
 
 Measures whether agents do Dockyard 7 cloud work with fewer turns and tokens, and as correctly, with
-the one tool `d7_transact` as with the 46 tools it replaced. Run it when the tool's description, its
+the one tool `d7_transact` as with the 45 tools it replaced. Run it when the tool's description, its
 API or what its methods return changes.
 
 Each sample gives an agent one request and one of the two tool sets, in a fresh, made-up company. The
@@ -32,7 +32,7 @@ pnpm cloud-tools --out runs/new-text --tools transact --baseline runs/full/resul
 
 ## What is and is not compared
 
-- `specialized-tools.json` holds the old definitions as agents saw them at commit `e5f9683ce23`. It is
+- `specialized-tools.json` holds the old definitions as agents saw them at commit `dfa62abc867`. It is
   the one copy in the evals, because their source is gone. Do not edit it.
 - Both sets run the same code in the cloud. The old tools answered a few writes with more than they
   do here (the whole workstream beside the changed item), which favors them slightly.
