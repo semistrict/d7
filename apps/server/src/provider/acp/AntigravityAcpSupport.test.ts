@@ -195,9 +195,21 @@ describe("Antigravity Auto", () => {
         request("Run mcp_t3-code_t3_thread_list?"),
         request("Run mcp_t3-code_tool_search?"),
         request("Run mcp_t3-code_tool_call?", { name: "preview_status", arguments: {} }),
+        request("Run mcp_t3-code_0699cb74_t3_thread_list?"),
+        request("Run mcp_t3-code_0699cb74_tool_search?"),
+        request("Run mcp_t3-code_0699cb74_tool_call?", { name: "preview_status", arguments: {} }),
         request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
+        request("MCP Tool delegate_task", {
+          ServerName: "t3-code_0699cb74",
+          ToolName: "delegate_task",
+        }),
         request("MCP Tool tool_call", {
           ServerName: "t3-code",
+          ToolName: "tool_call",
+          Arguments: { name: "preview_status", arguments: {} },
+        }),
+        request("MCP Tool tool_call", {
+          ServerName: "t3-code_0699cb74",
           ToolName: "tool_call",
           Arguments: { name: "preview_status", arguments: {} },
         }),
@@ -221,6 +233,12 @@ describe("Antigravity Auto", () => {
         request("Run mcp_t3-code_tool_call?", { name: "tool_call", arguments: {} }),
         request("Run mcp_t3-code_tool_call?", { name: "tool_search", arguments: {} }),
         request("Run mcp_t3-code_tool_call?", { name: "unknown_tool", arguments: {} }),
+        request("Run mcp_t3-code_0699cb74_tool_call?", { name: "unknown_tool", arguments: {} }),
+        request("Run mcp_t3-code_nothex00_t3_thread_list?"),
+        request("MCP Tool delegate_task", {
+          ServerName: "t3-code_nothex00",
+          ToolName: "delegate_task",
+        }),
         request("MCP Tool tool_call", {
           ServerName: "t3-code",
           ToolName: "tool_call",

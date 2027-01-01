@@ -1314,9 +1314,12 @@ describe("extractMcpToolCallIdentity", () => {
       'delegate_task: {"mode":"async","task":"Ru',
       'delegate_task: {"mode":"async","task":"Ru...cho child-result-42\'"}',
       // Antigravity: "Running <tool>" before agy 1.5.8, "Run mcp_<server>_<tool>" since, "?" on prompts.
+      // Shared agy processes append `_<8hex>` to each session's copy of `t3-code`.
       "Running delegate_task",
       "Run mcp_t3-code_delegate_task",
       "Run mcp_t3-code_delegate_task?",
+      "Run mcp_t3-code_0699cb74_delegate_task",
+      "Run mcp_t3-code_0699cb74_delegate_task?",
     ]) {
       const toolCall = toolCallFromUpdate({
         sessionUpdate: "tool_call",
@@ -1334,22 +1337,25 @@ describe("extractMcpToolCallIdentity", () => {
 
   it("unwraps T3 tool_call proxy invocations to the target tool and arguments", () => {
     const htmlArgs = { title: "Chart", html: "<p>hi</p>", height: 320 };
-    expect(
-      extractMcpToolCallIdentity(
-        toolCallFromUpdate({
-          sessionUpdate: "tool_call",
-          toolCallId: "proxy-1",
-          kind: "other",
-          title: "Run mcp_t3-code_tool_call",
-          status: "pending",
-          rawInput: { name: "html_render", arguments: htmlArgs },
-        }),
-      ),
-    ).toEqual({
-      server: "t3-code",
-      tool: "html_render",
-      input: htmlArgs,
-    });
+    for (const title of ["Run mcp_t3-code_tool_call", "Run mcp_t3-code_0699cb74_tool_call"]) {
+      expect(
+        extractMcpToolCallIdentity(
+          toolCallFromUpdate({
+            sessionUpdate: "tool_call",
+            toolCallId: "proxy-1",
+            kind: "other",
+            title,
+            status: "pending",
+            rawInput: { name: "html_render", arguments: htmlArgs },
+          }),
+        ),
+        title,
+      ).toEqual({
+        server: "t3-code",
+        tool: "html_render",
+        input: htmlArgs,
+      });
+    }
 
     expect(
       extractMcpToolCallIdentity(
@@ -1457,26 +1463,61 @@ describe("extractMcpToolCallIdentity", () => {
   });
 
   it("unwraps T3 tool_call when Antigravity routes it through call_mcp_tool", () => {
-    const toolCall = toolCallFromUpdate({
-      sessionUpdate: "tool_call",
-      toolCallId: "call-mcp-proxy-1",
-      kind: "execute",
-      title: "MCP Tool tool_call",
-      status: "completed",
-      rawInput: {
-        ServerName: "t3-code",
-        ToolName: "tool_call",
-        Arguments: {
-          name: "html_render",
-          arguments: { title: "Chart", html: "<p>hi</p>", height: 240 },
+    for (const serverName of ["t3-code", "t3-code_0699cb74"]) {
+      const toolCall = toolCallFromUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "call-mcp-proxy-1",
+        kind: "execute",
+        title: "MCP Tool tool_call",
+        status: "completed",
+        rawInput: {
+          ServerName: serverName,
+          ToolName: "tool_call",
+          Arguments: {
+            name: "html_render",
+            arguments: { title: "Chart", html: "<p>hi</p>", height: 240 },
+          },
         },
-      },
+      });
+
+      expect(extractMcpToolCallIdentity(toolCall), serverName).toEqual({
+        server: "t3-code",
+        tool: "html_render",
+        input: { title: "Chart", html: "<p>hi</p>", height: 240 },
+      });
+    }
+
+    expect(
+      extractMcpToolCallIdentity(
+        toolCallFromUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "call-mcp-direct-hashed",
+          kind: "execute",
+          title: "MCP Tool tool_search",
+          status: "completed",
+          rawInput: {
+            ServerName: "t3-code_0699cb74",
+            ToolName: "tool_search",
+            Arguments: { query: "pull_request" },
+          },
+        }),
+      ),
+    ).toEqual({
+      server: "t3-code",
+      tool: "tool_search",
+      input: { query: "pull_request" },
     });
 
-    expect(extractMcpToolCallIdentity(toolCall)).toEqual({
-      server: "t3-code",
-      tool: "html_render",
-      input: { title: "Chart", html: "<p>hi</p>", height: 240 },
-    });
+    expect(
+      extractMcpToolCallIdentity(
+        toolCallFromUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "call-non-hex-suffix",
+          kind: "other",
+          title: "Run mcp_t3-code_nothex00_delegate_task",
+          status: "pending",
+        }),
+      ),
+    ).toBeUndefined();
   });
 });

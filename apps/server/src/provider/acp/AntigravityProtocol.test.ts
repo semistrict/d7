@@ -1046,22 +1046,24 @@ describe("Antigravity served reads", () => {
   });
 
   it("drops agy's toolSummary from T3 MCP call arguments only", () => {
-    const t3Call = normalizeAntigravityToolCall(
-      parseToolUpdate(
-        normalizeAntigravitySessionUpdate({
-          sessionId: "session-1",
-          update: {
-            sessionUpdate: "tool_call",
-            toolCallId: "call_t3_send",
-            title: "Run mcp_t3-code_send_to_user",
-            kind: "other",
-            status: "in_progress",
-            rawInput: { message: "Hello", toolSummary: "Send greeting" },
-          },
-        }),
-      ).toolCall,
-    );
-    expect(t3Call.data.rawInput).toEqual({ message: "Hello" });
+    for (const title of ["Run mcp_t3-code_send_to_user", "Run mcp_t3-code_0699cb74_send_to_user"]) {
+      const t3Call = normalizeAntigravityToolCall(
+        parseToolUpdate(
+          normalizeAntigravitySessionUpdate({
+            sessionId: "session-1",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_t3_send",
+              title,
+              kind: "other",
+              status: "in_progress",
+              rawInput: { message: "Hello", toolSummary: "Send greeting" },
+            },
+          }),
+        ).toolCall,
+      );
+      expect(t3Call.data.rawInput, title).toEqual({ message: "Hello" });
+    }
 
     const proxiedT3Call = normalizeAntigravityToolCall(
       parseToolUpdate(

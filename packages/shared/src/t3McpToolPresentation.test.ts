@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   T3_MCP_TOOL_NAMES,
+  isT3McpServerName,
   resolveT3McpSummaryAction,
   resolveT3McpToolPresentation,
 } from "./t3McpToolPresentation.ts";
@@ -14,13 +15,17 @@ describe("resolveT3McpToolPresentation", () => {
         "mcp__t3-code__",
         "mcp__t3_code__",
         "mcp__t3code__",
+        "mcp__t3-code_0699cb74__",
         "T3-code.",
         "t3code.",
+        "t3-code_0699cb74.",
         "t3-code-direct.",
         "mcp__t3_code_direct__",
         "t3_code/",
         "t3code:",
         "mcp_t3-code_",
+        "mcp_t3-code_0699cb74_",
+        "Run mcp_t3-code_0699cb74_",
         "T3 Code ",
         "t3-code · ",
       ]) {
@@ -29,7 +34,14 @@ describe("resolveT3McpToolPresentation", () => {
         );
       }
       expect(resolveT3McpToolPresentation(`mcp__another-server__${tool}`), tool).toBeNull();
+      expect(resolveT3McpToolPresentation(`Run mcp_other_0699cb74_${tool}`), tool).toBeNull();
     }
+    expect(resolveT3McpToolPresentation("Run mcp_t3-code_0699cb74_tool_search?")).toEqual(
+      resolveT3McpToolPresentation("tool_search"),
+    );
+    expect(resolveT3McpToolPresentation("Run mcp_t3-code_0699cb74_not_a_tool")).toBeNull();
+    expect(isT3McpServerName("t3-code_0699cb74")).toBe(true);
+    expect(isT3McpServerName("t3-code_nothex00")).toBe(false);
   });
 });
 
