@@ -11515,3 +11515,226 @@ it("keeps task links reciprocal across workstreams and gates pickup on every unf
     (await restarted.orgDo.getWorkstream(web.id))!.items.find((row) => row.id === ship)?.links,
   ).toEqual([expect.objectContaining({ relation: "blocked_by", taskId: client, done: true })]);
 });
+
+it("enforces task and thread preconditions for d7_suggest_close_workstream and closes workstream while settling all open threads", async () => {
+  const { orgDo, orgEnv, env, alice, bob } = await createTestOrgHarness();
+  const settledCalls: Array<{
+    readonly machineId: string;
+    readonly owner: string;
+    readonly threadId: string;
+    readonly workstreamId: string;
+  }> = [];
+  const retiredCalls: Array<{
+    readonly machineId: string;
+    readonly owner: string;
+    readonly threadId: string;
+    readonly workstreamId: string;
+  }> = [];
+  (orgEnv as unknown as Record<string, unknown>).MACHINE_DO = {
+    getByName: (machineId: string) => ({
+      recallWorkstreamNotice: () => undefined,
+      retireWorkstreamCoordinator: (owner: string, threadId: string, workstreamId: string) => {
+        retiredCalls.push({ machineId, owner, threadId, workstreamId });
+      },
+      settleWorkstreamThread: (owner: string, threadId: string, workstreamId: string) => {
+        settledCalls.push({ machineId, owner, threadId, workstreamId });
+      },
+    }),
+  };
+
+  await orgDo.handleMachineConnectivityChanged(alice.userId, "m_alice", true, {
+    environmentId: "env_alice",
+    label: "Alice Mac",
+  });
+  await orgDo.handleMachineConnectivityChanged(bob.userId, "m_bob", true, {
+    environmentId: "env_bob",
+    label: "Bob Linux",
+  });
+
+  const ws = await orgDo.createWorkstream({
+    title: "Close Flow",
+    goal: "Finish all tasks and close cleanly",
+    createdByUserId: alice.userId,
+  });
+  const author = { userId: alice.userId, displayName: alice.displayName, avatarUrl: null };
+  const task1 = (await orgDo.addWorkstreamItem(ws.id, {
+    kind: "task",
+    title: "Task 1",
+    author,
+  }))!.item;
+  const pendingSuggestion = (await orgDo.suggestTask({
+    workstreamId: ws.id,
+    title: "Pending task",
+    prompt: "Do follow-up",
+    author,
+    autoFileAfterMs: 60_000,
+  }))!;
+
+  await orgDo.setWorkstreamCoordinator(
+    ws.id,
+    {
+      threadId: "coord-1",
+      environmentId: "env_alice",
+      title: "Close Flow Coordinator",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+      ownerAvatarUrl: null,
+      ownerLogin: alice.githubLogin,
+      machineId: "m_alice",
+    },
+    { userId: alice.userId, userLogin: alice.githubLogin, canWrite: true },
+  );
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "worker-open",
+    environmentId: "env_alice",
+    title: "Worker Open",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "worker-bob",
+    environmentId: "env_bob",
+    title: "Bob Worker",
+    ownerUserId: bob.userId,
+    ownerDisplayName: bob.displayName,
+  });
+  await orgDo.linkWorkstreamThread(ws.id, {
+    threadId: "worker-settled",
+    environmentId: "env_alice",
+    title: "Worker Settled",
+    ownerUserId: alice.userId,
+    ownerDisplayName: alice.displayName,
+  });
+
+  await orgDo.recordWorkstreamThread(alice.userId, "coord-1", {
+    status: "working",
+    finishedAt: null,
+  });
+  await orgDo.recordWorkstreamThread(alice.userId, "worker-open", {
+    status: "working",
+    finishedAt: null,
+  });
+  await orgDo.recordWorkstreamThread(bob.userId, "worker-bob", {
+    status: "idle",
+    finishedAt: null,
+  });
+  await orgDo.recordWorkstreamThread(alice.userId, "worker-settled", {
+    status: "settled",
+    finishedAt: null,
+  });
+
+  const coordCaller = {
+    machine: "m_alice",
+    watcher: "coord-1",
+    owner: alice.userId,
+    login: alice.githubLogin,
+  };
+
+  // Blocked by both incomplete tasks (filed + pending suggestion) and another working thread.
+  const blockedAll = await orgDo.suggestCloseWorkstream(
+    ws.id,
+    { summary: "Almost done" },
+    coordCaller,
+  );
+  expect(blockedAll.ok).toBe(false);
+  if (!blockedAll.ok) {
+    expect(blockedAll.status).toBe(409);
+    expect(blockedAll.incompleteTasks?.map((t) => t.id).sort()).toEqual(
+      [task1.id, pendingSuggestion.item.id].sort(),
+    );
+    expect(blockedAll.workingThreads).toEqual([{ threadId: "worker-open", title: "Worker Open" }]);
+  }
+
+  // Complete filed task and dismiss pending suggestion; still blocked by worker-open working.
+  await orgDo.completeWorkstreamTask(ws.id, task1.id, author);
+  await orgDo.deleteWorkstreamItem(ws.id, pendingSuggestion.item.id);
+  const blockedWorking = await orgDo.suggestCloseWorkstream(ws.id, {}, coordCaller);
+  expect(blockedWorking.ok).toBe(false);
+  if (!blockedWorking.ok) {
+    expect(blockedWorking.status).toBe(409);
+    expect(blockedWorking.incompleteTasks).toEqual([]);
+    expect(blockedWorking.workingThreads).toEqual([
+      { threadId: "worker-open", title: "Worker Open" },
+    ]);
+  }
+
+  // Once worker-open finishes, coordinator can suggest closing even while coord-1 itself is working.
+  await orgDo.recordWorkstreamThread(alice.userId, "worker-open", {
+    status: "idle",
+    finishedAt: null,
+  });
+  const suggested = await orgDo.suggestCloseWorkstream(
+    ws.id,
+    { summary: "All tasks shipped." },
+    coordCaller,
+  );
+  expect(suggested).toEqual({
+    ok: true,
+    suggestion: {
+      workstreamId: ws.id,
+      title: "Close Flow",
+      summary: "All tasks shipped.",
+      completedTaskCount: 1,
+      openThreadCount: 3,
+    },
+  });
+
+  // Read-only session cannot close the workstream via HTTP route.
+  const readOnlyBob = { ...bob, isAdmin: false, permissions: ["threads:read"] };
+  const forbiddenClose = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/close`, {
+      method: "POST",
+    }),
+    env,
+    readOnlyBob,
+  );
+  expect(forbiddenClose?.status).toBe(403);
+
+  // Closing via HTTP route still blocks (409) while coord-1 itself is working.
+  const blockedCloseRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/close`, {
+      method: "POST",
+    }),
+    env,
+    alice,
+  );
+  expect(blockedCloseRes?.status).toBe(409);
+  const blockedCloseBody = (await blockedCloseRes!.json()) as {
+    workingThreads?: ReadonlyArray<{ threadId: string }>;
+  };
+  expect(blockedCloseBody.workingThreads?.map((t) => t.threadId)).toEqual(["coord-1"]);
+
+  // Once coord-1 goes idle, closing succeeds, marks workstream completed, retires coordinator,
+  // and settles all open non-coordinator linked threads across machines (skipping already-settled).
+  await orgDo.recordWorkstreamThread(alice.userId, "coord-1", {
+    status: "idle",
+    finishedAt: null,
+  });
+  const closeRes = await handleDockyardMultiplayerRoutes(
+    new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/close`, {
+      method: "POST",
+    }),
+    env,
+    alice,
+  );
+  expect(closeRes?.status).toBe(200);
+  const closed = (await closeRes!.json()) as {
+    workstream: WorkstreamSummary;
+    settledThreadIds: string[];
+  };
+  expect(closed.workstream.status).toBe("completed");
+  expect(closed.settledThreadIds.sort()).toEqual(["coord-1", "worker-bob", "worker-open"]);
+  expect(retiredCalls).toEqual([
+    { machineId: "m_alice", owner: alice.userId, threadId: "coord-1", workstreamId: ws.id },
+  ]);
+  expect(settledCalls).toEqual([
+    { machineId: "m_alice", owner: alice.userId, threadId: "worker-open", workstreamId: ws.id },
+    { machineId: "m_bob", owner: bob.userId, threadId: "worker-bob", workstreamId: ws.id },
+  ]);
+
+  // Suggesting or closing an already-closed workstream returns 409.
+  const afterCloseSuggest = await orgDo.suggestCloseWorkstream(ws.id, {}, coordCaller);
+  expect(afterCloseSuggest.ok).toBe(false);
+  const afterCloseApply = await orgDo.closeWorkstream(ws.id);
+  expect(afterCloseApply.ok).toBe(false);
+});

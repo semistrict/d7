@@ -12,6 +12,7 @@ import {
   type Delivery,
   type DeliveryOutcome,
   type RetireCoordinator,
+  type SettleThread,
   type StartCoordinator,
   launchThreadId,
   type DescribedThread,
@@ -650,6 +651,25 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       });
     }
     return accepted(sequence);
+  });
+
+  const settleThread = Effect.fn("DockyardThreads.settleThread")(function* ({
+    id,
+    threadId,
+  }: SettleThread) {
+    const thread = yield* projections.findThread(threadId);
+    if (!thread || thread.deletedAt !== null || movedTo(thread) !== null) {
+      return accepted(yield* events.latestApplicationSequence);
+    }
+    if (thread.archivedAt === null && thread.settledOverride !== "settled") {
+      yield* threads.closeThread({
+        action: "settle",
+        commandId: CommandId.make(`server:${id}:settle`),
+        threadId,
+        byOwnAgent: true,
+      });
+    }
+    return accepted(yield* events.latestApplicationSequence);
   });
 
   const startCoordinator = Effect.fn("DockyardThreads.startCoordinator")(function* (
@@ -1400,6 +1420,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         }
         case "retire-coordinator":
         case "start-coordinator":
+        case "settle-thread":
         case "deliver": {
           const delivery = frame.type === "deliver" ? frame.delivery : frame;
           const { threadId } = delivery;
@@ -1415,7 +1436,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
                     "type" in delivery
                       ? delivery.type === "start-coordinator"
                         ? startCoordinator(delivery)
-                        : retireCoordinator(delivery)
+                        : delivery.type === "settle-thread"
+                          ? settleThread(delivery)
+                          : retireCoordinator(delivery)
                       : accept(delivery),
                   )
                   .pipe(

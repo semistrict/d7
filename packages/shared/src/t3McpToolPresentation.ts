@@ -587,6 +587,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   ),
   d7_list_members: tool(["List", "Listing", "Listed", "organization members"], "workstream-read"),
   d7_suggest_task: tool(["Suggest", "Suggesting", "Suggested", "a task"], "workstream-task"),
+  d7_suggest_close_workstream: tool(
+    ["Suggest closing", "Suggesting closing", "Suggested closing", "a workstream"],
+    "workstream-write",
+  ),
   d7_schedule_rollout: tool(
     ["Schedule", "Scheduling", "Scheduled", "a rollout"],
     "workstream-task",

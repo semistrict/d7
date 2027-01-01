@@ -1534,6 +1534,33 @@ export async function handleDockyardMultiplayerRoutes(
     return json(unlinked, 200);
   }
 
+  // POST /api/dockyard/workstreams/:id/close
+  const wsCloseMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/close$/.exec(pathname);
+  if (wsCloseMatch?.[1]) {
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
+    const wsId = decodeURIComponent(wsCloseMatch[1]);
+    const result = await orgDo.closeWorkstream(wsId, source);
+    if (!result.ok) {
+      return json(
+        {
+          error: result.error,
+          ...(result.incompleteTasks ? { incompleteTasks: result.incompleteTasks } : {}),
+          ...(result.workingThreads ? { workingThreads: result.workingThreads } : {}),
+        },
+        result.status,
+      );
+    }
+    return json(
+      {
+        workstream: result.workstream,
+        settledThreadIds: result.settledThreadIds,
+        threadsToSettle: result.threadsToSettle,
+      },
+      200,
+    );
+  }
+
   // POST /api/dockyard/workstreams/:id/merge
   const wsMergeMatch = /^\/api\/dockyard\/workstreams\/([^/]+)\/merge$/.exec(pathname);
   if (wsMergeMatch?.[1]) {

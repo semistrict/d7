@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { DOCKYARD_PROTOCOL_VERSION } from "@t3tools/contracts/dockyardProtocol";
 import { buildWorkstreamWatchHold } from "@t3tools/contracts/workstreams";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
@@ -59,6 +60,19 @@ describe("Spec: Dockyard 7 And Threads", () => {
       }),
       Story.call(Provider.unloadThread, { threadId: asker }),
       Story.succeed(Provider.unloadThread),
+    ),
+  );
+
+  it.effect("settles an open thread when cloud sends settle-thread on workstream close", () =>
+    story(
+      Story.when(Thread.create(other)),
+      Story.cloudSettlesThread(other, "ws_rollout"),
+      Story.cloudHears({
+        type: "delivered",
+        deliveryId: `settle:ws_rollout:${other}`,
+        outcome: { type: "accepted" },
+      }),
+      Story.projection(other, ({ thread }) => assert.equal(thread.settledOverride, "settled")),
     ),
   );
 
@@ -407,7 +421,7 @@ describe("Spec: Dockyard 7 And Threads", () => {
       return story(
         Story.runningTurn(asker, "Watch the Falsim workstream"),
         Story.emit(Provider.turnCompleted(asker)),
-        Story.cloudHears({ type: "hello", protocol: 4 }),
+        Story.cloudHears({ type: "hello", protocol: DOCKYARD_PROTOCOL_VERSION }),
         // A sync mentioning a not-yet-created thread (e.g. coordinator auto-start) never emits released.
         Story.cloudSyncsHolds({ [asker]: [watchHold], [missing]: [watchHold] }, 2),
         holds(1),

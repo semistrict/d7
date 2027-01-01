@@ -1783,12 +1783,64 @@ const setTaskLinkTool: OrgThreadTool = {
   },
 };
 
+const suggestCloseWorkstreamTool: BoundThreadTool = {
+  name: "d7_suggest_close_workstream",
+  description:
+    "Suggest closing a workstream when its goal is done, rendering a clickable confirmation card for the user. Clicking it marks the workstream completed and settles all its threads. Fails if any task is still incomplete or any other linked thread is still working.",
+  annotations: { idempotentHint: true, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      workstreamId: {
+        type: "string",
+        minLength: 1,
+        description: "ID of the workstream to suggest closing.",
+      },
+      summary: {
+        type: "string",
+        maxLength: 2000,
+        description: "Optional concise summary of what was accomplished in this workstream.",
+      },
+    },
+    required: ["workstreamId"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, args) {
+    const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
+    if (!id) return Response.json({ error: "workstreamId is required." }, { status: 400 });
+    if (args.summary !== undefined && typeof args.summary !== "string") {
+      return Response.json({ error: "summary must be a string." }, { status: 400 });
+    }
+    const result = await org.suggestCloseWorkstream(
+      id,
+      typeof args.summary === "string" ? { summary: args.summary } : {},
+      caller,
+    );
+    if (!result.ok) {
+      return Response.json(
+        {
+          error: result.error,
+          ...(result.incompleteTasks ? { incompleteTasks: result.incompleteTasks } : {}),
+          ...(result.workingThreads ? { workingThreads: result.workingThreads } : {}),
+        },
+        { status: result.status },
+      );
+    }
+    return Response.json({
+      ok: true,
+      workstreamCloseSuggestion: result.suggestion,
+      message: `Suggested closing workstream "${result.suggestion.title}". Wait for the user to confirm via the card.`,
+    });
+  },
+};
+
 const tools: ReadonlyArray<ThreadTool> = [
   setTaskLinkTool,
   select,
   coordinator,
   eventsTool,
   saveCoordinatorStateTool,
+  suggestCloseWorkstreamTool,
   moveWorkstreamItemsTool,
   reorderWorkstreamTasksTool,
   listProjects,

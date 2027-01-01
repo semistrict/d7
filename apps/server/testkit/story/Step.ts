@@ -276,6 +276,16 @@ export const cloudRetiresCoordinator = (
     }),
   );
 
+export const cloudSettlesThread = (threadId: ThreadId, workstreamId: string): Step =>
+  cloudStep(`cloud settles thread for ${workstreamId}`, ({ cloud }) =>
+    cloud.say({
+      type: "settle-thread",
+      id: `settle:${workstreamId}:${threadId}`,
+      threadId,
+      workstreamId,
+    }),
+  );
+
 export const cloudOffers = (
   threadId: ThreadId,
   deliveryId: string,

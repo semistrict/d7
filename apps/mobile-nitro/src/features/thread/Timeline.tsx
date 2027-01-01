@@ -2361,6 +2361,8 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
       return <HtmlRenderEntry entry={entry} />;
     case "home-widget":
       return <HomeWidgetEntry widgetId={entry.widgetId} />;
+    case "workstream-close-suggestion":
+      return <WorkstreamCloseSuggestionEntry entry={entry} />;
     case "mcp-app":
       return <McpAppEntry entry={entry} />;
   }
@@ -2433,6 +2435,38 @@ function HtmlRenderEntry(props: {
 function HomeWidgetEntry(props: { readonly widgetId: string }) {
   const { threadRef } = useActions();
   return <HomeWidgetCard environmentId={threadRef.environmentId} widgetId={props.widgetId} />;
+}
+
+function WorkstreamCloseSuggestionEntry(props: {
+  readonly entry: Extract<ThreadFeedEntry, { type: "workstream-close-suggestion" }>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { suggestion } = props.entry;
+  return (
+    <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 8 }}>
+      <View
+        layout={{ gap: 6, padding: 14, borderWidth: 1 }}
+        style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 16 }}
+      >
+        <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+          {m(msg("Close workstream {title}?"), { title: suggestion.title })}
+        </Text>
+        {suggestion.summary ? (
+          <Text fontSize={13} color={theme.foreground}>
+            {suggestion.summary}
+          </Text>
+        ) : null}
+        <Text fontSize={12} color={theme.secondary}>
+          {m(
+            msg(
+              "Open Dockyard 7 on desktop or web to close this workstream and settle its threads.",
+            ),
+          )}
+        </Text>
+      </View>
+    </View>
+  );
 }
 
 function McpAppEntry(props: { readonly entry: Extract<ThreadFeedEntry, { type: "mcp-app" }> }) {

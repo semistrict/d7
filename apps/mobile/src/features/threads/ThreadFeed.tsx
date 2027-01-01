@@ -9,7 +9,7 @@ import {
 } from "@t3tools/client-runtime/secret-request";
 import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
-import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
+import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
@@ -1927,6 +1927,25 @@ function ThreadHomeWidgetUnsupported() {
   );
 }
 
+function ThreadWorkstreamCloseSuggestionCard(props: {
+  readonly title: string;
+  readonly summary?: string | undefined;
+}) {
+  return (
+    <View className="mb-3 gap-1 rounded-[20px] border border-border bg-card-alt p-4">
+      <Text className="font-t3-medium text-sm text-foreground">
+        <T>
+          Close workstream <Var>{props.title}</Var>?
+        </T>
+      </Text>
+      {props.summary ? <Text className="text-xs text-foreground">{props.summary}</Text> : null}
+      <Text className="text-xs text-foreground-secondary">
+        <T>Open Dockyard 7 on desktop or web to close this workstream and settle its threads.</T>
+      </Text>
+    </View>
+  );
+}
+
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 function ThreadAutomationMessageRow(props: {
   readonly environmentId: EnvironmentId;
@@ -2535,6 +2554,15 @@ function renderFeedEntry(
   }
 
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
+
+  if (entry.type === "workstream-close-suggestion") {
+    return (
+      <ThreadWorkstreamCloseSuggestionCard
+        title={entry.suggestion.title}
+        summary={entry.suggestion.summary}
+      />
+    );
+  }
 
   if (entry.type === "sent-message") {
     return (

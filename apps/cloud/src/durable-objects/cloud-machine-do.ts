@@ -1279,6 +1279,21 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }).catch(() => {});
   }
 
+  async settleWorkstreamThread(
+    owner: string,
+    threadId: string,
+    _workstreamId: string,
+  ): Promise<void> {
+    const machine = this.#machine;
+    if (!machine || machine.owner !== owner) return;
+    const rpcCtx = this.#makeRpcContext(machine);
+    await dispatchCloudDoCommand(rpcCtx, {
+      type: "thread.settle",
+      commandId: `cmd-close-ws-settle-${crypto.randomUUID().slice(0, 12)}`,
+      threadId,
+    }).catch(() => {});
+  }
+
   async startWorkstreamCoordinator(
     owner: string,
     input: {
