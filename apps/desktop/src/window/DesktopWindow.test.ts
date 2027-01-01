@@ -312,6 +312,20 @@ function layerTest(input: {
     setWslDistro: () => Effect.die("unexpected WSL distro change"),
     setWslOnly: () => Effect.die("unexpected WSL-only toggle"),
     setCustomFrontend: () => Effect.die("unexpected custom frontend change"),
+    setCloudShell: (next) =>
+      Effect.sync(() => {
+        const nextOrigin =
+          next.origin === undefined ? desktopSettings.cloudShellOrigin : next.origin;
+        const changed =
+          desktopSettings.cloudShellEnabled !== next.enabled ||
+          desktopSettings.cloudShellOrigin !== nextOrigin;
+        desktopSettings = {
+          ...desktopSettings,
+          cloudShellEnabled: next.enabled,
+          cloudShellOrigin: nextOrigin,
+        };
+        return { settings: desktopSettings, changed };
+      }),
     setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),
     applyWslWindowsFallback: Effect.die("unexpected WSL Windows fallback"),
     applyWslWindowsFallbackInMemory: Effect.die("unexpected WSL Windows fallback"),
@@ -1600,6 +1614,73 @@ describe("DesktopWindow", () => {
             }),
           ),
         );
+      }),
+  );
+
+  it.effect(
+    "loads Cloud Shell origin, permits org-subdomain and OAuth navigation, and shows offline fallback on failure",
+    () =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const openedExternalUrls: unknown[] = [];
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount,
+          mainWindow,
+          openedExternalUrls,
+          desktopSettings: {
+            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+            cloudShellEnabled: true,
+            cloudShellOrigin: "https://d7.semistrict.com",
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          // Opens immediately without waiting for local backend readiness.
+          yield* desktopWindow.createMainIfBackendReady;
+          assert.equal(yield* Ref.get(createCount), 1);
+          assert.equal(fakeWindow.loadURL.mock.calls[0]?.[0], "https://d7.semistrict.com/");
+
+          const willNavigate = fakeWindow.webContentsListeners.get("will-navigate");
+          const didFailLoad = fakeWindow.webContentsListeners.get("did-fail-load");
+          if (!willNavigate || !didFailLoad) {
+            return yield* Effect.die("expected navigation and failure listeners");
+          }
+
+          const checkNav = (url: string) => {
+            let prevented = false;
+            willNavigate({ preventDefault: () => (prevented = true) }, url);
+            return prevented;
+          };
+
+          assert.isFalse(checkNav("https://semistrict.d7.semistrict.com/threads/1"));
+          assert.isFalse(checkNav("https://github.com/login/oauth/authorize?client_id=123"));
+          assert.isTrue(checkNav("https://example.com/docs"));
+          assert.isTrue(checkNav("https://github.com/semistrict/d7"));
+          assert.deepEqual(openedExternalUrls, [
+            "https://example.com/docs",
+            "https://github.com/semistrict/d7",
+          ]);
+
+          // ERR_ABORTED (-3) must not replace the page with the offline screen.
+          didFailLoad({}, -3, "ERR_ABORTED", "https://d7.semistrict.com/", true);
+          assert.equal(fakeWindow.loadURL.mock.calls.length, 1);
+
+          // Real network failure loads the retryable offline fallback data URL.
+          didFailLoad({}, -106, "ERR_INTERNET_DISCONNECTED", "https://d7.semistrict.com/", true);
+          assert.equal(fakeWindow.loadURL.mock.calls.length, 2);
+          const fallbackUrl = fakeWindow.loadURL.mock.calls[1]?.[0] ?? "";
+          assert.isTrue(fallbackUrl.startsWith("data:text/html;charset=utf-8,"));
+          const decodedHtml = decodeURIComponent(
+            fallbackUrl.slice("data:text/html;charset=utf-8,".length),
+          );
+          assert.include(decodedHtml, "Dockyard Cloud unavailable");
+          assert.include(decodedHtml, 'href="https://d7.semistrict.com/"');
+          assert.include(decodedHtml, "ERR_INTERNET_DISCONNECTED");
+        }).pipe(Effect.provide(layer));
       }),
   );
 });

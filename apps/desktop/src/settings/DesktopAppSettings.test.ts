@@ -250,6 +250,8 @@ describe("DesktopSettings", () => {
         });
 
         assert.deepEqual(yield* settings.load, {
+          cloudShellEnabled: false,
+          cloudShellOrigin: null,
           customFrontend: null,
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
@@ -280,6 +282,8 @@ describe("DesktopSettings", () => {
         });
 
         assert.deepEqual(yield* settings.load, {
+          cloudShellEnabled: false,
+          cloudShellOrigin: null,
           customFrontend: null,
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,

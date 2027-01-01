@@ -45,6 +45,8 @@ export const DesktopConfig = Config.all({
   importT3Home: trimmedString("D7_IMPORT_T3_HOME"),
   dockyardHome: trimmedString("D7_HOME"),
   dockyardPort: Config.Port("D7_PORT").pipe(Config.option),
+  cloudShellEnabled: optionalBoolean("D7_CLOUD_SHELL"),
+  cloudShellOrigin: trimmedString("D7_CLOUD_ORIGIN"),
   devServerUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option),
   /** Development only: its own profile, so side-by-side dev windows don't share one or its lock. */
   userDataDirectoryOverride: trimmedString("T3CODE_DESKTOP_USER_DATA_DIR"),
