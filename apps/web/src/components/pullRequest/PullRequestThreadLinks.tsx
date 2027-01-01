@@ -2,7 +2,6 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -16,15 +15,10 @@ import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { normalizeThreadPullRequestKey } from "@t3tools/client-runtime/thread-pull-requests";
-import {
-  useAnyEnvironmentHiding,
-  useEnvironmentThreadRefs,
-  useQuietThreadShellSelector,
-} from "~/state/entities";
+import { useQuietThreadShellSelector } from "~/state/entities";
 import { environmentPresentations } from "~/state/presentation";
 import { pullRequestEnvironment } from "~/state/pullRequests";
-import { environmentThreadShells } from "~/state/threads";
-import { useEnvironmentQuery } from "~/state/query";
+import { useLinkedPullRequestThreads } from "./useLinkedPullRequestThreads";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { Button } from "../ui/button";
@@ -81,26 +75,13 @@ function EnabledPullRequestThreadLinks({
   });
   const currentThreadRef = linkState === "missing" ? null : sameEnvThreadRef;
   const linkedHere = linkState === "linked";
-  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
-  const hidingAnywhere = useAnyEnvironmentHiding();
-  const loadedThreadRefs = useEnvironmentThreadRefs(environmentId);
-  const relations = useEnvironmentQuery(
-    linking.mode === "multiple" && display !== "menu-item"
-      ? pullRequestEnvironment.linkedThreads({
-          environmentId,
-          input:
-            parsed === null
-              ? reference
-              : { ...reference, ...normalizeThreadPullRequestKey(parsed) },
-        })
-      : null,
-  );
-  // Retain the last count while refresh temporarily clears query data.
   const gt = useGT();
-  const [lastRelations, setLastRelations] = useState(relations.data);
-  if (relations.data !== null && relations.data !== lastRelations) {
-    setLastRelations(relations.data);
-  }
+  const { linkedThreads, relationsKnown, error } = useLinkedPullRequestThreads(
+    environmentId,
+    reference,
+    url,
+    linking.mode === "multiple" && display !== "menu-item",
+  );
   const [pending, setPending] = useState(false);
 
   const changeLink = async (threadId: ThreadId, remove: boolean) => {
@@ -151,13 +132,6 @@ function EnabledPullRequestThreadLinks({
   };
 
   if (parsed === null || (!linkedHere && !linking.canLink(url))) return null;
-  const linkedThreads = visibleLinkedThreads(
-    linking.mode === "multiple" ? ((relations.data ?? lastRelations)?.threads ?? []) : [],
-    environmentId,
-    loadedThreadRefs,
-    hiddenKeys,
-    hidingAnywhere,
-  );
   const linkedThreadsLabel =
     linkedThreads.length > 0
       ? gt`${plural(
@@ -168,7 +142,6 @@ function EnabledPullRequestThreadLinks({
           },
         )}`
       : gt`Linked threads`;
-  const relationsKnown = (relations.data ?? lastRelations) !== null;
   return (
     <>
       {display === "count" && linkedThreads.length > 0 ? (
@@ -181,7 +154,7 @@ function EnabledPullRequestThreadLinks({
             title: thread.title?.trim() || thread.id,
           }))}
         />
-      ) : display === "count" && !relationsKnown && relations.error !== null ? (
+      ) : display === "count" && !relationsKnown && error !== null ? (
         <SharedTooltipTrigger
           render={
             <Button
