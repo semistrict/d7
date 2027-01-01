@@ -211,6 +211,14 @@ export async function handleDockyardMultiplayerRoutes(
     githubLogin: session.githubLogin,
   });
   const orgDo = orgStub(env, session.orgId);
+  // The page asks for overviews wherever it reads threads. An agent's requests look the same
+  // otherwise, and overviews would fill its context.
+  const threadReader = {
+    userId: session.userId,
+    userLogin: session.githubLogin,
+    canWrite,
+    withOverviews: url.searchParams.get("overviews") === "1",
+  };
 
   const reviewResponse = await handleDockyardReviewRoutes(request, env, session);
   if (reviewResponse) return reviewResponse;
@@ -332,9 +340,8 @@ export async function handleDockyardMultiplayerRoutes(
     if (method !== "PUT" && method !== "DELETE") return json({ error: "Method not allowed." }, 405);
     if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
     const wsId = decodeURIComponent(coordinatorMatch[1]);
-    const viewer = { userId: session.userId, userLogin: session.githubLogin, canWrite };
     if (method === "DELETE") {
-      const cleared = await orgDo.setWorkstreamCoordinator(wsId, null, viewer, source);
+      const cleared = await orgDo.setWorkstreamCoordinator(wsId, null, threadReader, source);
       return cleared ? json(cleared, 200) : json({ error: "Workstream not found." }, 404);
     }
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
@@ -362,7 +369,7 @@ export async function handleDockyardMultiplayerRoutes(
     if (existingAccess && existingAccess.ownerUserId !== session.userId) {
       return json({ error: "Only the thread owner can assign it as coordinator." }, 403);
     }
-    const wsDetail = await orgDo.getWorkstream(wsId, viewer);
+    const wsDetail = await orgDo.getWorkstream(wsId, threadReader);
     if (!wsDetail || isClosedWorkstreamStatus(wsDetail.workstream.status)) {
       return json({ error: "Active workstream not found." }, 404);
     }
@@ -408,7 +415,7 @@ export async function handleDockyardMultiplayerRoutes(
         ownerLogin: session.githubLogin,
         machineId: resolvedMachine?.machineId ?? null,
       },
-      viewer,
+      threadReader,
       source,
     );
     return assigned ? json(assigned, 200) : json({ error: "Active workstream not found." }, 404);
@@ -645,12 +652,7 @@ export async function handleDockyardMultiplayerRoutes(
         const ids = url.searchParams.getAll("id");
         if (!ids.length || ids.length > WORKSTREAM_SYNC_BATCH)
           return json({ error: "Invalid workstream batch." }, 400);
-        const details = await orgDo.syncWorkstreams(ids, {
-          userId: session.userId,
-          userLogin: session.githubLogin,
-          canWrite,
-        });
-        return json({ details });
+        return json({ details: await orgDo.syncWorkstreams(ids, threadReader) });
       }
       const teamSlug = url.searchParams.get("teamSlug") ?? url.searchParams.get("team");
       const workstreams =
@@ -1425,11 +1427,6 @@ export async function handleDockyardMultiplayerRoutes(
         ? body.environmentId
         : (existingAccess?.environmentId ?? null);
     const rawTitle = typeof body.title === "string" ? body.title : "";
-    const viewer = {
-      userId: session.userId,
-      userLogin: session.githubLogin,
-      canWrite,
-    };
 
     const wsDetail = await orgDo.getWorkstream(wsId);
     if (!wsDetail) {
@@ -1482,7 +1479,7 @@ export async function handleDockyardMultiplayerRoutes(
         ownerDisplayName,
         branch: typeof body.branch === "string" ? body.branch : null,
       },
-      viewer,
+      threadReader,
       source,
     );
     if (!linked) {
@@ -1518,16 +1515,7 @@ export async function handleDockyardMultiplayerRoutes(
     if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
     const wsId = decodeURIComponent(wsThreadMatch[1]);
     const threadId = decodeURIComponent(wsThreadMatch[2]);
-    const unlinked = await orgDo.unlinkWorkstreamThread(
-      wsId,
-      threadId,
-      {
-        userId: session.userId,
-        userLogin: session.githubLogin,
-        canWrite,
-      },
-      source,
-    );
+    const unlinked = await orgDo.unlinkWorkstreamThread(wsId, threadId, threadReader, source);
     if (!unlinked) {
       return json({ error: "Workstream not found." }, 404);
     }
@@ -1584,13 +1572,7 @@ export async function handleDockyardMultiplayerRoutes(
       const merged = await orgDo.mergeWorkstreams(
         wsId,
         sourceIds,
-        {
-          userId: session.userId,
-          userLogin: session.githubLogin,
-          canWrite,
-          displayName,
-          avatarUrl: session.avatarUrl,
-        },
+        { ...threadReader, displayName, avatarUrl: session.avatarUrl },
         source,
       );
       if (!merged) return json({ error: "Workstream not found." }, 404);
@@ -1609,11 +1591,7 @@ export async function handleDockyardMultiplayerRoutes(
       const acknowledgeObserved = url.searchParams.get("acknowledgeObserved") === "1";
       const detail = await orgDo.getWorkstream(
         wsId,
-        {
-          userId: session.userId,
-          userLogin: session.githubLogin,
-          canWrite,
-        },
+        threadReader,
         source,
         acknowledgeObserved ? { acknowledgeObserved: true } : undefined,
       );

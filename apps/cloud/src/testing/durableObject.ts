@@ -39,7 +39,7 @@ export function createFakeSocket(): FakeSocket {
 /** Durable Object storage on real SQLite. The alarm only fires when a test runs it. */
 export function createDurableObjectState(): DurableObjectState & {
   readonly alarmAt: () => number | null;
-  /** Ends when all work passed to `waitUntil` so far has. */
+  /** Ends when all work passed to `waitUntil` has, with the work that it passed on. */
   readonly background: () => Promise<unknown>;
   readonly addSocket: (socket: FakeSocket, tags: ReadonlyArray<string>) => void;
   readonly removeSocket: (socket: FakeSocket) => void;
@@ -51,7 +51,12 @@ export function createDurableObjectState(): DurableObjectState & {
   const background: Array<Promise<unknown>> = [];
   const state = {
     alarmAt: () => alarmAt,
-    background: () => Promise.all(background),
+    background: async () => {
+      for (let awaited = 0; awaited < background.length;) {
+        awaited = background.length;
+        await Promise.all(background);
+      }
+    },
     addSocket: (socket: FakeSocket, tags: ReadonlyArray<string>) => sockets.set(socket, tags),
     removeSocket: (socket: FakeSocket) => sockets.delete(socket),
     acceptWebSocket(socket: FakeSocket, tags: ReadonlyArray<string> = []) {

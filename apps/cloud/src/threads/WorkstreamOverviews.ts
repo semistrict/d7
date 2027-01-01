@@ -86,15 +86,6 @@ async function readShellOf(upload: Upload, threadIds: ReadonlySet<string>) {
 const readSnapshotOf = async (upload: Upload, threadId: string) =>
   readSnapshot(await upload(`thread:${threadId}`));
 
-/** For a machine whose uploads are made when they are read, so that there is nothing to keep. */
-export async function readThreadFacts(
-  upload: Upload,
-  threadId: string,
-): Promise<WorkstreamThreadFacts | null> {
-  const shell = await readShellOf(upload, new Set([threadId]));
-  return threadFactsOf(shell.get(threadId) ?? null, await readSnapshotOf(upload, threadId));
-}
-
 /**
  * Keeps what the machine's uploads say of its threads in workstreams, and tells their
  * organizations. Their news go ahead through `WorkstreamThreads`, which knows the status at once.

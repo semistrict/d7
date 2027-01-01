@@ -19,11 +19,7 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import {
-  DOCKYARD_PROTOCOL_VERSION,
-  WORKSTREAM_WATCH_PREFIX,
-  type Delivery,
-} from "@t3tools/contracts/dockyardProtocol";
+import { DOCKYARD_PROTOCOL_VERSION, type Delivery } from "@t3tools/contracts/dockyardProtocol";
 import {
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
@@ -137,7 +133,8 @@ import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-too
 import { decryptJson, encryptJson, randomToken } from "../lib/crypto.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { verifyRequestDpop } from "../lib/session.ts";
-import { readThreadFacts, type WorkstreamOverviewsOrg } from "../threads/WorkstreamOverviews.ts";
+import { cloudThreadNews, readCloudThreadFacts } from "../threads/cloudThreadReports.ts";
+import type { WorkstreamOverviewsOrg } from "../threads/WorkstreamOverviews.ts";
 import type { WorkstreamThreadNews, WorkstreamThreadsOrg } from "../threads/WorkstreamThreads.ts";
 
 const encodeThreadProjectionJson = Schema.encodeSync(
@@ -319,6 +316,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     string,
     { readonly runId: string | null; readonly resolve: (answers: ProviderUserInputAnswers) => void }
   >();
+  readonly #threadFactsDue = new Set<string>();
+  #tellingThreadFacts = false;
+  /** `${orgId} ${threadId}` of each link whose organization has the thread's latest facts. */
+  readonly #threadFactsTold = new Set<string>();
   readonly #projectClones = new Map<string, ProjectCloneSnapshot>();
   readonly #cloneAttemptTokens = new Map<string, number>();
   readonly #inFlightCloneTasks = new Map<string, Promise<void>>();
@@ -967,78 +968,93 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return projection ? machine.environment_id : null;
   }
 
-  async #reportThreadToWorkstreamOrgs(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
-    const machine = this.#machine;
-    if (!machine) return;
-    const readOrgs = () =>
-      Array.from(
-        new Set([
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?",
-              event.threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
-              event.threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-        ]),
-      );
-    let orgIds = readOrgs();
-    if (orgIds.length === 0) {
-      await this.workstreamsChanged(machine.owner).catch(() => {});
-      orgIds = readOrgs();
-    }
-    if (orgIds.length === 0) return;
-
-    const runtime = this.#ensureServerRuntime();
-    const projection = await runtime.runPromise(
-      Effect.gen(function* () {
-        const projections = yield* ProjectionStore.ProjectionStoreV2;
-        return yield* projections.getThreadProjection(event.threadId);
-      }),
-    );
-    const title = event.title ?? projection?.thread.title ?? "";
-    const branch = event.branch ?? projection?.thread.branch ?? null;
-    const news: WorkstreamThreadNews = {
-      status: event.status,
-      ...(event.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX)
-        ? { fromWatch: true as const }
-        : {}),
-      finishedAt: event.status === "idle" ? (event.finishedAt ?? Date.now()) : null,
-      ...(title
-        ? {
-            about: {
-              title,
-              branch,
-              pullRequests: [],
-            },
-          }
-        : {}),
-    };
-    await this.#tellWorkstreamOrgs(machine.owner, orgIds, event.threadId, news);
+  /** The organizations with this thread in a workstream. */
+  #workstreamOrgIdsOf(threadId: string): ReadonlyArray<string> {
+    return this.ctx.storage.sql
+      .exec<{ org_id: string }>(
+        `SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?
+         UNION SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?`,
+        threadId,
+        threadId,
+      )
+      .toArray()
+      .map(({ org_id }) => org_id);
   }
 
-  async #tellWorkstreamOrgs(
+  #threadShell(threadId: string) {
+    return this.#ensureServerRuntime().runPromise(
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        return yield* projections.getThreadShell(ThreadId.make(threadId));
+      }),
+    );
+  }
+
+  async #reportThreadToWorkstreamOrgs(
+    threadId: ThreadId,
+    event?: DoWsRpcThreadLifecycleEvent,
+  ): Promise<void> {
+    const machine = this.#machine;
+    if (!machine) return;
+    let orgIds = this.#workstreamOrgIdsOf(threadId);
+    if (orgIds.length === 0) {
+      await this.workstreamsChanged(machine.owner).catch(() => {});
+      orgIds = this.#workstreamOrgIdsOf(threadId);
+    }
+    if (orgIds.length === 0) return;
+    const news = cloudThreadNews(await this.#threadShell(threadId), event);
+    await Promise.allSettled(
+      orgIds.map((orgId) => this.#tellThreadNews(machine.owner, orgId, threadId, news)),
+    );
+    this.#tellThreadFactsSoon([threadId]);
+  }
+
+  async #tellThreadNews(
     owner: string,
-    orgIds: ReadonlyArray<string>,
+    orgId: string,
     threadId: string,
     news: WorkstreamThreadNews,
-    upload = (name: string) => this.history(owner, name),
   ): Promise<void> {
-    const machineId = await this.#resolveMachineId(owner);
-    const facts = await readThreadFacts(upload, threadId).catch(() => null);
-    await Promise.allSettled(
-      orgIds.map(async (orgId) => {
-        const org = orgStub(this.env, orgId) as unknown as WorkstreamThreadsOrg &
-          WorkstreamOverviewsOrg;
-        await org.recordWorkstreamThread(owner, threadId, news, machineId);
-        if (facts !== null) await org.recordWorkstreamThreadFacts(owner, [{ threadId, facts }]);
+    const org = orgStub(this.env, orgId) as unknown as WorkstreamThreadsOrg;
+    await org.recordWorkstreamThread(owner, threadId, news, await this.#resolveMachineId(owner));
+  }
+
+  /** Call once the organizations have the news of these threads, without which they take no facts. */
+  #tellThreadFactsSoon(threadIds: Iterable<string>): void {
+    for (const threadId of threadIds) this.#threadFactsDue.add(threadId);
+    if (!this.#tellingThreadFacts) this.ctx.waitUntil(this.#tellThreadFacts());
+  }
+
+  /** One thread at a time, since each costs a read of its whole conversation. */
+  async #tellThreadFacts(): Promise<void> {
+    this.#tellingThreadFacts = true;
+    try {
+      // Also reaches the threads that are added in the meantime.
+      for (const threadId of this.#threadFactsDue) {
+        this.#threadFactsDue.delete(threadId);
+        await this.#tellFactsOfThread(threadId).catch(() => {});
+      }
+    } finally {
+      this.#tellingThreadFacts = false;
+    }
+  }
+
+  async #tellFactsOfThread(threadId: string): Promise<void> {
+    const owner = this.#machine?.owner;
+    const thread = owner === undefined ? null : await this.#threadShell(threadId);
+    if (owner === undefined || thread === null) return;
+    const facts = await this.#ensureServerRuntime().runPromise(readCloudThreadFacts(thread));
+    if (facts === null) return;
+    await Promise.all(
+      this.#workstreamOrgIdsOf(threadId).map(async (orgId) => {
+        const org = orgStub(this.env, orgId) as unknown as WorkstreamOverviewsOrg;
+        const link = `${orgId} ${threadId}`;
+        try {
+          await org.recordWorkstreamThreadFacts(owner, [{ threadId, facts }]);
+          this.#threadFactsTold.add(link);
+        } catch {
+          this.#threadFactsTold.delete(link);
+        }
       }),
     );
   }
@@ -1082,41 +1098,21 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         );
       }
     });
-    let threadList: Promise<ArrayBuffer | null> | undefined;
-    const upload = (name: string) =>
-      name === "shell" ? (threadList ??= this.history(owner, name)) : this.history(owner, name);
+    // A thread linked again later starts without facts.
+    const links = new Set(linkedEntries.map(({ orgId, threadId }) => `${orgId} ${threadId}`));
+    for (const link of this.#threadFactsTold) {
+      if (!links.has(link)) this.#threadFactsTold.delete(link);
+    }
+    const untold = new Set<string>();
     await Promise.allSettled(
       linkedEntries.map(async ({ orgId, threadId }) => {
-        const shellThread = threadById.get(threadId);
-        if (!shellThread) return;
-        const status: WorkstreamThreadNews["status"] =
-          shellThread.deletedAt !== null
-            ? "deleted"
-            : shellThread.archivedAt !== null
-              ? "archived"
-              : shellThread.settledAt !== null
-                ? "settled"
-                : shellThread.status === "running" ||
-                    shellThread.status === "queued" ||
-                    shellThread.status === "preparing" ||
-                    shellThread.status === "starting" ||
-                    shellThread.status === "waiting"
-                  ? "working"
-                  : shellThread.status === "failed"
-                    ? "failed"
-                    : "idle";
-        const news: WorkstreamThreadNews = {
-          status,
-          finishedAt: status === "idle" ? shellThread.updatedAt.epochMilliseconds : null,
-          about: {
-            title: shellThread.title,
-            branch: shellThread.branch,
-            pullRequests: [],
-          },
-        };
-        await this.#tellWorkstreamOrgs(owner, [orgId], threadId, news, upload);
+        const thread = threadById.get(threadId);
+        if (!thread) return;
+        await this.#tellThreadNews(owner, orgId, threadId, cloudThreadNews(thread));
+        if (!this.#threadFactsTold.has(`${orgId} ${threadId}`)) untold.add(threadId);
       }),
     );
+    this.#tellThreadFactsSoon(untold);
   }
 
   async refreshWorkstreamThreads(owner: string): Promise<void> {
@@ -1147,24 +1143,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (seqMatch?.[1]) {
       const upToSeq = Number.parseInt(seqMatch[1], 10);
       if (Number.isFinite(upToSeq)) {
-        const orgIds = new Set<string>([
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?",
-              threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
-              threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-        ]);
         await Promise.allSettled(
-          [...orgIds].map((org_id) => {
+          this.#workstreamOrgIdsOf(threadId).map((org_id) => {
             const org = orgStub(this.env, org_id) as unknown as {
               acknowledgeCoordinatorEvents?: (
                 wsId: string,
@@ -3397,12 +3377,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       },
       onThreadLifecycle: (event) => {
         const work = Promise.allSettled([
-          this.#reportThreadToWorkstreamOrgs(event),
+          this.#reportThreadToWorkstreamOrgs(event.threadId, event),
           this.#notifyDelegatedTaskLifecycle(event),
         ]);
         if (typeof this.ctx.waitUntil === "function") {
           this.ctx.waitUntil(work);
         }
+      },
+      onUserInputRequestChanged: (threadId) => {
+        this.ctx.waitUntil(this.#reportThreadToWorkstreamOrgs(threadId).catch(() => {}));
       },
       onThreadProjectionUpdated: (threadId, snapshot) => {
         this.#broadcastCollabSnapshot(String(threadId), snapshot);

@@ -1051,14 +1051,9 @@ interface WorkstreamThreadViewer {
   readonly userId: string;
   readonly userLogin?: string | null;
   readonly canWrite: boolean;
-  /** Agents read recaps. An overview of every thread would only fill their context. */
-  readonly isAgent?: boolean;
+  /** For the page that shows them. They would only fill an agent's context. */
+  readonly withOverviews?: boolean;
 }
-
-const readerOf = (
-  viewer: WorkstreamThreadViewer | undefined,
-  source: Watcher | undefined,
-): WorkstreamThreadViewer | undefined => (viewer && source ? { ...viewer, isAgent: true } : viewer);
 
 const PRESENCE_BROADCAST_THROTTLE_MS = 250;
 const MAX_WORKSTREAM_PARTICIPANT_USERS = 100;
@@ -2959,7 +2954,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       linkedAt: row.linked_at,
       accessMode: access?.accessMode ?? "private",
       myRole,
-      report: report && viewer?.isAgent ? { ...report, overview: null } : report,
+      report: report && !viewer?.withOverviews ? { ...report, overview: null } : report,
     };
   }
 
@@ -4773,7 +4768,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
       const updated = this.getWorkstreamRowSync(wsId)!;
       const workstream = this.buildWorkstreamSummarySync(updated);
-      const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
+      const threads = this.listWorkstreamThreadsSync(wsId, viewer);
       await this.broadcastEvent({ type: "workstream.upserted", workstream }, source, {
         skipWatch: true,
       });
@@ -5012,8 +5007,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     }
     const updated = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updated);
-    const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
-    const coordinatorThread = this.getCoordinatorThreadSync(wsId, readerOf(viewer, source));
+    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
+    const coordinatorThread = this.getCoordinatorThreadSync(wsId, viewer);
     await this.broadcastEvent({ type: "workstream.upserted", workstream }, source, {
       skipWatch: true,
     });
@@ -5373,9 +5368,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   /** Tells everyone who may open the thread, once for each workstream it is in. */
   private broadcastLinkedThread(links: ReadonlyArray<WorkstreamThreadRow>): void {
     for (const [socket, { userId, userLogin, canWrite }] of this.liveSockets) {
+      const viewer = { userId, userLogin, canWrite, withOverviews: true };
       const viewerTeamIds = this.getUserTeamIds(userId, userLogin);
       for (const row of links) {
-        const thread = this.linkedThreadSync(row, { userId, userLogin, canWrite }, viewerTeamIds);
+        const thread = this.linkedThreadSync(row, viewer, viewerTeamIds);
         if (thread.myRole === "none") break;
         this.sendEvent(socket, {
           type: "workstream.thread.updated",
@@ -5396,6 +5392,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         userId: recipient.userId,
         userLogin: recipient.userLogin,
         canWrite: recipient.canWrite,
+        withOverviews: true,
       };
       const threads = this.listWorkstreamThreadsSync(wsId, viewer);
       const coordinatorThread = this.getCoordinatorThreadSync(wsId, viewer);
@@ -5440,7 +5437,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   ): Promise<Array<WorkstreamWithThreads>> {
     return this.listWorkstreamsSync(teamSlug).map((workstream) => ({
       ...workstream,
-      threads: this.listWorkstreamThreadsSync(workstream.id, { ...viewer, isAgent: true }).filter(
+      threads: this.listWorkstreamThreadsSync(workstream.id, viewer).filter(
         ({ myRole }) => myRole !== "none",
       ),
     }));
@@ -5630,8 +5627,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       rows.filter((row) => row.kind === "task").map((row) => row.id),
     );
     const items = rows.map((row) => this.mapWorkstreamItemRow(row, links.get(row.id) ?? []));
-    const threads = this.listWorkstreamThreadsSync(id, readerOf(viewer, source));
-    const coordinatorThread = this.getCoordinatorThreadSync(id, readerOf(viewer, source));
+    const threads = this.listWorkstreamThreadsSync(id, viewer);
+    const coordinatorThread = this.getCoordinatorThreadSync(id, viewer);
     if (shouldAcknowledge && snapshotSeq > 0) {
       await this.watches.acknowledgeChangesUpTo(id, source, snapshotSeq, {
         includeUnlinksAndLaunches: false,
@@ -6668,7 +6665,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         source,
       );
     }
-    const detail = (await this.getWorkstream(targetId, readerOf(viewer, source)))!;
+    const detail = (await this.getWorkstream(targetId, viewer))!;
     await this.emitWorkstreamEvent({
       workstreamId: targetId,
       type: "workstream.merged",
@@ -10172,7 +10169,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       this.broadcastThreadAccessUpdated(updatedAccess, { skipPeerBroadcast: true });
     }
 
-    const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
+    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);
@@ -10251,7 +10248,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       }
     }
 
-    const threads = this.listWorkstreamThreadsSync(wsId, readerOf(viewer, source));
+    const threads = this.listWorkstreamThreadsSync(wsId, viewer);
     const updatedWs = this.getWorkstreamRowSync(wsId)!;
     const workstream = this.buildWorkstreamSummarySync(updatedWs);
     this.broadcastWorkstreamThreadsUpdated(wsId, workstream);

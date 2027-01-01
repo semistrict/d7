@@ -86,6 +86,7 @@ export interface UploadedThread {
     }>;
     readonly checkpoints?: ReadonlyArray<{
       readonly runId?: string | null;
+      readonly appRunOrdinal?: number | null;
       readonly files?: ReadonlyArray<{
         readonly additions?: number;
         readonly deletions?: number;
@@ -122,6 +123,19 @@ const time = (iso: string | null | undefined): number | null => {
   const at = iso ? Date.parse(iso) : Number.NaN;
   return Number.isNaN(at) ? null : at;
 };
+
+/** Uploads do not always list the newest last. Of equally new ones, the last counts. */
+function newest<A>(items: ReadonlyArray<A>, age: (item: A) => number | null): A | undefined {
+  let found: A | undefined;
+  let foundAge = -Infinity;
+  for (const item of items) {
+    const itemAge = age(item) ?? -Infinity;
+    if (itemAge < foundAge) continue;
+    found = item;
+    foundAge = itemAge;
+  }
+  return found;
+}
 
 const ACTIVE = new Set(["preparing", "starting", "running", "waiting", "queued"]);
 
@@ -188,31 +202,41 @@ export function shellFactsOf(thread: UploadedShellThread): ShellFacts {
 export function snapshotFactsOf({ projection = {} }: UploadedThread): SnapshotFacts {
   const { runs = [], messages = [], plans = [], turnItems = [], checkpoints = [] } = projection;
 
-  const said = messages.findLast(
-    ({ role, streaming, text }) => role === "assistant" && streaming !== true && text?.trim(),
+  const sentAt = ({ createdAt }: { readonly createdAt?: string }) => time(createdAt);
+  const said = newest(
+    messages.filter(
+      ({ role, streaming, text }) => role === "assistant" && streaming !== true && text?.trim(),
+    ),
+    sentAt,
   );
-  const asked = messages.findLast(
-    (message) =>
-      message.role === "user" &&
-      message.createdBy === "user" &&
-      message.senderThreadId === undefined &&
-      message.scheduledTaskId === undefined &&
-      message.notification === undefined &&
-      message.text?.trim(),
+  const asked = newest(
+    messages.filter(
+      (message) =>
+        message.role === "user" &&
+        message.createdBy === "user" &&
+        message.senderThreadId === undefined &&
+        message.scheduledTaskId === undefined &&
+        message.notification === undefined &&
+        message.text?.trim(),
+    ),
+    sentAt,
   );
 
   // A list from before the person's last message is about other work.
   const ordinals = new Map(runs.map(({ id, ordinal }) => [id, ordinal ?? 0]));
+  const ordinalOf = (runId: string | null | undefined) =>
+    (runId ? ordinals.get(runId) : undefined) ?? null;
   const askedRun =
     runs.find(({ userMessageId }) => asked?.id !== undefined && userMessageId === asked.id)?.id ??
     asked?.runId;
-  const since = (askedRun && ordinals.get(askedRun)) || 0;
-  const todo = plans.findLast(
-    ({ kind, status }) => kind === "todo_list" && status !== "superseded",
+  const reportedIn = (plan: (typeof plans)[number]) =>
+    ordinalOf(plan.reportedByRunId ?? plan.runId);
+  const todo = newest(
+    plans.filter(({ kind, status }) => kind === "todo_list" && status !== "superseded"),
+    reportedIn,
   );
-  const todoRun = todo?.reportedByRunId ?? todo?.runId;
-  const isOfThisWork = todoRun != null && (ordinals.get(todoRun) ?? -1) >= since;
-  const steps = isOfThisWork ? (todo?.steps ?? []) : [];
+  const isOfThisWork = todo !== undefined && (reportedIn(todo) ?? -1) >= (ordinalOf(askedRun) ?? 0);
+  const steps = isOfThisWork ? (todo.steps ?? []) : [];
   // A long list is shown around where the work is.
   const current = steps.findIndex(({ status }) => status !== "completed");
   const firstStep = Math.max(
@@ -220,8 +244,11 @@ export function snapshotFactsOf({ projection = {} }: UploadedThread): SnapshotFa
     Math.min((current < 0 ? steps.length : current) - 3, steps.length - MAX_STEPS),
   );
 
-  const changed = checkpoints.findLast(
-    ({ runId, files, filesTotal }) => runId && (filesTotal?.count ?? files?.length ?? 0) > 0,
+  const changed = newest(
+    checkpoints.filter(
+      ({ runId, files, filesTotal }) => runId && (filesTotal?.count ?? files?.length ?? 0) > 0,
+    ),
+    ({ appRunOrdinal }) => appRunOrdinal ?? null,
   );
   const files = changed?.files ?? [];
 

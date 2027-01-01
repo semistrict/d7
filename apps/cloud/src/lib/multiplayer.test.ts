@@ -5001,8 +5001,8 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     ).toBe(false);
   });
 
-  it("keeps an overview of each linked thread for people who can open it, but not for agents", async () => {
-    const { orgDo, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
+  it("keeps an overview of each linked thread for people who can open it, on the page that asks", async () => {
+    const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
     const workstream = await orgDo.createWorkstream({
       title: "Login",
       createdByUserId: alice.userId,
@@ -5013,9 +5013,9 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       ownerUserId: alice.userId,
       ownerDisplayName: alice.displayName,
     });
-    const viewer = { userId: alice.userId, canWrite: true };
-    const overview = async (source?: Parameters<typeof orgDo.getWorkstream>[2]) =>
-      (await orgDo.getWorkstream(workstream.id, viewer, source))?.threads[0]?.report?.overview;
+    const viewer = { userId: alice.userId, canWrite: true, withOverviews: true };
+    const overview = async () =>
+      (await orgDo.getWorkstream(workstream.id, viewer))?.threads[0]?.report?.overview;
     const facts = {
       state: "question" as const,
       since: 5,
@@ -5056,8 +5056,27 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       thread: { report: { overview: { lastMessage: { text: "I found two servers." } } } },
     });
     expect(JSON.stringify(carolSocket.sent)).not.toContain("two servers");
-    const agent = { machine: "m", watcher: "observer", owner: alice.userId, login: "alice" };
-    expect(await overview(agent)).toBeNull();
+
+    // An agent's request may name no thread, which leaves only the page's own wish to go by.
+    const read = async (path: string, init?: RequestInit) => {
+      const url = `https://acme.d7.example/api/dockyard/workstreams${path}`;
+      const response = await handleDockyardRoutes(new Request(url, init), env, alice);
+      return await response!.text();
+    };
+    const link = { method: "POST", body: JSON.stringify({ threadId: "ui" }) };
+    expect(await read(`/${workstream.id}?overviews=1`)).toContain("two servers");
+    expect(await read(`?include=details&id=${workstream.id}&overviews=1`)).toContain("two servers");
+    expect(await read(`/${workstream.id}/threads?overviews=1`, link)).toContain("two servers");
+    for (const [path, init] of [
+      [`/${workstream.id}?acknowledgeObserved=1`],
+      [`?include=details&id=${workstream.id}`],
+      ["?include=threads&overviews=1"],
+      [`/${workstream.id}/threads`, link],
+    ] as const) {
+      const body = await read(path, init);
+      expect(body).toContain('"needs-user"');
+      expect(body).not.toContain("two servers");
+    }
 
     // The answer is reported before the machine's next upload.
     await orgDo.recordWorkstreamThread(alice.userId, "ui", { status: "working", finishedAt: null });

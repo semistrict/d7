@@ -475,7 +475,7 @@ describe("multiplayerLiveStore", () => {
         if (url.includes("/api/dockyard/context")) {
           return Response.json(makeContext("org_acme", "acme"));
         }
-        const id = /\/workstreams\/(\w+)$/.exec(url)?.[1];
+        const id = /\/workstreams\/(\w+)$/.exec(new URL(url, "http://localhost").pathname)?.[1];
         if (id) {
           return Response.json({
             workstream: makeWorkstream(id, id),

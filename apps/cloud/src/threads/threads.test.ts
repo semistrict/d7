@@ -712,17 +712,27 @@ describe("threads in workstreams", () => {
         { id: "t", status: "running", modelSelection: { model: "opus" }, ...thread },
       ],
     });
+    const message = (id: string, time: string, rest: object) => ({
+      id,
+      createdBy: "agent",
+      createdAt: `2026-12-25T${time}:00.000Z`,
+      ...rest,
+    });
     const said = (text: string, extra: object = {}) => ({
       projection: {
         runs: [
-          { id: "run-1", ordinal: 1, userMessageId: "m-1" },
-          { id: "run-2", ordinal: 2, userMessageId: "m-3" },
+          { id: "run-0", ordinal: 1, userMessageId: "m-old-1" },
+          { id: "run-1", ordinal: 2, userMessageId: "m-1" },
+          { id: "run-2", ordinal: 3, userMessageId: "m-3" },
         ],
         messages: [
-          { id: "m-1", role: "user", createdBy: "user", text: "Fix the login." },
-          { id: "m-2", role: "assistant", createdBy: "agent", text },
-          { id: "m-3", role: "user", createdBy: "agent", text: "Background work ended." },
-          { id: "m-4", role: "assistant", createdBy: "agent", text: "I am st", streaming: true },
+          message("m-1", "11:58", { role: "user", createdBy: "user", text: "Fix the login." }),
+          message("m-2", "11:59", { role: "assistant", text }),
+          message("m-3", "12:00", { role: "user", text: "Background work ended." }),
+          message("m-4", "12:00", { role: "assistant", text: "I am st", streaming: true }),
+          // In a long turn, messages whose place is not loaded come last.
+          message("m-old-1", "11:00", { role: "user", createdBy: "user", text: "Say hello." }),
+          message("m-old-2", "11:01", { role: "assistant", text: "Hello." }),
         ],
         plans: [
           {
@@ -734,13 +744,26 @@ describe("threads in workstreams", () => {
               { id: "2", text: "Fix it", status: "running" },
             ],
           },
+          // Plans come by id and checkpoints by scope, so older ones can come last.
+          {
+            kind: "todo_list",
+            status: "active",
+            runId: "run-0",
+            steps: [{ id: "1", text: "Greet", status: "completed" }],
+          },
         ],
         checkpoints: [
           {
             runId: "run-1",
+            appRunOrdinal: 2,
             files: [{ path: "a.ts", kind: "modified", additions: 3, deletions: 1 }],
           },
-          { runId: "run-2", files: [] },
+          { runId: "run-2", appRunOrdinal: 3, files: [] },
+          {
+            runId: "run-0",
+            appRunOrdinal: 1,
+            files: [{ path: "b.ts", kind: "added", additions: 9, deletions: 0 }],
+          },
         ],
         ...extra,
       },
@@ -770,8 +793,8 @@ describe("threads in workstreams", () => {
               { text: "Fix it", status: "running" },
             ],
           },
-          lastMessage: { text: "Reading the code.", at: 0 },
-          asked: { text: "Fix the login.", at: 0 },
+          lastMessage: { text: "Reading the code.", at: Date.parse("2026-12-25T11:59:00Z") },
+          asked: { text: "Fix the login.", at: Date.parse("2026-12-25T11:58:00Z") },
           changes: { files: 1, additions: 3, deletions: 1 },
           model: "opus",
           subagents: 0,
