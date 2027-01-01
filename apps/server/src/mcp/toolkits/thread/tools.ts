@@ -28,10 +28,6 @@ import {
   OrchestratorMcpThreadAnswerResult,
   OrchestratorMcpThreadAskInput,
   OrchestratorMcpThreadAskResult,
-  OrchestratorMcpThreadUnwatchInput,
-  OrchestratorMcpThreadUnwatchResult,
-  OrchestratorMcpThreadWatchInput,
-  OrchestratorMcpThreadWatchResult,
   clampedPositiveInt,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
@@ -52,12 +48,10 @@ import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadQuestions from "../../../cloud/ThreadQuestions.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as McpEventSubscriptions from "../../McpEventSubscriptions.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
@@ -330,64 +324,6 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-const McpEventsTool = Tool.make("t3_mcp_events", {
-  description:
-    "Manage this thread's MCP event subscriptions. discover by server, then subscribe with server, event and optional arguments. End your turn to be woken on delivery. once stops after one event. replayMs includes recent history. list shows subscriptions and errors. unsubscribe by id.",
-  parameters: McpEventSubscriptions.Input,
-  success: McpEventSubscriptions.Output,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    McpEventSubscriptions.McpEventSubscriptions,
-  ],
-})
-  .annotate(Tool.Title, "Manage MCP event subscriptions")
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
-const ThreadWatchTool = Tool.make("t3_thread_watch", {
-  description:
-    "Watch local threads or a group on this machine for failures, stops, completions, questions, approvals, PR links/state changes (merged, closed, ready), settled/unsettled, or stalls (stallAfterMinutes). For cross-machine or cross-user threads, link them to a workstream and use `d7_watch_workstream`. Act on current results, then yield. No polling. Unwatch when done.",
-  parameters: OrchestratorMcpThreadWatchInput,
-  success: OrchestratorMcpThreadWatchResult,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    ThreadWatchService.ThreadWatchService,
-  ],
-})
-  .annotate(Tool.Title, "Watch T3 threads")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
-
-const ThreadUnwatchTool = Tool.make("t3_thread_unwatch", {
-  description:
-    "Stop watching one or more T3 threads, a group, or all watched threads (`all: true`). Call before handing work back to the user.",
-  parameters: OrchestratorMcpThreadUnwatchInput,
-  success: OrchestratorMcpThreadUnwatchResult,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return" as const,
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    ThreadWatchService.ThreadWatchService,
-  ],
-})
-  .annotate(Tool.Title, "Stop watching T3 threads")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
-
 const questionTool = {
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -432,10 +368,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
-  McpEventsTool,
   ThreadGroupTool,
-  ThreadWatchTool,
-  ThreadUnwatchTool,
   ThreadAskTool,
   ThreadAnswerTool,
   PendingRequestTool,

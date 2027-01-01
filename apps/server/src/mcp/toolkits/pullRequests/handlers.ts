@@ -24,10 +24,7 @@ import {
   type SourceControlFailureReason,
   SourceControlProviderError,
 } from "@t3tools/contracts/sourceControl";
-import type {
-  PullRequestWatchUntil,
-  ThreadPullRequestLink,
-} from "@t3tools/contracts/threadPullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -45,7 +42,6 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
-import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import {
   namesPullRequest,
   resolveBranchTarget,
@@ -96,9 +92,6 @@ import {
   PullRequestProjectNotFoundError,
   PullRequestsToolkit,
   type ThreadPullRequestEntry,
-  alreadyEndedWatchNext,
-  CHECKS_ALREADY_PASSED_WATCH_NEXT,
-  snoozedUnwatchNext,
   CHILD_PULL_REQUEST_REPORT_NEXT,
   OPENED_PULL_REQUEST_NEXT,
   UNLINKED_PULL_REQUEST_NEXT,
@@ -505,7 +498,6 @@ const pushHooksQuestion = (
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
-  const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
@@ -607,38 +599,6 @@ const make = Effect.gen(function* () {
       Cause.hasInterruptsOnly(cause)
         ? Effect.failCause(cause as Cause.Cause<never>)
         : Effect.fail(new Failure({ cause }));
-
-  // The domain service owns the registration span.
-  const setWatching = Effect.fnUntraced(function* (
-    input: PullRequestTargetInput & { readonly until?: PullRequestWatchUntil | undefined },
-    watching: boolean,
-  ) {
-    const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
-    const threadId = input.threadId ?? scope.thread?.threadId;
-    if (threadId === undefined) {
-      return yield* new PullRequestThreadRequiredError({
-        acceptsThreadId: true,
-        linked: scope.client?.linked,
-      });
-    }
-    return yield* watches
-      .setWatching({ threadId, target: input, watching, until: input.until })
-      .pipe(
-        Effect.map((result) =>
-          result.state !== undefined
-            ? { ...result, next: alreadyEndedWatchNext(result.state) }
-            : result.checksState === "passing"
-              ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
-              : result.snoozedUntil !== undefined
-                ? { ...result, next: snoozedUnwatchNext(result.snoozedUntil) }
-                : result,
-        ),
-        Effect.catchTags({
-          PullRequestWatchThreadNotFoundError: (error) =>
-            threadNotFound(engine, scope, error.threadId, error.message),
-        }),
-      );
-  });
 
   const locateAll = Effect.fn("PullRequestsToolkit.locateAll")(function* (
     targets: ReadonlyArray<Omit<PullRequestTargetInput, "threadId">>,
@@ -1306,8 +1266,6 @@ const make = Effect.gen(function* () {
         Effect.map((thread) => listThreadPullRequests(thread, input.cursor, input.states)),
       ),
     ),
-    watch_pull_request: writesThread((input) => setWatching(input, true)),
-    unwatch_pull_request: writesThread((input) => setWatching(input, false)),
     write_pull_request_guides: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const located = yield* locateAll(input.pullRequests);

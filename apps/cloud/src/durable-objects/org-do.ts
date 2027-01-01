@@ -5027,11 +5027,12 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     filter?: WorkstreamWatchFilter,
   ) {
     if (!watching) {
-      await this.watches.stop(workstream, who);
+      await this.watches.removeSelection(workstream, who);
       await machineStub(this.env, who.machine).recallWorkstreamNotice(
         who.owner,
         who.watcher,
         workstream,
+        true,
       );
       return { workstreamId: workstream, watching };
     }

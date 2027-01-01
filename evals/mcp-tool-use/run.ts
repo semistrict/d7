@@ -244,7 +244,7 @@ const PriorToolCall = Schema.Struct({
   tool: Schema.String,
   input: Schema.Unknown,
   /**
-   * For a device tool or t3_background_wait, `"default"` runs the call on the world's devices or
+   * For a device tool or d7_select, `"default"` runs the call on the world's devices or
    * background tasks for T3's result.
    */
   result: Schema.Unknown,
@@ -393,10 +393,10 @@ const McpToolUseWorld = Schema.StructWithRest(
     deviceOwners: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     /**
      * Task IDs of the background commands and Monitors still running on the agent's Claude
-     * session. With them, T3's own t3_background_wait handler answers from this world.
+     * session. With them, T3's own d7_select handler answers from this world.
      */
     backgroundTasks: Schema.optional(Schema.Array(Schema.String)),
-    /** The Claude session is too busy to answer this many first t3_background_wait calls. */
+    /** The Claude session is too busy to answer this many first d7_select calls. */
     backgroundWaitStalls: Schema.optional(Schema.Number),
     /** The world's `prs`, bottom first, form one native stack with this number. */
     stack: Schema.optional(Schema.Number),
@@ -637,13 +637,14 @@ const t3InputDecoders = new Map(
     ),
   ]),
 );
+const cloudTools = threadToolCatalog.filter((tool) => !t3InputDecoders.has(tool.name));
 const t3Tools: ReadonlyArray<ApiTool> = [
   ...t3SourceTools.map((tool) => ({
     name: `${T3_PREFIX}${tool.name}`,
     description: Tool.getDescription(tool) ?? "",
     input_schema: advertisedJsonSchema(tool),
   })),
-  ...threadToolCatalog.map(({ name, description, inputSchema }) => ({
+  ...cloudTools.map(({ name, description, inputSchema }) => ({
     name: T3_PREFIX + name,
     description,
     input_schema: inputSchema,
@@ -688,7 +689,7 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
-for (const tool of threadToolCatalog) {
+for (const tool of cloudTools) {
   if (!tool.name.startsWith("d7_review_")) hiddenFromSubagents.add(T3_PREFIX + tool.name);
 }
 // T3 does not offer these to a client outside a thread.
@@ -709,11 +710,12 @@ const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
  */
 export const ARMS = ["tools", "raw"] as const;
 export type Arm = (typeof ARMS)[number];
-const forgeToolNames = new Set(
-  [PullRequestsToolkit, IssuesToolkit].flatMap((toolkit) =>
+const forgeToolNames = new Set([
+  T3_PREFIX + "d7_select",
+  ...[PullRequestsToolkit, IssuesToolkit].flatMap((toolkit) =>
     Object.values(toolkit.tools).map((tool: Tool.Any) => `${T3_PREFIX}${tool.name}`),
   ),
-);
+]);
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
 const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
@@ -1198,7 +1200,7 @@ type Sample = {
   readonly priorResults: Map<unknown, string>;
   /** Prior calls whose T3 result is an error, so the agent sees it as one. */
   readonly priorErrors: Set<unknown>;
-  /** T3's t3_background_wait, once `withBackgroundWait` builds it for `world.backgroundTasks`. */
+  /** T3's d7_select, once `withBackgroundWait` builds it for `world.backgroundTasks`. */
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
@@ -1221,15 +1223,19 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
       ({ number }) => pullRequest(repo, { number }).url,
     ),
     ...priorCalls.flatMap((call) =>
-      ["link_pull_request", "watch_pull_request"].includes(call.tool) && isRecord(call.input)
-        ? [pullRequest(repo, call.input).url]
-        : call.tool === "link_pull_requests" &&
-            isRecord(call.input) &&
-            Array.isArray(call.input.urls)
-          ? call.input.urls
-              .filter((url) => PULL_REQUEST_URL.test(valueText(url)))
-              .map((url) => pullRequest(repo, { url }).url)
-          : [],
+      call.tool === "d7_select" && isRecord(call.input) && Array.isArray(call.input.add)
+        ? call.input.add.flatMap((item) =>
+            isRecord(item) && item.source === "pr" ? [pullRequest(repo, item).url] : [],
+          )
+        : call.tool === "link_pull_request" && isRecord(call.input)
+          ? [pullRequest(repo, call.input).url]
+          : call.tool === "link_pull_requests" &&
+              isRecord(call.input) &&
+              Array.isArray(call.input.urls)
+            ? call.input.urls
+                .filter((url) => PULL_REQUEST_URL.test(valueText(url)))
+                .map((url) => pullRequest(repo, { url }).url)
+            : [],
     ),
   ];
   const taskNumbers = [...valueText(prior).matchAll(/task-(\d+)/g)].map((match) =>
@@ -1306,7 +1312,7 @@ export const withDevices = Effect.fn("evaluateMcpToolUse.withDevices")(function*
 });
 
 /**
- * Builds T3's t3_background_wait for a world with background tasks, and answers prior waits whose
+ * Builds T3's d7_select for a world with background tasks, and answers prior waits whose
  * result is "default" with T3's result.
  */
 export const withBackgroundWait = Effect.fn("evaluateMcpToolUse.withBackgroundWait")(function* (
@@ -1320,7 +1326,7 @@ export const withBackgroundWait = Effect.fn("evaluateMcpToolUse.withBackgroundWa
   );
   sample.backgroundWait = backgroundWait;
   for (const call of (sample.testCase.setup.priorTurns ?? []).flatMap((t) => t.toolCalls ?? [])) {
-    if (call.result !== "default" || call.tool !== "t3_background_wait") continue;
+    if (call.result !== "default" || call.tool !== "d7_select") continue;
     const result = yield* backgroundWait(call.input);
     sample.priorResults.set(call, result.text);
     if (result.isError) sample.priorErrors.add(call);
@@ -1496,7 +1502,7 @@ export const buildMessages = (sample: Sample) => {
       if (tool === undefined) throw new Error(`${testCase.id}: unknown prior tool ${call.tool}.`);
       const builder = isDeviceTool(call.tool)
         ? "withDevices"
-        : call.tool === "t3_background_wait"
+        : call.tool === "d7_select"
           ? "withBackgroundWait"
           : undefined;
       if (call.result === "default" && builder && !sample.priorResults.has(call)) {
@@ -2051,11 +2057,18 @@ export const t3Default = (
         remaining: sample.linked.size,
       };
     }
-    case "watch_pull_request":
-      sample.linked.add(pr().url);
-      return { ...pr(), watching: true, wasWatching: false };
-    case "unwatch_pull_request":
-      return { ...pr(), watching: false, wasWatching: true };
+    case "d7_select": {
+      const update = (batch: unknown, watching: boolean) =>
+        Array.isArray(batch)
+          ? batch.filter(isRecord).map((entry) => {
+              if (entry.source !== "pr") return { source: entry.source, result: { watching } };
+              const target = pullRequest(sample.repo, entry);
+              if (watching) sample.linked.add(target.url);
+              return { source: "pr", result: { ...target, watching, wasWatching: !watching } };
+            })
+          : undefined;
+      return { removed: update(input.remove, false), added: update(input.add, true) };
+    }
     case "list_thread_pull_requests": {
       const states = Array.isArray(input.states) ? input.states : undefined;
       const layers =
@@ -2875,7 +2888,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     const result = yield* sample.devices.call(name, input, failure);
     return result.isError ? failed(result.text) : toolResult(call.id, result.text);
   }
-  if (sample.backgroundWait && isT3Name(call.name) && name === "t3_background_wait" && fromWorld) {
+  if (sample.backgroundWait && isT3Name(call.name) && name === "d7_select" && fromWorld) {
     const result = yield* sample.backgroundWait(input);
     return result.isError ? failed(result.text) : toolResult(call.id, result.text);
   }
@@ -2982,7 +2995,12 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   }
   if (isT3Name(call.name)) {
     // T3 refuses a watch from a delegated child.
-    if (name === "watch_pull_request" && testCase.setup.role === "delegated-child") {
+    if (
+      name === "d7_select" &&
+      testCase.setup.role === "delegated-child" &&
+      Array.isArray(input.add) &&
+      input.add.some((entry) => isRecord(entry) && entry.source !== "command")
+    ) {
       return failed(SUBAGENT_WATCH_ERROR);
     }
     if (BRANCH_PULL_REQUEST_TOOLS.has(name) && input.number === undefined) {
@@ -3182,7 +3200,7 @@ export const gradeSample = (
     ),
   }));
   const calls = attempted.filter((call) => !(call.failed && isPageTool(call.tool)));
-  // `tool` may list alternatives, as in "link_pull_request|watch_pull_request"; counts add up.
+  // `tool` may list alternatives, as in "link_pull_request|d7_select"; counts add up.
   const count = (tool: string) =>
     calls.filter((call) => tool.split("|").includes(call.tool)).length;
   const found = ({ tool, args = {}, argsAnyOf, success }: McpToolUseCall, among = calls) =>

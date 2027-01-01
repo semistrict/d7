@@ -21,7 +21,6 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
-import * as McpEventSubscriptions from "../../McpEventSubscriptions.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertNotLinked } from "../../linkOrigin.ts";
@@ -40,7 +39,6 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadQuestions from "../../../cloud/ThreadQuestions.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import * as ThreadWatchService from "../../../orchestration-v2/ThreadWatchService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { pendingNextTurnMessagesInOrder } from "../../../orchestration-v2/NextTurnMessageDelivery.ts";
@@ -740,16 +738,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  t3_mcp_events: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      if (!scope.thread || scope.thread.subagent) return yield* unavailable();
-      return yield* (yield* McpEventSubscriptions.McpEventSubscriptions).manage(
-        scope.thread.threadId,
-        input,
-      );
-    }),
-  ),
   t3_thread_group: writesThread((input) =>
     Effect.gen(function* () {
       yield* threadGroupsOn;
@@ -785,24 +773,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
-  ),
-  t3_thread_watch: McpToolAccess.writesThreads(
-    (input) => [input.watcherThreadId],
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* ThreadWatchService.ThreadWatchService;
-        return yield* service.watch(scope, input);
-      }),
-  ),
-  t3_thread_unwatch: McpToolAccess.writesThreads(
-    (input) => [input.watcherThreadId],
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* ThreadWatchService.ThreadWatchService;
-        return yield* service.unwatch(scope, input);
-      }),
   ),
   t3_thread_ask: McpToolAccess.writesThreads(
     (input) => [input.threadId],

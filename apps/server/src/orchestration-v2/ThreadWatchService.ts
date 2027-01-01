@@ -251,7 +251,7 @@ const make = Effect.gen(function* () {
         );
       }
 
-      const watcher = yield* resolveWatcherThread(scope, input.watcherThreadId, "t3_thread_watch");
+      const watcher = yield* resolveWatcherThread(scope, input.watcherThreadId, "d7_select");
       if (
         scope.thread?.subagent === true ||
         watcher.lineage.relationshipToParent === "subagent" ||
@@ -335,7 +335,7 @@ const make = Effect.gen(function* () {
                     : {}),
                   observed: [baselineObservation(targetSnap, nowIso)],
                 };
-          upsert.push(watchEntry);
+          upsert.push({ ...watchEntry, background: input.background ?? false });
           reportedTargetIds.add(targetId);
           if (
             visibleThreadPullRequests(shell.pullRequests ?? []).some(
@@ -403,7 +403,7 @@ const make = Effect.gen(function* () {
                   : {}),
                 observed: snapshots.map((snap) => baselineObservation(snap, nowIso)),
               };
-        upsert.push(watchEntry);
+        upsert.push({ ...watchEntry, background: input.background ?? false });
         watchedGroups.push({
           groupId: input.groupId,
           ...(groupName ? { groupName } : {}),
@@ -447,7 +447,7 @@ const make = Effect.gen(function* () {
           }),
         );
 
-      const updated = yield* resolveWatcherThread(scope, watcher.id, "t3_thread_watch");
+      const updated = yield* resolveWatcherThread(scope, watcher.id, "d7_select");
       const watchingCount = updated.threadWatches?.length ?? 0;
       const needsImmediateAttention =
         hasCompletedPrOnTarget ||
@@ -462,7 +462,7 @@ const make = Effect.gen(function* () {
         );
       const next = needsImmediateAttention
         ? "Check the finished or blocked targets now. Watches wake you only on later changes. Unwatch when done."
-        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, PR links/state changes (merged, closed, ready), or thread settlement. Call t3_thread_unwatch before handing back to the user.";
+        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, PR links/state changes (merged, closed, ready), or thread settlement. Call d7_select with remove before handing back to the user.";
 
       return {
         watcherThreadId: watcher.id,
@@ -483,17 +483,10 @@ const make = Effect.gen(function* () {
           "Pass threadId, threadIds, groupId, or all: true to stop watching.",
         );
       }
-      if (input.groupId !== undefined && scope.threadGroups !== true) {
-        return yield* mcpFailure(
-          "invalid_request",
-          "Thread groups is off on this machine. Turn it on in its Settings → Labs.",
-        );
-      }
-
       const watcher = yield* resolveWatcherThread(
         scope,
         input.watcherThreadId,
-        "t3_thread_unwatch",
+        "d7_select with remove",
       );
       const existingWatches = watcher.threadWatches ?? [];
       const beforeCount = existingWatches.length;
@@ -501,24 +494,6 @@ const make = Effect.gen(function* () {
       const removeTargetKeys: Array<string> = explicitIds.map((id) => `thread:${id}`);
       if (input.groupId !== undefined) {
         removeTargetKeys.push(`group:${input.groupId}`);
-        // Also remove individual thread watches whose thread is currently in this group.
-        const individualThreadIds = existingWatches.flatMap((entry) =>
-          entry.target.kind === "thread" ? [entry.target.threadId] : [],
-        );
-        if (individualThreadIds.length > 0) {
-          const snapshot = yield* threads
-            .getShellSnapshot({ location: "active", threadIds: individualThreadIds })
-            .pipe(
-              Effect.orElseSucceed(() => ({
-                threads: [] as ReadonlyArray<OrchestrationV2ThreadShell>,
-              })),
-            );
-          for (const shell of snapshot.threads) {
-            if (shell.group?.id === input.groupId) {
-              removeTargetKeys.push(`thread:${shell.id}`);
-            }
-          }
-        }
       }
 
       if (beforeCount > 0) {
@@ -533,7 +508,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapEngineError("Could not update thread watches.")));
       }
 
-      const after = yield* resolveWatcherThread(scope, watcher.id, "t3_thread_unwatch");
+      const after = yield* resolveWatcherThread(scope, watcher.id, "d7_select with remove");
       const remainingCount = after.threadWatches?.length ?? 0;
       const removedCount = Math.max(0, beforeCount - remainingCount);
       const now = yield* DateTime.now;

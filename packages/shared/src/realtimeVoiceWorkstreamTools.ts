@@ -136,11 +136,12 @@ const TOOLS = {
     properties: { workstreamId: WORKSTREAM_ID },
     required: ["workstreamId"],
   },
-  d7_watch_workstream: {
+  d7_select: {
     status: "Watching workstream…",
     description:
-      "Wake the active thread on cross-user and cross-machine workstream changes (PR opened/merged/closed/ready, plus checks/reviews once the owning thread settles; thread settled/unsettled/archived/deleted; run results, notes, tasks, checks) without sharing it. Optionally filter by threadIds and/or events. Returns the current workstream.",
+      "Add or remove a workstream watch. Wake the active thread on cross-user and cross-machine workstream changes (PR opened/merged/closed/ready, plus checks/reviews once the owning thread settles; thread settled/unsettled/archived/deleted; run results, notes, tasks, checks) without sharing it. Optionally filter by threadIds and/or events. Returns the current workstream.",
     properties: {
+      action: choice(["add", "remove"], "Add or remove this watch."),
       workstreamId: WORKSTREAM_ID,
       threadIds: list(
         "Optional linked thread ids in this workstream to watch. Omit for all visible threads and workstream items.",
@@ -152,13 +153,7 @@ const TOOLS = {
           "Optional event categories to wake on (pr: opened/merged/closed/ready and settled-thread checks/reviews; lifecycle; status; items). Omit for all.",
       },
     },
-    required: ["workstreamId"],
-  },
-  d7_unwatch_workstream: {
-    status: "Stopping workstream watch…",
-    description: "Stop the active thread's workstream watch and pending launch notifications.",
-    properties: { workstreamId: WORKSTREAM_ID },
-    required: ["workstreamId"],
+    required: ["workstreamId", "action"],
   },
   d7_catch_up: {
     status: "Catching up…",

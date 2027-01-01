@@ -94,6 +94,7 @@ const RawCliError = Schema.Struct({
   ),
 });
 
+const decodeCommand = Schema.decodeOption(Schema.fromJsonString(RawCommand));
 const decodeSessionStatus = Schema.decodeUnknownOption(Schema.fromJsonString(RawSessionStatus));
 const decodePsHistory = Schema.decodeUnknownOption(Schema.fromJsonString(RawPsHistory));
 const decodeCliError = Schema.decodeUnknownOption(Schema.fromJsonString(RawCliError));
@@ -307,6 +308,10 @@ export const resolveHotbedCommand = Effect.gen(function* () {
 export class HotbedCommands extends Context.Service<
   HotbedCommands,
   {
+    readonly getThreadCommand: (
+      threadId: ThreadId,
+      commandId: string,
+    ) => Effect.Effect<HotbedAnyThreadCommand, HotbedCommandError>;
     readonly getThreadCommands: (
       input: HotbedThreadCommandsInput,
     ) => Effect.Effect<HotbedThreadCommandsResult, HotbedCommandError>;
@@ -504,6 +509,43 @@ const make = Effect.gen(function* () {
     return yield* Deferred.await(deferred);
   });
 
+  const getThreadCommand = Effect.fn("HotbedCommands.getThreadCommand")(function* (
+    threadId: ThreadId,
+    commandId: string,
+  ) {
+    const session = yield* getThreadCommands({ threadId });
+    const current =
+      session.commands.find((cmd) => cmd.id === commandId) ??
+      session.completedCommands?.find((cmd) => cmd.id === commandId);
+    if (current) return current;
+    // A burst of completions can push the watched command out of the recent history.
+    if (!command || !session.sessionId || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(commandId))
+      return yield* new HotbedCommandError({ reason: "not-found" });
+    const result = yield* runner
+      .run({
+        command,
+        env: yield* commandEnv,
+        args: [
+          "output",
+          commandId,
+          "--session",
+          session.sessionId,
+          "--tail",
+          "1",
+          "--jq",
+          '{id:.commandId,state:(.state | sub("^COMMAND_STATE_";"") | ascii_downcase | if .=="canceled" then "cancelled" else . end),exitCode}',
+        ],
+        timeout: "5 seconds",
+        maxOutputBytes: 4096,
+      })
+      .pipe(Effect.catch((error) => mapRunnerError("output", error)));
+    if (result.code !== 0) return yield* mapCliFailure("output", result);
+    const raw = decodeCommand(result.stdout.trim());
+    const entry = raw._tag === "Some" ? normalizeCommand(raw.value) : null;
+    if (entry?.id !== commandId) return yield* new HotbedCommandError({ reason: "not-found" });
+    return entry;
+  });
+
   const stopCommand = Effect.fn("HotbedCommands.stopCommand")(function* (
     input: HotbedStopCommandInput,
   ): Effect.fn.Return<void, HotbedCommandError> {
@@ -590,6 +632,7 @@ const make = Effect.gen(function* () {
 
   return HotbedCommands.of({
     getThreadCommands,
+    getThreadCommand,
     stopCommand,
     getControllerAuth,
   });
@@ -600,6 +643,9 @@ export const layer = Layer.effect(HotbedCommands, make);
 export const layerNoop = Layer.succeed(
   HotbedCommands,
   HotbedCommands.of({
+    getThreadCommand: Effect.fn("HotbedCommands.getThreadCommand")(() =>
+      Effect.fail(new HotbedCommandError({ reason: "unavailable" })),
+    ),
     getThreadCommands: Effect.fn("HotbedCommands.getThreadCommands")(() =>
       Effect.succeed(EMPTY_RESULT),
     ),

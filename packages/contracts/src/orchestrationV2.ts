@@ -627,9 +627,16 @@ export type McpEventSubscription = typeof McpEventSubscription.Type;
 
 export const McpEventDefinitions = Schema.Array(McpEventSubscription).check(Schema.isMaxLength(16));
 
+export const NativeEventSource = Schema.Union([
+  Schema.Struct({ source: Schema.Literal("timer"), at: IsoDateTime }),
+  Schema.Struct({ source: Schema.Literal("hotbed"), commandId: TrimmedNonEmptyString }),
+]);
+export type NativeEventSource = typeof NativeEventSource.Type;
+
 export const McpEventWatch = Schema.Struct({
+  background: Schema.optional(Schema.Boolean),
   id: TrimmedNonEmptyString,
-  subscription: McpEventSubscription,
+  subscription: Schema.Union([McpEventSubscription, NativeEventSource]),
   owner: Schema.Literals(["thread", "identity"]),
   once: Schema.Boolean,
   since: NonNegativeInt,

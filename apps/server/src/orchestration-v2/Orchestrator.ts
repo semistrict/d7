@@ -236,6 +236,7 @@ import {
 } from "./ContextHandoffService.ts";
 import {
   acceptsMcpEvents,
+  withoutPersonalWatches,
   subscriptionKey,
   withEventWatches,
   withIdentitySubscriptions,
@@ -5828,6 +5829,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const { threadId, expected, next, wake } = command;
+    if (expected === null) yield* refuseStoppedAgent(command);
     const thread = yield* projectionStore.getThread(threadId).pipe(mapDispatchError(command));
     const current = thread.mcpEventWatches ?? [];
     const previous = current.find((w) => w.id === expected?.id);
@@ -6330,6 +6332,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (command.type === "thread.watch.set" && (command.upsert?.length ?? 0) > 0) {
+      yield* refuseStoppedAgent(command);
       if (isProviderNativeSubagentThread(thread)) {
         return yield* new OrchestratorSubagentThreadReadOnlyError({
           commandId: command.commandId,
@@ -7111,12 +7114,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive": {
-          const {
-            threadWatches: _watches,
-            holds: _holds,
-            lifecycleActorThreadId: _prevActor,
-            ...rest
-          } = thread;
+          const { lifecycleActorThreadId: _prevActor, ...rest } = withoutPersonalWatches(thread);
           return {
             ...rest,
             archivedAt: now,
@@ -7144,12 +7142,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const wasPinned = thread.pinnedAt != null;
           const alreadySettled =
             thread.settledOverride === "settled" && thread.settledAt !== null && !wasPinned;
-          const {
-            threadWatches: _watches,
-            holds: _holds,
-            lifecycleActorThreadId: _prevActor,
-            ...rest
-          } = thread;
+          const { lifecycleActorThreadId: _prevActor, ...rest } = withoutPersonalWatches(thread);
           return {
             ...rest,
             settledOverride: "settled",
@@ -18151,8 +18144,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    if ((thread.threadWatches?.length ?? 0) > 0 || (thread.holds?.length ?? 0) > 0) {
-      const { threadWatches: _watches, holds: _holds, ...rest } = thread;
+    if (
+      (thread.threadWatches?.length ?? 0) > 0 ||
+      (thread.holds?.length ?? 0) > 0 ||
+      thread.mcpEventWatches?.some((w) => w.owner === "thread")
+    ) {
+      const rest = withoutPersonalWatches(thread);
       yield* emitEvent({
         type: "thread.watch-updated",
         threadId: thread.id,

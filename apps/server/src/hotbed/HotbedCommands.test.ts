@@ -121,6 +121,27 @@ function withHotbedCommands<A, E, R>(
 }
 
 describe("HotbedCommands", () => {
+  it.effect("finds a watched command outside the recent history using the thread session", () =>
+    withHotbedCommands(
+      ({ args }) => {
+        if (args?.[0] === "output") {
+          expect(args.slice(1, 4)).toEqual(["build-1", "--session", "test-session"]);
+          return Effect.succeed(
+            makeRunOutput({ code: 0, stdout: '{"id":"build-1","state":"failed","exitCode":9}' }),
+          );
+        }
+        return Effect.succeed(
+          makeRunOutput({ code: 0, stdout: '{"id":"test-session","commands":[]}' }),
+        );
+      },
+      Effect.gen(function* () {
+        const service = yield* HotbedCommands.HotbedCommands;
+        expect(
+          yield* service.getThreadCommand(ThreadId.make("test-thread"), "build-1"),
+        ).toMatchObject({ state: "failed", exitCode: 9 });
+      }),
+    ),
+  );
   it.effect("decodes live and ended commands, merging ps history and normalizing fields", () => {
     const calls: ProcessRunner.ProcessRunInput[] = [];
     return withHotbedCommands(

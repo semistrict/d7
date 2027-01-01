@@ -1845,12 +1845,14 @@ export const layerPreviewToolkit = Layer.mergeAll(
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
-).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
+).pipe(
+  Layer.provide(OrchestratorMcpService.layer),
+  Layer.provide(ThreadMetadataMcpService.layer),
+  Layer.provide(ThreadWatchService.layer),
+  Layer.provide(McpEventSubscriptions.layer),
+);
 
-export const layerThreadToolkit = servedToolkitRegistration(
-  ThreadToolkit,
-  ThreadHandlers.layer,
-).pipe(Layer.provide(ThreadWatchService.layer), Layer.provide(McpEventSubscriptions.layer));
+export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
@@ -1890,6 +1892,10 @@ const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
   const tools = yield* client.listThreadTools(caller.threadId);
   return tools.filter(
     ({ name }) =>
+      // Cloud supplies the workstream operation. Only the local selector owns the agent interface.
+      name !== "d7_select" &&
+      name !== "d7_watch_workstream" &&
+      name !== "d7_unwatch_workstream" &&
       !Object.hasOwn(DockyardTaskToolkit.tools, name) &&
       (!caller.isSubagent || name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX)),
   );
@@ -1899,7 +1905,7 @@ const registerCloudTools = Effect.gen(function* () {
   const client = yield* DockyardTaskClient.DockyardTaskClient;
   const list = cloudTools(client);
   yield* McpServer.registerToolSource({
-    owns: (name) => name.startsWith("d7_"),
+    owns: (name) => name.startsWith("d7_") && name !== "d7_select",
     list: list.pipe(
       Effect.map((tools) =>
         tools.map(
@@ -2006,7 +2012,7 @@ export const layerAttachmentToolkit = servedToolkitRegistration(
 export const layerPullRequestsToolkit = servedToolkitRegistration(
   PullRequestsToolkit,
   PullRequestsHandlers.layer,
-).pipe(Layer.provide(PullRequestWatchService.layer));
+);
 
 const layerIssuesToolkit = servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
@@ -2057,7 +2063,10 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
-  layerOrchestratorToolkit,
+  layerOrchestratorToolkit.pipe(
+    Layer.provide(PullRequestWatchService.layer),
+    Layer.provide(DockyardTaskClient.layer),
+  ),
   layerThreadToolkit,
   layerWorkflowToolkit,
   layerAttachmentToolkit,

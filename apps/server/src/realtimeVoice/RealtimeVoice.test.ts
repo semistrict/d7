@@ -1063,7 +1063,7 @@ effectIt.effect("reads a voice model's blank arguments as unset and refuses unkn
 
     // Thread-bound cloud tools still require an open thread.
     const watchWithoutThread = yield* Effect.flip(
-      runWorkstreamTool(client, "d7_watch_workstream", { workstreamId: "ws_1" }, {}),
+      runWorkstreamTool(client, "d7_select", { action: "add", workstreamId: "ws_1" }, {}),
     );
     expect(watchWithoutThread.code).toBe("invalid_request");
   }),

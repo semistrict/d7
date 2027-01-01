@@ -30,8 +30,13 @@ import {
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
+import {
+  WORKSTREAM_WATCH_EVENT_CATEGORIES,
+  WORKSTREAM_WATCH_MAX_FILTER_THREADS,
+} from "./workstreams.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
+  PullRequestWatchUntil,
   ThreadLinkedPullRequest,
   ThreadPullRequestKey,
   ThreadPullRequestLinkSource,
@@ -42,6 +47,8 @@ import { MovedSidePanels } from "./sidePanel.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
+  McpEventSubscription,
+  NativeEventSource,
   ThreadGroup,
   OrchestrationV2Actor,
   OrchestrationV2ConversationMessage,
@@ -1546,6 +1553,7 @@ export type OrchestratorMcpEnvironmentUnlinkResult =
   typeof OrchestratorMcpEnvironmentUnlinkResult.Type;
 
 export const OrchestratorMcpThreadWatchInput = Schema.Struct({
+  background: Schema.optional(Schema.Boolean),
   environmentId: OrchestratorMcpEnvironmentTarget,
   watcherThreadId: Schema.optional(
     ThreadId.annotate({ description: "Thread to wake. Default: this thread." }),
@@ -1636,6 +1644,89 @@ export const OrchestratorMcpThreadUnwatchInput = Schema.Struct({
   ),
 });
 export type OrchestratorMcpThreadUnwatchInput = typeof OrchestratorMcpThreadUnwatchInput.Type;
+
+export const McpEventOptions = {
+  server: Schema.optional(McpEventSubscription.fields.server),
+  event: Schema.optional(McpEventSubscription.fields.event),
+  arguments: McpEventSubscription.fields.arguments,
+  once: Schema.optional(Schema.Boolean),
+  background: Schema.optional(Schema.Boolean),
+  replayMs: Schema.optional(NonNegativeInt.check(Schema.isLessThanOrEqualTo(86400000))),
+  id: Schema.optional(Schema.String),
+  cursor: Schema.optional(Schema.String),
+};
+const { background } = McpEventOptions;
+const { threadId, threadIds, groupId, stallAfterMinutes } = OrchestratorMcpThreadWatchInput.fields;
+const { server, event, arguments: args, id, once, replayMs, cursor } = McpEventOptions;
+const OrchestratorMcpWatchTarget = Schema.Union([
+  Schema.Struct({
+    source: Schema.Literal("pr"),
+    url: Schema.optional(TrimmedNonEmptyString),
+    host: Schema.optional(TrimmedNonEmptyString),
+    repository: Schema.optional(TrimmedNonEmptyString),
+    number: Schema.optional(PositiveInt),
+    until: Schema.optional(PullRequestWatchUntil),
+  }),
+  Schema.Struct({
+    source: Schema.Literal("thread"),
+    threadId,
+    threadIds,
+    groupId,
+    stallAfterMinutes,
+    background,
+  }),
+  Schema.Struct({
+    source: Schema.Literal("workstream"),
+    workstreamId: TrimmedNonEmptyString,
+    threadIds: Schema.optional(
+      Schema.Array(ThreadId).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(WORKSTREAM_WATCH_MAX_FILTER_THREADS),
+      ),
+    ),
+    events: Schema.optional(
+      Schema.Array(Schema.Literals(WORKSTREAM_WATCH_EVENT_CATEGORIES)).check(Schema.isMinLength(1)),
+    ),
+  }),
+  Schema.Struct({
+    source: Schema.Literal("command"),
+    taskIds: Schema.Array(TrimmedNonEmptyString).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(20),
+    ),
+    needsUserAction: Schema.optional(Schema.Boolean),
+  }),
+  NativeEventSource,
+  Schema.Struct({
+    source: Schema.Literal("mcp"),
+    id,
+    server,
+    event,
+    arguments: args,
+    once,
+    replayMs,
+    background,
+  }),
+]).annotate({ identifier: "WatchTarget" });
+export type OrchestratorMcpWatchTarget = typeof OrchestratorMcpWatchTarget.Type;
+const batch = Schema.optional(
+  Schema.Array(OrchestratorMcpWatchTarget).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+);
+export const OrchestratorMcpSelectInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  watcherThreadId: Schema.optional(ThreadId),
+  add: batch,
+  remove: batch,
+  discover: Schema.optional(Schema.Struct({ server, cursor })),
+});
+export type OrchestratorMcpSelectInput = typeof OrchestratorMcpSelectInput.Type;
+
+export const selectsOnlyOwnCommands = (input: OrchestratorMcpSelectInput) =>
+  input.environmentId === undefined &&
+  input.watcherThreadId === undefined &&
+  input.discover === undefined &&
+  (input.add?.length ?? 0) + (input.remove?.length ?? 0) > 0 &&
+  [...(input.add ?? []), ...(input.remove ?? [])].every((item) => item.source === "command");
 
 export const OrchestratorMcpThreadUnwatchResult = Schema.Struct({
   watcherThreadId: ThreadId,

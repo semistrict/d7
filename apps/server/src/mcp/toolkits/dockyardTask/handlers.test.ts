@@ -743,7 +743,7 @@ it.effect(
             required: ["workstreamId"],
           },
         });
-        let catalog = [offered("d7_watch_workstream")];
+        let catalog = [offered("d7_list_workstream_events"), offered("d7_select")];
         const http = makeMockHttpClient((request) => {
           if (request.url !== "https://d7.example.test/api/dockyard/thread-tools")
             return { status: 404, body: {} };
@@ -841,8 +841,8 @@ it.effect(
         expect(yield* listed(token)).toEqual([]);
         expect(http.requests).toEqual([]);
         yield* Ref.set(credentialsRef, makeCredentials());
-        expect(yield* listed(token)).toEqual([...local, "d7_watch_workstream"]);
-        const watch = { name: "d7_watch_workstream", arguments: { workstreamId: "ws_1" } };
+        expect(yield* listed(token)).toEqual([...local, "d7_list_workstream_events"]);
+        const watch = { name: "d7_list_workstream_events", arguments: { workstreamId: "ws_1" } };
         expect(yield* rpc(token, "tools/call", watch)).toMatchObject({
           result: { structuredContent: { delivered: true } },
         });

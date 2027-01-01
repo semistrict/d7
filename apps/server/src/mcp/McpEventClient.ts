@@ -128,6 +128,7 @@ const make = Effect.gen(function* () {
     }),
     poll: Effect.fn("McpEventClient.poll")(function* (thread, watch) {
       const { subscription, cursor } = watch;
+      if ("source" in subscription) return yield* invalid("Expected an MCP event.");
       const start =
         cursor === undefined
           ? { maxAgeMs: Math.max(0, (yield* Clock.currentTimeMillis) - watch.since) }

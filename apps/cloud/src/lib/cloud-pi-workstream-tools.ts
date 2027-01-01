@@ -1,3 +1,4 @@
+import { workstreamSelection } from "@t3tools/contracts/workstreams";
 import { defineTool, type Extension } from "./cloud-pi-tool.ts";
 import {
   arr,
@@ -1261,44 +1262,48 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       ),
   });
 
-  const watchWorkstream = defineTool({
-    name: "d7_watch_workstream",
-    description:
-      "Subscribe this cloud thread to wake automatically on workstream changes (tasks, checks, notes, thread updates, PRs, blockers). Act on the returned snapshot now, then end your turn.",
-    replay: "safe",
-    parameters: obj({
-      workstreamId: str({ description: "Workstream ID to watch." }),
-    }),
-    execute: (args, api) =>
-      runTool(
-        "d7_watch_workstream",
-        args,
-        async (conversationId) => {
-          const caller = await resolveOrgCaller(host, conversationId);
-          return invokeCatalogTool(caller, "d7_watch_workstream", {
-            workstreamId: args.workstreamId,
-          });
-        },
-        { conversationId: api?.conversationId },
-      ),
+  const interest = obj({
+    source: lit("workstream"),
+    workstreamId: str(),
+    threadIds: opt(arr(str())),
+    events: opt(arr(union([lit("pr"), lit("status"), lit("lifecycle"), lit("items")]))),
   });
-
-  const unwatchWorkstream = defineTool({
-    name: "d7_unwatch_workstream",
-    description: "Stop this cloud thread's workstream watch.",
+  const select = defineTool({
+    name: "d7_select",
+    description:
+      "Add or remove workstream watches for this cloud thread. {} lists them. Handle current results, then end your turn.",
     replay: "safe",
-    parameters: obj({
-      workstreamId: str({ description: "Workstream ID to unwatch." }),
-    }),
+    parameters: obj({ add: opt(arr(interest)), remove: opt(arr(interest)) }),
     execute: (args, api) =>
       runTool(
-        "d7_unwatch_workstream",
+        "d7_select",
         args,
         async (conversationId) => {
           const caller = await resolveOrgCaller(host, conversationId);
-          return invokeCatalogTool(caller, "d7_unwatch_workstream", {
-            workstreamId: args.workstreamId,
-          });
+          if (!args.add?.length && !args.remove?.length) {
+            const holds = await caller.org.workstreamWatchHoldsOf(caller.owner, caller.machineId);
+            return {
+              watching: holds.flatMap(({ threadId, hold }) =>
+                threadId === caller.threadId ? workstreamSelection(hold) : [],
+              ),
+            };
+          }
+          requireWrite(caller);
+          const results = [];
+          for (const action of ["remove", "add"] as const) {
+            for (const { source: _, ...entry } of args[action] ?? []) {
+              results.push(
+                await invokeCatalogTool(
+                  caller,
+                  "d7_select",
+                  action === "add"
+                    ? { action, ...entry }
+                    : { action, workstreamId: entry.workstreamId },
+                ),
+              );
+            }
+          }
+          return { results };
         },
         { conversationId: api?.conversationId },
       ),
@@ -1532,8 +1537,7 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       mergeWorkstreams,
       updateWorkstreamParticipants,
       scheduleRollout,
-      watchWorkstream,
-      unwatchWorkstream,
+      select,
       setWorkstreamCoordinator,
       listWorkstreamEvents,
       saveCoordinatorState,
@@ -1546,8 +1550,8 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       () =>
         [
           "You are running inside Dockyard Cloud (a Cloudflare Durable Object with a persistent Linux 7.4 + CladeFS environment), independently of the user's desktop app.",
-          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_move_workstream_items`, `d7_reorder_workstream_tasks`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_watch_workstream`, `d7_unwatch_workstream`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
-          "When acting as a workstream coordinator, call `d7_watch_workstream`, `d7_list_workstream_events`, and `d7_save_coordinator_state` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
+          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_move_workstream_items`, `d7_reorder_workstream_tasks`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_select`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
+          "When acting as a workstream coordinator, call `d7_select`, `d7_list_workstream_events`, and `d7_save_coordinator_state` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
         ].join("\n"),
     ],
   };

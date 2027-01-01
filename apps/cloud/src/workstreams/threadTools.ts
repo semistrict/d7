@@ -86,46 +86,41 @@ function jsonWithWatchHold(body: unknown, watchHoldSync: WorkstreamWatchHoldSync
   return Response.json(body, { headers });
 }
 
-const watch = (watching: boolean): BoundThreadTool => ({
-  name: watching ? "d7_watch_workstream" : "d7_unwatch_workstream",
-  description: watching
-    ? "Wake this thread on cross-user and cross-machine workstream updates: PR opened/merged/closed/ready (plus checks/reviews once the owning thread settles), thread settled/unsettled/archived/deleted, run results, blockers, notes, tasks, and checks. Optionally filter by `threadIds` and/or `events`. Does not share this thread. Act on the returned snapshot now, then end your turn. Stop with d7_unwatch_workstream."
-    : "Stop this thread's workstream watch, including pending launch follow-ups. Leaves links and other watchers alone.",
+const select: BoundThreadTool = {
+  name: "d7_select",
+  description:
+    "Add or remove a workstream subscription for the calling thread. Handle the returned snapshot now, then end your turn.",
   annotations: { idempotentHint: true, destructiveHint: false },
-  inputSchema: watching
-    ? {
-        type: "object",
-        properties: {
-          workstreamId: { type: "string", minLength: 1 },
-          threadIds: {
-            type: "array",
-            items: { type: "string", minLength: 1 },
-            minItems: 1,
-            maxItems: WORKSTREAM_WATCH_MAX_FILTER_THREADS,
-            description:
-              "Optional linked thread ids in this workstream to watch. Omit to watch all visible threads and workstream items.",
-          },
-          events: {
-            type: "array",
-            items: { type: "string", enum: [...WORKSTREAM_WATCH_EVENT_CATEGORIES] },
-            minItems: 1,
-            description:
-              "Optional event categories to wake on: `pr` (PR opened/merged/closed/ready; plus checks/reviews once the owning thread is settled), `lifecycle` (thread settled/unsettled/archived/deleted/linked/unlinked), `status` (run finished/failed/needs-user/recap), `items` (tasks/checks/notes/workstream updates). Omit to watch all.",
-          },
-        },
-        required: ["workstreamId"],
-        additionalProperties: false,
-      }
-    : {
-        type: "object",
-        properties: { workstreamId: { type: "string", minLength: 1 } },
-        required: ["workstreamId"],
-        additionalProperties: false,
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["add", "remove"] },
+      workstreamId: { type: "string", minLength: 1 },
+      threadIds: {
+        type: "array",
+        items: { type: "string", minLength: 1 },
+        minItems: 1,
+        maxItems: WORKSTREAM_WATCH_MAX_FILTER_THREADS,
+        description:
+          "Optional linked thread ids in this workstream to watch. Omit to watch all visible threads and workstream items.",
       },
-  async execute(org, caller, args) {
+      events: {
+        type: "array",
+        items: { type: "string", enum: [...WORKSTREAM_WATCH_EVENT_CATEGORIES] },
+        minItems: 1,
+        description:
+          "Optional event categories to wake on: `pr` (PR opened/merged/closed/ready; plus checks/reviews once the owning thread is settled), `lifecycle` (thread settled/unsettled/archived/deleted/linked/unlinked), `status` (run finished/failed/needs-user/recap), `items` (tasks/checks/notes/workstream updates). Omit to watch all.",
+      },
+    },
+    required: ["workstreamId", "action"],
+    additionalProperties: false,
+  },
+  async execute(org, caller, { action, ...args }) {
+    if (action !== "add" && action !== "remove")
+      return Response.json({ error: "Expected action add or remove." }, { status: 400 });
     const id = typeof args.workstreamId === "string" ? args.workstreamId.trim() : "";
     if (!id) return Response.json({ error: "workstreamId is required." }, { status: 400 });
-    if (!watching) {
+    if (action === "remove") {
       if (Object.keys(args).length !== 1)
         return Response.json({ error: "Pass only workstreamId." }, { status: 400 });
       const result = await org.setWorkstreamWatch(id, caller, false);
@@ -140,7 +135,7 @@ const watch = (watching: boolean): BoundThreadTool => ({
     const sync = await org.syncMachineWatchHolds(caller.owner, caller.machine, caller.watcher);
     return jsonWithWatchHold(result, sync);
   },
-});
+};
 
 const COORDINATOR_ALLOWED_KEYS = new Set(["workstreamId", "active", "modelSelection"]);
 
@@ -1790,8 +1785,7 @@ const setTaskLinkTool: OrgThreadTool = {
 
 const tools: ReadonlyArray<ThreadTool> = [
   setTaskLinkTool,
-  watch(true),
-  watch(false),
+  select,
   coordinator,
   eventsTool,
   saveCoordinatorStateTool,

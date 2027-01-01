@@ -68,6 +68,7 @@ import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { PullRequestWatchService } from "../../pullRequest/PullRequestWatchService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
@@ -1413,24 +1414,93 @@ it.effect.each([
   },
 );
 
+it.effect("routes a mixed selection through the registered PR and timer services", () => {
+  const pr = {
+    host: "forge.example",
+    url: "https://forge.example/changes/7",
+    repository: "org/repo",
+    number: 7,
+  };
+  const at = "1970-01-01T00:00:00.000Z";
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({
+        name: "d7_select",
+        arguments: {
+          add: [
+            { source: "pr", ...pr, until: "merged" },
+            { source: "timer", at },
+          ],
+        },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          capabilities: new Set<McpInvocationContext.McpCapability>([
+            "orchestration",
+            "pull-requests",
+          ]),
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(result.structuredContent).toMatchObject({
+      added: [
+        { source: "pr", result: { ...pr, watching: true } },
+        { source: "timer", result: { ready: { state: "elapsed", at } } },
+      ],
+    });
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorServer({
+        seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+      }).pipe(
+        Layer.provide(
+          Layer.succeed(
+            PullRequestWatchService,
+            PullRequestWatchService.of({
+              setWatching: (input) => {
+                expect(input).toMatchObject({
+                  threadId,
+                  target: pr,
+                  watching: true,
+                  until: "merged",
+                });
+                return Effect.succeed({ ...pr, watching: true, wasWatching: false });
+              },
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+});
+
 it.effect(
-  "t3_background_wait marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
+  "d7_select marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
   () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
+      const names = server.tools.map(({ tool }) => tool.name);
+      expect(names).toContain("d7_select");
+      expect(names).not.toContain("t3_background_wait");
       const callWait = (taskIds: ReadonlyArray<string>) =>
-        server.callTool({ name: "t3_background_wait", arguments: { taskIds } }).pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            ...scope,
-            capabilities: new Set<McpInvocationContext.McpCapability>([
-              "orchestration",
-              "background-wait",
-            ]),
-          }),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
+        server
+          .callTool({ name: "d7_select", arguments: { add: [{ source: "command", taskIds }] } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...scope,
+              capabilities: new Set<McpInvocationContext.McpCapability>([
+                "orchestration",
+                "background-wait",
+              ]),
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
       const result = yield* callWait(["checks"]);
-      expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+      expect(result.structuredContent).toEqual({
+        added: [{ source: "command", result: { matched: ["checks"], unmatched: [] } }],
+      });
       const analytics: { code?: string } = {};
       const missing = yield* callWait(["missing"]).pipe(
         Effect.provideService(ToolFailures.ToolCallFailure, analytics),

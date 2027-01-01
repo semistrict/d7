@@ -364,7 +364,9 @@ export function derivePendingBackgroundWork(input: {
   readonly mcpEventWatches?: ReadonlyArray<McpEventWatch> | undefined;
   readonly threadWatches?:
     | ReadonlyArray<
-        Pick<ThreadWatch, "target"> & { readonly observed?: ThreadWatch["observed"] | undefined }
+        Pick<ThreadWatch, "target" | "background"> & {
+          readonly observed?: ThreadWatch["observed"] | undefined;
+        }
       >
     | undefined;
   readonly holds?: ReadonlyArray<ThreadHold> | undefined;
@@ -384,9 +386,16 @@ export function derivePendingBackgroundWork(input: {
     ...holdTasks(input.holds),
     ...(input.mcpEventWatches ?? []).map((watch): PendingBackgroundWorkTask => ({
       taskId: `${THREAD_WATCH_TASK_ID}mcp:${watch.id}`,
-      description: `${watch.subscription.server} · ${watch.subscription.event}${watch.error ? " · " + watch.error : ""}`,
+      description:
+        "source" in watch.subscription
+          ? watch.subscription.source === "timer"
+            ? watch.subscription.at
+            : `Hotbed · ${watch.subscription.commandId}`
+          : `${watch.subscription.server} · ${watch.subscription.event}${watch.error ? " · " + watch.error : ""}`,
       kind: "monitor",
-      ...(watch.once ? { awaited: true } : {}),
+      ...((watch.background === undefined ? watch.once : !watch.background)
+        ? { awaited: true }
+        : {}),
     })),
   ];
   // A rewind leaves subscriptions and holds in place.
@@ -569,7 +578,9 @@ function pullRequestWatchTasks(
 function threadWatchTasks(
   threadWatches:
     | ReadonlyArray<
-        Pick<ThreadWatch, "target"> & { readonly observed?: ThreadWatch["observed"] | undefined }
+        Pick<ThreadWatch, "target" | "background"> & {
+          readonly observed?: ThreadWatch["observed"] | undefined;
+        }
       >
     | undefined,
 ): Array<PendingBackgroundWorkTask> {
@@ -594,7 +605,7 @@ function threadWatchTasks(
             ? `Watching group ${watch.target.groupName}`
             : "Watching thread group",
       kind: "monitor" as const,
-      awaited: true as const,
+      ...(!watch.background && { awaited: true as const }),
       ...(watchedThreads.length > 0 ? { watchedThreads } : {}),
     };
   });

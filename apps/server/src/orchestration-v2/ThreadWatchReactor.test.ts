@@ -27,6 +27,9 @@ import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { HotbedCommands, layerNoop } from "../hotbed/HotbedCommands.ts";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { selectWatches } from "../mcp/toolkits/orchestrator/select.ts";
 import * as McpEventSubscriptions from "../mcp/McpEventSubscriptions.ts";
 import * as McpEventClient from "../mcp/McpEventClient.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
@@ -411,6 +414,101 @@ const eventClient = McpEventClient.layer.pipe(
 );
 
 it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
+  it.effect(
+    "keeps independent watches across a wake and recovers Hotbed completion after restart",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const project = yield* ensureProject;
+        const watcher = yield* createThread(project, "select", "Coordinator");
+        const worker = yield* createThread(project, "select-worker", "Worker");
+        let running = true;
+        const hotbed = Layer.effect(
+          HotbedCommands,
+          Effect.map(HotbedCommands, (service) =>
+            HotbedCommands.of({
+              ...service,
+              getThreadCommand: (threadId, commandId) => {
+                assert.equal(threadId, watcher);
+                if (commandId === "stop-during-lookup")
+                  return engine
+                    .dispatch({
+                      type: "thread.stop",
+                      commandId: CommandId.make(nextId("stop-during-lookup")),
+                      threadId,
+                    })
+                    .pipe(Effect.orDie, Effect.as({ id: commandId, state: "running" as const }));
+                return Effect.succeed(
+                  running
+                    ? { id: commandId, state: "running" as const }
+                    : { id: commandId, state: "failed" as const, exitCode: 7 },
+                );
+              },
+            }),
+          ),
+        ).pipe(Layer.provide(layerNoop));
+        const command = { source: "hotbed" as const, commandId: "build" };
+        const thread = { source: "thread" as const, threadId: worker, background: true };
+        const timer = {
+          source: "timer" as const,
+          at: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 })),
+        };
+        const layer = McpEventSubscriptions.layer.pipe(Layer.provide(hotbed));
+        const select = (params: Parameters<typeof selectWatches>[0]) =>
+          selectWatches(params).pipe(
+            Effect.provideService(McpInvocationContext, scopeFor(watcher)),
+            Effect.provide(layer),
+          );
+        yield* select({ add: [thread, timer, command] });
+        yield* select({ add: [command] });
+        const list = Effect.gen(function* () {
+          const result = yield* select({});
+          if (!("watching" in result)) return assert.fail("No watches returned");
+          return result.watching;
+        });
+        assert.lengthOf(yield* list, 3);
+        const pending = (yield* engine.getThreadShell(watcher))?.pendingBackgroundTasks ?? [];
+        assert.lengthOf(
+          pending.filter((t) => t.awaited),
+          2,
+        );
+        yield* select({ remove: [timer] });
+        running = false;
+        yield* TestClock.adjust("2 minutes");
+        const sweep = yield* McpEventSubscriptions.makeSweep.pipe(Effect.provide(layer));
+        yield* sweep();
+        yield* sweep();
+        const wakes = yield* monitorWakesFor(watcher);
+        assert.lengthOf(wakes, 1);
+        assert.include(wakes[0]!.text, '"exitCode":7');
+        assert.deepInclude(yield* list, {
+          ...thread,
+          stallAfterMinutes: undefined,
+        });
+        const immediate = yield* select({ add: [command, timer] });
+        assert.deepEqual(immediate, {
+          added: [
+            {
+              source: "hotbed",
+              result: {
+                watching: false,
+                ready: { commandId: "build", state: "failed", exitCode: 7 },
+              },
+            },
+            {
+              source: "timer",
+              result: { watching: false, ready: { state: "elapsed", at: timer.at } },
+            },
+          ],
+        });
+        assert.lengthOf(yield* list, 1);
+        yield* select({ remove: [thread] });
+        assert.deepEqual(yield* select({}), { watching: [] });
+        yield* startRunningTurn(watcher);
+        yield* select({ add: [{ ...command, commandId: "stop-during-lookup" }, thread] });
+        assert.deepEqual(yield* list, []);
+      }),
+  );
   it.effect("correlates concurrent event polls over one configured stdio process", () =>
     Effect.gen(function* () {
       const engine = yield* Orchestrator.OrchestratorV2;
@@ -475,6 +573,7 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
               },
             });
           assert.equal(headers.get("mcp-name"), params.name);
+          if (eventId === "offline") return new Response(null, { status: 503 });
           requests.push(params);
           const result = {
             events: eventId
@@ -603,6 +702,12 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
             .pipe(Effect.flip);
           assert.equal(stale._tag, "OrchestratorDispatchError");
           assert.lengthOf(yield* monitorWakesFor(source), 2);
+          yield* service.manage(source, { ...personal, once: false });
+          eventId = "offline";
+          yield* service.poll(source, (yield* watches(source))[0]!);
+          assert.lengthOf(yield* monitorWakesFor(source), 2);
+          yield* service.poll(source, (yield* watches(source))[0]!);
+          assert.lengthOf(yield* monitorWakesFor(source), 3);
           assert.lengthOf(yield* watches(source), 0);
         }).pipe(Effect.provide(layer), Effect.provideService(FetchHttpClient.Fetch, serve));
       }),
@@ -1023,7 +1128,9 @@ it.layer(layerTest)("ThreadWatchReactor and ThreadWatchService", (it) => {
         assert.include(wakesAfterRestart[1]!.text, "Recovered B");
 
         // Unwatch by groupId clears the group watch.
-        const unwatched = yield* watches.unwatch(scopeFor(coordinator), { groupId: group.id });
+        const unwatched = yield* watches.unwatch(scopeFor(coordinator, { threadGroups: false }), {
+          groupId: group.id,
+        });
         assert.equal(unwatched.removedCount, 1);
         assert.equal(unwatched.remainingCount, 0);
       }),

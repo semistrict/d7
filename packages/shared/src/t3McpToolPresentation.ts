@@ -277,6 +277,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
     "workflow-stop",
   ),
+  d7_select: tool(["Update", "Updating", "Updated", "watches"], "thread-wait"),
   t3_background_wait: tool(
     ["Update", "Updating", "Updated", "background waits"],
     "background-wait",

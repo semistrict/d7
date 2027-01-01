@@ -25,10 +25,7 @@ import {
   PullRequestReviewGuideRun,
 } from "@t3tools/contracts/pullRequestReviewGuide";
 import { SourceControlFailureReason } from "@t3tools/contracts/sourceControl";
-import {
-  PullRequestWatchUntil,
-  ThreadPullRequestLinkSource,
-} from "@t3tools/contracts/threadPullRequest";
+import { ThreadPullRequestLinkSource } from "@t3tools/contracts/threadPullRequest";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
@@ -65,8 +62,6 @@ const guideDependencies = [
   ...dependencies,
   PullRequestReviewGuideService.PullRequestReviewGuideService,
 ];
-
-const watchDependencies = [...dependencies, PullRequestWatchService.PullRequestWatchService];
 
 export const PullRequestTargetInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -352,25 +347,6 @@ export const UnlinkPullRequestsResult = Schema.Struct({
 });
 export type UnlinkPullRequestsResult = typeof UnlinkPullRequestsResult.Type;
 
-export const WatchPullRequestResult = Schema.Struct({
-  ...PullRequestIdentity,
-  watching: Schema.Boolean,
-  wasWatching: Schema.Boolean,
-  state: Schema.optional(
-    Schema.Literals(["merged", "closed"]).annotate({
-      description: "The PR already ended, so nothing was watched.",
-    }),
-  ),
-  checksState: Schema.optional(PullRequestChecksState),
-  snoozedUntil: Schema.optional(
-    Schema.String.annotate({
-      description: "The thread stays snoozed until this time, so it is not back in the inbox yet.",
-    }),
-  ),
-  next: Schema.optional(Schema.String),
-});
-export type WatchPullRequestResult = typeof WatchPullRequestResult.Type;
-
 export const alreadyEndedWatchNext = (state: "merged" | "closed") =>
   `This PR is already ${state}, so there is nothing to watch. Report that and end your turn.`;
 
@@ -494,50 +470,6 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
-
-const UnwatchPullRequestInput = Schema.Struct({
-  ...PullRequestTargetInput.fields,
-  number: BranchDefaultNumber,
-});
-
-const WatchPullRequestInput = Schema.Struct({
-  ...UnwatchPullRequestInput.fields,
-  until: Schema.optional(
-    PullRequestWatchUntil.annotate({
-      description:
-        'How long this thread stays working. Omit to keep the current value; a new watch starts at "checks". "checks": until checks finish, for a PR you hand to the user. "merged": until it merges, closes or is unwatched, when you act on it yourself, such as merging after approval.',
-    }),
-  ),
-});
-
-const WatchPullRequestTool = Tool.make("watch_pull_request", {
-  description:
-    "Watch an open PR for this thread, linking it if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews, conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. After this call, end your turn. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
-  parameters: WatchPullRequestInput,
-  success: WatchPullRequestResult,
-  failure: PullRequestToolError,
-  dependencies: watchDependencies,
-})
-  .annotate(Tool.Title, "Watch pull request")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
-
-const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
-  description: "Stop watching a PR. It stays linked.",
-  parameters: UnwatchPullRequestInput,
-  success: WatchPullRequestResult,
-  failure: PullRequestToolError,
-  dependencies: watchDependencies,
-})
-  .annotate(Tool.Title, "Stop watching pull request")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 
 const GuideTarget = Schema.Struct({
   url: PullRequestTargetInput.fields.url,
@@ -1072,8 +1004,6 @@ export const PullRequestsToolkit = Toolkit.make(
   UnlinkPullRequestTool,
   UnlinkPullRequestsTool,
   ListThreadPullRequestsTool,
-  WatchPullRequestTool,
-  UnwatchPullRequestTool,
   WritePullRequestGuidesTool,
   ReadPullRequestGuideTool,
   ReadPullRequestTool,
