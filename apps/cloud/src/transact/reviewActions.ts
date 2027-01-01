@@ -123,7 +123,7 @@ const WalkthroughStep = Schema.Struct({
 
 export const reviewActions = {
   request: action({
-    doc: "Opens a code review of base..head, by default this checkout's branch. Then delegate it as `guidance` says.",
+    doc: "Opens a code review of base..head, by default this checkout's branch. Then delegate it as its `guidance` says.",
     writes: true,
     legacy: { name: "d7_review_request", idempotent: false },
     input: {
@@ -137,9 +137,9 @@ export const reviewActions = {
       workstreamId: opt(note(Schema.String, "gets the deferred findings")),
       projectId: Optional,
     },
-    returns: "{ review: Review; defaultReviewer: object; guidance: string }",
+    returns: "Review & { defaultReviewer: object; guidance: string }",
     run: async (input, context) => {
-      const { org, caller, local, nameOf } = context;
+      const { org, caller, local, legacyNames } = context;
       const { watcher } = context.thread();
       const result = await org.requestCloudReview(
         {
@@ -161,10 +161,13 @@ export const reviewActions = {
         ...(options && Object.keys(options).length > 0 ? { options } : {}),
       };
       const { id } = result.review;
+      const calls = legacyNames
+        ? `call ${legacyNames["reviews.start"]}, ${legacyNames["reviews.findings"]}, and ${legacyNames["reviews.finish"]} with reviewId "${id}"`
+        : `record it in d7_transact on d7.reviews.get("${id}"): start(), then report(findings) and finish({ summary })`;
       return {
         ...result,
         review: withoutNumber(result.review),
-        guidance: `Delegate review ${id} via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(target)}). Instruct the reviewer to inspect read-only and call ${nameOf("reviews.start")}, ${nameOf("reviews.findings")}, and ${nameOf("reviews.finish")} with reviewId "${id}". Refer to this review by its id (${id}), never a #number. Limit to at most 4 review rounds.`,
+        guidance: `Delegate review ${id} via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(target)}). Instruct the reviewer to inspect read-only and ${calls}. Refer to this review by its id (${id}), never a #number. Limit to at most 4 review rounds.`,
       };
     },
   }),
@@ -211,7 +214,7 @@ export const reviewActions = {
     writes: true,
     legacy: { name: "d7_review_start" },
     input: { reviewId: ReviewId, subagent: reviewer.subagent },
-    returns: "{ review: Review; reviewer: { id: number } }",
+    returns: "Review & { reviewer: { id: number } }",
     run: async ({ reviewId, subagent }, context) =>
       reviewed(
         await context.org.startCloudReviewReviewer(
@@ -346,7 +349,7 @@ export const reviewActions = {
       markRead: opt(Flag),
       asUser: opt(Flag),
     },
-    returns: "{ review: Review; responses?: object[] }",
+    returns: "Review & { responses?: object[] }",
     run: async (input, context) => {
       const { reviewId, mode, body, verdict, comments, unreadOnly, markRead, asUser } = input;
       const { findingId, stepIndex, hunkId, path, line } = input;
@@ -400,7 +403,7 @@ export const reviewActions = {
       otherSummary: opt(text(4_000)),
       steps: opt(Schema.Array(WalkthroughStep)),
     },
-    returns: "{ reviewId?: string; walkthrough?: object | null; review?: Review }",
+    returns: "Review",
     run: async ({ reviewId, action: change, steps, ...summaries }, context) => {
       const { org } = context;
       const viewer = viewerOf(context);

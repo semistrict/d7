@@ -3093,15 +3093,11 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       unique.set(`${target.owner}:${target.machine}`, target);
     }
     if (unique.size === 0) return;
-    const queued = [...unique.values()].map(({ owner, machine }) => ({
-      owner,
-      machine,
-      generation: this.nextWatchSyncGeneration(owner, machine),
-    }));
+    // Counted only once saved: a number nothing is sent for would keep an older retry alive.
     this.inBackground(() =>
       Promise.allSettled(
-        queued.map(({ owner, machine, generation }) =>
-          this.notifyMachineWatches(owner, machine, generation),
+        [...unique.values()].map(({ owner, machine }) =>
+          this.notifyMachineWatches(owner, machine, this.nextWatchSyncGeneration(owner, machine)),
         ),
       ),
     );
@@ -5517,6 +5513,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       coordinatorThread,
       ...(source ? this.watches.status(id, source) : {}),
     };
+  }
+
+  /** An item by its id alone. A suggestion still counting down is only its author's to see. */
+  getWorkstreamItem(itemId: string, viewerUserId: string): WorkstreamItemRecord | null {
+    const row = this.ctx.storage.sql
+      .exec<WorkstreamItemRow>(
+        "SELECT * FROM org_workstream_items WHERE id = ? AND (filing_state = 'filed' OR author_user_id = ?)",
+        itemId,
+        viewerUserId,
+      )
+      .toArray()[0];
+    return row ? this.mapWorkstreamItemRow(row) : null;
   }
 
   async updateWorkstream(
@@ -12574,6 +12582,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     readonly environmentId: string;
     readonly ownerUserId: string;
     readonly threadId?: string | null;
+    /** Or an item in it. */
     readonly workstreamId?: string | null;
   }): Promise<{
     readonly access: ActiveMemberAccess;
@@ -12592,7 +12601,8 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const cleanWorkstreamId = input.workstreamId?.trim() || null;
     const cleanThreadId = input.threadId?.trim() || null;
     const hasWorkstream = cleanWorkstreamId
-      ? this.getWorkstreamRowSync(cleanWorkstreamId) !== null
+      ? this.getWorkstreamRowSync(cleanWorkstreamId) !== null ||
+        this.getWorkstreamItem(cleanWorkstreamId, cleanOwner) !== null
       : false;
     const linkedStatuses = cleanThreadId
       ? this.ctx.storage.sql
@@ -12711,7 +12721,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       `Summary: ${memory.summary}`,
       memory.archivedReason ? `Archive reason: ${memory.archivedReason}` : "",
       memory.archivedAt === null
-        ? `Read it with d7.memories.get({ memoryId: "${memory.id}" }) in d7_transact if it applies.`
+        ? `Read it with d7.memories.get("${memory.id}") in d7_transact if it applies.`
         : "",
     ]
       .filter(Boolean)
@@ -13576,7 +13586,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         actor,
         access.role,
         `D7 review ${filed.review.id}`,
-        `[D7 Review ${filed.review.id}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7.reviews.show({ reviewId: "${filed.review.id}" }) in d7_transact.`,
+        `[D7 Review ${filed.review.id}] ${who} clicked "${label}" on finding(s): ${ids}.${mutation.reason ? ` Note: ${mutation.reason}` : ""} Inspect with d7.reviews.get("${filed.review.id}") in d7_transact.`,
         `${filed.review.id}:triage:${Date.now()}`,
         viewer?.userLogin,
       );

@@ -22,11 +22,10 @@ export const transactTool: DockyardThreadTool = {
 All of it is saved together, or nothing if the function throws. So do the whole job in one call: look things up, decide in code, write, and return only the fields you need. To stop without saving, throw.
 
 async (d7) => {
-  const { items } = await d7.workstreams.get({ workstreamId: "ws_…" });
-  const stale = items.filter((item) => item.kind === "task" && item.status === "review");
-  for (const { id } of stale) {
-    await d7.tasks.act({ workstreamId: "ws_…", itemId: id, action: "complete" });
-  }
+  const workstream = await d7.workstreams.get("ws_…");
+  const stale = workstream.items.filter((item) => item.kind === "task" && item.status === "review");
+  for (const task of stale) await task.complete();
+  await workstream.addItem({ kind: "note", title: "Closed what was in review" });
   return stale.map(({ id, title }) => ({ id, title }));
 }
 
@@ -38,7 +37,7 @@ The d7 API is declared in the description of \`code\`. If you cannot see it, rea
       code: {
         type: "string",
         minLength: 1,
-        description: `One function, async (d7) => { … }, in JavaScript. Every method is async, takes one object and gives plain data; a refusal throws.\n\n${declaration}`,
+        description: `One function, async (d7) => { … }, in JavaScript. Calls return objects with their fields and with methods, which are async, act on the object and update its fields. A refusal throws. Wherever an id is asked, the object will do. Calls chain: await d7.tasks.get("wsi_…").complete().\n\n${declaration}`,
       },
     },
     required: ["code"],
@@ -116,7 +115,7 @@ function requestOf(
   const path = legacyPaths.get(name);
   if (path !== undefined) {
     const legacy = legacyInput(given, local);
-    return { work: { path, input: legacy.input, names: legacyNames }, caller, local: legacy.local };
+    return { work: { path, input: legacy.input, legacyNames }, caller, local: legacy.local };
   }
   if (actions.has(name)) return { work: { path: name, input: given }, caller, local };
   throw refusal(404, "Unknown D7 thread tool.");

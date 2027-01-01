@@ -72,7 +72,7 @@ export function buildIdleGuidancePrompt(input: {
       "",
       "This is only a recommendation, not a requirement:",
       "",
-      '- If a claimed task is finished, mark it done with `d7.tasks.act` in `d7_transact` (`action: "complete"`). If you are no longer working on it or want someone else to pick it up, release it the same way (`action: "release"`).',
+      '- If a claimed task is finished, mark it done in `d7_transact` with `d7.tasks.get("wsi_…").complete()`. If you are no longer working on it or want someone else to pick it up, `release()` it the same way.',
       "- If you were waiting on the user's go-ahead, offering next steps, or need a decision to continue, either proceed directly when the next step is clear, or call `ask_user_question` (it raises the question to the user and, if they don't reply before the timer expires, lets you call `record_question_assumption` to keep making progress or `keep_question_open` if you truly must wait).",
       "- If the work is still waiting on something external or nothing else is needed, briefly confirm where things stand and stop. Do not ask a filler question or invent extra work.",
     ].join("\n");
@@ -83,8 +83,8 @@ export function buildIdleGuidancePrompt(input: {
     "",
     "This is only a recommendation, not a requirement:",
     "",
-    '- If a claimed task is finished, mark it done with `d7.tasks.act` in `d7_transact` (`action: "complete"`).',
-    '- If you are no longer working on it or want someone else to pick it up, release it the same way (`action: "release"`).',
+    '- If a claimed task is finished, mark it done in `d7_transact` with `d7.tasks.get("wsi_…").complete()`.',
+    "- If you are no longer working on it or want someone else to pick it up, `release()` it the same way.",
     "- If it is genuinely still in progress or waiting on external work or review, leave it as is (or update its status) and stop without inventing extra work.",
   ].join("\n");
 }

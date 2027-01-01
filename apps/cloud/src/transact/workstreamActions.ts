@@ -264,7 +264,7 @@ export const workstreamActions = {
   }),
 
   merge: action({
-    doc: "Moves everything and everyone from workstreamIds into the one that stays and removes them. Permanent, and everyone in any of them can then open all the threads: only what the user names or confirms.",
+    doc: "Moves everything and everyone from the others into the one that stays and removes the others. Permanent, and everyone in any of them can then open all the threads: only what the user names or confirms.",
     writes: true,
     input: { intoWorkstreamId: Id, workstreamIds: filledList(Id, 20) },
     returns: "WorkstreamDetail",

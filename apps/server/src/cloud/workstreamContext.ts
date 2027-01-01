@@ -448,7 +448,7 @@ function buildPersistentAgentsContext(
         `You are the persistent-agent coordinator for **${title}** (\`@${slug}\`, workstreamId: \`${workstreamId}\`, ${scopePart}).`,
         `Role: ${description}`,
         "Other threads across all projects in this organization see this workstream in their startup prompt and file tasks in it for related issues, bugs, or requests (or contact you via `t3_thread_send`).",
-        'Keep durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7.items.add` / `d7.items.update` in `d7_transact`, with `kind: "note"`) so they survive compactions, restarts, and takeovers.',
+        'Keep durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (in `d7_transact`, `addItem({ kind: "note", … })` on the workstream and `update` on the note) so they survive compactions, restarts, and takeovers.',
         "</your_persistent_identity>",
       ].join("\n"),
     );
@@ -490,7 +490,7 @@ function buildPersistentAgentsContext(
       );
     }
     const intro =
-      'These persistent-agent workstreams are available across projects in this Dockyard 7 organization. Each has an associated coordinator that acts as the persistent agent for its domain. When you encounter a bug, issue, follow-up, or request related to one of these domains or projects, file a task in that workstream with `d7_transact`, using `d7.tasks.suggest` (with `workstreamId` and `autoFileAfterMs: 0`) or `d7.items.add` (`kind: "task"`, `workstreamId`). Filing a task keeps the work tracked and wakes or starts an active/auto-startable coordinator (stopped coordinators queue tasks until started). When a coordinator thread is active and direct follow-up is needed, you can also contact it with `t3_thread_send` (or inspect the workstream with `d7.workstreams.get`).';
+      'These persistent-agent workstreams are available across projects in this Dockyard 7 organization. Each has an associated coordinator that acts as the persistent agent for its domain. When you encounter a bug, issue, follow-up, or request related to one of these domains or projects, file a task in `d7_transact` on `d7.workstreams.get("ws_…")`, with `suggestTask({ …, autoFileAfterMs: 0 })` or `addItem({ kind: "task", … })`. Filing a task keeps the work tracked and wakes or starts an active/auto-startable coordinator (stopped coordinators queue tasks until started). When a coordinator thread is active and direct follow-up is needed, you can also contact it with `t3_thread_send` (or inspect the workstream with `d7.workstreams.get`).';
     sections.push(`<persistent_agents>\n${intro}\n\n${lines.join("\n")}\n</persistent_agents>`);
   }
 

@@ -588,7 +588,7 @@ describe("authenticateMachineSession", () => {
       },
       routingByOrg: {
         gh_user_349160: {
-          workstreamIds: ["ws_personal_l1"],
+          workstreamIds: ["ws_personal_l1", "wsi_personal"],
           activeThreadIds: ["thr_personal_falsim", "thr_leaked_both"],
           isPersonal: true,
           forgeLogin: "semistrict",
@@ -738,18 +738,24 @@ describe("authenticateMachineSession", () => {
         }),
         env,
       );
-    const named = await transact(
-      'async (d7) => d7.items.add({ workstreamId: "ws_personal_l1", kind: "note", title: "N" })',
-    );
-    expect(named?.orgId).toBe("gh_user_349160");
-    // A new workstream goes by the project, also when its text or the code names one elsewhere.
+    for (const code of [
+      'async (d7) => d7.workstreams.get("ws_personal_l1").addItem({ kind: "note", title: "N" })',
+      'async (d7) => d7.tasks.get("wsi_personal").complete()',
+    ]) {
+      expect((await transact(code))?.orgId, code).toBe("gh_user_349160");
+    }
+    // What is new goes by the project, also when its text or the code names a workstream elsewhere.
     for (const code of [
       "async (d7) => d7.workstreams.list()",
       'async (d7) => d7.workstreams.create({ title: "N", goal: "It\'s after ws_personal_l1." })',
       "// After ws_personal_l1\nasync (d7) => d7.workstreams.create({ title: 'N' })",
       `async (d7) => {
-        const { workstream } = await d7.workstreams.get({ workstreamId: "ws_personal_l1" });
-        return \`Made \${(await d7.workstreams.create({ title: workstream.title })).id}\`;
+        const { title } = await d7.workstreams.get("ws_personal_l1");
+        return \`Made \${(await d7.workstreams.create({ title })).id}\`;
+      }`,
+      `async (d7) => {
+        const source = "ws_personal_l1";
+        await d7.memories.add({ slug: "s", summary: "From " + source, body: "b" });
       }`,
     ]) {
       expect((await transact(code))?.orgId, code).toBe("gh_org_langchain");
@@ -1311,6 +1317,27 @@ describe("authenticateMachineSession", () => {
         ambiguousLinksEnv,
       ),
     ).toBeNull();
+    // The same as a tool: one of those that d7_transact replaced, and code.
+    for (const [name, args] of [
+      ["d7_add_memory", { slug: "s", summary: "s", body: "b" }],
+      ["d7_transact", { code: "```js\nasync (d7) => d7.memories.add({ slug: 's' })\n```" }],
+    ] as const) {
+      expect(
+        await authenticateMachineSession(
+          new Request("https://d7.example/api/dockyard/thread-tools", {
+            method: "POST",
+            headers: {
+              ...baseHeaders,
+              "X-D7-Thread-Id": "thr_dual_active",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ name, arguments: args }),
+          }),
+          ambiguousLinksEnv,
+        ),
+        name,
+      ).toBeNull();
+    }
 
     // 13. All MachineDO binding RPCs failing fails closed on implicit writes instead of falling
     // back to the browser activeOrgId.

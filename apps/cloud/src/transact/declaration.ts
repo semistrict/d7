@@ -1,7 +1,8 @@
 import * as Schema from "effect/Schema";
 
 import type { Action } from "./action.ts";
-import { api } from "./api.ts";
+import { actions } from "./api.ts";
+import { collections, kinds, type Method } from "./objects.ts";
 
 interface JsonSchema {
   readonly type?: string | ReadonlyArray<string>;
@@ -112,72 +113,124 @@ function objectText({ properties = {}, required = [] }: JsonSchema, named: Named
   return `{ ${fields.join("; ")} }`;
 }
 
-function methodText(name: string, action: Action, named: NamedTypes): string {
-  const schema = inputJsonSchema(action);
-  const input =
-    Object.keys(schema.properties ?? {}).length === 0
-      ? ""
-      : `input${schema.required?.length ? "" : "?"}: ${objectText(schema, named)}`;
-  return `  // ${action.doc}\n  ${name}(${input}): Promise<${action.returns}>;`;
+function methodText(
+  name: string,
+  method: Method,
+  named: NamedTypes,
+  self: Readonly<Record<string, string>> = {},
+): string {
+  const action = actions.get(method.action)!;
+  const { properties = {}, required = [] } = inputJsonSchema(action);
+  const args = method.args ?? [];
+  const taken = [method.self ?? self, method.fixed ?? {}].flatMap(Object.keys);
+  const left = (method.options ?? Object.keys(properties)).filter(
+    (field) => !taken.includes(field) && !args.some((argument) => argument.field === field),
+  );
+  const given = args.map(
+    ({ field, name: label = field, type }) =>
+      `${label}: ${type ?? typeText(properties[field]!, named)}`,
+  );
+  if (left.length > 0) {
+    const options = Object.fromEntries(left.map((field) => [field, properties[field]!]));
+    given.push(
+      `options${left.some((field) => required.includes(field)) ? "" : "?"}: ${objectText({ properties: options, required }, named)}`,
+    );
+  }
+  const doc = method.doc ?? action.doc;
+  return `${doc ? `  // ${doc}\n` : ""}  ${name}(${given.join(", ")}): Promise<${method.returns ?? action.returns}>;`;
 }
 
-/** What methods return, less the fields no one filters or reports by. */
-const WORKSTREAM_RECORDS = `type Workstream = { id: string; title: string; goal: string; status: WorkstreamStatus; projectRepos?: string[]; participantUserIds: string[]; participantTeamIds: string[]; taskCount: number; doneTaskCount: number; readyTaskCount: number; failingCheckCount: number; threadCount: number; coordinator?: { threadId: string | null; ownerDisplayName: string | null } | null; persistentAgent?: { slug: string; description: string } | null; createdAt: number /* epoch ms, like all times */; updatedAt: number };
-type Item = { id: string; workstreamId: string; kind: "task" | "check" | "note"; title: string; body: string; status: TaskStatus | CheckStatus | null; priority?: Priority | null; tags?: string[]; projectRepos?: string[]; prompt?: string | null; filingState?: "pending" /* a suggestion counting down */ | "filed"; schedule?: { state: "none" | "waiting" | "scheduled" | "ready" | "paused"; dueAt: number | null; dependsOnTaskId: string | null; snoozedUntil: number | null } | null; claim?: { userId: string; displayName: string; linkedThreadId: string | null } | null; links?: { relation: "blocks" | "blocked_by" | "related" | "mentions" | "mentioned_by"; taskId: string; title: string; done: boolean }[]; author: { userId: string; displayName: string }; outcomeSummary?: string | null; completedAt?: number | null; createdAt: number; updatedAt: number };
-type Thread = { threadId: string; title: string; branch: string | null; ownerDisplayName?: string | null; report?: { status: "working" | "needs-user" | "idle" | "failed" | "settled" | "archived" | "moved" | "deleted"; finishedAt: number | null; recap: { done: string | null; next: string | null; blocked: string | null; needsUser: string | null } | null; pullRequests: { url: string; title: string | null; state: "open" | "closed" | "merged" | null; isDraft: boolean; checks: "passing" | "failing" | "pending" | null; review: string | null }[] } | null };
-type WorkstreamDetail = { workstream: Workstream; items: Item[]; threads: Thread[] };`;
+interface Section {
+  /** The kind of object in the collection. */
+  readonly kind?: string;
+  /** Its fields, less those no one filters or reports by. */
+  readonly fields?: string;
+  /** Other types the section uses. */
+  readonly types?: string;
+  /**
+   * Only named in the tool, so agents read how it is called first. The tool stays in a thread's
+   * context from the first use on, and most uses are of workstreams.
+   */
+  readonly readFirst?: true;
+}
 
-/**
- * Namespaces whose methods are only named in the tool, with what they return. The tool stays in a
- * thread's context from the first use on, and most uses are of workstreams.
- */
-const READ_FIRST: Readonly<Record<string, string>> = {
-  projects: `type Project = { id: string; title: string; description: string; repoFullName: string | null; remoteUrl: string | null; defaultBranch: string | null; archivedAt: number | null; checkouts: object[] };`,
-  memories: `type Memory = { id: string; slug: string; summary: string; body: string; rationale: string; scope: MemoryScope; projectId: string | null; targetUserId: string | null; whenFiles: string[]; archivedAt: number | null };`,
-  reviews: `type Review = { id: string; title: string; state: string; repo?: string; branch?: string; base?: string; head?: string; workstreamId?: string; counts: { important: number; preExisting: number; nits: number; open: number; accepted: number }; reviewers: { id: number; model?: string; state: string; summary?: string }[]; findings: { id: number; title: string; summary?: string; failureScenario?: string; severity: "important" | "pre_existing" | "nit"; verdict?: string; decision: "open" | "accepted" | "dismissed" | "wont_fix" | "deferred" | "fixed" | "invalid"; locations: { path: string; startLine?: number; endLine?: number; excerpt?: string }[] }[] };
-type Reviewed = { review: Review; warning?: string };`,
+const SECTIONS: Readonly<Record<string, Section>> = {
+  workstreams: {
+    kind: "workstream",
+    fields: `id: string; title: string; goal: string; status: WorkstreamStatus; projectRepos?: string[]; participantUserIds: string[]; participantTeamIds: string[]; taskCount: number; doneTaskCount: number; readyTaskCount: number; failingCheckCount: number; threadCount: number; coordinator?: { threadId: string | null; ownerDisplayName: string | null } | null; persistentAgent?: { slug: string; description: string } | null; createdAt: number /* epoch ms, like all times */; updatedAt: number;`,
+    types: `type WorkstreamDetail = Workstream & { items: Item[]; threads: Thread[] };
+type Thread = { threadId: string; title: string; branch: string | null; ownerDisplayName?: string | null; report?: { status: "working" | "needs-user" | "idle" | "failed" | "settled" | "archived" | "moved" | "deleted"; finishedAt: number | null; recap: { done: string | null; next: string | null; blocked: string | null; needsUser: string | null } | null; pullRequests: { url: string; title: string | null; state: "open" | "closed" | "merged" | null; isDraft: boolean; checks: "passing" | "failing" | "pending" | null; review: string | null }[] } | null };`,
+  },
+  tasks: {
+    kind: "item",
+    fields: `id: string; workstreamId: string; kind: "task" | "check" | "note"; title: string; body: string; status: TaskStatus | CheckStatus | null; priority?: Priority | null; tags?: string[]; projectRepos?: string[]; prompt?: string | null; filingState?: "pending" /* a suggestion counting down */ | "filed"; schedule?: { state: "none" | "waiting" | "scheduled" | "ready" | "paused"; dueAt: number | null; dependsOnTaskId: string | null; snoozedUntil: number | null } | null; claimedBy?: { userId: string; displayName: string; linkedThreadId: string | null } | null; links?: { relation: "blocks" | "blocked_by" | "related" | "mentions" | "mentioned_by"; taskId: string; title: string; done: boolean }[]; author: { userId: string; displayName: string }; outcomeSummary?: string | null; completedAt?: number | null; createdAt: number; updatedAt: number;`,
+  },
+  members: {},
+  projects: {
+    kind: "project",
+    readFirst: true,
+    fields: `id: string; title: string; description: string; repoFullName: string | null; remoteUrl: string | null; defaultBranch: string | null; archivedAt: number | null; checkouts: object[];`,
+  },
+  memories: {
+    kind: "memory",
+    readFirst: true,
+    fields: `id: string; slug: string; summary: string; body: string; rationale: string; scope: MemoryScope; projectId: string | null; targetUserId: string | null; whenFiles: string[]; archivedAt: number | null;`,
+  },
+  reviews: {
+    kind: "review",
+    readFirst: true,
+    fields: `id: string; title: string; state: string; repo?: string; branch?: string; base?: string; head?: string; workstreamId?: string; counts: { important: number; preExisting: number; nits: number; open: number; accepted: number }; reviewers: { id: number; model?: string; state: string; summary?: string }[]; findings: Finding[];`,
+    types: `type Finding = { id: number; title: string; summary?: string; failureScenario?: string; severity: "important" | "pre_existing" | "nit"; verdict?: string; decision: "open" | "accepted" | "dismissed" | "wont_fix" | "deferred" | "fixed" | "invalid"; locations: { path: string; startLine?: number; endLine?: number; excerpt?: string }[] };
+type Reviewed = Review & { warning?: string };`,
+  },
 };
 
-const typesText = (named: NamedTypes) =>
-  [...named].map(([name, type]) => `type ${name} = ${type};\n`).join("");
-
 const shared: NamedTypes = new Map();
-const namespaces = Object.entries(api).map(([namespace, methods]) => {
-  const records = READ_FIRST[namespace];
-  const named: NamedTypes = records === undefined ? shared : new Map();
-  const signatures = Object.fromEntries(
-    Object.entries(methods).flatMap(([name, action]) =>
-      action.hidden ? [] : [[name, methodText(name, action, named)]],
-    ),
-  );
-  return { namespace, signatures, ownTypes: records && `${typesText(named)}${records}` };
+const sections = Object.entries(collections).map(([name, methods]) => {
+  const { kind: kindName, fields, types, readFirst } = SECTIONS[name]!;
+  const kind = kindName === undefined ? undefined : kinds[kindName];
+  const named: NamedTypes = readFirst ? new Map() : shared;
+  const signatures = (of: Readonly<Record<string, Method>>) =>
+    Object.entries(of).map(([key, method]) => methodText(key, method, named, kind?.self));
+  const objects = [
+    ...(kind
+      ? [`interface ${kind.type} {\n  ${fields}\n${signatures(kind.methods).join("\n")}\n}`]
+      : []),
+    ...(types === undefined ? [] : [types]),
+  ];
+  const collection = `${name}: {\n${Object.entries(methods)
+    .map(([key, method]) => methodText(key, method, named))
+    .join("\n")}\n};`;
+  const names = `${name}: { ${Object.keys(methods).join(", ")} };${
+    kind ? ` // ${kind.type}: ${Object.keys(kind.methods).join(", ")}` : ""
+  }`;
+  return { name, objects, collection, names, named, readFirst: readFirst === true };
 });
-const types = `${typesText(shared)}${WORKSTREAM_RECORDS}`;
+const typesText = (named: NamedTypes) =>
+  [...named].map(([name, type]) => `type ${name} = ${type};`);
 
-/** The declaration in parts, which code reads as `d7.api`, by namespace and method. */
-export const declarationParts = {
-  types,
+const listed = sections.filter(({ readFirst }) => !readFirst);
+const namedOnly = sections.filter(({ readFirst }) => readFirst);
+
+/** The declaration in parts, which code reads as `d7.api`: one for each collection. */
+export const declarationParts: Readonly<Record<string, string>> = {
+  types: typesText(shared).join("\n"),
   ...Object.fromEntries(
-    namespaces.map(({ namespace, signatures, ownTypes }) => [
-      namespace,
-      ownTypes === undefined ? signatures : { types: ownTypes, ...signatures },
+    sections.map(({ name, objects, collection, named, readFirst }) => [
+      name,
+      [...(readFirst ? typesText(named) : []), ...objects, collection].join("\n"),
     ]),
   ),
 };
 
 /** The API as TypeScript, generated from the schemas its calls are checked with. */
-export const declaration = `${types}
-declare const d7: {
-me: { userId: string; login: string; threadId: string | null; environmentId: string | null };
-${namespaces
-  .flatMap(({ namespace, signatures, ownTypes }) =>
-    ownTypes === undefined ? [`${namespace}: {\n${Object.values(signatures).join("\n")}\n};`] : [],
-  )
-  .join("\n")}
-// Return d7.api.<name> to read how these are called:
-${namespaces
-  .flatMap(({ namespace, signatures, ownTypes }) =>
-    ownTypes === undefined ? [] : [`${namespace}: { ${Object.keys(signatures).join(", ")} };`],
-  )
-  .join("\n")}
-};`;
+export const declaration = [
+  ...typesText(shared),
+  ...listed.flatMap(({ objects }) => objects),
+  "declare const d7: {",
+  "me: { userId: string; login: string; threadId: string | null; environmentId: string | null };",
+  ...listed.map(({ collection }) => collection),
+  "// Return d7.api.<name> to read how these are called:",
+  ...namedOnly.map(({ names }) => names),
+  "};",
+].join("\n");

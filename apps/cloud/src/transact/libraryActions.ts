@@ -71,7 +71,7 @@ export const projectActions = {
       remoteUrl: opt(Schema.String),
       defaultBranch: opt(Schema.String),
     },
-    returns: "{ project: Project; created: boolean }",
+    returns: "Project & { created: boolean }",
     run: (input, { org, caller }) =>
       org.createCloudProject(defined(input), { userId: caller.userId }),
   }),
@@ -130,7 +130,7 @@ export const memoryActions = {
       memoryId: note(Id, "id or slug"),
       projectId: opt(note(Schema.String, "tells equal slugs apart")),
     },
-    returns: "{ memory: Memory; revisions: object[] }",
+    returns: "Memory & { revisions: object[] }",
     run: async ({ memoryId, projectId }, { org, caller }) =>
       found(
         await org.getCloudMemoryDetail(memoryId, {

@@ -4,8 +4,8 @@ import { reviewActions } from "./reviewActions.ts";
 import { itemActions, taskActions } from "./taskActions.ts";
 import { threadActions, workstreamActions } from "./workstreamActions.ts";
 
-/** Everything an agent can do in Dockyard 7, as `d7.<namespace>.<name>(input)`. */
-export const api: Readonly<Record<string, Readonly<Record<string, Action>>>> = {
+/** Everything that can be done in Dockyard 7. Agents' code reaches it through `objects.ts`. */
+const api: Readonly<Record<string, Readonly<Record<string, Action>>>> = {
   workstreams: workstreamActions,
   threads: threadActions,
   items: itemActions,

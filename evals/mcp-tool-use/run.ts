@@ -87,6 +87,7 @@ import { sidePanelsNote } from "../../apps/server/src/sidePanels/threadSidePanel
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { actions as cloudActions } from "../../apps/cloud/src/transact/api.ts";
+import { connectSource } from "../../apps/cloud/src/transact/objects.ts";
 import { transactTool } from "../../apps/cloud/src/transact/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -3411,29 +3412,55 @@ export const executeCodex = async (
   return valueText(context.__output.join("\n"));
 };
 
+const ID_PREFIXES: Readonly<Record<string, string>> = {
+  workstreams: "ws_",
+  items: "wsi_",
+  tasks: "wsi_",
+  projects: "prj_",
+  memories: "mem_",
+  reviews: "rev_",
+};
+
+/** What the cloud answers where a case has no mock: nothing to list, or what the call is about. */
+function cloudStandIn(mocks: Readonly<Record<string, unknown>>, path: string, input: unknown) {
+  const [namespace = "", name = ""] = path.split(".");
+  if (name === "list" || name === "catchUp") return [];
+  const prefix = ID_PREFIXES[namespace] ?? "";
+  const given = Object.values(input as Readonly<Record<string, unknown>>).find(
+    (value) => typeof value === "string" && value.startsWith(prefix),
+  );
+  const listed = mocks[`d7.${namespace}.list`];
+  const known = Array.isArray(listed) ? listed.find(({ id }) => id === given) : undefined;
+  return {
+    id: given ?? `${prefix}new`,
+    ...(namespace === "workstreams" ? { items: [], threads: [] } : {}),
+    ...known,
+  };
+}
+
 /**
- * Runs the code of a `d7_transact` call on the case's mocks, which name methods as the code does:
- * `d7.workstreams.list`. Each method the code calls is graded as a call of its own. The cloud-tools
+ * Runs the code of a `d7_transact` call on the case's mocks. They go by the action a method calls,
+ * and so does grading: `workstream.linkThreads(…)` is a call of `d7.threads.link`. The cloud-tools
  * eval runs such code on the real cloud.
  */
 const transact = async (sample: Sample, code: string): Promise<Record<string, unknown>> => {
-  const methods = [...cloudActions.keys()].map((path) => `d7.${path}`);
+  const mocks = sample.testCase.setup.mocks ?? {};
   const output = await executeCodex(
-    `const d7 = { me: { userId: "u_user", login: "user", threadId: "thread-1", environmentId: null } };
-    for (const { name } of ALL_TOOLS) {
-      const [, namespace, method] = name.split(".");
-      (d7[namespace] ??= {})[method] = tools[name];
-    }
+    `${connectSource}
+    const me = { userId: "u_user", login: "user", threadId: "thread-1", environmentId: null };
+    const d7 = connect((path, input) => tools["d7." + path](input), { me, api: {} });
     try {
       text({ result: (await (${code.trim().replace(/;$/, "")}\n)(d7)) ?? null });
     } catch (error) {
       text({ error: String(error) });
     }`,
-    methods.map((name) => ({ name, description: "" })),
+    [...cloudActions.keys()].map((path) => ({ name: `d7.${path}`, description: "" })),
     async (name, input) => {
       sample.cloudCalls.push({ tool: name, input });
-      const mock = nextMock(sample, name, sample.testCase.setup.mocks?.[name], input);
-      return mock ?? (/\.(?:list|catchUp)$/.test(name) ? [] : { id: "new" });
+      return (
+        nextMock(sample, name, mocks[name], input) ??
+        cloudStandIn(mocks, name.replace(/^d7\./, ""), input)
+      );
     },
   ).catch((error: unknown) => JSON.stringify({ error: String(error) }));
   return Option.getOrElse(decodeJson(output), () => ({ error: output })) as Record<string, unknown>;

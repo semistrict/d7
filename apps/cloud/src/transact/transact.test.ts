@@ -15,6 +15,7 @@ import {
 import type { ActionCaller } from "./action.ts";
 import { actions } from "./api.ts";
 import { inputJsonSchema } from "./declaration.ts";
+import { kinds } from "./objects.ts";
 import { callThreadTool, legacyCatalog, transactTool } from "./tools.ts";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
@@ -31,9 +32,9 @@ vi.mock("cloudflare:workers", () => ({
 
 const { OrgDO } = await import("../durable-objects/org-do.ts");
 
-async function createOrg() {
+async function createOrg(env: Partial<AppEnv> = {}) {
   const state = createDurableObjectState();
-  const org = new OrgDO(state, { LOADER: createWorkerLoader() } as AppEnv);
+  const org = new OrgDO(state, { LOADER: createWorkerLoader(), ...env } as AppEnv);
   await state.ready();
   await org.ensureOrg({ orgId: "org_1", slug: "acme", name: "Acme", isPersonal: false });
   for (const login of ["alice", "bob"]) {
@@ -62,7 +63,14 @@ async function createOrg() {
   };
   const titles = async () =>
     (await org.getWorkstream(workstream.id))?.items.map(({ title }) => title).toSorted();
-  return { org, run, titles, id: workstream.id, wakeDue: () => state.alarmAt() !== null };
+  return {
+    org,
+    run,
+    titles,
+    id: workstream.id,
+    wakeDue: () => state.alarmAt() !== null,
+    settled: () => state.background(),
+  };
 }
 
 describe("transactional code", () => {
@@ -72,15 +80,15 @@ describe("transactional code", () => {
       const [workstream] = await d7.workstreams.list();
       const tasks = [];
       for (const title of ["Build", "Ship"]) {
-        tasks.push(await d7.items.add({ workstreamId: workstream.id, kind: "task", title }));
+        tasks.push(await workstream.addItem({ kind: "task", title }));
       }
-      await d7.tasks.link({ taskId: tasks[0].id, otherTaskId: tasks[1].id, relation: "blocks" });
-      await d7.tasks.act({ workstreamId: workstream.id, itemId: tasks[0].id, action: "claim" });
+      await tasks[0].linkTo(tasks[1], "blocks");
+      await tasks[0].claim();
       console.log("added", tasks.length);
-      const { items } = await d7.workstreams.get({ workstreamId: workstream.id });
+      const { items } = await d7.workstreams.get(workstream);
       return {
         me: d7.me.login,
-        claimed: items.filter((item) => item.claim?.linkedThreadId === d7.me.threadId).length,
+        claimed: items.filter((item) => item.claimedBy?.linkedThreadId === d7.me.threadId).length,
         blocked: items.filter((item) => item.links?.some((l) => l.relation === "blocked_by")).length,
       };
     }`);
@@ -92,9 +100,91 @@ describe("transactional code", () => {
     expect(id).toMatch(/^ws_/);
   });
 
+  it("gives objects that keep up with their methods, and lets calls be chained", async () => {
+    const { org, run, titles, id } = await createOrg();
+    const reply = await run(`async (d7) => {
+      const added = d7.workstreams.get("${id}").addItem({ kind: "task", title: "Draft" });
+      const task = await d7.tasks.get((await added).id);
+      await task.update({ title: "Build", tags: ["new"] });
+      await task.claim();
+      const claimedBy = task.claimedBy.displayName;
+      const done = await d7.tasks.get(task).complete({ outcomeSummary: "Built" });
+      const other = await d7.workstreams.create({ title: "Other", linkCurrentThread: false });
+      const { movedItems } = await d7.workstreams.get("${id}").moveItems([task], other);
+      return {
+        claimedBy,
+        status: done.status,
+        activated: done.activatedTasks.length,
+        moved: movedItems[0].workstreamId === other.id,
+        titles: await d7.tasks.list({ status: "all", workstreamId: other })
+          .map(({ title, workstreamTitle }) => [title, workstreamTitle]),
+        fields: Object.keys(JSON.parse(JSON.stringify(task))).includes("update"),
+      };
+    }`);
+    expect(reply.body).toEqual({
+      result: {
+        claimedBy: "Alice",
+        status: "done",
+        activated: 0,
+        moved: true,
+        titles: [["Build", "Other"]],
+        fields: false,
+      },
+    });
+    expect(await titles()).toEqual([]);
+    const at = { environmentId: "env-1", ownerUserId: "u_alice" };
+    const [task] = (await org.listOrgTasks("u_alice", { status: "all" })).tasks;
+    for (const [workstreamId, known] of [
+      [task!.item.id, true],
+      ["wsi_none", false],
+    ] as const) {
+      const routing = await org.getMachineRoutingContext({ ...at, workstreamId });
+      expect(routing?.hasWorkstream, workstreamId).toBe(known);
+    }
+
+    for (const [code, problem] of [
+      [
+        "d7.workstreams.lst()",
+        "d7.workstreams has no lst. It has list, get, create, catchUp (line 1).",
+      ],
+      ["d7.threads.link()", "d7 has no threads. It has api, me, workstreams"],
+      [`d7.workstreams.get("${id}").close()`, "close is not a method of what was returned."],
+      [`d7.workstreams.get("${id}").update("Title")`, "workstream.update: its options go in one"],
+      ['d7.tasks.get("wsi_none").complete()', "d7.tasks.get: Workstream item not found"],
+      ["d7.workstreams.list().length > 0", "A call has to be awaited before its result is used"],
+      ["({ all: d7.workstreams.list() })", "A call has to be awaited before its result is used"],
+    ]) {
+      expect((await run(`async (d7) => ${code}`)).body.error, code).toContain(problem);
+    }
+  });
+
+  it("gives each kind of object its methods, which no field of it hides", async () => {
+    const { run, id } = await createOrg();
+    const reply = await run(`async (d7) => {
+      const workstream = await d7.workstreams.get("${id}");
+      const made = {
+        workstream,
+        item: await workstream.addItem({ kind: "task", title: "T" }),
+        memory: await d7.memories.add({ slug: "s", summary: "s", body: "b" }),
+        project: await d7.projects.create({ title: "P" }),
+        review: await d7.reviews.get(await d7.reviews.request({ title: "R", repo: "acme/app" })),
+      };
+      return Object.fromEntries(Object.entries(made).map(([name, object]) => [
+        name,
+        Object.getOwnPropertyNames(Object.getPrototypeOf(object))
+          .filter((key) => typeof object[key] === "function"),
+      ]));
+    }`);
+    expect(reply.body).toEqual({
+      result: Object.fromEntries(
+        Object.entries(kinds).map(([name, { methods }]) => [name, Object.keys(methods)]),
+      ),
+    });
+  });
+
   it("saves nothing when the code throws, a method refuses, or a call nobody awaited fails", async () => {
     const { run, titles, id } = await createOrg();
-    const add = `await d7.items.add({ workstreamId: "${id}", kind: "task", title: "Half" });`;
+    const add = `await d7.workstreams.get("${id}").addItem({ kind: "task", title: "Half" });`;
     expect(
       await run(`async (d7) => {
         ${add}
@@ -106,10 +196,10 @@ describe("transactional code", () => {
     });
     const refused = await run(`async (d7) => {
       ${add}
-      await d7.items.update({ workstreamId: "${id}", itemId: "wsi_none", title: "Gone" });
+      await d7.tasks.get("wsi_none");
     }`);
-    expect(refused.body.error).toContain("d7.items.update: Workstream item not found");
-    const gone = `d7.items.delete({ workstreamId: "${id}", itemId: "wsi_none" })`;
+    expect(refused.body.error).toContain("d7.tasks.get: Workstream item not found");
+    const gone = `d7.tasks.get("wsi_none").delete()`;
     for (const floating of [
       // Last, before another call, and in helpers that go on after the function has returned.
       `${add} ${gone};`,
@@ -118,7 +208,7 @@ describe("transactional code", () => {
       `[1].forEach(async () => { ${add} ${add} await ${gone}; });`,
     ]) {
       const reply = await run(`async (d7) => { ${floating} return "done"; }`);
-      expect(reply.body.error, floating).toContain("d7.items.delete: Workstream item not found");
+      expect(reply.body.error, floating).toContain("d7.tasks.get: Workstream item not found");
     }
     expect(await titles()).toEqual([]);
   });
@@ -126,7 +216,8 @@ describe("transactional code", () => {
   it("keeps the other writes when the code handles a refusal, also of calls made at once", async () => {
     const { run, titles, id } = await createOrg();
     const reply = await run(`async (d7) => {
-      const add = (title) => d7.items.add({ workstreamId: "${id}", kind: "task", title });
+      const workstream = await d7.workstreams.get("${id}");
+      const add = (title) => workstream.addItem({ kind: "task", title });
       const results = await Promise.allSettled([add("One"), add(""), add("Two")]);
       const early = add("");
       await add("Three");
@@ -142,7 +233,7 @@ describe("transactional code", () => {
     const from = await org.createWorkstream({ title: "From", createdByUserId: "u_alice" });
     const context = { threads: [{ threadId: "thr_a", title: "Known" }] };
     await run(
-      `async (d7) => d7.threads.link({ workstreamId: "${from.id}", threadIds: ["thr_a"] })`,
+      `async (d7) => d7.workstreams.get("${from.id}").linkThreads({ threadIds: ["thr_a"] })`,
       {
         context,
       },
@@ -156,7 +247,7 @@ describe("transactional code", () => {
     const reply = await run(
       `async (d7) => {
         try {
-          await d7.threads.link({ workstreamId: "${id}", threadIds: ["thr_a", "thr_none"], move: true });
+          await d7.workstreams.get("${id}").linkThreads({ threadIds: ["thr_a", "thr_none"], move: true });
         } catch (error) { return error.message; }
       }`,
       { context },
@@ -173,9 +264,8 @@ describe("transactional code", () => {
     await org.setWorkstreamWatch(id, thread, true);
     // The teammate's event takes the number of the one that is undone.
     await run(`async (d7) => {
-      await d7.items.add({ workstreamId: "${id}", kind: "note", title: "Undone" });
-      await d7.workstreams.get({ workstreamId: "${id}" });
-      await d7.workstreams.events({ workstreamId: "${id}" });
+      await d7.workstreams.get("${id}").addItem({ kind: "note", title: "Undone" });
+      await d7.workstreams.get("${id}").events();
       throw new Error("no");
     }`);
     await org.addWorkstreamItem(id, {
@@ -184,7 +274,36 @@ describe("transactional code", () => {
       author: { userId: "u_bob", displayName: "Bob", avatarUrl: null },
     });
     expect(wakeDue()).toBe(true);
-    await run(`async (d7) => { await d7.workstreams.get({ workstreamId: "${id}" }); }`);
+    await run(`async (d7) => { await d7.workstreams.get("${id}"); }`);
+    expect(wakeDue()).toBe(false);
+  });
+
+  it("stops retrying a machine that got the news, also after code that was undone", async () => {
+    let online = false;
+    const machine = {
+      workstreamWatchesChanged: async () => {
+        if (!online) throw new Error("offline");
+        return { ok: true, seq: 1, holds: [] };
+      },
+    };
+    const { org, run, id, wakeDue, settled } = await createOrg({
+      MACHINE_DO: { getByName: () => machine } as unknown as AppEnv["MACHINE_DO"],
+    });
+    const thread = { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" };
+    await org.setWorkstreamWatch(id, thread, true);
+    await settled();
+    expect(wakeDue()).toBe(true);
+    await run(`async (d7) => {
+      await d7.workstreams.get("${id}").setCoordinator({ active: true });
+      throw new Error("no");
+    }`);
+    online = true;
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2100, 0, 1) });
+    try {
+      await org.alarm();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(wakeDue()).toBe(false);
   });
 
@@ -198,7 +317,7 @@ describe("transactional code", () => {
     const heard = (title: string) => live.sent.some((event) => event.includes(title));
     const add = (title: string, end: string) =>
       run(`async (d7) => {
-        await d7.items.add({ workstreamId: "${id}", kind: "note", title: "${title}" });
+        await d7.workstreams.get("${id}").addItem({ kind: "note", title: "${title}" });
         ${end}
       }`);
     await add("Discarded for @bob", 'throw new Error("no");');
@@ -210,7 +329,7 @@ describe("transactional code", () => {
   it("holds callers to what they may do, and lets them read", async () => {
     const { run, titles, id } = await createOrg();
     const read = `async (d7) => (await d7.workstreams.list()).length`;
-    const write = `async (d7) => { await d7.items.add({ workstreamId: "${id}", kind: "note", title: "x" }) }`;
+    const write = `async (d7) => { await d7.workstreams.get("${id}").addItem({ kind: "note", title: "x" }) }`;
     const limit = (to: "reads" | "delegated") => ({
       context: { limit: { to, reason: "Not from here." } },
     });
@@ -218,18 +337,18 @@ describe("transactional code", () => {
       expect((await run(read, held)).body.result).toBe(1);
       expect((await run(write, held)).status).toBe(400);
     }
-    expect((await run(write, limit("reads"))).body.error).toContain("Not from here.");
+    expect((await run(write, limit("reads"))).body.error).toContain("Not from here");
     expect(await titles()).toEqual([]);
 
-    const lead = `async (d7) => d7.workstreams.setCoordinator({ workstreamId: "${id}", active: true })`;
-    expect((await run(lead, limit("delegated"))).body.error).toContain("Not from here.");
+    const lead = `async (d7) => d7.workstreams.get("${id}").setCoordinator({ active: true })`;
+    expect((await run(lead, limit("delegated"))).body.error).toContain("Not from here");
     expect((await run(write, limit("delegated"))).status).toBe(200);
     expect(await titles()).toEqual(["x"]);
   });
 
   it("links only threads this account can show it has", async () => {
     const { org, run, id } = await createOrg();
-    const link = `async (d7) => d7.threads.link({ workstreamId: "${id}", threadIds: ["thr_a", "thr_b"] })`;
+    const link = `async (d7) => d7.workstreams.get("${id}").linkThreads({ threadIds: ["thr_a", "thr_b"] })`;
     const known = { threadId: "thr_a", title: "A", branch: "main" };
     expect((await run(link, { context: { threads: [known] } })).body.error).toContain("thr_b");
     expect((await org.getWorkstream(id))?.threads).toEqual([]);
@@ -252,17 +371,14 @@ describe("transactional code", () => {
     ]) {
       expect((await run(code)).body.result, code).toBe(1);
     }
-    const update = (await run("async (d7) => d7.api.workstreams.update")).body.result;
+    const declared = (await run("async (d7) => d7.api.workstreams")).body.result;
     // Null is refused where it is not declared, so the declaration must not offer it.
-    expect(update).toContain("goal?: string; status?: WorkstreamStatus;");
-    expect(update).toContain("teamId?: string | null;");
-    expect((await run("async (d7) => d7.api.reviews.triage")).body.result).toContain(
-      "Promise<Reviewed>",
+    expect(declared).toContain("  update(options?: { title?: string; goal?: string; status?:");
+    expect(declared).toContain("teamId?: string | null;");
+    expect((await run("async (d7) => d7.api.reviews")).body.result).toContain(
+      "  triage(findings: (Finding | number)[], decision: ",
     );
     expect((await run("async (d7) => { return (; }")).status).toBe(400);
-    expect((await run("async (d7) => d7.workstreams.lst()")).body.error).toContain(
-      "d7.workstreams.lst: there is no such method",
-    );
     expect((await run("const main = async (d7) => 1")).body.error).toContain("returned nothing");
     expect((await run("async (d7) => 'x'.repeat(70000)")).body.error).toContain("Return only");
   });

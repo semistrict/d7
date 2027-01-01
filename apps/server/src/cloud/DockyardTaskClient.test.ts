@@ -261,7 +261,9 @@ it.effect("sends code with only the local facts it may need", () =>
     expect(read.context).toEqual({ model: "gpt-6.3-astra", localProjectId: TEST_PROJECT_ID });
     expect(read.git).toEqual([]);
 
-    const filing = yield* callFromThread('async (d7) => d7.items.add({ kind: "task" })');
+    const filing = yield* callFromThread(
+      'async (d7) => d7.workstreams.get("ws_1").addItem({ kind: "task" })',
+    );
     expect(filing.context.provenance).toEqual({
       filedByKind: "agent",
       agent: expect.objectContaining({ provider: "codex" }),
@@ -314,7 +316,7 @@ it.effect("describes this machine's threads that the code names, so they can be 
       branch: "fix/cart",
     });
     const { context } = yield* callFromThread(
-      `async (d7) => d7.threads.link({ workstreamId: "ws_1", threadIds: ["thread-cart", 'thread-elsewhere'] })`,
+      `async (d7) => d7.workstreams.get("ws_1").linkThreads({ threadIds: ["thread-cart", 'thread-elsewhere'] })`,
       { threads: [makeThreadShell({ branch: "feat/a" }), cart] },
     );
     expect(context.threads).toEqual([

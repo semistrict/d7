@@ -286,7 +286,7 @@ export function formatCoordinatorHandoff(
       handoff.latestEventSeq - handoff.lastAckedEventSeq - handoff.unreadEvents.length,
     );
     sections.push(
-      `Unread workstream events since seq #${handoff.lastAckedEventSeq}${omitted > 0 ? ` (showing ${handoff.unreadEvents.length}; call d7.workstreams.events in d7_transact with sinceSeq ${handoff.lastAckedEventSeq} for full history)` : ""}:\n${lines.join("\n")}`,
+      `Unread workstream events since seq #${handoff.lastAckedEventSeq}${omitted > 0 ? ` (showing ${handoff.unreadEvents.length}; for full history call events({ sinceSeq: ${handoff.lastAckedEventSeq} }) on the workstream in d7_transact)` : ""}:\n${lines.join("\n")}`,
     );
   }
 

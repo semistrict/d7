@@ -42,17 +42,20 @@ implementation here would have to agree with the Worker about every race.
   waiting. A new feature should need none of its rules on the machine.
 - **Agents reach all of it with one tool, `d7_transact`.** The agent writes a JavaScript function, and
   the organization's Durable Object runs it in a [dynamic Worker](../../apps/cloud/src/transact/sandbox.ts)
-  inside one storage transaction: everything it did is saved, or nothing. A new feature is a method in
+  inside one storage transaction: everything it did is saved, or nothing. A new feature is an action in
   [`transact/`](../../apps/cloud/src/transact/api.ts), where its schema is also the declaration agents
   read, so it needs no desktop release.
+- **Code gets objects, the wire gets actions.** `task.complete()` is one call of an action with the
+  task's ids, over Workers RPC. The objects are made [beside the code](../../apps/cloud/src/transact/objects.ts)
+  rather than sent as RPC stubs, whose fields can only be awaited one by one, so code can filter a list.
 - **Nothing may leave the Durable Object inside the transaction.** A call to another Durable Object that
   calls back would wait forever for the one that waits for it, and a rollback cannot unsend it. It
   does not restore a field of the object either. Queue both with
   [`AfterCommit`](../../apps/cloud/src/durable-objects/afterCommit.ts).
-- **Each method call is a savepoint.** Code may catch a refusal and go on, so a refused call leaves
+- **Each action is a savepoint.** Code may catch a refusal and go on, so a refused call leaves
   nothing behind. A failure the code did not handle undoes everything, also one it never awaited.
 - **The old `d7_*` names stay callable.** Machines that have not updated still list them, and voice
-  sessions speak them, each as one method.
+  sessions speak them, each as one action.
 - **The waiting thread is the authority on its holds.** A hold carries its own deadline and the words
   for it, so the thread is woken even if the Worker never returns. When the two disagree after a
   reconnect, the thread's own list wins and the Worker withdraws.

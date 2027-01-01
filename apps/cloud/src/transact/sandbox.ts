@@ -1,12 +1,13 @@
 import { sha256Hex } from "../lib/crypto.ts";
 import { refusal, type ActionCaller } from "./action.ts";
+import { connectSource } from "./objects.ts";
 
 /** Real work takes milliseconds. The transaction holds up everyone in the organization until then. */
 const DEADLINE_MS = 5_000;
 const CPU_LIMIT_MS = 2_000;
 const MAX_LOG_CHARS = 4_000;
 
-/** What a script reaches: each `d7.<namespace>.<name>(input)` is one call. */
+/** What a script reaches: each method of its objects makes one call of an action by its path. */
 export type ScriptHost = (path: string, input: unknown) => Promise<unknown>;
 
 export interface ScriptReply {
@@ -41,6 +42,8 @@ addEventListener("unhandledrejection", (event) => {
 });
 addEventListener("rejectionhandled", (event) => { unhandled.delete(event.promise); });
 
+${connectSource}
+
 export default class extends WorkerEntrypoint {
   verify() {
     if (typeof script(console) !== "function") {
@@ -53,25 +56,11 @@ export default class extends WorkerEntrypoint {
     const log = (...values) => { logs.push(values.map(show).join(" ")); };
     const calls = [];
     unhandled.clear();
-    const method = (path) => (...inputs) => {
-      const reply = (async () => {
-        if (inputs.length > 1) throw new Error("d7." + path + " takes one object.");
-        try {
-          return await call(path, inputs[0]);
-        } catch (error) {
-          throw new Error("d7." + path + ": " + error.message);
-        }
-      })();
+    const d7 = connect((path, input) => {
+      const reply = (async () => call(path, input))();
       calls.push(reply.catch(() => {}));
-      // A promise of the script's own, as the line above has handled the other one's failure.
-      return reply.then((value) => value);
-    };
-    const d7 = new Proxy(constants, {
-      get: (own, namespace) => typeof namespace !== "string" || namespace in own ? own[namespace] :
-        new Proxy({}, {
-          get: (_, name) => typeof name === "string" ? method(namespace + "." + name) : undefined,
-        }),
-    });
+      return reply;
+    }, constants);
     try {
       const value = await script({ log, info: log, warn: log, error: log, debug: log })(d7);
       // Work nobody waited for is part of the transaction too, and so is its failure.
@@ -88,7 +77,7 @@ export default class extends WorkerEntrypoint {
       return { ok: true, result: JSON.stringify(value), logs: logs.join("\\n") || undefined };
     } catch (error) {
       const line = /script\\.js:(\\d+)/.exec(error?.stack ?? "")?.[1];
-      return { ok: false, error: show(error) + (line ? " (line " + line + ")" : "") };
+      return { ok: false, error: line ? show(error).replace(/\\.$/, "") + " (line " + line + ")" : show(error) };
     }
   }
 }`;
@@ -97,14 +86,18 @@ export default class extends WorkerEntrypoint {
 const FUNCTION_START =
   /^(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/|\s|\((?=\s*(?:async\b|function\b|\()))*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)/;
 
-/** Models at times fence the function, export it, or write only its body. */
-export function scriptModule(code: string): string {
-  const bare = code
+/** The code without the fence and the `export default` that models at times put around it. */
+export const bareCode = (code: string): string =>
+  code
     .trim()
     .replace(/^```\w*[ \t]*\n([\s\S]*?)\n?```$/, "$1")
     .trim()
     .replace(/^export\s+default\s+/, "")
     .replace(/[;\s]+$/, "");
+
+/** Models also write only the function's body. */
+export function scriptModule(code: string): string {
+  const bare = bareCode(code);
   const isFunction = FUNCTION_START.test(bare);
   return `export default (console) => ${isFunction ? `(${bare}\n)` : `async (d7) => {${bare}\n}`};`;
 }

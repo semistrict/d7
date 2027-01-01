@@ -27,8 +27,8 @@ export interface TransactRequest {
         /** One action, for callers that do not write code. */
         readonly path: string;
         readonly input: unknown;
-        /** How the calling agent writes a call to an action, where that is not the API's own way. */
-        readonly names?: Readonly<Record<string, string>>;
+        /** The tools the calling agent knows the actions by, where it cannot write code. */
+        readonly legacyNames?: Readonly<Record<string, string>>;
       };
   readonly caller: ActionCaller;
   readonly local: ThreadToolContext;
@@ -93,7 +93,6 @@ export async function transact(
         }
       : undefined;
   let watchesChanged = false;
-  const names = "names" in work ? work.names : undefined;
   const context: Omit<ActionContext, "extras"> = {
     org: host.org,
     caller,
@@ -106,12 +105,12 @@ export async function transact(
     watchesChanged: () => {
       watchesChanged = true;
     },
-    nameOf: (path) => names?.[path] ?? `d7.${path}`,
+    legacyNames: "legacyNames" in work ? work.legacyNames : undefined,
   };
 
   const call: ScriptHost = async (path, input) => {
     const action = actions.get(path);
-    if (!action) throw refusal(404, "there is no such method.");
+    if (!action) throw refusal(404, `There is no action ${path}.`);
     checkAllowed(action, caller.canWrite, local.limit);
     // Code may handle a refusal and go on, so what a refused call already did must not stay.
     const left = { ...extras };

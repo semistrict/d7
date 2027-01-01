@@ -515,10 +515,10 @@ it("tells a coordinator taking over to read its predecessor's thread, with the r
   );
   expect(prompt).toContain("Opened PR #99.");
   expect(prompt).toContain('#5 [task.created] Task created: "Verify canary"');
-  expect(prompt).toContain("d7.tasks.act");
+  expect(prompt).toContain('d7.tasks.get("wsi_…").complete()');
   expect(prompt).toContain("t3_thread_launch");
   expect(prompt).toContain("at least one thread running");
-  expect(prompt).toContain("d7.workstreams.suggestClose");
+  expect(prompt).toContain("suggestClose");
 
   const persistentPrompt = buildWorkstreamCoordinatorPrompt({
     workstream: {
@@ -530,7 +530,7 @@ it("tells a coordinator taking over to read its predecessor's thread, with the r
     mode: "start",
   });
   expect(persistentPrompt).toContain("at least one thread running");
-  expect(persistentPrompt).not.toContain("d7.workstreams.suggestClose");
+  expect(persistentPrompt).not.toContain("suggestClose");
 });
 
 it("evicts removed-org entries and purges all Dockyard query cache databases on lost access", async () => {

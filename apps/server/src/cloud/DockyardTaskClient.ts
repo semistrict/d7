@@ -76,9 +76,9 @@ const MAX_CHECKOUTS = 16;
 const GIT_INSPECT_TIMEOUT_MS = 5_000;
 const MAX_NAMED_THREADS = 100;
 const QUOTED_ID = /["'`]([^"'`\s]{1,200})["'`]/g;
-const MAY_FILE_WORK = /\b(?:create|add|suggest|rollout)\b/;
-const MAY_REQUEST_REVIEW = /\brequest\b/;
-const MAY_LINK_THREADS = /\blink(?:CurrentThread)?\b/;
+const MAY_FILE_WORK = /\b(?:create|add|suggest|rollout)/;
+const MAY_REQUEST_REVIEW = /\brequest/;
+const MAY_LINK_THREADS = /\blink/;
 
 /** What agents get while the cloud's own definition has never arrived. */
 const TRANSACT_TOOL_STAND_IN: DockyardThreadTool = {

@@ -220,7 +220,7 @@ export const itemActions = {
   }),
 
   update: action({
-    doc: "Changes an item. To claim, complete or pause a task use tasks.act.",
+    doc: "Changes it.",
     writes: true,
     input: {
       workstreamId: Id,
@@ -265,7 +265,7 @@ export const itemActions = {
   }),
 
   delete: action({
-    doc: "Deletes an item or dismisses a suggested task.",
+    doc: "Deletes it, or dismisses a suggested task.",
     writes: true,
     input: { workstreamId: Id, itemId: Id },
     returns: "void",
@@ -342,9 +342,17 @@ export const taskActions = {
       projectRepo: opt(note(Id, 'owner/repo or "none"')),
       search: opt(filled(200)),
     },
-    returns: "{ workstreamId: string; workstreamTitle: string; item: Item }[]",
+    returns: "(Item & { workstreamTitle: string })[]",
     run: async (filters, { org, caller }) =>
       (await org.listOrgTasks(caller.userId, defined(filters))).tasks,
+  }),
+
+  get: action({
+    doc: "A task, check or note by its id.",
+    input: { itemId: Id },
+    returns: "Item",
+    run: async ({ itemId }, { org, caller }) =>
+      found(await org.getWorkstreamItem(itemId, caller.userId), "Workstream item"),
   }),
 
   suggest: action({
@@ -416,10 +424,10 @@ export const taskActions = {
         "file",
       ]),
       takeOver: opt(Flag),
-      outcomeSummary: opt(note(text(4_000), "for complete")),
+      outcomeSummary: opt(text(4_000)),
       untilIso: opt(note(Id, "for snooze, ISO 8601")),
     },
-    returns: "{ item: Item; activatedTasks?: Item[] }",
+    returns: "Item",
     run: async (
       { workstreamId, itemId, action: act, takeOver, outcomeSummary, untilIso },
       context,
@@ -516,7 +524,7 @@ export const taskActions = {
       afterTaskId: opt(Id),
       position: opt(Schema.Literals(["top", "bottom"])),
     },
-    returns: "{ taskIds: string[] }",
+    returns: "Workstream",
     run: async ({ workstreamId, ...order }, context) => {
       const { workstream, taskIds, itemOrders, updatedAt } = granted(
         await context.org.reorderWorkstreamTasks(
@@ -532,7 +540,7 @@ export const taskActions = {
   }),
 
   link: action({
-    doc: "Says how two tasks relate, or with `remove` no longer do. Markdown links like [title](/workstreams/ws_…?item=wsi_…) link back by themselves.",
+    doc: "Says how this task relates to another, or with `remove` no longer does. Markdown links like [title](/workstreams/ws_…?item=wsi_…) link back by themselves.",
     writes: true,
     legacy: { name: "d7_set_task_link", withoutThread: true },
     input: {
@@ -552,7 +560,6 @@ export const taskActions = {
   rollout: action({
     doc: "Adds the stages of a rollout as tasks, each due after the one before it.",
     writes: true,
-    hidden: true,
     input: {
       workstreamId: Id,
       stages: filledList(RolloutStage, 10),

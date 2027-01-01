@@ -61,13 +61,16 @@ describe("resolveT3McpSummaryAction", () => {
     expect(ran("async (d7) => d7.workstreams.list()")).toBe("List workstreams");
     expect(
       ran(`async (d7) => {
-        const { items } = await d7.workstreams.get({ workstreamId: "ws_1" });
-        for (const { id } of items) await d7.tasks.act({ itemId: id, action: "complete" });
+        const { items } = await d7.workstreams.get("ws_1");
+        for (const item of items.filter((i) => i.status === "review")) await item.complete();
       }`),
     ).toBe("Update a workstream task");
-    expect(ran("async (d7) => { await d7.items.add({}); await d7.threads.link({}); }")).toBe(
-      "Use Dockyard 7",
-    );
+    for (const code of [
+      'async (d7) => { const w = await d7.workstreams.get("ws_1"); await w.addItem({}); await w.linkThreads(); }',
+      'async (d7) => d7.tasks.get("wsi_1").update({ title: "T" })',
+    ]) {
+      expect(ran(code), code).toBe("Use Dockyard 7");
+    }
     expect(
       resolveT3McpSummaryAction("t3_thread_configure", {
         toolName: "t3_thread_configure",

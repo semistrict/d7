@@ -103,7 +103,7 @@ Consult the [internal docs](docs/README.md#internals) for unfamiliar constraints
 
 For this project (`semistrict/d7`), ship completed changes via a pull request to `origin/main` by default rather than pushing directly to `main`:
 
-1. Get one round of native Dockyard 7 code review by default before merging (use additional rounds for very large or risky changes): in `d7_transact`, call `d7.reviews.request`, delegate with `delegate_task` (`role: "review"`) instructing the reviewer to call `d7.reviews.start`, `d7.reviews.findings`, and `d7.reviews.finish`, and record decisions with `d7.reviews.triage` (do not use legacy `hotbed review`).
+1. Get one round of native Dockyard 7 code review by default before merging (use additional rounds for very large or risky changes): in `d7_transact`, call `d7.reviews.request`, delegate with `delegate_task` (`role: "review"`) instructing the reviewer to call `start`, `report` and `finish` on `d7.reviews.get("rev_…")`, and record decisions with its `triage` (do not use legacy `hotbed review`).
 2. Open a PR (`pull_request_create`), and for any UI, visual, or interactive change attach required visual evidence to the PR description before merging (see [Pull requests](#pull-requests)).
 3. Babysit the PR to green (`d7_select({add:[{source:"pr",url,until:"merged"}]})`), fixing check failures and real review/bot findings until checks and bots are green on the latest commit.
 4. Merge the PR yourself (`pull_request_merge`) without waiting for user intervention, then verify the production deployment of the merged commit before handing back.

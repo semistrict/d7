@@ -1146,9 +1146,7 @@ export async function authenticateMachineSession(
         chosenEntry = projectMatch ?? activeEntries[0] ?? null;
       }
     } else {
-      if (explicitWorkstreamMatch) {
-        chosenEntry = explicitWorkstreamMatch;
-      } else if (threadScope.isImplicitWrite) {
+      if (threadScope.isImplicitWrite) {
         const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
         if (activeMatch.kind === "matched") {
           chosenEntry = activeMatch.entry;
@@ -1168,9 +1166,11 @@ export async function authenticateMachineSession(
           ) {
             chosenEntry = null;
           } else {
-            chosenEntry = projectMatch ?? activeEntries[0] ?? null;
+            chosenEntry = projectMatch ?? explicitWorkstreamMatch ?? activeEntries[0] ?? null;
           }
         }
+      } else if (explicitWorkstreamMatch) {
+        chosenEntry = explicitWorkstreamMatch;
       } else {
         const threadWorkstreamMatch =
           pickPreferred(activeThreadWorkstreamMatches) ??

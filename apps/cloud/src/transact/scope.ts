@@ -1,10 +1,14 @@
+import { legacyPaths } from "./api.ts";
+import { bareCode } from "./sandbox.ts";
+
 /** What a tool call says about the organization it is meant for, read before one is chosen. */
 export interface ToolCallScope {
+  /** The workstream it names, or an item in one. */
   readonly workstreamId: string | null;
   readonly localProjectId: string | null;
   readonly repo: string | null;
   readonly createsWorkstream: boolean;
-  /** Adds something without naming the workstream, so nothing but the caller says where to. */
+  /** Adds something that is in no workstream, so nothing but the caller says where to. */
   readonly addsUnplaced: boolean;
 }
 
@@ -22,15 +26,15 @@ const recordOf = (value: unknown): Readonly<Record<string, unknown>> =>
 const COMMENT_OR_TEXT =
   /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g;
 /** A text that is an id and nothing else. One among other words is only written about. */
-const WORKSTREAM_ID = /^["'`](ws_[\w-]+)["'`]$/;
+const PLACE_ID = /^["'`](wsi?_[\w-]+)["'`]$/;
 const CREATES_WORKSTREAM = /\bworkstreams\s*\.\s*create\b/;
-const ADDS = /\b(?:memories|projects|reviews|tasks)\s*\.\s*(?:add|create|request|suggest)\b/;
+const ADDS = /\b(?:memories|projects|reviews)\s*\.\s*(?:add|create|request)\b/;
 
-/** What the code calls, and the workstreams it passes on, without what its text only mentions. */
+/** What the code calls, and the places it passes on, without what its text only mentions. */
 function readCode(code: string): { readonly calls: string; readonly ids: ReadonlyArray<string> } {
   const ids: Array<string> = [];
   const calls = code.replace(COMMENT_OR_TEXT, (token) => {
-    const id = WORKSTREAM_ID.exec(token)?.[1];
+    const id = PLACE_ID.exec(token)?.[1];
     if (id) ids.push(id);
     const embedded = token.startsWith("`") ? token.match(/\$\{[^}]*/g) : null;
     if (!embedded) return '""';
@@ -45,16 +49,14 @@ export function toolCallScope(body: Readonly<Record<string, unknown>>): ToolCall
   const input = recordOf(body.arguments);
   const context = recordOf(body.context);
   const checkouts = recordOf(context.provenance).checkouts;
+  const name = filledString(body.name) ?? "";
   // A single action is its path alone, so the same patterns find it.
-  const { calls, ids } = readCode(firstFilled(input.code, body.name) ?? "");
-  const workstreamId = firstFilled(
-    input.workstreamId,
-    input.sourceWorkstreamId,
-    input.intoWorkstreamId,
-    ids[0],
+  const { calls, ids } = readCode(
+    bareCode(filledString(input.code) ?? legacyPaths.get(name) ?? name),
   );
+  const given = firstFilled(input.workstreamId, input.sourceWorkstreamId, input.intoWorkstreamId);
   return {
-    workstreamId,
+    workstreamId: given ?? ids[0] ?? null,
     localProjectId: firstFilled(input.localProjectId, context.localProjectId),
     repo: firstFilled(
       input.repo,
@@ -62,6 +64,7 @@ export function toolCallScope(body: Readonly<Record<string, unknown>>): ToolCall
       recordOf(Array.isArray(checkouts) ? checkouts[0] : undefined).repoFullName,
     ),
     createsWorkstream: CREATES_WORKSTREAM.test(calls),
-    addsUnplaced: workstreamId === null && ADDS.test(calls),
+    // An id in code may be there for anything, also for a text to add.
+    addsUnplaced: given === null && ADDS.test(calls),
   };
 }

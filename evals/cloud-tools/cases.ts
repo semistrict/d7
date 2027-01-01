@@ -28,7 +28,7 @@ function moveItems(state: OrgState, from: string, to: string, when: (tags: strin
   }
 }
 
-const FOUND_BY_TITLE = `const byTitle = Object.fromEntries((await d7.workstreams.list()).map((w) => [w.title, w.id]));`;
+const FOUND_BY_TITLE = `const byTitle = Object.fromEntries((await d7.workstreams.list()).map((w) => [w.title, w]));`;
 const THREAD_GROUPS = [
   ["Checkout reliability", 0, 4],
   ["Mobile release 3.2", 4, 7],
@@ -53,11 +53,10 @@ export const cases: ReadonlyArray<Case> = [
       reply: "Done.",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const workstreamId = byTitle["Checkout reliability"];
-        const { items } = await d7.workstreams.get({ workstreamId });
+        const { items } = await d7.workstreams.get(byTitle["Checkout reliability"]);
         for (const item of items) {
           if (item.kind !== "task" || item.status === "done" || !item.tags?.includes("flaky")) continue;
-          await d7.items.update({ workstreamId, itemId: item.id, priority: "high", tags: [...item.tags, "triage"] });
+          await item.update({ priority: "high", tags: [...item.tags, "triage"] });
         }
       }`,
     }),
@@ -81,15 +80,10 @@ export const cases: ReadonlyArray<Case> = [
       reply: "Done.",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const sourceWorkstreamId = byTitle["On-call follow-ups"];
-        const { items } = await d7.workstreams.get({ workstreamId: sourceWorkstreamId });
+        const source = await d7.workstreams.get(byTitle["On-call follow-ups"]);
         for (const [title, tag] of [["Alerting", "area:alerting"], ["Runbooks", "area:runbooks"]]) {
-          const { id } = await d7.workstreams.create({ title });
-          await d7.items.move({
-            sourceWorkstreamId,
-            destinationWorkstreamId: id,
-            itemIds: items.filter((i) => i.kind === "task" && i.status !== "done" && i.tags?.includes(tag)).map((i) => i.id),
-          });
+          const tagged = source.items.filter((i) => i.kind === "task" && i.status !== "done" && i.tags?.includes(tag));
+          await source.moveItems(tagged, await d7.workstreams.create({ title }));
         }
       }`,
     }),
@@ -113,7 +107,7 @@ export const cases: ReadonlyArray<Case> = [
         ${FOUND_BY_TITLE}
         ${THREAD_GROUPS.map(
           ([title, start, end]) =>
-            `await d7.threads.link({ workstreamId: byTitle[${JSON.stringify(title)}], threadIds: ${JSON.stringify(OPEN_THREADS.slice(start, end).map(({ threadId }) => threadId))} });`,
+            `await byTitle[${JSON.stringify(title)}].linkThreads({ threadIds: ${JSON.stringify(OPEN_THREADS.slice(start, end).map(({ threadId }) => threadId))} });`,
         ).join("\n")}
       }`,
     }),
@@ -129,9 +123,9 @@ export const cases: ReadonlyArray<Case> = [
       reply: "I changed nothing: Bob has claimed “Map old category names”.",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const { items } = await d7.workstreams.get({ workstreamId: byTitle["Legacy importer"] });
-        const claimed = items.filter((i) => i.kind === "task" && i.status !== "done" && i.claim);
-        if (claimed.length > 0) return claimed.map((i) => [i.title, i.claim.displayName]);
+        const { items } = await d7.workstreams.get(byTitle["Legacy importer"]);
+        const claimed = items.filter((i) => i.kind === "task" && i.status !== "done" && i.claimedBy);
+        if (claimed.length > 0) return claimed.map((i) => [i.title, i.claimedBy.displayName]);
       }`,
     }),
   },
@@ -170,12 +164,11 @@ export const cases: ReadonlyArray<Case> = [
     solution: ({ ids }) => ({
       reply: "Done.",
       code: `async (d7) => {
-        const reviewId = ${JSON.stringify(ids["Partial refunds"])};
-        const { findings } = await d7.reviews.show({ reviewId });
-        const of = (severity) => findings.filter((f) => f.severity === severity).map((f) => f.id);
-        await d7.reviews.triage({ reviewId, findingIds: of("important"), decision: "accept" });
-        await d7.reviews.triage({ reviewId, findingIds: of("pre_existing"), decision: "defer", reason: "older" });
-        await d7.reviews.triage({ reviewId, findingIds: of("nit"), decision: "wont_fix", reason: "no polish" });
+        const review = await d7.reviews.get(${JSON.stringify(ids["Partial refunds"])});
+        const of = (severity) => review.findings.filter((f) => f.severity === severity);
+        await review.triage(of("important"), "accept");
+        await review.triage(of("pre_existing"), "defer", { reason: "older" });
+        await review.triage(of("nit"), "wont_fix", { reason: "no polish" });
       }`,
     }),
   },
@@ -199,11 +192,10 @@ export const cases: ReadonlyArray<Case> = [
       reply: "Resolve two edits of one record",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const workstreamId = byTitle["Mobile release 3.2"];
-        const { items } = await d7.workstreams.get({ workstreamId });
-        const idOf = (title) => items.find((i) => i.title === title).id;
-        await d7.tasks.act({ workstreamId, itemId: idOf("Cap the offline cache at 200 MB"), action: "complete", outcomeSummary: "Capped at 200 MB, oldest first" });
-        await d7.tasks.act({ workstreamId, itemId: idOf("Resolve two edits of one record"), action: "claim" });
+        const { items } = await d7.workstreams.get(byTitle["Mobile release 3.2"]);
+        const named = (title) => items.find((i) => i.title === title);
+        await named("Cap the offline cache at 200 MB").complete({ outcomeSummary: "Capped at 200 MB, oldest first" });
+        await named("Resolve two edits of one record").claim();
       }`,
     }),
   },
@@ -221,7 +213,7 @@ export const cases: ReadonlyArray<Case> = [
       code: `async (d7) => {
         for (const memory of await d7.memories.list()) {
           if (JSON.stringify(memory).includes("ci-old.acme.dev")) {
-            await d7.memories.archive({ memoryId: memory.id, reason: "host retired" });
+            await memory.archive({ reason: "host retired" });
           }
         }
       }`,
@@ -246,7 +238,7 @@ export const cases: ReadonlyArray<Case> = [
     solution: ({ ids }) => ({
       reply: "Done.",
       code: `async (d7) => {
-        await d7.items.add({ workstreamId: ${JSON.stringify(ids["On-call follow-ups"])}, kind: "task", title: "Rotate the staging certificate", priority: "high" });
+        await d7.workstreams.get(${JSON.stringify(ids["On-call follow-ups"])}).addItem({ kind: "task", title: "Rotate the staging certificate", priority: "high" });
       }`,
     }),
   },

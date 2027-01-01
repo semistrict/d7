@@ -40,8 +40,8 @@ export interface ActionContext {
   readonly extras: ActionExtras;
   /** The machine then hears which threads have a watch that holds them. */
   readonly watchesChanged: () => void;
-  /** How the calling agent writes a call to an action. */
-  readonly nameOf: (path: string) => string;
+  /** The tools the calling agent knows the actions by, where it cannot write code. */
+  readonly legacyNames: Readonly<Record<string, string>> | undefined;
 }
 
 /** A refusal the agent can act on. */
@@ -65,14 +65,12 @@ export interface LegacyTool {
 export interface Action {
   readonly doc: string;
   readonly input: Schema.Codec<unknown>;
-  /** TypeScript for what it resolves to. */
+  /** TypeScript for what agents' code gets, once replies are made objects. */
   readonly returns: string;
   readonly writes: boolean;
   /** Changes what runs a top-level thread or is kept for everyone, so delegates may not. */
   readonly topLevel: boolean;
   readonly legacy: LegacyTool | undefined;
-  /** Left out of the declaration agents read. */
-  readonly hidden: boolean;
   readonly run: (input: unknown, context: ActionContext) => Promise<unknown>;
 }
 
@@ -83,7 +81,6 @@ interface ActionSpec<Fields extends Schema.Struct.Fields> {
   readonly writes?: true;
   readonly topLevel?: true;
   readonly legacy?: LegacyTool;
-  readonly hidden?: true;
   /** Maps other spellings to the fields above before they are checked. */
   readonly normalize?: (raw: unknown) => unknown;
   readonly run: (
@@ -106,7 +103,6 @@ export function action<const Fields extends Schema.Struct.Fields = Record<never,
     writes: spec.writes === true,
     topLevel: spec.topLevel === true,
     legacy: spec.legacy,
-    hidden: spec.hidden === true,
     run: async (raw, context) => {
       const given = raw ?? {};
       let decoded: Schema.Struct<Fields>["Type"];

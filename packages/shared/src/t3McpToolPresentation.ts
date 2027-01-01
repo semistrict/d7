@@ -722,50 +722,69 @@ const D7_CHANGES: T3McpToolDefinition = {
   summaryAction: "workstream-write",
 };
 
-/** The tool each method of `d7_transact` code replaced. */
+/** The tool each call in `d7_transact` code replaced: of a collection, or of an object's method. */
 const D7_METHOD_TOOLS: Readonly<Record<string, T3McpToolId>> = {
   "workstreams.list": "d7_list_workstreams",
   "workstreams.get": "d7_get_workstream",
   "workstreams.catchUp": "d7_catch_up",
   "workstreams.create": "d7_create_workstream",
-  "workstreams.update": "d7_update_workstream",
-  "workstreams.delete": "d7_delete_workstream",
-  "workstreams.merge": "d7_merge_workstreams",
-  "workstreams.updateParticipants": "d7_update_workstream_participants",
-  "workstreams.setCoordinator": "d7_set_workstream_coordinator",
-  "workstreams.events": "d7_list_workstream_events",
-  "workstreams.watch": "d7_watch_workstream",
-  "workstreams.suggestClose": "d7_suggest_close_workstream",
-  "threads.link": "d7_link_workstream_thread",
-  "threads.unlink": "d7_unlink_workstream_thread",
-  "items.add": "d7_add_workstream_item",
-  "items.update": "d7_update_workstream_item",
-  "items.delete": "d7_delete_workstream_item",
-  "items.move": "d7_move_workstream_items",
   "tasks.list": "d7_list_tasks",
-  "tasks.suggest": "d7_suggest_task",
-  "tasks.act": "d7_task_action",
-  "tasks.reorder": "d7_reorder_workstream_tasks",
+  "tasks.get": "d7_list_tasks",
   "members.list": "d7_list_members",
   "reviews.request": "d7_review_request",
   "reviews.list": "d7_review_list",
-  "reviews.show": "d7_review_show",
-  "reviews.start": "d7_review_start",
-  "reviews.findings": "d7_review_findings",
-  "reviews.finish": "d7_review_finish",
-  "reviews.triage": "d7_review_triage",
-  "reviews.lifecycle": "d7_review_lifecycle",
-  "reviews.respond": "d7_review_respond",
-  "reviews.walkthrough": "d7_review_walkthrough",
+  "reviews.get": "d7_review_show",
+  mergeFrom: "d7_merge_workstreams",
+  updateParticipants: "d7_update_workstream_participants",
+  setCoordinator: "d7_set_workstream_coordinator",
+  events: "d7_list_workstream_events",
+  watch: "d7_watch_workstream",
+  suggestClose: "d7_suggest_close_workstream",
+  linkThreads: "d7_link_workstream_thread",
+  unlinkThreads: "d7_unlink_workstream_thread",
+  addItem: "d7_add_workstream_item",
+  moveItems: "d7_move_workstream_items",
+  suggestTask: "d7_suggest_task",
+  reorder: "d7_reorder_workstream_tasks",
+  linkTo: "d7_task_action",
+  claim: "d7_task_action",
+  release: "d7_task_action",
+  complete: "d7_task_action",
+  snooze: "d7_task_action",
+  pause: "d7_task_action",
+  resume: "d7_task_action",
+  hold: "d7_task_action",
+  unhold: "d7_task_action",
+  file: "d7_task_action",
+  start: "d7_review_start",
+  report: "d7_review_findings",
+  finish: "d7_review_finish",
+  triage: "d7_review_triage",
+  comment: "d7_review_respond",
+  submit: "d7_review_respond",
+  readResponses: "d7_review_respond",
+  setWalkthrough: "d7_review_walkthrough",
 };
+/** Methods that more than one kind of object has, so the code does not say what they change. */
+const D7_CHANGING_METHODS = ["update", "delete", "archive", "restore", "close", "reopen", "cancel"];
 
 /** Code that changes one kind of thing, or only reads one, is shown as the tool that did that. */
 function transactDefinition(code: string): T3McpToolDefinition {
-  const methods = new Set([...code.matchAll(/\bd7\.(\w+\.\w+)\s*\(/g)].map(([, path]) => path!));
-  const tools = [...methods].map((path) =>
-    Object.hasOwn(D7_METHOD_TOOLS, path) ? T3_MCP_TOOLS[D7_METHOD_TOOLS[path]!]! : D7_CHANGES,
+  const methods = new Set(
+    [...code.matchAll(/(?:\bd7\.(\w+)\s*)?\.\s*(\w+)\s*\(/g)].map(([, collection, method]) =>
+      collection === undefined ? method! : `${collection}.${method}`,
+    ),
   );
-  const changes = tools.filter(({ summaryAction }) => !summaryAction.endsWith("-read"));
+  const tools = new Set(
+    [...methods].flatMap((path) =>
+      Object.hasOwn(D7_METHOD_TOOLS, path)
+        ? [T3_MCP_TOOLS[D7_METHOD_TOOLS[path]!]!]
+        : D7_CHANGING_METHODS.includes(path) || path.includes(".")
+          ? [D7_CHANGES]
+          : [],
+    ),
+  );
+  const changes = [...tools].filter(({ summaryAction }) => !summaryAction.endsWith("-read"));
   const [only, ...others] = changes.length > 0 ? changes : tools;
   if (only !== undefined && others.length === 0) return only;
   return changes.length > 0 ? D7_CHANGES : T3_MCP_TOOL_DEFINITIONS.d7_transact;
