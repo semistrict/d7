@@ -62,7 +62,7 @@ async function createOrg() {
   };
   const titles = async () =>
     (await org.getWorkstream(workstream.id))?.items.map(({ title }) => title).toSorted();
-  return { org, run, titles, id: workstream.id };
+  return { org, run, titles, id: workstream.id, wakeDue: () => state.alarmAt() !== null };
 }
 
 describe("transactional code", () => {
@@ -109,12 +109,17 @@ describe("transactional code", () => {
       await d7.items.update({ workstreamId: "${id}", itemId: "wsi_none", title: "Gone" });
     }`);
     expect(refused.body.error).toContain("d7.items.update: Workstream item not found");
-    const floating = await run(`async (d7) => {
-      ${add}
-      d7.items.delete({ workstreamId: "${id}", itemId: "wsi_none" });
-      return "done";
-    }`);
-    expect(floating.body.error).toContain("d7.items.delete: Workstream item not found");
+    const gone = `d7.items.delete({ workstreamId: "${id}", itemId: "wsi_none" })`;
+    for (const floating of [
+      // Last, before another call, and in helpers that go on after the function has returned.
+      `${add} ${gone};`,
+      `${gone}; ${add}`,
+      `[1].forEach(async () => { await ${gone}; }); ${add}`,
+      `[1].forEach(async () => { ${add} ${add} await ${gone}; });`,
+    ]) {
+      const reply = await run(`async (d7) => { ${floating} return "done"; }`);
+      expect(reply.body.error, floating).toContain("d7.items.delete: Workstream item not found");
+    }
     expect(await titles()).toEqual([]);
   });
 
@@ -123,10 +128,64 @@ describe("transactional code", () => {
     const reply = await run(`async (d7) => {
       const add = (title) => d7.items.add({ workstreamId: "${id}", kind: "task", title });
       const results = await Promise.allSettled([add("One"), add(""), add("Two")]);
+      const early = add("");
+      await add("Three");
+      await early.catch(() => {});
       return results.map(({ status }) => status);
     }`);
     expect(reply.body.result).toEqual(["fulfilled", "rejected", "fulfilled"]);
-    expect(await titles()).toEqual(["One", "Two"]);
+    expect(await titles()).toEqual(["One", "Three", "Two"]);
+  });
+
+  it("undoes a refused call whole, and tells no one of it", async () => {
+    const { org, run, id } = await createOrg();
+    const from = await org.createWorkstream({ title: "From", createdByUserId: "u_alice" });
+    const context = { threads: [{ threadId: "thr_a", title: "Known" }] };
+    await run(
+      `async (d7) => d7.threads.link({ workstreamId: "${from.id}", threadIds: ["thr_a"] })`,
+      {
+        context,
+      },
+    );
+    const live = await openOrgLiveSocket(org, {
+      userId: "u_bob",
+      login: "bob",
+      displayName: "Bob",
+    });
+    const before = live.sent.length;
+    const reply = await run(
+      `async (d7) => {
+        try {
+          await d7.threads.link({ workstreamId: "${id}", threadIds: ["thr_a", "thr_none"], move: true });
+        } catch (error) { return error.message; }
+      }`,
+      { context },
+    );
+    expect(reply.body.result).toContain("thr_none");
+    expect((await org.getWorkstream(id))?.threads).toEqual([]);
+    expect((await org.getWorkstream(from.id))?.threads).toHaveLength(1);
+    expect(live.sent.slice(before)).toEqual([]);
+  });
+
+  it("counts what a thread has read as seen, unless the code is undone", async () => {
+    const { org, run, id, wakeDue } = await createOrg();
+    const thread = { machine: "m1", watcher: "t1", owner: "u_alice", login: "alice" };
+    await org.setWorkstreamWatch(id, thread, true);
+    // The teammate's event takes the number of the one that is undone.
+    await run(`async (d7) => {
+      await d7.items.add({ workstreamId: "${id}", kind: "note", title: "Undone" });
+      await d7.workstreams.get({ workstreamId: "${id}" });
+      await d7.workstreams.events({ workstreamId: "${id}" });
+      throw new Error("no");
+    }`);
+    await org.addWorkstreamItem(id, {
+      kind: "note",
+      title: "News",
+      author: { userId: "u_bob", displayName: "Bob", avatarUrl: null },
+    });
+    expect(wakeDue()).toBe(true);
+    await run(`async (d7) => { await d7.workstreams.get({ workstreamId: "${id}" }); }`);
+    expect(wakeDue()).toBe(false);
   });
 
   it("tells no one about what was rolled back", async () => {

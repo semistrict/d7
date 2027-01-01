@@ -47,6 +47,7 @@ export type TransactReply =
 export interface TransactHost {
   readonly org: OrgDO;
   readonly loader: WorkerLoader | undefined;
+  /** One inside another is undone alone, and saved only with the outer one. */
   readonly transaction: <A>(body: () => Promise<A>) => Promise<A>;
 }
 
@@ -81,7 +82,7 @@ export async function transact(
   host: TransactHost,
   { work, caller, local }: TransactRequest,
 ): Promise<TransactReply> {
-  const extras: ActionExtras = {};
+  let extras: ActionExtras = {};
   const source =
     caller.threadId !== null && caller.machineId !== null
       ? {
@@ -93,12 +94,11 @@ export async function transact(
       : undefined;
   let watchesChanged = false;
   const names = "names" in work ? work.names : undefined;
-  const context: ActionContext = {
+  const context: Omit<ActionContext, "extras"> = {
     org: host.org,
     caller,
     local,
     source,
-    extras,
     thread: () => {
       if (!source) throw refusal(400, "This needs an open thread to act for.");
       return source;
@@ -113,8 +113,12 @@ export async function transact(
     const action = actions.get(path);
     if (!action) throw refusal(404, "there is no such method.");
     checkAllowed(action, caller.canWrite, local.limit);
+    // Code may handle a refusal and go on, so what a refused call already did must not stay.
+    const left = { ...extras };
     try {
-      return await action.run(input, context);
+      const result = await host.transaction(() => action.run(input, { ...context, extras: left }));
+      extras = left;
+      return result;
     } catch (error) {
       throw refusalOf(error);
     }
@@ -124,9 +128,7 @@ export async function transact(
     const reply: ScriptReply =
       "code" in work
         ? await host.transaction(await scriptWork(host.loader, work.code, caller, call))
-        : {
-            result: JSON.stringify(await host.transaction(() => call(work.path, work.input))),
-          };
+        : { result: JSON.stringify(await call(work.path, work.input)) };
     const watchHolds =
       watchesChanged && source
         ? await host.org.syncMachineWatchHolds(source.owner, source.machine, source.watcher)

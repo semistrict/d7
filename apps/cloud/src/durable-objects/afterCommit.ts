@@ -1,7 +1,8 @@
 /**
- * Keeps socket sends and calls to other Durable Objects out of an open storage transaction: they run
- * on commit, and a rollback drops them. The transaction holds this object's input gate, so another
- * object that calls back would deadlock.
+ * Keeps what a rollback cannot undo out of an open storage transaction: socket sends, changes to
+ * state in memory, and calls to other Durable Objects. They run on commit, and a rollback drops
+ * them. The transaction holds this object's input gate, so another object that calls back would
+ * deadlock.
  */
 export class AfterCommit {
   private waiting: Array<() => unknown> | null = null;
@@ -22,20 +23,23 @@ export class AfterCommit {
     if (this.waiting) throw new Error(`${what} cannot be reached inside a transaction.`);
   }
 
+  /** Inside another transaction it is a savepoint, so its rollback leaves the outer one open. */
   async transaction<A>(storage: DurableObjectStorage, body: () => Promise<A>): Promise<A> {
-    let committed: ReadonlyArray<() => unknown> = [];
-    const result = await storage.transaction(async () => {
-      const waiting: Array<() => unknown> = [];
-      this.waiting = waiting;
+    const own: Array<() => unknown> = [];
+    const { result, outer } = await storage.transaction(async () => {
+      const outer = this.waiting;
+      this.waiting = own;
       try {
-        const value = await body();
-        committed = waiting;
-        return value;
+        return { result: await body(), outer };
       } finally {
-        this.waiting = null;
+        this.waiting = outer;
       }
     });
-    for (const effect of committed) {
+    if (outer) {
+      outer.push(...own);
+      return result;
+    }
+    for (const effect of own) {
       try {
         await effect();
       } catch (cause) {

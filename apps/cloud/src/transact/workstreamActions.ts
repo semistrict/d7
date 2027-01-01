@@ -136,7 +136,9 @@ export const workstreamActions = {
     returns: "WorkstreamDetail",
     run: async ({ workstreamId }, context) =>
       found(
-        await context.org.getWorkstream(workstreamId, viewerOf(context), context.source),
+        await context.org.getWorkstream(workstreamId, viewerOf(context), context.source, {
+          acknowledgeObserved: true,
+        }),
         "Workstream",
       ),
   }),

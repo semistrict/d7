@@ -1097,12 +1097,21 @@ export async function authenticateMachineSession(
       return match;
     };
 
+    const explicitWorkstreamMatch =
+      pickPreferred(workstreamMatches) ??
+      (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
+        ? pickPreferred(unknownWorkstreamEntries)
+        : null);
+
     let chosenEntry: ActiveRoutingEntry | null = null;
     if (threadScope.isCreateWorkstream) {
       if (hadFailedScopeProbe || bindingLookupFailed || projectDecision.kind === "ambiguous") {
         chosenEntry = null;
       } else if (projectMatch) {
+        // Ahead of a workstream the same code names, which then is not found and nothing is saved.
         chosenEntry = projectMatch;
+      } else if (explicitWorkstreamMatch) {
+        chosenEntry = explicitWorkstreamMatch;
       } else if (hadFailedThreadLinkProbe) {
         chosenEntry = null;
       } else {
@@ -1137,11 +1146,6 @@ export async function authenticateMachineSession(
         chosenEntry = projectMatch ?? activeEntries[0] ?? null;
       }
     } else {
-      const explicitWorkstreamMatch =
-        pickPreferred(workstreamMatches) ??
-        (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
-          ? (pickPreferred(unknownWorkstreamEntries) ?? null)
-          : null);
       if (explicitWorkstreamMatch) {
         chosenEntry = explicitWorkstreamMatch;
       } else if (threadScope.isImplicitWrite) {

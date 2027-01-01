@@ -33,6 +33,14 @@ const show = (value) => {
   try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
 };
 
+/** Rejections no code has handled, also of a helper that was called but never awaited. */
+const unhandled = new Map();
+addEventListener("unhandledrejection", (event) => {
+  event.preventDefault();
+  unhandled.set(event.promise, event.reason);
+});
+addEventListener("rejectionhandled", (event) => { unhandled.delete(event.promise); });
+
 export default class extends WorkerEntrypoint {
   verify() {
     if (typeof script(console) !== "function") {
@@ -43,10 +51,9 @@ export default class extends WorkerEntrypoint {
   async run(call, constants) {
     const logs = [];
     const log = (...values) => { logs.push(values.map(show).join(" ")); };
-    const unsettled = new Set();
-    let calls = 0;
+    const calls = [];
+    unhandled.clear();
     const method = (path) => (...inputs) => {
-      calls += 1;
       const reply = (async () => {
         if (inputs.length > 1) throw new Error("d7." + path + " takes one object.");
         try {
@@ -55,10 +62,9 @@ export default class extends WorkerEntrypoint {
           throw new Error("d7." + path + ": " + error.message);
         }
       })();
-      unsettled.add(reply);
-      const settled = () => { unsettled.delete(reply); };
-      reply.then(settled, settled);
-      return reply;
+      calls.push(reply.catch(() => {}));
+      // A promise of the script's own, as the line above has handled the other one's failure.
+      return reply.then((value) => value);
     };
     const d7 = new Proxy(constants, {
       get: (own, namespace) => typeof namespace !== "string" || namespace in own ? own[namespace] :
@@ -68,9 +74,15 @@ export default class extends WorkerEntrypoint {
     });
     try {
       const value = await script({ log, info: log, warn: log, error: log, debug: log })(d7);
-      // A call nobody waited for is part of the transaction too, and so is its failure.
-      await Promise.all(unsettled);
-      if (value === undefined && calls === 0) {
+      // Work nobody waited for is part of the transaction too, and so is its failure.
+      let awaited;
+      do {
+        awaited = calls.length;
+        await Promise.all(calls);
+        await new Promise((resume) => { setTimeout(resume); });
+      } while (calls.length > awaited);
+      for (const reason of unhandled.values()) throw reason;
+      if (value === undefined && calls.length === 0) {
         throw new Error("The code called nothing and returned nothing. Write one function: async (d7) => { ... }");
       }
       return { ok: true, result: JSON.stringify(value), logs: logs.join("\\n") || undefined };

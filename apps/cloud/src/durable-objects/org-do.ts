@@ -1163,6 +1163,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       deliver: ({ machine, owner, workstream }, delivery) =>
         this.machine(machine).queueWorkstreamNotice(owner, workstream, delivery),
       wakeChanged: () => this.recomputeNextAlarmSync(),
+      onCommit: (apply) => this.afterCommit.send(apply),
       isCoordinator: (workstream, threadId) => {
         const row = this.getWorkstreamRowSync(workstream);
         const coord = row ? parseStoredCoordinator(row.coordinator_json) : null;

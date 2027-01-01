@@ -77,6 +77,8 @@ interface WatchHost {
   ) => Promise<void>;
   deliver: (row: Row, delivery: Delivery) => Promise<boolean>;
   wakeChanged: () => void;
+  /** Applies a change to state in memory, which a rollback of the open transaction would not undo. */
+  onCommit: (apply: () => void) => void;
   isCoordinator?: (workstream: string, threadId: string) => boolean;
   isWorkstreamClosed?: (workstream: string) => boolean;
   watchesChanged?: (
@@ -215,19 +217,21 @@ export class WorkstreamWatches {
   }
 
   private clearObserved(workstream: string, who?: Pick<Watcher, "machine" | "watcher">): void {
-    if (who) {
-      const key = this.obsKey(workstream, who);
-      this.observedStateSeq.delete(key);
-      this.observedEventSeqs.delete(key);
-      return;
-    }
-    const prefix = `${workstream}\0`;
-    for (const key of this.observedStateSeq.keys()) {
-      if (key.startsWith(prefix)) this.observedStateSeq.delete(key);
-    }
-    for (const key of this.observedEventSeqs.keys()) {
-      if (key.startsWith(prefix)) this.observedEventSeqs.delete(key);
-    }
+    this.host.onCommit(() => {
+      if (who) {
+        const key = this.obsKey(workstream, who);
+        this.observedStateSeq.delete(key);
+        this.observedEventSeqs.delete(key);
+        return;
+      }
+      const prefix = `${workstream}\0`;
+      for (const key of this.observedStateSeq.keys()) {
+        if (key.startsWith(prefix)) this.observedStateSeq.delete(key);
+      }
+      for (const key of this.observedEventSeqs.keys()) {
+        if (key.startsWith(prefix)) this.observedEventSeqs.delete(key);
+      }
+    });
   }
 
   private isAlreadyObserved(row: Row, change: WatchChange): boolean {
@@ -725,8 +729,10 @@ export class WorkstreamWatches {
     if (!initial) return;
     if (!includeAll) {
       const key = this.obsKey(workstream, who);
-      const prev = this.observedStateSeq.get(key) ?? 0;
-      if (upToSeq > prev) this.observedStateSeq.set(key, upToSeq);
+      this.host.onCommit(() => {
+        const prev = this.observedStateSeq.get(key) ?? 0;
+        if (upToSeq > prev) this.observedStateSeq.set(key, upToSeq);
+      });
     }
     const isObserved = (change: WatchChange) =>
       change.seq !== undefined &&
@@ -778,16 +784,10 @@ export class WorkstreamWatches {
     const initial = this.lookup(workstream, who, "watch");
     if (!initial) return;
     const key = this.obsKey(workstream, who);
-    let seen = this.observedEventSeqs.get(key);
-    if (!seen) {
-      seen = new Set<number>();
-      this.observedEventSeqs.set(key, seen);
-    }
-    for (const seq of seqSet) seen.add(seq);
-    if (seen.size > 256) {
-      const trimmed = [...seen].sort((a, b) => a - b).slice(-256);
-      this.observedEventSeqs.set(key, new Set(trimmed));
-    }
+    this.host.onCommit(() => {
+      const seen = [...new Set([...(this.observedEventSeqs.get(key) ?? []), ...seqSet])];
+      this.observedEventSeqs.set(key, new Set(seen.sort((a, b) => a - b).slice(-256)));
+    });
 
     const initialChanges = changesOf(initial);
     if (!initialChanges.some((change) => change.seq !== undefined && seqSet.has(change.seq))) {

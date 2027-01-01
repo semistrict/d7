@@ -742,8 +742,18 @@ describe("authenticateMachineSession", () => {
       'async (d7) => d7.items.add({ workstreamId: "ws_personal_l1", kind: "note", title: "N" })',
     );
     expect(named?.orgId).toBe("gh_user_349160");
-    const unnamed = await transact("async (d7) => d7.workstreams.list()");
-    expect(unnamed?.orgId).toBe("gh_org_langchain");
+    // A new workstream goes by the project, also when its text or the code names one elsewhere.
+    for (const code of [
+      "async (d7) => d7.workstreams.list()",
+      'async (d7) => d7.workstreams.create({ title: "N", goal: "It\'s after ws_personal_l1." })',
+      "// After ws_personal_l1\nasync (d7) => d7.workstreams.create({ title: 'N' })",
+      `async (d7) => {
+        const { workstream } = await d7.workstreams.get({ workstreamId: "ws_personal_l1" });
+        return \`Made \${(await d7.workstreams.create({ title: workstream.title })).id}\`;
+      }`,
+    ]) {
+      expect((await transact(code))?.orgId, code).toBe("gh_org_langchain");
+    }
 
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.
