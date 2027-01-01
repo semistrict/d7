@@ -5165,7 +5165,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     "resolves a guest share id through an index instead of scanning every thread",
     () => guestShareLookupUsesAnIndex,
   );
-  it.effect("keeps a run's explicit queue marker through a run.updated that omits it", () =>
+  it.effect("keeps a run's recorded fields through a run.updated that omits them", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const threadId = yield* addRolledBackRecoveryCandidate("explicit-queue-stale-update");
@@ -5175,11 +5175,25 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         store.apply(
           runEvent(`event:explicit-queue-stale-update:${id}`, "run.updated", payload, now),
         );
-      yield* update("marked", { ...run, explicitQueue: true });
+      const work = [{ kind: "subagent" as const, label: "Background subagent test" }];
+      yield* update("marked", {
+        ...run,
+        explicitQueue: true,
+        restartCancelledBackgroundWork: work,
+      });
       yield* update("completed", { ...run, status: "completed", completedAt: now });
       const updated = (yield* store.getThreadProjection(threadId)).runs[0];
       assert.equal(updated?.status, "completed");
       assert.equal(updated?.explicitQueue, true);
+      assert.deepEqual(updated?.restartCancelledBackgroundWork, work);
+      // A field neither side has stays absent rather than becoming null.
+      assert.isFalse(Object.hasOwn(updated ?? {}, "restartNoteRead"));
+      const newerWork = [{ kind: "subagent" as const, label: "Newer work" }];
+      yield* update("replaced", { ...run, restartCancelledBackgroundWork: newerWork });
+      assert.deepEqual(
+        (yield* store.getThreadProjection(threadId)).runs[0]?.restartCancelledBackgroundWork,
+        newerWork,
+      );
     }),
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>
