@@ -4436,6 +4436,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           excludedEnvironmentIds={excludedEnvironmentIds}
           searchQuery={threadSearchQuery}
           localProjects={projects}
+          activeWorkstreamHighlight={activeWorkstreamHighlight}
         />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (

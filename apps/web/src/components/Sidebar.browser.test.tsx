@@ -62,6 +62,7 @@ import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { useDockyardContext } from "./cloud/DockyardOrgSwitcher";
 import {
+  applyThreadAccessUpdated,
   applyWorkstreamThreadsUpdated,
   applyWorkstreamUpserted,
   resetMultiplayerLiveStoreForTests,
@@ -431,6 +432,20 @@ it("highlights the active thread and sibling threads in the same workstream with
       avatarSeed: "custom-alpha-seed",
     },
   };
+  const sharedThreadId = ThreadId.make("shared-alpha-thread");
+  applyThreadAccessUpdated({
+    threadId: sharedThreadId,
+    environmentId: EnvironmentId.make("peer-env"),
+    title: "Collaborator alpha thread",
+    accessMode: "org_view",
+    myRole: "view",
+    ownerUserId: "user_collab",
+    ownerDisplayName: "Collab",
+    ownerAvatarUrl: null,
+    collaboratorUserIds: [],
+    collaboratorTeamIds: [],
+    linkedWorkstreams: [{ id: workstream.id, title: workstream.title }],
+  });
   applyWorkstreamThreadsUpdated(
     workstream.id,
     [
@@ -444,6 +459,12 @@ it("highlights the active thread and sibling threads in the same workstream with
         threadId: alphaPeer.id,
         environmentId: alphaPeer.environmentId,
         title: alphaPeer.title,
+        branch: null,
+      },
+      {
+        threadId: sharedThreadId,
+        environmentId: EnvironmentId.make("peer-env"),
+        title: "Collaborator alpha thread",
         branch: null,
       },
     ],
@@ -477,12 +498,21 @@ it("highlights the active thread and sibling threads in the same workstream with
     { router: false },
   );
 
+  // Shared Threads section starts collapsed; expand it to inspect shared peer/active tinting.
+  await screen.getByRole("button", { name: /Shared/i }).click();
+
   const activeRow = () =>
     screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${alphaActive.id}"]`)!;
   const peerRow = () =>
     screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${alphaPeer.id}"]`)!;
   const outsideRow = () =>
     screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${outsideThread.id}"]`)!;
+  const sharedRow = () =>
+    screen
+      .getByText("Collaborator alpha thread")
+      .first()
+      .element()
+      .closest<HTMLElement>('[data-sidebar="menu-button"]')!;
 
   await expect
     .element(page.elementLocator(activeRow()))
@@ -490,8 +520,25 @@ it("highlights the active thread and sibling threads in the same workstream with
   expect(activeRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
   expect(peerRow().getAttribute("data-workstream-highlight")).toBe("peer");
   expect(peerRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
+  expect(sharedRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(sharedRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
   expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
   expect(outsideRow().style.getPropertyValue("--workstream-tint")).toBe("");
+
+  await act(async () => {
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "peer-env", threadId: sharedThreadId },
+    });
+  });
+
+  await expect
+    .element(page.elementLocator(sharedRow()))
+    .toHaveAttribute("data-workstream-highlight", "active");
+  expect(sharedRow().style.getPropertyValue("--workstream-tint")).toBe(expectedTint);
+  expect(activeRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(peerRow().getAttribute("data-workstream-highlight")).toBe("peer");
+  expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
 
   await act(async () => {
     await router.navigate({
@@ -503,6 +550,7 @@ it("highlights the active thread and sibling threads in the same workstream with
   await expect.element(page.elementLocator(outsideRow())).toHaveAttribute("aria-current", "page");
   expect(activeRow().getAttribute("data-workstream-highlight")).toBeNull();
   expect(peerRow().getAttribute("data-workstream-highlight")).toBeNull();
+  expect(sharedRow().getAttribute("data-workstream-highlight")).toBeNull();
   expect(outsideRow().getAttribute("data-workstream-highlight")).toBeNull();
 });
 

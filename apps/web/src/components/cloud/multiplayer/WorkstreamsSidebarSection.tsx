@@ -113,6 +113,7 @@ import {
   useWorkstreamDetails,
   useWorkstreamPeers,
   useWorkstreams,
+  type ActiveWorkstreamHighlight,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { getPrimaryProjectRepoSlug } from "./threadLaunchTarget";
@@ -807,16 +808,25 @@ function SharedThreadSidebarRow({
   thread,
   resolvedProject,
   active,
+  workstreamHighlight,
+  workstreamTint,
   onSelect,
 }: {
   readonly thread: ThreadAccessSummary;
   readonly resolvedProject: ResolvedSharedThreadProject<Project>;
   readonly active: boolean;
+  readonly workstreamHighlight?: "active" | "peer" | undefined;
+  readonly workstreamTint?: string | undefined;
   readonly onSelect: () => void;
 }) {
   const gt = useGT();
   const peers = useThreadPeers(thread.threadId);
   const title = thread.title?.trim() || gt`Shared thread`;
+  const effectiveHighlight = workstreamTint === undefined ? undefined : workstreamHighlight;
+  const workstreamRowStyle =
+    effectiveHighlight !== undefined && workstreamTint !== undefined
+      ? ({ "--workstream-tint": workstreamTint } as React.CSSProperties)
+      : undefined;
   const roleCue =
     thread.accessMode === "private" ? (
       <LockIcon aria-label={gt`Private`} className="size-3 shrink-0 text-muted-foreground/80" />
@@ -853,6 +863,8 @@ function SharedThreadSidebarRow({
         <SidebarMenuButton
           isActive={active}
           size="sm"
+          data-workstream-highlight={effectiveHighlight}
+          style={workstreamRowStyle}
           render={
             <Link
               to="/$environmentId/$threadId"
@@ -864,7 +876,13 @@ function SharedThreadSidebarRow({
           {rowContent}
         </SidebarMenuButton>
       ) : (
-        <SidebarMenuButton isActive={active} size="sm" disabled>
+        <SidebarMenuButton
+          isActive={active}
+          size="sm"
+          disabled
+          data-workstream-highlight={effectiveHighlight}
+          style={workstreamRowStyle}
+        >
           {rowContent}
         </SidebarMenuButton>
       )}
@@ -1412,6 +1430,7 @@ export interface SharedThreadsSidebarSectionProps {
   readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly searchQuery?: string;
   readonly localProjects?: readonly Project[];
+  readonly activeWorkstreamHighlight?: ActiveWorkstreamHighlight | null | undefined;
 }
 
 function SharedThreadsSidebarSectionConnected({
@@ -1423,6 +1442,7 @@ function SharedThreadsSidebarSectionConnected({
   excludedEnvironmentIds,
   searchQuery,
   localProjects,
+  activeWorkstreamHighlight,
 }: SharedThreadsSidebarSectionProps & { readonly context: DockyardContext }) {
   const allSharedThreads = useSharedThreads();
   const cloudProjects = useCloudProjects();
@@ -1468,14 +1488,25 @@ function SharedThreadsSidebarSectionConnected({
           ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
           : null;
         const rawPath = thread.environmentId ? `/${thread.environmentId}/${thread.threadId}` : null;
+        const isActive =
+          (encodedPath !== null && pathname === encodedPath) ||
+          (rawPath !== null && pathname === rawPath);
+        const workstreamHighlight =
+          activeWorkstreamHighlight == null ||
+          !activeWorkstreamHighlight.threadIds.has(thread.threadId)
+            ? undefined
+            : isActive
+              ? "active"
+              : "peer";
         return (
           <SharedThreadSidebarRow
             key={thread.threadId}
             thread={thread}
             resolvedProject={projectLookup.resolve(thread)}
-            active={
-              (encodedPath !== null && pathname === encodedPath) ||
-              (rawPath !== null && pathname === rawPath)
+            active={isActive}
+            workstreamHighlight={workstreamHighlight}
+            workstreamTint={
+              workstreamHighlight !== undefined ? activeWorkstreamHighlight?.tint : undefined
             }
             onSelect={closeMobileSidebar}
           />
