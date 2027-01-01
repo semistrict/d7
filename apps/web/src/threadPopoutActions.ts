@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { type M, msg } from "gt-react";
@@ -14,6 +15,7 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
       type: "error",
       title: m(msg("Could not open the thread window")),
       ...(error instanceof Error ? { description: error.message } : {}),
+      data: { about: formatThreadLink(threadRef) },
     });
   };
   void openThreadPopout(threadRef, () => import("./components/threadPopoutChat")).then((opened) => {

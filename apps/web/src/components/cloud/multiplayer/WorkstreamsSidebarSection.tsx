@@ -1,5 +1,8 @@
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
-import { buildWorkstreamShareUrl } from "@t3tools/client-runtime/dockyard-references";
+import {
+  buildWorkstreamShareUrl,
+  formatWorkstreamMarkdownLink,
+} from "@t3tools/client-runtime/dockyard-references";
 import {
   createSharedThreadProjectLookup,
   filterSharedThreads,
@@ -536,6 +539,12 @@ function CreateWorkstreamDialog({
     toastManager.add({
       type: "success",
       title: gt`Created workstream`,
+      data: {
+        about: formatWorkstreamMarkdownLink({
+          workstreamId: createdWorkstream.id,
+          title: createdWorkstream.title,
+        }),
+      },
     });
     void navigate({
       to: "/workstreams/$workstreamId",
@@ -1139,6 +1148,12 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not rename workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: current.id,
+            title: current.originalTitle,
+          }),
+        },
       });
       return;
     }
@@ -1158,6 +1173,9 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not update workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({ workstreamId: workstreamId, title: latest.title }),
+        },
       });
       return;
     }
@@ -1174,6 +1192,9 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not update workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({ workstreamId: ws.id, title: current.title }),
+        },
       });
       return;
     }
@@ -1189,7 +1210,9 @@ function WorkstreamsSidebarSectionConnected({
         type: "success",
         title:
           nextStatus === "completed" ? gt`Marked workstream completed` : gt`Archived workstream`,
-        description: current.title,
+        data: {
+          about: formatWorkstreamMarkdownLink({ workstreamId: ws.id, title: current.title }),
+        },
         actionProps: {
           children: gt`Undo`,
           onClick: () => {
@@ -1212,6 +1235,7 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not delete workstream`,
         description: result.error,
+        data: { about: formatWorkstreamMarkdownLink({ workstreamId: ws.id, title: ws.title }) },
       });
       return;
     }

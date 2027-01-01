@@ -11,7 +11,7 @@ import {
 } from "~/rightPanelStore";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { preloadPullRequestDetailPanel } from "../../chat/rightPanelSurfacePreload";
-import { WorkstreamPanelRefContext } from "./WorkstreamPullRequestPanel";
+import { WorkstreamPanelRefContext } from "./workstreamPanelRef";
 
 type PullRequestAddress = Pick<ReportedPullRequest, "url" | "repository" | "number">;
 

@@ -1,3 +1,4 @@
+import { RichText } from "../RichText";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
@@ -559,9 +560,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         }
       >
         {!warning ? (
-          <p className="ms-7.5 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            {item.failure.message}
-          </p>
+          <RichText
+            text={item.failure.message}
+            literal
+            className="ms-7.5 py-1 text-sm leading-relaxed text-foreground/80"
+          />
         ) : null}
         {verificationUrl !== undefined ? (
           <div className="ms-7.5 pb-1">

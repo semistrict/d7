@@ -39,7 +39,7 @@ import type {
 } from "./multiplayerApi";
 import { useWorkstreamPullRequest } from "./useWorkstreamPullRequest";
 import { WorkstreamItemTitle } from "./WorkstreamItemTitle";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { RichText } from "../../RichText";
 import {
   WorkstreamPullRequestChecks,
   WorkstreamPullRequestGlyph,
@@ -136,7 +136,7 @@ function ItemRow({
           )}
         </div>
         {detail === null ? null : (
-          <WorkstreamMarkdown
+          <RichText
             text={detail}
             className="max-w-3xl text-xs leading-relaxed text-muted-foreground"
           />

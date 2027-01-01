@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -135,6 +136,7 @@ function ContinueWithoutProjectDialog(props: {
     toastManager.add({
       type: "success",
       title: gt`Thread workspace updated`,
+      data: { about: formatThreadLink(thread) },
     });
     onClose();
   };

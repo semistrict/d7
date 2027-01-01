@@ -9,7 +9,7 @@ import { cn } from "../../lib/utils";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { useActiveClaimedTasksForThread } from "../cloud/multiplayer/multiplayerLiveStore";
 import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
-import { WorkstreamMarkdown } from "../cloud/multiplayer/WorkstreamMarkdown";
+import { RichText } from "../RichText";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -98,12 +98,7 @@ function ThreadWorkstreamTasksList({ threadId }: ThreadWorkstreamTasksPanelProps
                         className="block min-w-0 truncate text-sm font-medium leading-4 text-foreground/85"
                         dir={textDirection(task.item.title)}
                       >
-                        <WorkstreamMarkdown
-                          text={task.item.title}
-                          inline
-                          inert
-                          className="inline [&>p]:inline"
-                        />
+                        <RichText text={task.item.title} inline inert />
                       </span>
                       <span className="sr-only">, </span>
                       <span className="flex min-w-0 items-center gap-1 text-2xs font-normal leading-4 text-muted-foreground">
@@ -119,7 +114,7 @@ function ThreadWorkstreamTasksList({ threadId }: ThreadWorkstreamTasksPanelProps
                   </TooltipTrigger>
                   <TooltipPopup side="left">
                     <span className="block font-medium" dir={textDirection(task.item.title)}>
-                      <WorkstreamMarkdown text={task.item.title} inline inert />
+                      <RichText text={task.item.title} inline inert />
                     </span>
                     <span className="block text-muted-foreground">
                       {task.workstreamTitle} · {statusLabel}

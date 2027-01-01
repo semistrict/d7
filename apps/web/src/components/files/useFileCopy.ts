@@ -65,6 +65,7 @@ export async function copyFileToClipboard(
       type: "success",
       title: m(msg("File copied")),
       description: file.name,
+      data: { literalDescription: true },
     });
   } catch (cause) {
     clearTimeout(timer);

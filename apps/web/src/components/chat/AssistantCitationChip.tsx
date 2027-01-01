@@ -25,6 +25,7 @@ import {
   openAssistantCitation,
   useSideChatParentId,
 } from "../../lib/assistantCitationNavigation";
+import { RichContent } from "../richContent";
 import { isHTMLElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
@@ -146,11 +147,7 @@ function ResponseCard({
           {preview}
         </span>
       </Link>
-      {comment ? (
-        <span className="mt-1.5 block whitespace-pre-wrap" dir={textDirection(comment)}>
-          {comment}
-        </span>
-      ) : null}
+      {comment ? <RichContent className="mt-1.5 block">{comment}</RichContent> : null}
     </span>
   );
 }

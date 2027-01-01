@@ -47,7 +47,7 @@ import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { useWorkstreamPullRequest } from "./useWorkstreamPullRequest";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { RichText } from "../../RichText";
 import {
   WorkstreamPullRequestChecks,
   WorkstreamPullRequestGlyph,
@@ -394,7 +394,7 @@ function OpenableThreadRow({
                 !isExpanded && "line-clamp-2",
               )}
             >
-              <WorkstreamMarkdown text={headline} inline inert />
+              <RichText text={headline} inline inert />
             </div>
           ) : asked && !isExpanded ? (
             <p dir="auto" className="line-clamp-1 max-w-3xl text-muted-foreground">

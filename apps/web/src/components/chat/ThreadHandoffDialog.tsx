@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultHandoffTarget } from "@t3tools/client-runtime/state/peerLinks";
 import {
@@ -91,6 +92,7 @@ function ThreadHandoffDialog({
           type: "error",
           title: gt`Could not move the thread to ${{ machine: chosen.label }}`,
           ...(error instanceof Error ? { description: error.message } : {}),
+          data: { about: formatThreadLink(threadRef) },
         }),
       );
     });

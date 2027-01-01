@@ -52,6 +52,8 @@ import { serverEnvironment } from "../../state/server";
 
 interface MarkdownPreviewStyles {
   readonly nativeTextStyle: NativeMarkdownTextStyle;
+  /** Smaller and dimmer, for text beside the text it is about. */
+  readonly mutedTextStyle: NativeMarkdownTextStyle;
 }
 
 export function useMarkdownPreviewStyles(): MarkdownPreviewStyles {
@@ -68,26 +70,33 @@ export function useMarkdownPreviewStyles(): MarkdownPreviewStyles {
   const regularFontFamily = fontFamilies.regular;
   const boldFontFamily = fontFamilies.bold;
 
+  const nativeTextStyle: NativeMarkdownTextStyle = {
+    color: body,
+    strongColor: strong,
+    mutedColor: body,
+    linkColor: link,
+    inlineCodeColor: codeText,
+    codeColor: codeText,
+    codeBackgroundColor: codeBackground,
+    codeBlockBackgroundColor: codeBackground,
+    fileTextColor: codeText,
+    quoteMarkerColor: blockquoteBorder,
+    dividerColor: horizontalRule,
+    fontSize: nativeMarkdownTypography.fontSize,
+    lineHeight: nativeMarkdownTypography.lineHeight,
+    headingFontSizes: nativeMarkdownTypography.headingFontSizes,
+    fontFamily: regularFontFamily,
+    headingFontFamily: boldFontFamily,
+    boldFontFamily,
+    monoFontFamily,
+  };
   return {
-    nativeTextStyle: {
-      color: body,
-      strongColor: strong,
-      mutedColor: body,
-      linkColor: link,
-      inlineCodeColor: codeText,
-      codeColor: codeText,
-      codeBackgroundColor: codeBackground,
-      codeBlockBackgroundColor: codeBackground,
-      fileTextColor: codeText,
-      quoteMarkerColor: blockquoteBorder,
-      dividerColor: horizontalRule,
-      fontSize: nativeMarkdownTypography.fontSize,
-      lineHeight: nativeMarkdownTypography.lineHeight,
-      headingFontSizes: nativeMarkdownTypography.headingFontSizes,
-      fontFamily: regularFontFamily,
-      headingFontFamily: boldFontFamily,
-      boldFontFamily,
-      monoFontFamily,
+    nativeTextStyle,
+    mutedTextStyle: {
+      ...nativeTextStyle,
+      color: theme["--color-foreground-muted"],
+      fontSize: 13,
+      lineHeight: 20,
     },
   };
 }

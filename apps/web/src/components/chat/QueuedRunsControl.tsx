@@ -7,15 +7,8 @@ import {
   deriveThreadQueueWorkflowState,
   queuedRunMoves,
 } from "@t3tools/client-runtime/state/thread-workflows";
-import {
-  assistantCitationsToPlainText,
-  collectAssistantCitations,
-} from "@t3tools/shared/assistantCitations";
-import { collectModelMentionsOutsideCodeBlocks } from "@t3tools/client-runtime/composer-model-mentions";
-import {
-  collectInlineDockyardReferencesOutsideCodeBlocks,
-  dockyardReferencesToPlainText,
-} from "@t3tools/client-runtime/dockyard-references";
+import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import { dockyardReferencesToPlainText } from "@t3tools/client-runtime/dockyard-references";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -43,6 +36,7 @@ import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useId, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 
+import { RichText } from "../RichText";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
 import { useQuietThreadProjection } from "../../state/entities";
@@ -51,7 +45,6 @@ import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runt
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
 import { cn } from "~/lib/utils";
-import { markdownProseDirection } from "~/textDirection";
 import { trimMessageText } from "@t3tools/shared/model";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { Button, InlineButton } from "../ui/button";
@@ -62,12 +55,9 @@ import { toastManager } from "../ui/toast";
 
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
 import { DockyardMemberAvatar } from "../cloud/DockyardMemberAvatar";
 import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
-import { DockyardInlineEntityChip } from "../cloud/multiplayer/WorkstreamContextChip";
-import { ModelMentionChip } from "./ModelMentionChip";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -543,60 +533,6 @@ export function QueuedRunsControl({
 
 type QueuedRunMessage = NonNullable<ThreadQueueProjection["messages"][number]>;
 
-function QueuedMessageText(props: {
-  readonly text: string;
-  readonly environmentId: EnvironmentId;
-}) {
-  const { text } = props;
-  const chips: Array<{ start: number; end: number; node: ReactNode }> = [];
-  for (const { citation, start, end } of collectAssistantCitations(text)) {
-    chips.push({ start, end, node: <AssistantCitationChip key={start} citation={citation} /> });
-  }
-  for (const mention of collectModelMentionsOutsideCodeBlocks(text)) {
-    chips.push({
-      start: mention.start,
-      end: mention.end,
-      node: (
-        <ModelMentionChip
-          key={mention.start}
-          environmentId={props.environmentId}
-          instanceId={mention.instanceId}
-          model={mention.model}
-          source={mention.source}
-        />
-      ),
-    });
-  }
-  for (const reference of collectInlineDockyardReferencesOutsideCodeBlocks(text)) {
-    chips.push({
-      start: reference.start,
-      end: reference.end,
-      node: (
-        <DockyardInlineEntityChip
-          key={`${reference.start}:${reference.id}`}
-          reference={reference}
-          environmentId={props.environmentId}
-          fallback={reference.rawText}
-        />
-      ),
-    });
-  }
-  const parts: ReactNode[] = [];
-  let cursor = 0;
-  for (const chip of chips.toSorted((left, right) => left.start - right.start)) {
-    if (chip.start < cursor) continue;
-    parts.push(text.slice(cursor, chip.start), chip.node);
-    cursor = chip.end;
-  }
-  parts.push(text.slice(cursor));
-  const prose = parts.filter((part) => typeof part === "string").join(" ");
-  return (
-    <p className="whitespace-pre-wrap wrap-anywhere" dir={markdownProseDirection(prose)}>
-      {parts}
-    </p>
-  );
-}
-
 /** A queued turn wears its sent form's attribution; only the dashed edge and controls differ. */
 function QueuedMessage(props: {
   readonly environmentId: EnvironmentId;
@@ -738,7 +674,12 @@ function QueuedMessage(props: {
             ) : null}
             {/* In full, like a sent turn: a queued message is read before it is sent. */}
             {props.previewText ? (
-              <QueuedMessageText text={props.previewText} environmentId={props.environmentId} />
+              <RichText
+                text={props.previewText}
+                typed
+                environmentId={props.environmentId}
+                className="text-message-foreground"
+              />
             ) : null}
           </div>
         ) : null}

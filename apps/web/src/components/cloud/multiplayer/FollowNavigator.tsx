@@ -1,3 +1,7 @@
+import {
+  formatWorkstreamMarkdownLink,
+  sharedThreadLink,
+} from "@t3tools/client-runtime/dockyard-references";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { EyeIcon, XIcon } from "lucide-react";
@@ -133,11 +137,20 @@ function FollowNavigatorActive() {
       Boolean(mention.environmentId) &&
       Boolean(mention.threadId);
     const canOpen = canOpenWorkstream || canOpenThread;
+    const target =
+      canOpenWorkstream && mention.workstreamId
+        ? formatWorkstreamMarkdownLink({
+            workstreamId: mention.workstreamId,
+            title: targetTitle,
+          })
+        : sharedThreadLink(mention, targetTitle);
 
     toastManager.add({
       type: "info",
-      title: gt`${{ actor: mention.actorDisplayName }} mentioned you in ${{ target: targetTitle }}`,
+      title: gt`${{ actor: mention.actorDisplayName }} mentioned you in ${{ target }}`,
+      // An excerpt: cut-off Markdown would not parse, and it must not load a picture by itself.
       description: mention.snippet || undefined,
+      data: { literalDescription: true },
       timeout: 7_000,
       ...(canOpen
         ? {
@@ -180,7 +193,7 @@ function FollowNavigatorActive() {
     const title = request.threadTitle.trim() || gt`a thread`;
     toastManager.add({
       type: "info",
-      title: gt`${{ name: request.requesterDisplayName }} requested access to ${{ title }}`,
+      title: gt`${{ name: request.requesterDisplayName }} requested access to ${{ title: sharedThreadLink(request, title) }}`,
       description:
         request.requestedRole === "collaborate"
           ? gt`Requested prompt suggestion access`
@@ -228,8 +241,9 @@ function FollowNavigatorActive() {
 
     toastManager.add({
       type: "info",
-      title: gt`${{ author: suggestion.authorDisplayName }} suggested a prompt on ${{ title }}`,
+      title: gt`${{ author: suggestion.authorDisplayName }} suggested a prompt on ${{ title: sharedThreadLink(suggestion, title) }}`,
       description: truncatedDescription || undefined,
+      data: { literalDescription: true },
       timeout: 8_000,
       ...(environmentId
         ? {
@@ -252,20 +266,24 @@ function FollowNavigatorActive() {
 
   const onTaskDue = useEffectEvent((task: OrgPickupableTask) => {
     const workstreamLabel = task.workstreamTitle.trim() || gt`a workstream`;
+    const workstreamLink = formatWorkstreamMarkdownLink({
+      workstreamId: task.workstreamId,
+      title: workstreamLabel,
+    });
     const failingDescription =
       task.failingCheckCount > 0
-        ? gt`${{ workstream: workstreamLabel }} · ${plural(
+        ? gt`${{ workstream: workstreamLink }} · ${plural(
             { count: task.failingCheckCount },
             {
               one: part`${{ count: task.failingCheckCount }} failing check`,
               other: part`${{ count: task.failingCheckCount }} failing checks`,
             },
           )}`
-        : gt`Ready to pick up in ${{ workstream: workstreamLabel }}`;
+        : gt`Ready to pick up in ${{ workstream: workstreamLink }}`;
 
     toastManager.add({
       type: task.failingCheckCount > 0 ? "warning" : "info",
-      title: gt`Task due: ${{ title: task.item.title }}`,
+      title: gt`Task due: ${{ title: formatWorkstreamMarkdownLink({ workstreamId: task.workstreamId, itemId: task.item.id, title: task.item.title }) }}`,
       description: failingDescription,
       timeout: 10_000,
       actionProps: {
@@ -274,6 +292,7 @@ function FollowNavigatorActive() {
           void navigate({
             to: "/workstreams/$workstreamId",
             params: { workstreamId: task.workstreamId },
+            search: { item: task.item.id },
           });
         },
       },

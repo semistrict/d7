@@ -1,4 +1,6 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadTitleRegenerationOutcome } from "@t3tools/contracts/threadTitle";
 import {
   type AtomCommandResult,
@@ -26,7 +28,13 @@ function isKept(result: TitleRegenerationResult): boolean {
   return result._tag === "Success" && result.value?.status === "unchanged";
 }
 
-export function titleRegenerationToast(results: ReadonlyArray<TitleRegenerationResult>, m: M) {
+export function titleRegenerationToast(
+  results: ReadonlyArray<TitleRegenerationResult>,
+  m: M,
+  /** The one thread, when there is only one. */
+  threadRef?: ScopedThreadRef,
+) {
+  const data = threadRef ? { about: formatThreadLink(threadRef) } : {};
   const failures = results.flatMap((result) => {
     const message = failureMessage(result, m);
     return message === null ? [] : [message];
@@ -47,6 +55,7 @@ export function titleRegenerationToast(results: ReadonlyArray<TitleRegenerationR
               )}`,
             ),
       description: failures[0],
+      data,
     });
   }
   const kept = results.filter(isKept).length;
@@ -56,6 +65,7 @@ export function titleRegenerationToast(results: ReadonlyArray<TitleRegenerationR
       type: "info",
       title: m(msg("Title kept")),
       description: m(msg("The current title already fits this thread.")),
+      data,
     });
   }
   return stackedThreadToast({

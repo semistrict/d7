@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { RichText } from "../../RichText";
 
 /** The title of a task or check. A task opens in the Tasks tab. */
 export function WorkstreamItemTitle({
@@ -20,7 +20,7 @@ export function WorkstreamItemTitle({
   if (source.type !== "item" || reason === "check-failing") {
     return (
       <span className={cn("text-foreground", className)} dir={dir}>
-        <WorkstreamMarkdown text={title} inline />
+        <RichText text={title} inline />
       </span>
     );
   }
@@ -34,7 +34,7 @@ export function WorkstreamItemTitle({
       className={cn("text-foreground hover:underline", className)}
       dir={dir}
     >
-      <WorkstreamMarkdown text={title} inline inert />
+      <RichText text={title} inline inert />
     </Link>
   );
 }

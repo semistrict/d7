@@ -34,7 +34,7 @@ import { RelativeTime } from "../../RelativeTime";
 import { Button } from "../../ui/button";
 import { useWorkstreamPullRequest } from "./useWorkstreamPullRequest";
 import { WorkstreamItemTitle } from "./WorkstreamItemTitle";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { RichText } from "../../RichText";
 import {
   WorkstreamPullRequestChecks,
   WorkstreamPullRequestGlyph,
@@ -165,7 +165,7 @@ function Conversation({
     <>
       {request ? (
         <Field label={<T>Asks</T>}>
-          {request.text ? <WorkstreamMarkdown text={request.text} className="text-xs" /> : null}
+          {request.text ? <RichText text={request.text} className="text-xs" /> : null}
           {request.options.length > 0 ? (
             <ul className="flex flex-wrap gap-1.5">
               {request.options.map((option, index) => (
@@ -184,9 +184,11 @@ function Conversation({
       ) : null}
       {error ? (
         <Field label={<T>Error</T>}>
-          <p dir="auto" className="line-clamp-6 wrap-anywhere text-destructive-foreground">
-            {error}
-          </p>
+          <RichText
+            text={error}
+            literal
+            className="line-clamp-6 text-xs leading-normal text-destructive-foreground"
+          />
         </Field>
       ) : null}
       {lastMessage ? (
@@ -195,23 +197,22 @@ function Conversation({
             data-workstream-thread-last-message="true"
             className="max-h-64 overflow-y-auto rounded-md border border-border/60 bg-background px-3 py-2"
           >
-            <WorkstreamMarkdown text={lastMessage.text} className="text-xs leading-relaxed" />
+            <RichText text={lastMessage.text} className="text-xs leading-relaxed" />
           </div>
         </Field>
       ) : null}
       {asked ? (
         <Field label={<T>Last asked</T>} aside={<At ms={asked.at} />}>
-          <p
-            dir="auto"
-            className="line-clamp-3 border-s-2 border-border ps-2 whitespace-pre-line wrap-anywhere text-muted-foreground"
-          >
-            {asked.text}
-          </p>
+          <RichText
+            text={asked.text}
+            typed
+            className="line-clamp-3 border-s-2 border-border ps-2 text-xs leading-normal text-muted-foreground"
+          />
         </Field>
       ) : null}
       {recapLines.map(({ key, label, text }) => (
         <Field key={key} label={label}>
-          <WorkstreamMarkdown text={text} className="text-xs leading-relaxed" />
+          <RichText text={text} className="text-xs leading-relaxed" />
         </Field>
       ))}
     </>
