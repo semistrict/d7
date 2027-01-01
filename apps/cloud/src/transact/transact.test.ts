@@ -218,6 +218,71 @@ describe("transactional code", () => {
     expect(wakeDue()).toBe(true);
   });
 
+  it("forgets what a newer record leaves out, and keeps what only some replies have", async () => {
+    const { run, id } = await createOrg();
+    const context = { threads: [{ threadId: "t1", title: "Mine" }] };
+    const code = `async (d7) => {
+      const from = await d7.workstreams.get("${id}");
+      const to = await d7.workstreams.create({ title: "To", linkCurrentThread: false });
+      const [a, b] = [
+        await from.addItem({ kind: "task", title: "A" }),
+        await from.addItem({ kind: "task", title: "B" }),
+      ];
+      await a.linkTo(b, "blocks");
+      await from.reorder([b], { position: "top" });
+      const links = [a.links.length, b.links.length];
+
+      const listed = (await d7.tasks.list({ workstreamId: from })).find(({ title }) => title === "A");
+      await from.moveItems([listed], to);
+
+      await from.linkThreads();
+      await from.watch({ threadIds: ["t1"] });
+      await from.update({ goal: "Move it" });
+      const watching = [from.goal, from.watching, from.watchThreadIds];
+      await from.unwatch();
+
+      const memory = await d7.memories.add({ slug: "s", summary: "s", body: "b" });
+      const held = await d7.memories.get(memory);
+      await held.update({ body: "c" });
+
+      const requested = await d7.reviews.request({ title: "R", repo: "acme/app" });
+      const review = await d7.reviews.get(requested);
+      await review.start();
+      await review.report([{ title: "F", summary: "s", file: "a.ts", line: 1 }]);
+      const [finding] = review.findings;
+      await review.triage([finding], "fixed", { commit: "abc1234", notes: "Done" });
+      await review.finish();
+      const closed = [review.state, "closedAt" in review, finding.fixedCommit, finding.fixedNotes];
+      await review.reopen();
+      await review.triage([finding], "reopen");
+      await requested.comment("Look");
+      const [other] = await d7.reviews.list();
+      await other.comment("Look again");
+      return {
+        links,
+        titles: [listed.workstreamTitle, "workstreamTitle" in a],
+        watching: [...watching, from.watching, from.watchThreadIds ?? null],
+        revisions: held.revisions.length,
+        closed,
+        open: [review.state, "closedAt" in review, "fixedCommit" in finding, "fixedNotes" in finding],
+        requested: [requested.state, typeof requested.guidance, requested.responses.length],
+        other: [other.state, "responses" in other],
+      };
+    }`;
+    expect((await run(code, { context })).body).toEqual({
+      result: {
+        links: [1, 1],
+        titles: ["To", false],
+        watching: ["Move it", true, ["t1"], false, null],
+        revisions: 2,
+        closed: ["closed", true, "abc1234", "Done"],
+        open: ["done", false, false, false],
+        requested: ["done", "string", 1],
+        other: ["done", false],
+      },
+    });
+  });
+
   it("takes from an object the id that is asked for", async () => {
     const { run, id } = await createOrg();
     const people = await run(`async (d7) => {

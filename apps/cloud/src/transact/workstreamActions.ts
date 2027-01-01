@@ -148,11 +148,15 @@ export const workstreamActions = {
     doc: "The same, without it counting as seen by this thread's watch.",
     input: { workstreamId: Id },
     returns: "WorkstreamDetail",
-    run: async ({ workstreamId }, context) =>
-      found(
+    run: async ({ workstreamId }, context) => ({
+      // An object that is read again forgets what its watch was limited to.
+      watchThreadIds: undefined,
+      watchEvents: undefined,
+      ...found(
         await context.org.getWorkstream(workstreamId, viewerOf(context), context.source),
         "Workstream",
       ),
+    }),
   }),
 
   catchUp: action({

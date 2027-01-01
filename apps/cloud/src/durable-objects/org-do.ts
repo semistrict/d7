@@ -5516,7 +5516,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   }
 
   /** An item by its id alone. Who sees a suggestion is as in `listOrgTasks`. */
-  getWorkstreamItem(itemId: string, viewerUserId: string): WorkstreamItemRecord | null {
+  getWorkstreamItem(
+    itemId: string,
+    viewerUserId: string,
+  ): { readonly item: WorkstreamItemRecord; readonly workstreamTitle: string } | null {
     const row = this.ctx.storage.sql
       .exec<WorkstreamItemRow>("SELECT * FROM org_workstream_items WHERE id = ?", itemId)
       .toArray()[0];
@@ -5525,7 +5528,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       (row.filing_state === "filed" ||
         row.author_user_id === viewerUserId ||
         this.getControllingUserIdSync(row) === viewerUserId);
-    return visible ? this.mapWorkstreamItemRow(row) : null;
+    if (!visible) return null;
+    const workstreamTitle = this.getWorkstreamRowSync(row.workstream_id)?.title ?? "";
+    return { item: this.mapWorkstreamItemRow(row), workstreamTitle };
   }
 
   async updateWorkstream(

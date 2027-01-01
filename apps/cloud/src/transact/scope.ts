@@ -10,6 +10,8 @@ export interface ToolCallScope {
   readonly createsWorkstream: boolean;
   /** Adds something that is in no workstream, so nothing but the caller says where to. */
   readonly addsUnplaced: boolean;
+  /** Code can do more than its text shows. */
+  readonly isCode: boolean;
 }
 
 const filledString = (value: unknown): string | null =>
@@ -57,9 +59,8 @@ export function toolCallScope(body: Readonly<Record<string, unknown>>): ToolCall
   const checkouts = recordOf(context.provenance).checkouts;
   const name = filledString(body.name) ?? "";
   // A single action is its path alone, so the same patterns find it.
-  const { calls, ids } = readCode(
-    bareCode(filledString(input.code) ?? legacyPaths.get(name) ?? name),
-  );
+  const code = filledString(input.code);
+  const { calls, ids } = readCode(bareCode(code ?? legacyPaths.get(name) ?? name));
   const given = firstFilled(input.workstreamId, input.sourceWorkstreamId, input.intoWorkstreamId);
   return {
     workstreamId: given ?? ids[0] ?? null,
@@ -72,5 +73,6 @@ export function toolCallScope(body: Readonly<Record<string, unknown>>): ToolCall
     createsWorkstream: CREATES_WORKSTREAM.test(calls),
     // An id in code may be there for anything, also for a text to add.
     addsUnplaced: given === null && ADDS_UNPLACED.test(calls),
+    isCode: code !== null,
   };
 }

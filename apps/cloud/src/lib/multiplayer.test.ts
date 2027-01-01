@@ -725,19 +725,21 @@ describe("authenticateMachineSession", () => {
     expect(threadlessMoveTool?.orgId).toBe("gh_user_349160");
 
     // 2e. Code carries its ids in its text, so a workstream named there picks the org too.
-    const transact = (code: string) =>
+    const callTool = (name: string, input: unknown, threadId = "thr_langchain_repo") =>
       authenticateMachineSession(
         new Request("https://d7.example/api/dockyard/thread-tools", {
           method: "POST",
           headers: {
             ...baseHeaders,
-            "X-D7-Thread-Id": "thr_langchain_repo",
+            "X-D7-Thread-Id": threadId,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ name: "d7_transact", arguments: { code } }),
+          body: JSON.stringify({ name, arguments: input }),
         }),
         env,
       );
+    const transact = (code: string, threadId?: string) =>
+      callTool("d7_transact", { code }, threadId);
     for (const code of [
       'async (d7) => d7.workstreams.get("ws_personal_l1").addItem({ kind: "note", title: "N" })',
       'async (d7) => d7.tasks.get("wsi_personal").complete()',
@@ -773,6 +775,20 @@ describe("authenticateMachineSession", () => {
     expect(await transact("async ({ memories: { add } }) => add({})")).not.toHaveProperty(
       "misplacedActions",
     );
+    // Two creates that would go to different organizations: the one that goes elsewhere is refused.
+    const mixed = `async (d7) => {
+      if (!(await d7.workstreams.list()).length) await d7.workstreams.create({ title: "N" });
+      await d7.memories.add({ slug: "s", summary: "s", body: "b" });
+    }`;
+    expect(await transact(mixed, "thr_completed_in_shared")).toMatchObject({
+      orgId: "gh_user_349160",
+      misplacedActions: expect.arrayContaining(["memories.add"]),
+    });
+    // A tool that is no code does only what its name says, where its input says.
+    const request = { title: "R", repo: "acme/app", workstreamId: "ws_personal_l1" };
+    const requested = await callTool("d7_review_request", request);
+    expect(requested?.orgId).toBe("gh_user_349160");
+    expect(requested).not.toHaveProperty("misplacedActions");
 
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.

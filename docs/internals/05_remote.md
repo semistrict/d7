@@ -48,8 +48,8 @@ implementation here would have to agree with the Worker about every race.
 - **Code gets objects, the wire gets actions.** `task.complete()` is one call of an action with the
   task's ids, over Workers RPC. The objects are made [beside the code](../../apps/cloud/src/transact/objects.ts)
   rather than sent as RPC stubs, whose fields can only be awaited one by one, so code can filter a list.
-  After a method, its object is as the cloud has it: where the reply does not say, it is read again,
-  without that counting as seen by the thread's watch.
+  After a method, its object and those given to it are read again, as replies do not say all that
+  changed. That does not count as seen by the thread's watch.
 - **The text of code only hints at its organization.** The router reads it to pick one, but code can
   create things in ways no pattern sees. So the router also says what must not be created there, and
   the transaction refuses it.

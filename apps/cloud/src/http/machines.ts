@@ -1181,17 +1181,15 @@ export async function authenticateMachineSession(
     if (chosenEntry) {
       chosen = chosenEntry.org;
       chosenAccess = chosenEntry.access;
-      // Code can create things in ways its text does not show. What would then have gone elsewhere,
-      // or to no organization for sure, is refused when it is called.
-      const { toolCall } = threadScope;
-      const strays = (shown: boolean, isCreateWorkstream: boolean) =>
-        !shown &&
+      // Code can create things its text does not show, or several that by themselves would go to
+      // different organizations. What would not have come here for sure is refused when called.
+      const strays = (isCreateWorkstream: boolean) =>
         choose({ isCreateWorkstream, isImplicitTaskSuggest: false, isImplicitWrite: true }) !==
-          chosenEntry;
-      if (toolCall) {
+        chosenEntry;
+      if (threadScope.toolCall?.isCode) {
         misplaced = [
-          ...(strays(toolCall.createsWorkstream, true) ? CREATE_WORKSTREAM_ACTIONS : []),
-          ...(strays(toolCall.addsUnplaced, false) ? ADD_UNPLACED_ACTIONS : []),
+          ...(strays(true) ? CREATE_WORKSTREAM_ACTIONS : []),
+          ...(strays(false) ? ADD_UNPLACED_ACTIONS : []),
         ];
       }
     }

@@ -350,14 +350,17 @@ export const taskActions = {
         caller.userId,
         defined({ ...filters, status: suggested ? undefined : status }),
       );
-      return suggested ? pendingSuggestions : tasks;
+      return (suggested ? pendingSuggestions : tasks).map(({ item, workstreamTitle }) => ({
+        item,
+        workstreamTitle,
+      }));
     },
   }),
 
   get: action({
     doc: "A task, check or note by its id.",
     input: { itemId: Id },
-    returns: "Item",
+    returns: "Item & { workstreamTitle: string }",
     run: async ({ itemId }, { org, caller }) =>
       found(await org.getWorkstreamItem(itemId, caller.userId), "Workstream item"),
   }),
