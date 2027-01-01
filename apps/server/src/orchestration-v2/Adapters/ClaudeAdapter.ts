@@ -3106,11 +3106,11 @@ function splitClaudeSleepTimerSteps(tail: string): string[] | undefined {
 const LISTED_BACKGROUND_TASK_IDS_MAX = 256;
 
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
-// to reach for t3_select.
+// to reach for d7_select.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 ### Waiting
 
-To wait for background work (not dev servers), call \`t3_select\` with \`add: [{source:"command", taskIds:["id"]}]\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.
+To wait for background work (not dev servers), call \`d7_select\` with \`add: [{source:"command", taskIds:["id"]}]\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.
 `;
 
 // Claude Code words every `Query.backgroundTasks` move as the user's, and only T3 calls it.
@@ -3439,7 +3439,7 @@ const readClaudeAppendSystemPromptFile = Effect.fnUntraced(function* (input: {
 
 export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__t3-code__*";
 
-const CLAUDE_BACKGROUND_WAIT_TOOL = "mcp__t3-code__t3_select";
+const CLAUDE_BACKGROUND_WAIT_TOOL = "mcp__t3-code__d7_select";
 const decodeBackgroundWait = Schema.decodeUnknownOption(OrchestratorMcpSelectInput);
 function onlyCommandMarks(input: unknown) {
   const selection = decodeBackgroundWait(input);

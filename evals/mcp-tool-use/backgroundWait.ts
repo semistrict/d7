@@ -1,5 +1,5 @@
 /**
- * T3's real `t3_select` handler and ThreadManagementService over a Claude session.
+ * T3's real `d7_select` handler and ThreadManagementService over a Claude session.
  * Only the adapter is the eval's: like Claude's, it matches task IDs against the session's
  * running background work, which the case lists in `world.backgroundTasks`.
  */
@@ -52,7 +52,7 @@ const providerInstanceId = ProviderInstanceId.make("claudeAgent");
 const driver = ProviderDriverKind.make("claudeAgent");
 
 /**
- * Calls T3's `t3_select` with `running` as the session's running background task IDs. The
+ * Calls T3's `d7_select` with `running` as the session's running background task IDs. The
  * session is too busy to answer the first `stalled` calls, so T3's own timeout fails them.
  */
 export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWait")(function* (
@@ -133,8 +133,8 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
   type Entry = Parameters<McpServer.McpServer["Service"]["addTool"]>[0];
   // The registry keeps each tool's handler; its public type lists only definitions.
   const tools = Context.get(context, McpServer.McpServer).tools as ReadonlyArray<Entry>;
-  const entry = tools.find((tool) => tool.tool.name === "t3_select");
-  if (entry === undefined) return yield* Effect.die(new Error("T3 has no t3_select."));
+  const entry = tools.find((tool) => tool.tool.name === "d7_select");
+  if (entry === undefined) return yield* Effect.die(new Error("T3 has no d7_select."));
   const scope: McpInvocationContext.McpThreadInvocationScope = {
     environmentId: EnvironmentId.make("00000000-0000-4000-8000-0000000000e0"),
     requestNamespace: "mcp-tool-use-eval",
@@ -168,7 +168,7 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
     if (text === "Tool execution failed due to an internal server error.") {
-      return yield* Effect.die(new Error("t3_select hit a defect in T3 or the eval."));
+      return yield* Effect.die(new Error("d7_select hit a defect in T3 or the eval."));
     }
     return { text, isError: result.isError === true };
   });

@@ -67,7 +67,7 @@ const handlers = {
       }),
   ),
   // A provider can launch a shell before its run is visible to T3.
-  t3_select: McpToolAccess.either(
+  d7_select: McpToolAccess.either(
     selectsOnlyOwnCommands,
     McpToolAccess.readsAsCaller(selectWatches),
     McpToolAccess.writesThreads((input) => [input.watcherThreadId], selectWatches),

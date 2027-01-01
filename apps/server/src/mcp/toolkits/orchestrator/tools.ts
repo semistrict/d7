@@ -162,7 +162,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
   .annotate(Tool.Title, "Stop a workflow")
   .annotate(Tool.Destructive, true);
 
-const SelectTool = Tool.make("t3_select", {
+const SelectTool = Tool.make("d7_select", {
   description:
     "Manage this thread's persistent watches. {} lists. Remove by the same target (MCP by id), then add. Handle current results now, then end your turn. Any change wakes you, other watches stay on. Remove when done. PR: checks, reviews, conflicts, merge/close, until checks for handoff or merged to see it through. Thread/group: completion, blocker, PR or settlement. Workstream: linked threads across machines/users. Command: provider background shell/Monitor taskIds, needsUserAction only for sign-in etc. Hotbed: exit or pause. Timer: ISO timestamp. Thread/MCP: background:true to wake without holding Working. Discover MCP events with discover:{server}.",
   parameters: OrchestratorMcpSelectInput,

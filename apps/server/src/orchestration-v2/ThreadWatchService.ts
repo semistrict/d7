@@ -251,7 +251,7 @@ const make = Effect.gen(function* () {
         );
       }
 
-      const watcher = yield* resolveWatcherThread(scope, input.watcherThreadId, "t3_select");
+      const watcher = yield* resolveWatcherThread(scope, input.watcherThreadId, "d7_select");
       if (
         scope.thread?.subagent === true ||
         watcher.lineage.relationshipToParent === "subagent" ||
@@ -447,7 +447,7 @@ const make = Effect.gen(function* () {
           }),
         );
 
-      const updated = yield* resolveWatcherThread(scope, watcher.id, "t3_select");
+      const updated = yield* resolveWatcherThread(scope, watcher.id, "d7_select");
       const watchingCount = updated.threadWatches?.length ?? 0;
       const needsImmediateAttention =
         hasCompletedPrOnTarget ||
@@ -462,7 +462,7 @@ const make = Effect.gen(function* () {
         );
       const next = needsImmediateAttention
         ? "Check the finished or blocked targets now. Watches wake you only on later changes. Unwatch when done."
-        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, PR links/state changes (merged, closed, ready), or thread settlement. Call t3_select with remove before handing back to the user.";
+        : "End your turn to wait for updates. T3 Code will wake you automatically on failures, completions, input requests, PR links/state changes (merged, closed, ready), or thread settlement. Call d7_select with remove before handing back to the user.";
 
       return {
         watcherThreadId: watcher.id,
@@ -486,7 +486,7 @@ const make = Effect.gen(function* () {
       const watcher = yield* resolveWatcherThread(
         scope,
         input.watcherThreadId,
-        "t3_select with remove",
+        "d7_select with remove",
       );
       const existingWatches = watcher.threadWatches ?? [];
       const beforeCount = existingWatches.length;
@@ -508,7 +508,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapEngineError("Could not update thread watches.")));
       }
 
-      const after = yield* resolveWatcherThread(scope, watcher.id, "t3_select with remove");
+      const after = yield* resolveWatcherThread(scope, watcher.id, "d7_select with remove");
       const remainingCount = after.threadWatches?.length ?? 0;
       const removedCount = Math.max(0, beforeCount - remainingCount);
       const now = yield* DateTime.now;

@@ -929,7 +929,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
       .map((tool) => `mcp__t3-code__${tool.name}`)
       .sort();
-    assert.notInclude(readOnlyToolNames, "mcp__t3-code__t3_select");
+    assert.notInclude(readOnlyToolNames, "mcp__t3-code__d7_select");
     assert.deepEqual(
       [...ClaudeAdapter.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS].sort(),
       readOnlyToolNames,
@@ -1074,7 +1074,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.equal(systemPrompt.type, "preset");
     assert.equal(systemPrompt.preset, "claude_code");
     assert.include(systemPrompt.append ?? "", "Use `delegate_task`");
-    assert.include(systemPrompt.append ?? "", "call `t3_select`");
+    assert.include(systemPrompt.append ?? "", "call `d7_select`");
     assert.notInclude(systemPrompt.append ?? "", "## T3 Code devices");
 
     const logged = ClaudeAdapter.loggedClaudeQueryOptions(options);
@@ -10458,7 +10458,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
   const backgroundWaitCall = (taskIds: ReadonlyArray<string>) =>
     F.assistantToolUse({
       id: "toolu-background-wait-call",
-      name: "mcp__t3-code__t3_select",
+      name: "mcp__t3-code__d7_select",
       input: { add: [{ source: "command", taskIds }] },
     });
 

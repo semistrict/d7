@@ -9060,7 +9060,7 @@ it("wakes cross-user workstream watchers on PR state changes, thread settled/uns
 
   const bobPrWakes = deliveriesFor(bobSocket, "bob-coord");
   expect(bobPrWakes).toHaveLength(1);
-  expect(bobPrWakes[0]!.delivery.text).toContain("t3_select with remove");
+  expect(bobPrWakes[0]!.delivery.text).toContain("d7_select with remove");
   expect(bobPrWakes[0]!.delivery.text).toContain("pr.opened");
   expect(bobPrWakes[0]!.delivery.text).toContain("pr.state_changed");
   // Queued offline wake stays opaque (no private PR state/title/URL embedded); Bob reads full detail via events API.

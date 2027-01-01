@@ -1426,7 +1426,7 @@ it.effect("routes a mixed selection through the registered PR and timer services
     const server = yield* McpServer.McpServer;
     const result = yield* server
       .callTool({
-        name: "t3_select",
+        name: "d7_select",
         arguments: {
           add: [
             { source: "pr", ...pr, until: "merged" },
@@ -1477,16 +1477,16 @@ it.effect("routes a mixed selection through the registered PR and timer services
 });
 
 it.effect(
-  "t3_select marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
+  "d7_select marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
   () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const names = server.tools.map(({ tool }) => tool.name);
-      expect(names).toContain("t3_select");
+      expect(names).toContain("d7_select");
       expect(names).not.toContain("t3_background_wait");
       const callWait = (taskIds: ReadonlyArray<string>) =>
         server
-          .callTool({ name: "t3_select", arguments: { add: [{ source: "command", taskIds }] } })
+          .callTool({ name: "d7_select", arguments: { add: [{ source: "command", taskIds }] } })
           .pipe(
             Effect.provideService(McpInvocationContext.McpInvocationContext, {
               ...scope,

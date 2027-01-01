@@ -1905,7 +1905,7 @@ const registerCloudTools = Effect.gen(function* () {
   const client = yield* DockyardTaskClient.DockyardTaskClient;
   const list = cloudTools(client);
   yield* McpServer.registerToolSource({
-    owns: (name) => name.startsWith("d7_"),
+    owns: (name) => name.startsWith("d7_") && name !== "d7_select",
     list: list.pipe(
       Effect.map((tools) =>
         tools.map(

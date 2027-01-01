@@ -897,7 +897,7 @@ function summaryLabel(change: ThreadWatchChange): string {
 }
 
 const WATCH_ACTIVE_CLOSING =
-  "Active thread watches stay on; do not call t3_select again for them. Use t3_thread_list or t3_thread_read for more detail. End your turn when done to wait for the next update, or call t3_select with remove before handing back to the user.";
+  "Active thread watches stay on; do not call d7_select again for them. Use t3_thread_list or t3_thread_read for more detail. End your turn when done to wait for the next update, or call d7_select with remove before handing back to the user.";
 const WATCH_ENDED_CLOSING = "No thread watches remain active.";
 
 export function formatThreadWatchWake(

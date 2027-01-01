@@ -1269,14 +1269,14 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
     events: opt(arr(union([lit("pr"), lit("status"), lit("lifecycle"), lit("items")]))),
   });
   const select = defineTool({
-    name: "t3_select",
+    name: "d7_select",
     description:
       "Add or remove workstream watches for this cloud thread. {} lists them. Handle current results, then end your turn.",
     replay: "safe",
     parameters: obj({ add: opt(arr(interest)), remove: opt(arr(interest)) }),
     execute: (args, api) =>
       runTool(
-        "t3_select",
+        "d7_select",
         args,
         async (conversationId) => {
           const caller = await resolveOrgCaller(host, conversationId);
@@ -1550,8 +1550,8 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       () =>
         [
           "You are running inside Dockyard Cloud (a Cloudflare Durable Object with a persistent Linux 7.4 + CladeFS environment), independently of the user's desktop app.",
-          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_move_workstream_items`, `d7_reorder_workstream_tasks`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `t3_select`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
-          "When acting as a workstream coordinator, call `t3_select`, `d7_list_workstream_events`, and `d7_save_coordinator_state` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
+          "You have full access to Dockyard 7 workstream, coordinator, project & team tools (`d7_list_workstreams`, `d7_create_workstream`, `d7_get_workstream`, `d7_update_workstream`, `d7_delete_workstream`, `d7_add_workstream_item`, `d7_update_workstream_item`, `d7_move_workstream_items`, `d7_reorder_workstream_tasks`, `d7_delete_workstream_item`, `d7_link_workstream_thread`, `d7_unlink_workstream_thread`, `d7_suggest_task`, `d7_task_action`, `d7_list_tasks`, `d7_list_members`, `d7_catch_up`, `d7_merge_workstreams`, `d7_update_workstream_participants`, `d7_schedule_rollout`, `d7_select`, `d7_set_workstream_coordinator`, `d7_list_workstream_events`, `d7_save_coordinator_state`, `d7_list_projects`, `d7_get_project`, `d7_create_project`, `d7_update_project`).",
+          "When acting as a workstream coordinator, call `d7_select`, `d7_list_workstream_events`, and `d7_save_coordinator_state` so Dockyard wakes this cloud thread on changes and preserves your checkpoint across handoffs; do not poll in loops.",
         ].join("\n"),
     ],
   };

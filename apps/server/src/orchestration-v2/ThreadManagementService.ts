@@ -499,9 +499,9 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
         return "This thread has no live provider session.";
       case "failed":
         if (this.awaited === false) {
-          return "T3 did not record this change: the session was too busy to answer. Call `t3_select` again with the same input.";
+          return "T3 did not record this change: the session was too busy to answer. Call `d7_select` again with the same input.";
         }
-        return "T3 did not record this change: the session was too busy to answer. Until a wait is recorded, this thread shows as done while the work still runs. Call `t3_select` again with the same IDs before you end your turn, more than once if needed.";
+        return "T3 did not record this change: the session was too busy to answer. Until a wait is recorded, this thread shows as done while the work still runs. Call `d7_select` again with the same IDs before you end your turn, more than once if needed.";
       case "unmatched":
         if (this.unmatchedKind === "foreground_subagent") {
           return "T3 recorded this wait, but it cannot wake you: Claude Code stops these tasks as soon as the subagent that started them ends its turn. If you are that subagent, do not end your turn yet. Wait for them within this turn, read their output, then report.";

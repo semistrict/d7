@@ -743,7 +743,7 @@ it.effect(
             required: ["workstreamId"],
           },
         });
-        let catalog = [offered("d7_list_workstream_events")];
+        let catalog = [offered("d7_list_workstream_events"), offered("d7_select")];
         const http = makeMockHttpClient((request) => {
           if (request.url !== "https://d7.example.test/api/dockyard/thread-tools")
             return { status: 404, body: {} };
