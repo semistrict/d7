@@ -8,6 +8,7 @@ import {
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { SourceControlDiscoveryResult } from "@t3tools/contracts/sourceControl";
+import type { WorkstreamThreadFacts } from "@t3tools/contracts/workstreams";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import {
@@ -2999,5 +3000,135 @@ describe("CloudMachineDO", () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it("tells workstreams when a cloud thread has an open question, and reads each thread once for all of them", async () => {
+    registerCloudMachineVmFactory(null);
+    const ctx = createDurableObjectState();
+    const links: Array<{ threadId: string; environmentId: string }> = [];
+    const statuses: string[] = [];
+    const told: Array<{ orgId: string; facts: WorkstreamThreadFacts }> = [];
+    let questionId = "";
+    const vm = {
+      async runPi(_cwd: string, turn: PiTurn) {
+        if (turn.prompt !== "Start the server") return { ...exit, stdout: "It runs." };
+        const asked = await turn.execute("ask", "ask_user_question", {
+          questions: [
+            {
+              header: "Port",
+              question: "Which port?",
+              options: [
+                { label: "4000", description: "The usual one" },
+                { label: "5000", description: "The free one" },
+              ],
+            },
+          ],
+        });
+        questionId = /"questionId":\s*"([^"]+)"/.exec(
+          JSON.stringify(asked).replaceAll("\\", ""),
+        )![1]!;
+        await turn.execute("keep", "keep_question_open", { questionId });
+        return { ...exit, stdout: "Tell me the port." };
+      },
+      async flush() {},
+      async destroy() {},
+    };
+    const exit = { stderr: "", exitCode: 0, signal: null };
+    const env = makeTestEnv({
+      AI: { run: vi.fn() } as unknown as Ai,
+      LINUX_VM_DO: {
+        idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
+        get: () => vm,
+      } as unknown as NonNullable<AppEnv["LINUX_VM_DO"]>,
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getFreshForgeToken: async () => null,
+          getProfile: async () => ({ login: "alice" }),
+          listCachedOrgs: async () => [{ orgId: "org_1" }, { orgId: "org_2" }],
+        }),
+      } as unknown as AppEnv["USER_PROFILE_DO"],
+      ORG_DO: {
+        getByName: (orgId: string) => ({
+          workstreamThreadsOf: async () => links,
+          recordWorkstreamThread: async (_owner: string, _id: string, news: { status: string }) => {
+            if (orgId === "org_1") statuses.push(news.status);
+          },
+          recordWorkstreamThreadFacts: async (
+            _owner: string,
+            [entry]: ReadonlyArray<{ facts: WorkstreamThreadFacts }>,
+          ) => {
+            told.push({ orgId, facts: entry!.facts });
+          },
+        }),
+      } as unknown as AppEnv["ORG_DO"],
+    });
+    const machine = new CloudMachineDO(ctx, env);
+    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud", `cloud-${"7".repeat(42)}`);
+    const sent: string[] = [];
+    const socket = {
+      send: (raw: string) => sent.push(raw),
+      close() {},
+      serializeAttachment() {},
+      deserializeAttachment: () => ({}),
+    } as unknown as WebSocket;
+    const call = async (tag: string, payload: Record<string, unknown>) => {
+      const id = `request-${sent.length}`;
+      await machine.webSocketMessage(socket, JSON.stringify({ _tag: "Request", id, tag, payload }));
+      const reply = sent
+        .map((raw) => JSON.parse(raw) as { requestId?: string; exit?: { value?: unknown } })
+        .find(({ requestId, exit: result }) => requestId === id && result);
+      await ctx.background();
+      return reply?.exit?.value as { threadId: string };
+    };
+    const dispatch = (command: Record<string, unknown>) =>
+      call(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, { commandId: command.type, ...command });
+
+    await dispatch({
+      type: "project.create",
+      projectId: "proj",
+      title: "Cloud",
+      workspaceRoot: "/home/agent/workspace/d7",
+    });
+    const { threadId } = await call(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      commandId: "launch",
+      projectId: "proj",
+      title: "Server",
+    });
+
+    links.push({ threadId, environmentId: "env_cloud" });
+    await machine.workstreamsChanged("usr_alice");
+    await machine.workstreamsChanged("usr_alice");
+    await ctx.background();
+    expect(statuses).toEqual(["idle", "idle"]);
+    expect(told.map(({ orgId }) => orgId)).toEqual(["org_1", "org_2"]);
+    expect(told[0]!.facts).toBe(told[1]!.facts);
+
+    await dispatch({ type: "message.dispatch", threadId, text: "Start the server" });
+    expect(statuses.at(-1)).toBe("needs-user");
+    expect(told.at(-1)!.facts).toMatchObject({
+      state: "question",
+      request: { text: "Which port?", options: ["4000", "5000"] },
+      asked: { text: "Start the server" },
+      lastMessage: { text: "Tell me the port." },
+    });
+
+    // The thread rests with its question open, also for whoever asks again.
+    await machine.workstreamsChanged("usr_alice");
+    expect(statuses.at(-1)).toBe("needs-user");
+
+    statuses.length = 0;
+    await dispatch({
+      type: "runtime-request.respond",
+      threadId,
+      requestId: questionId,
+      answers: { Port: "4000" },
+    });
+    expect(statuses[0]).toBe("working");
+    expect(statuses.at(-1)).toBe("idle");
+    expect(told.at(-1)!.facts).toMatchObject({
+      state: "idle",
+      request: null,
+      lastMessage: { text: "It runs." },
+    });
   });
 });

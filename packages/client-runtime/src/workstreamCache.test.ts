@@ -1,4 +1,6 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkstreamThreadFacts, WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
+import { threadOverviewOf } from "@t3tools/shared/workstreamThreadOverview";
 import { createInMemoryQueryCache } from "@lunora/client";
 import { expect, it, vi } from "vite-plus/test";
 import {
@@ -23,6 +25,7 @@ import {
   resolveWorkstreamThreadIds,
   type LocalWorkstreamThreadShell,
   type WorkstreamDetail,
+  type WorkstreamHomeEntry,
   type WorkstreamItemRecord,
   type WorkstreamLinkedThread,
 } from "./workstreams.ts";
@@ -1211,4 +1214,107 @@ it("filters and sorts workstream notes by search query, author, and sort order",
   });
   expect(blockedOnly.pullRequests).toEqual([]);
   expect(blockedOnly.counts.matched).toBe(0);
+});
+
+it("puts each thread in one section, by its state, with the tasks it claimed", () => {
+  const thread = (
+    threadId: string,
+    status: WorkstreamThreadStatus,
+    facts: Partial<WorkstreamThreadFacts> | null = null,
+    rest: Partial<WorkstreamLinkedThread> = {},
+  ): WorkstreamLinkedThread => {
+    const report = { status, finishedAt: null, pullRequests: [], recap: null };
+    return {
+      threadId,
+      environmentId: "env",
+      title: threadId,
+      branch: null,
+      myRole: "owner",
+      report: {
+        ...report,
+        overview: threadOverviewOf(
+          report,
+          facts && {
+            state: status,
+            since: 1,
+            request: null,
+            waitingOn: [],
+            limit: null,
+            error: null,
+            todo: null,
+            lastMessage: null,
+            asked: null,
+            changes: null,
+            model: null,
+            subagents: 0,
+            ...facts,
+          },
+        ),
+      },
+      ...rest,
+    };
+  };
+  const data = buildWorkstreamHomeData(
+    { coordinator: null },
+    [
+      thread("paused", "idle", null, {
+        report: {
+          status: "idle",
+          finishedAt: 1,
+          pullRequests: [],
+          recap: { turnId: "t", done: null, next: "Ship it", blocked: null, needsUser: null },
+        },
+      }),
+      thread("working", "working"),
+      thread("mine", "needs-user", {
+        state: "question",
+        request: { text: "Which port?", options: [] },
+      }),
+      thread("theirs", "needs-user", { state: "question" }, { myRole: "view" }),
+      thread("limited", "working", { state: "usage-limit", limit: { resetsAt: 9, resumes: true } }),
+      thread("idle", "idle"),
+      thread("gone", "archived"),
+      thread("private", "working", null, { myRole: "none" }),
+    ],
+    [
+      {
+        ...task,
+        status: "in_progress",
+        claim: {
+          userId: "alice",
+          displayName: "Alice",
+          avatarUrl: null,
+          claimedAt: 1,
+          expiresAt: null,
+          linkedThreadId: "working",
+          linkedEnvironmentId: "env",
+        },
+      },
+    ],
+  );
+  const ids = (entries: ReadonlyArray<WorkstreamHomeEntry>) =>
+    entries.map((entry) => (entry.type === "thread" ? entry.thread.threadId : entry.line.title));
+  expect({
+    needsYou: ids(data.needsYou),
+    blocked: ids(data.blocked),
+    inProgress: ids(data.inProgress),
+    other: ids(data.otherThreads),
+    done: ids(data.done),
+  }).toEqual({
+    needsYou: ["mine"],
+    blocked: ["theirs"],
+    // What still runs comes first, and the claimed task is part of its thread.
+    inProgress: ["working", "limited", "paused"],
+    other: ["idle", "private"],
+    done: ["gone"],
+  });
+  expect(data.inProgress[0]).toMatchObject({ tasks: [{ title: task.title }] });
+  expect(data.otherThreads[1]).toMatchObject({ overview: null });
+  expect(
+    ids(
+      buildWorkstreamHomeData({ coordinator: null }, [...data.memberThreads], [], {
+        searchQuery: "port",
+      }).needsYou,
+    ),
+  ).toEqual(["mine"]);
 });

@@ -3923,7 +3923,7 @@ export function WorkstreamWorkspaceView({
                                     void handleStartNewThread(undefined, quickPrompt);
                                   }}
                                   data-workstream-quick-thread="true"
-                                  className="flex items-center gap-1.5 border-b border-border/60 pb-3"
+                                  className="flex items-center gap-1.5 p-3"
                                 >
                                   <div className="min-w-0 flex-1">
                                     <Input

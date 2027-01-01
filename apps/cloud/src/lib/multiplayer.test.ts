@@ -5001,6 +5001,88 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     ).toBe(false);
   });
 
+  it("keeps an overview of each linked thread for people who can open it, on the page that asks", async () => {
+    const { orgDo, env, alice, bob, carol, connectLiveSocket } = await createTestOrgHarness();
+    const workstream = await orgDo.createWorkstream({
+      title: "Login",
+      createdByUserId: alice.userId,
+    });
+    await orgDo.linkWorkstreamThread(workstream.id, {
+      threadId: "ui",
+      title: "UI",
+      ownerUserId: alice.userId,
+      ownerDisplayName: alice.displayName,
+    });
+    const viewer = { userId: alice.userId, canWrite: true, withOverviews: true };
+    const overview = async () =>
+      (await orgDo.getWorkstream(workstream.id, viewer))?.threads[0]?.report?.overview;
+    const facts = {
+      state: "question" as const,
+      since: 5,
+      request: { text: "Which port?", options: ["4000"] },
+      waitingOn: [],
+      limit: null,
+      error: null,
+      todo: null,
+      lastMessage: { text: "I found two servers.", at: 4 },
+      asked: null,
+      changes: null,
+      model: "opus",
+      subagents: 0,
+    };
+    // Without news there is no status to go by, and only the owner's machine can tell.
+    await orgDo.recordWorkstreamThreadFacts(alice.userId, [{ threadId: "ui", facts }]);
+    expect(await overview()).toBeUndefined();
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", {
+      status: "needs-user",
+      finishedAt: null,
+    });
+    await orgDo.recordWorkstreamThreadFacts(bob.userId, [{ threadId: "ui", facts }]);
+    expect(await overview()).toMatchObject({ state: "needs-user", headline: null });
+
+    const aliceSocket = await connectLiveSocket({ ...alice, login: "alice" });
+    const carolSocket = await connectLiveSocket({ ...carol, login: "carol" });
+    const updates = () =>
+      aliceSocket.sent.filter((event: any) => event.type === "workstream.thread.updated");
+    const revision = async () =>
+      (await orgDo.getWorkstream(workstream.id, viewer))!.workstream.syncRevision;
+    const before = await revision();
+    await orgDo.recordWorkstreamThreadFacts(alice.userId, [{ threadId: "ui", facts }]);
+    await orgDo.recordWorkstreamThreadFacts(alice.userId, [{ threadId: "ui", facts }]);
+    expect(await overview()).toMatchObject({ state: "question", headline: "Which port?" });
+    expect(await revision()).toBeGreaterThan(before!);
+    expect(updates()).toHaveLength(1);
+    expect(updates()[0]).toMatchObject({
+      thread: { report: { overview: { lastMessage: { text: "I found two servers." } } } },
+    });
+    expect(JSON.stringify(carolSocket.sent)).not.toContain("two servers");
+
+    // An agent's request may name no thread, which leaves only the page's own wish to go by.
+    const read = async (path: string, init?: RequestInit) => {
+      const url = `https://acme.d7.example/api/dockyard/workstreams${path}`;
+      const response = await handleDockyardRoutes(new Request(url, init), env, alice);
+      return await response!.text();
+    };
+    const link = { method: "POST", body: JSON.stringify({ threadId: "ui" }) };
+    expect(await read(`/${workstream.id}?overviews=1`)).toContain("two servers");
+    expect(await read(`?include=details&id=${workstream.id}&overviews=1`)).toContain("two servers");
+    expect(await read(`/${workstream.id}/threads?overviews=1`, link)).toContain("two servers");
+    for (const [path, init] of [
+      [`/${workstream.id}?acknowledgeObserved=1`],
+      [`?include=details&id=${workstream.id}`],
+      ["?include=threads&overviews=1"],
+      [`/${workstream.id}/threads`, link],
+    ] as const) {
+      const body = await read(path, init);
+      expect(body).toContain('"needs-user"');
+      expect(body).not.toContain("two servers");
+    }
+
+    // The answer is reported before the machine's next upload.
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", { status: "working", finishedAt: null });
+    expect(await overview()).toMatchObject({ state: "working", request: null, model: "opus" });
+  });
+
   it("points the next coordinator at the previous thread only if it can still open it", async () => {
     const { orgDo, alice, bob } = await createTestOrgHarness();
     const startCoordinator = async (wsId: string, threadId: string, by: typeof alice) =>

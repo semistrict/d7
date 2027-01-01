@@ -24,14 +24,18 @@ A thread in a workstream is told its goal, its open tasks and notes, and which o
 
 ## See where the work is at
 
-The workstream page starts with a summary of what needs you, what is blocked, what is in progress, and what is done. Each thread adds its own lines when it finishes a turn. Your text generation model writes them. Below it are the pull requests of all linked threads, with their review state and checks.
+The workstream page starts with every linked thread, grouped by what needs you, what is blocked, what is in progress, and what is done. Each row shows the state of the thread (such as Working, Question, Needs approval or Usage limit), how long it has been in it, the line that matters most now, its steps, and its pull requests.
+
+Click a row to open it in place. You see what the thread asks, its last message, what you last asked it, what it finished and plans next, what it waits on, and its branch, model and changes. The arrow at the end of the row opens the thread itself.
+
+Your machine sends these details to Dockyard 7 while the thread works. When the machine is offline, you see what it sent last. Your text generation model writes what a thread finished and plans next when a turn ends. Below the threads are the pull requests of all of them, with their review state and checks.
 
 To get the same summary elsewhere:
 
 - Ask any thread or Orb to "catch me up" or "where is the checkout work at?"
 - Choose **Copy as handoff** to give it to a teammate or another agent.
 
-You see only threads you can open. Others appear as "Private thread", and their pull requests and summary lines are left out.
+You see only threads you can open. Others appear as "Private thread", without their messages, pull requests or anything else about them.
 
 ## Merge duplicates
 

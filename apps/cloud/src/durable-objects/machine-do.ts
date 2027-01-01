@@ -41,6 +41,7 @@ import {
 } from "../lib/machine-history.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
+  parseSyncedShell,
   repoOwnerNamespace,
   resolveThreadTargetOrgId,
   syncedRunningThreadsForMemory,
@@ -52,6 +53,7 @@ import {
   syncedThreadTitle,
   type OrgThreadProjectScope,
   type SyncedListedThread,
+  type SyncedShell,
   type SyncedThreadProjectBinding,
   type ThreadProjectRepoBinding,
 } from "../lib/synced-shell.ts";
@@ -65,6 +67,10 @@ import {
   questionsMigration,
 } from "../threads/Questions.ts";
 import { WebPrompts, webPromptsMigration } from "../threads/WebPrompts.ts";
+import {
+  WorkstreamOverviews,
+  workstreamThreadFactsMigration,
+} from "../threads/WorkstreamOverviews.ts";
 import {
   WorkstreamThreads,
   workstreamThreadsMigration,
@@ -186,6 +192,7 @@ export class MachineDO extends DurableObject<AppEnv> {
   private readonly questions: Questions;
   private readonly prompts: WebPrompts;
   private readonly workstreams: WorkstreamThreads;
+  private readonly overviews: WorkstreamOverviews;
   private historyPruneAt: number | null = null;
   private lastSeenWriteMs = 0;
   private static readonly LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60_000;
@@ -239,6 +246,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       webPromptsMigration,
       workstreamThreadsMigration,
       workstreamWatchHoldsMigration,
+      workstreamThreadFactsMigration,
     ];
     let needsMorePrune = initialPrune.moreToPrune;
     try {
@@ -257,6 +265,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         this.questions?.nextWake() ?? null,
         this.prompts?.nextWake() ?? null,
         this.workstreams?.nextWake() ?? null,
+        this.overviews?.nextWake() ?? null,
         this.historyPruneAt,
       ].filter((at): at is number => at !== null);
       const update =
@@ -283,6 +292,18 @@ export class MachineDO extends DurableObject<AppEnv> {
       orgIds: async (owner) =>
         (await userProfileStub(env, owner).listCachedOrgs()).map(({ orgId }) => orgId),
       org: (orgId) => orgStub(env, orgId),
+      followed: (threadIds) => this.overviews.follow(threadIds),
+      newsTaken: (threadId) => this.overviews.newsTaken(threadId),
+      wakeChanged,
+    });
+    this.overviews = new WorkstreamOverviews(ctx.storage.sql, {
+      owner: () => this.machine?.owner ?? null,
+      orgIdsOf: (threadId) => this.workstreams.orgIdsOf(threadId),
+      org: (orgId) => orgStub(env, orgId),
+      upload: async (name) => {
+        const owner = this.machine?.owner;
+        return owner === undefined ? null : this.history(owner, name);
+      },
       wakeChanged,
     });
     const integration = (id: string) => {
@@ -669,6 +690,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.ctx.storage.sql.exec("DELETE FROM revisions");
       this.prompts.forget();
       this.workstreams.forget();
+      this.overviews.forget();
       this.link.forget();
     });
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
@@ -690,7 +712,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.wakeChanged();
     }
     this.prompts.tick();
-    await Promise.all([this.questions.tick(), this.workstreams.tick()]);
+    await Promise.all([this.questions.tick(), this.workstreams.tick(), this.overviews.tick()]);
   }
 
   queueWorkstreamNotice(owner: string, workstream: string, delivery: Delivery): boolean {
@@ -1045,9 +1067,17 @@ export class MachineDO extends DurableObject<AppEnv> {
     let nextKnownThreadsJson: string | null = null;
     let changedThreadMetadata: ReadonlyArray<SyncedListedThread> | null = null;
     let nextThreadProjectsFingerprint: string | null = null;
+    let shell: SyncedShell | null = null;
     if (name === "shell") {
       try {
-        const extracted = syncedShellProjects(body);
+        shell = parseSyncedShell(body);
+      } catch {
+        // Kept as it came, like an upload of a single thread.
+      }
+    }
+    if (shell !== null) {
+      try {
+        const extracted = syncedShellProjects(shell);
         const fingerprint = JSON.stringify(extracted);
         const previous = sql
           .exec<{ revision: string }>(
@@ -1061,7 +1091,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         changedProjects = null;
       }
       try {
-        const listedThreads = syncedShellListedThreads(body);
+        const listedThreads = syncedShellListedThreads(shell);
         const threadMetaFingerprint = JSON.stringify(listedThreads);
         const previousThreadMetaFingerprint = sql
           .exec<{ revision: string }>(
@@ -1167,6 +1197,9 @@ export class MachineDO extends DurableObject<AppEnv> {
         deleteHistoryEntryInChunks(sql, name);
         sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
       }
+      if (name.startsWith("thread:")) {
+        this.overviews.uploadedThread(name.slice("thread:".length), body);
+      }
       return true;
     }
 
@@ -1239,6 +1272,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         }),
       );
     }
+    if (shell !== null) this.overviews.uploadedShell(shell);
     return true;
   }
 
