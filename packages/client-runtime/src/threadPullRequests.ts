@@ -250,6 +250,7 @@ export function truncateEnd(value: string, maxLength: number): string {
 }
 
 export interface PullRequestThreadCandidate {
+  readonly lineage?: { readonly sideChat?: boolean | undefined } | undefined;
   readonly id: ThreadId;
   readonly environmentId: EnvironmentId;
   readonly title: string;
@@ -333,6 +334,8 @@ function buildPullRequestThreadIndex(
   };
 
   for (const thread of threads) {
+    // Side chats inherit the parent's links without becoming PR destinations.
+    if (thread.lineage?.sideChat) continue;
     const links = threadPullRequestsOf(thread);
     if (links.length === 0) continue;
     const match: PullRequestLinkedThreadMatch = {
@@ -442,7 +445,7 @@ export function mergePullRequestLinkedThreads(
   fromShells: ReadonlyArray<PullRequestLinkedThreadMatch>,
   excludeThreadId?: string | null | undefined,
 ): ReadonlyArray<PullRequestLinkedThreadMatch> {
-  if (!explicit || explicit.length === 0) {
+  if (!explicit) {
     return excludeThreadId
       ? fromShells.filter((match) => match.threadId !== excludeThreadId)
       : fromShells;
@@ -487,8 +490,16 @@ export function pullRequestPreviewLinks(input: {
   // Reports can be the only source for another machine. A loaded shell wins over an old report.
   // With hidden tags, unloaded threads cannot be checked for visibility.
   if (target && !input.hiding) {
-    for (const { id, title } of input.workstreams) {
-      for (const thread of input.details.get(id)?.detail?.threads ?? []) {
+    for (const { id, title, coordinator } of input.workstreams) {
+      const detail = input.details.get(id)?.detail;
+      if (!detail) continue;
+      const reports =
+        detail.coordinatorThread &&
+        coordinator?.threadId === detail.coordinatorThread.threadId &&
+        coordinator.leaseState !== "released"
+          ? [detail.coordinatorThread, ...detail.threads]
+          : detail.threads;
+      for (const thread of reports) {
         const { threadId, environmentId, report } = thread;
         if (!report || report.status === "deleted" || report.status === "moved") continue;
         if (thread.myRole === "none" || !allowed(threadId) || input.access.get(threadId) === null)

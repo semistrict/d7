@@ -555,6 +555,13 @@ describe("findLinkedThreadsForPullRequest and mergePullRequestLinkedThreads", ()
         pullRequests: [link(42)],
       },
       {
+        id: ThreadId.make("side-chat"),
+        environmentId: envA,
+        title: "Side chat",
+        lineage: { sideChat: true },
+        pullRequests: [link(42)],
+      },
+      {
         id: ThreadId.make("thr-dismissed"),
         environmentId: envA,
         title: "Dismissed stack",
@@ -610,7 +617,7 @@ describe("findLinkedThreadsForPullRequest and mergePullRequestLinkedThreads", ()
   });
 });
 
-it("shows each PR destination once and respects live membership, access and hidden tags", () => {
+function previewInput() {
   const environmentId = EnvironmentId.make("local");
   const id = ThreadId.make("thread");
   const pr = link(42);
@@ -636,6 +643,8 @@ it("shows each PR destination once and respects live membership, access and hidd
       ],
     },
   } as const;
+  const detail = { workstream, items: [], threads: [thread] };
+  const state = { loading: false, error: null, detail };
   const input = {
     url: pr.url,
     environmentId,
@@ -646,21 +655,13 @@ it("shows each PR destination once and respects live membership, access and hidd
     members: new Map([["ws", new Set([id, "remote"])]]),
     authoritative: true,
     access: new Map(),
-    details: new Map([
-      [
-        "ws",
-        {
-          loading: false,
-          error: null,
-          detail: {
-            workstream,
-            items: [],
-            threads: [thread],
-          },
-        },
-      ],
-    ]),
+    details: new Map([["ws", state]]),
   };
+  return { input, thread, workstream, state, detail };
+}
+
+it("shows each PR destination once and respects live membership, access and hidden tags", () => {
+  const { input } = previewInput();
   const links = pullRequestPreviewLinks(input);
   expect(links.threads.map((row) => row.title)).toEqual(["Local", "Remote"]);
   expect([...links.workstreams.values()]).toEqual(["Recovery"]);
@@ -674,4 +675,35 @@ it("shows each PR destination once and respects live membership, access and hidd
       access: new Map([["remote", { myRole: "none" }]]),
     }).threads.map((row) => row.title),
   ).toEqual(["Local"]);
+
+  const remote = pullRequestPreviewLinks({
+    ...input,
+    shells: [],
+    linkedThreads: [{ id: ThreadId.make("remote"), title: "Remote" }],
+  });
+  expect(remote.threads).toHaveLength(1);
+});
+
+it("shows a remote coordinator and its workstream when only the coordinator reports the PR", () => {
+  const { input, thread, workstream, state, detail } = previewInput();
+  const coordinator = {
+    threadId: thread.threadId,
+    environmentId: thread.environmentId,
+    avatarSeed: "seed",
+    ownerUserId: null,
+    ownerDisplayName: null,
+    ownerAvatarUrl: null,
+    assignedAt: null,
+  };
+  const coordinatorOnly = pullRequestPreviewLinks({
+    ...input,
+    shells: [],
+    linkedThreads: [],
+    workstreams: [{ ...workstream, coordinator }],
+    details: new Map([
+      ["ws", { ...state, detail: { ...detail, threads: [], coordinatorThread: thread } }],
+    ]),
+  });
+  expect(coordinatorOnly.threads.map((row) => row.title)).toEqual(["Remote"]);
+  expect([...coordinatorOnly.workstreams.values()]).toEqual(["Recovery"]);
 });
