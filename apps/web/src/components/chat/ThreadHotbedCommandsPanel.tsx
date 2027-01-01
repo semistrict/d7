@@ -137,12 +137,13 @@ function HotbedCommandStatusIcon({ command }: { readonly command: HotbedAnyThrea
   return <BanIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
 }
 
-function HotbedCommandRow({
+export function HotbedCommandRow({
   environmentId,
   command,
   overflow,
   canStop,
   stoppingId,
+  tooltipSide = "left",
   onOpenHotbedUrl,
   onOpenExternalUrl,
   onStop,
@@ -152,6 +153,7 @@ function HotbedCommandRow({
   readonly overflow?: boolean;
   readonly canStop: boolean;
   readonly stoppingId: string | null;
+  readonly tooltipSide?: "left" | "top";
   readonly onOpenHotbedUrl: (url: string, event: MouseEvent<HTMLElement>) => void;
   readonly onOpenExternalUrl: (url: string) => void;
   readonly onStop: (command: HotbedAnyThreadCommand) => void;
@@ -256,7 +258,7 @@ function HotbedCommandRow({
             ) : null}
           </span>
         </TooltipTrigger>
-        <TooltipPopup side="left">
+        <TooltipPopup side={tooltipSide}>
           <span className="block font-medium" dir={textDirection(title)}>
             {title}
           </span>
@@ -292,7 +294,7 @@ function HotbedCommandRow({
                 <T>Stop command</T>
               </>
             }
-            side="left"
+            side={tooltipSide}
           >
             {stoppingId === command.id ? (
               <Spinner aria-hidden size="xs" />

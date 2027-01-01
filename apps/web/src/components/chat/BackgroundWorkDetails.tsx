@@ -4,16 +4,23 @@ import type { CommandOutputView } from "@t3tools/client-runtime/state/command-ou
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
+  collectEmptyWatchedGroups,
+  collectWatchedSelectEvents,
   collectWatchedThreads,
   watchedThreadStatusSummary,
   workstreamThreadStatusSummary,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { EnvironmentId, ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
+import type {
+  McpEventWatch,
+  OrchestrationV2PendingBackgroundTask,
+} from "@t3tools/contracts/orchestrationV2";
 import { parseWorkstreamWatchHoldSummary } from "@t3tools/contracts/workstreams";
 import {
   backgroundWorkHoldsCompletion,
+  isMcpEventWatchTask,
   isPullRequestWatchTask,
+  isThreadGroupWatchTask,
   isWatchedThreadOrWorkstreamTask,
   watchedThreadsFromTask,
   workstreamWatchHoldFromTask,
@@ -27,7 +34,11 @@ import { getDockyardContextSnapshot } from "~/lib/dockyardApi";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
-import { useChildThreadInputs, useQuietThreadShell } from "../../state/entities";
+import {
+  useChildThreadInputs,
+  useQuietThreadShell,
+  useThreadStructureValue,
+} from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import {
@@ -44,6 +55,16 @@ import { useThreadNowDisclosure } from "./ThreadNow";
 import { threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { SubagentTurnItemLink } from "./V2LifecycleRow";
 import { WatchedPullRequests } from "./WatchedPullRequests";
+import {
+  WatchedEmptyGroups,
+  WatchedHotbedCommands,
+  WatchedMcpEvents,
+  WatchedTimers,
+} from "./WatchedSelectEvents";
+
+const EMPTY_MCP_EVENT_WATCHES: ReadonlyArray<McpEventWatch> = [];
+const selectMcpEventWatches = (structure: ThreadStructure | null) =>
+  structure?.thread.mcpEventWatches ?? EMPTY_MCP_EVENT_WATCHES;
 
 interface BackgroundWorkCommonProps {
   readonly environmentId: EnvironmentId;
@@ -55,6 +76,7 @@ interface BackgroundWorkCommonProps {
 }
 
 export interface BackgroundWorkDetailsProps extends BackgroundWorkCommonProps {
+  readonly locale?: string | undefined;
   readonly onOpenThread: ComponentProps<typeof SubagentTurnItemLink>["onOpenThread"];
   readonly onOpenWorkstream?: ((workstreamId: string) => void) | undefined;
 }
@@ -81,7 +103,13 @@ function buildBackgroundSections(
     }
   };
   return tasks
-    .filter((task) => !isPullRequestWatchTask(task) && !isWatchedThreadOrWorkstreamTask(task))
+    .filter(
+      (task) =>
+        !isPullRequestWatchTask(task) &&
+        !isWatchedThreadOrWorkstreamTask(task) &&
+        !isMcpEventWatchTask(task) &&
+        !isThreadGroupWatchTask(task),
+    )
     .map((task) => {
       const itemKey = task.nativeItemId ?? task.taskId;
       const item = turnItems.findLast((candidate) =>
@@ -488,7 +516,10 @@ function BackgroundWorkDetailsContent(
   const streamsOutput = useCommandOutputStreaming(props.environmentId);
   const parentRef = scopeThreadRef(props.environmentId, props.threadId);
   const requests = useChildThreadInputs(parentRef);
+  const mcpEventWatches = useThreadStructureValue(parentRef, selectMcpEventWatches);
   const watches = props.tasks.filter(isPullRequestWatchTask);
+  const selectEvents = collectWatchedSelectEvents(props.tasks, mcpEventWatches);
+  const emptyGroups = collectEmptyWatchedGroups(props.tasks);
   const workstreamWatches = props.tasks.flatMap((task) => {
     const workstreamWatch = workstreamWatchHoldFromTask(task);
     return workstreamWatch === null ? [] : [{ task, workstreamId: workstreamWatch.workstreamId }];
@@ -499,6 +530,12 @@ function BackgroundWorkDetailsContent(
     ),
     props.environmentId,
   );
+  const hasTrailingSelectSections =
+    emptyGroups.length > 0 ||
+    selectEvents.hotbed.length > 0 ||
+    selectEvents.timers.length > 0 ||
+    selectEvents.mcpEvents.length > 0 ||
+    watches.length > 0;
   const sections = buildBackgroundSections(
     props.tasks,
     props.turnItems,
@@ -528,9 +565,12 @@ function BackgroundWorkDetailsContent(
     other.length > 0 ||
     workstreamWatches.length > 0 ||
     watchedThreads.length > 0 ||
-    watches.length > 0;
+    hasTrailingSelectSections;
   const showWatchedThreadsHeading =
-    agents.length > 0 || other.length > 0 || workstreamWatches.length > 0 || watches.length > 0;
+    agents.length > 0 ||
+    other.length > 0 ||
+    workstreamWatches.length > 0 ||
+    hasTrailingSelectSections;
   return (
     <div
       id={props.panelId}
@@ -557,7 +597,7 @@ function BackgroundWorkDetailsContent(
                   other.length === 0 &&
                   workstreamWatches.length === 0 &&
                   watchedThreads.length === 0 &&
-                  watches.length === 0;
+                  !hasTrailingSelectSections;
                 const row = !agent ? (
                   <PendingSubagentRow
                     environmentId={props.environmentId}
@@ -597,7 +637,7 @@ function BackgroundWorkDetailsContent(
                   index === other.length - 1 &&
                   workstreamWatches.length === 0 &&
                   watchedThreads.length === 0 &&
-                  watches.length === 0;
+                  !hasTrailingSelectSections;
                 const waiting = item?.status === "waiting" || backgroundWorkHoldsCompletion([task]);
                 const status = (
                   <BackgroundWorkStatus
@@ -660,7 +700,7 @@ function BackgroundWorkDetailsContent(
               isLastSection={
                 index === workstreamWatches.length - 1 &&
                 watchedThreads.length === 0 &&
-                watches.length === 0
+                !hasTrailingSelectSections
               }
               onOpenThread={props.onOpenThread}
               onOpenWorkstream={props.onOpenWorkstream}
@@ -686,7 +726,7 @@ function BackgroundWorkDetailsContent(
               {watchedThreads.map((entry, index) => (
                 <BackgroundWorkBranchRow
                   key={entry.key}
-                  isLast={index === watchedThreads.length - 1 && watches.length === 0}
+                  isLast={index === watchedThreads.length - 1 && !hasTrailingSelectSections}
                 >
                   <WatchedThreadRow
                     hostEnvironmentId={props.environmentId}
@@ -698,6 +738,24 @@ function BackgroundWorkDetailsContent(
                 </BackgroundWorkBranchRow>
               ))}
             </section>
+          ) : null}
+          {emptyGroups.length > 0 ? <WatchedEmptyGroups entries={emptyGroups} /> : null}
+          {selectEvents.hotbed.length > 0 ? (
+            <WatchedHotbedCommands
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              entries={selectEvents.hotbed}
+            />
+          ) : null}
+          {selectEvents.timers.length > 0 ? (
+            <WatchedTimers
+              environmentId={props.environmentId}
+              entries={selectEvents.timers}
+              locale={props.locale}
+            />
+          ) : null}
+          {selectEvents.mcpEvents.length > 0 ? (
+            <WatchedMcpEvents entries={selectEvents.mcpEvents} />
           ) : null}
           {watches.length > 0 ? (
             <div className="ps-6">

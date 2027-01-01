@@ -4,8 +4,11 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { workstreamWatchHoldId } from "@t3tools/contracts/workstreams";
 import {
   backgroundWorkHoldsCompletion,
+  classifyMcpEventWatchTask,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
+  isMcpEventWatchTask,
+  isThreadGroupWatchTask,
   isThreadWatchTask,
   isWatchedThreadOrWorkstreamTask,
   monitorHoldsWakeCompletion,
@@ -763,6 +766,127 @@ describe("deriveRunningSubagentCount", () => {
       ]);
       expect(watchedThreadsFromTask(tasks[1]!)).toEqual([{ threadId: "api-thread", title: "API" }]);
       expect(tasks.every(isWatchedThreadOrWorkstreamTask)).toBe(true);
+    });
+
+    it("classifies Hotbed, timer, legacy timer, and MCP event watch tasks", () => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: null,
+        providerThreads: [],
+        turnItems: [],
+        mcpEventWatches: [
+          {
+            id: "hotbed-1",
+            owner: "thread",
+            subscription: { source: "hotbed", commandId: "build-exploratio-hzm3" },
+            once: true,
+            background: false,
+            since: 1000,
+            recent: [],
+          },
+          {
+            id: "timer-1",
+            owner: "thread",
+            subscription: { source: "timer", at: "2027-01-01T09:00:00.000Z" },
+            once: true,
+            background: false,
+            since: 2000,
+            recent: [],
+          },
+          {
+            id: "mcp-1",
+            owner: "identity",
+            subscription: {
+              server: "sentry",
+              event: "new_issue",
+              arguments: { project: "api" },
+            },
+            once: false,
+            background: true,
+            since: 3000,
+            recent: [],
+            error: "timeout",
+          },
+        ],
+      });
+
+      expect(tasks.every(isMcpEventWatchTask)).toBe(true);
+      expect(classifyMcpEventWatchTask(tasks[0]!)).toEqual({
+        kind: "hotbed",
+        taskId: "thread-watch:mcp:hotbed-1",
+        watchId: "hotbed-1",
+        commandId: "build-exploratio-hzm3",
+      });
+      expect(classifyMcpEventWatchTask(tasks[1]!)).toEqual({
+        kind: "timer",
+        taskId: "thread-watch:mcp:timer-1",
+        watchId: "timer-1",
+        at: "2027-01-01T09:00:00.000Z",
+      });
+      // Legacy servers emitted bare ISO timestamps for timers.
+      expect(
+        classifyMcpEventWatchTask({
+          taskId: "thread-watch:mcp:timer-legacy",
+          description: "2027-01-01T09:00:00.000Z",
+          awaited: true,
+        }),
+      ).toEqual({
+        kind: "timer",
+        taskId: "thread-watch:mcp:timer-legacy",
+        watchId: "timer-legacy",
+        at: "2027-01-01T09:00:00.000Z",
+      });
+      expect(classifyMcpEventWatchTask(tasks[2]!)).toEqual({
+        kind: "mcp",
+        taskId: "thread-watch:mcp:mcp-1",
+        watchId: "mcp-1",
+        server: "sentry",
+        event: "new_issue",
+        background: true,
+        error: "timeout",
+      });
+      // Without the full watch record, awaited=true still leaves recurrence (`once`) unknown.
+      expect(
+        classifyMcpEventWatchTask({
+          taskId: "thread-watch:mcp:mcp-default-repeating",
+          description: "sentry · new_issue",
+          awaited: true,
+        }),
+      ).toEqual({
+        kind: "mcp",
+        taskId: "thread-watch:mcp:mcp-default-repeating",
+        watchId: "mcp-default-repeating",
+        server: "sentry",
+        event: "new_issue",
+        background: false,
+      });
+      // Passing full mcpEventWatches enriches arguments, recurrence, and owner.
+      expect(
+        classifyMcpEventWatchTask(tasks[2]!, [
+          {
+            id: "mcp-1",
+            owner: "identity",
+            subscription: {
+              server: "sentry",
+              event: "new_issue",
+              arguments: { project: "api" },
+            },
+            once: false,
+            background: true,
+            since: 3000,
+            recent: [],
+            error: "timeout",
+          },
+        ]),
+      ).toMatchObject({
+        kind: "mcp",
+        server: "sentry",
+        event: "new_issue",
+        arguments: { project: "api" },
+        once: false,
+        owner: "identity",
+        error: "timeout",
+      });
+      expect(isThreadGroupWatchTask({ taskId: "thread-watch:group:grp-1" })).toBe(true);
     });
   });
 });
