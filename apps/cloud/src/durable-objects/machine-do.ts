@@ -95,9 +95,12 @@ type CollabSocketAttachment = {
 
 const MAX_COLLAB_SOCKETS = 64;
 const MAX_PEER_STREAMS = 64;
-const PEER_HTTP_TIMEOUT_MS = 65_000;
+const PEER_PROBE_TIMEOUT_MS = 15_000;
+const PEER_HTTP_TIMEOUT_MS = 305_000;
 const PEER_STREAM_HEAD_TIMEOUT_MS = 15_000;
-const PEER_HTTP_MAX_BODY_BYTES = 32 * 1024 * 1024;
+const PEER_STREAM_MAX_QUEUED_BYTES = 2 * 1024 * 1024;
+const PEER_HTTP_MAX_BODY_BYTES = 64 * 1024 * 1024;
+const PEER_HTTP_CHUNK_BYTES = 512 * 1024;
 
 const PEER_REQUEST_HEADERS = new Set([
   "content-type",
@@ -1476,6 +1479,184 @@ export class MachineDO extends DurableObject<AppEnv> {
       }
     });
   }
+
+  private async callPeerHttp(input: {
+    readonly method: string;
+    readonly path: string;
+    readonly headers: Record<string, string>;
+    readonly body: ReadableStream<Uint8Array> | null;
+    readonly callerEnvironmentId: string;
+    readonly callerLabel: string;
+    readonly deadlineMs: number;
+    readonly hostTimeoutMs: number;
+    readonly signal?: AbortSignal;
+  }): Promise<Reply> {
+    const ws = this.host;
+    if (!ws || this.pending.size >= 128) return { status: 503 };
+    if (input.signal?.aborted) return { status: 499 };
+    const id = randomToken();
+    const cancelHost = () => {
+      try {
+        this.host?.send(JSON.stringify(["peer-http-cancel", id]));
+      } catch {
+        // Host socket may already be closed.
+      }
+    };
+    const sendChunked = async (
+      initialChunks: ReadonlyArray<Uint8Array>,
+      reader: ReadableStreamDefaultReader<Uint8Array> | null,
+    ): Promise<number | null> => {
+      ws.send(
+        JSON.stringify([
+          "peer-http-start",
+          id,
+          {
+            method: input.method,
+            path: input.path,
+            headers: input.headers,
+            callerEnvironmentId: input.callerEnvironmentId,
+            callerLabel: input.callerLabel,
+            timeoutMs: input.hostTimeoutMs,
+          },
+        ]),
+      );
+      let total = 0;
+      const emitBuffer = (buf: Uint8Array): boolean => {
+        for (let offset = 0; offset < buf.byteLength; offset += PEER_HTTP_CHUNK_BYTES) {
+          const end = Math.min(offset + PEER_HTTP_CHUNK_BYTES, buf.byteLength);
+          const slice = buf.subarray(offset, end);
+          total += slice.byteLength;
+          if (total > PEER_HTTP_MAX_BODY_BYTES) return false;
+          ws.send(JSON.stringify(["peer-http-chunk", id, encode(new Uint8Array(slice).buffer)]));
+        }
+        return true;
+      };
+      for (const chunk of initialChunks) {
+        if (!emitBuffer(chunk)) return 413;
+      }
+      if (reader) {
+        while (true) {
+          if (input.signal?.aborted) return 499;
+          const next = await reader.read();
+          if (next.done) break;
+          if (next.value && next.value.byteLength > 0 && !emitBuffer(next.value)) {
+            return 413;
+          }
+        }
+      }
+      ws.send(JSON.stringify(["peer-http-end", id]));
+      return null;
+    };
+
+    const replyPromise = new Promise<Reply>((resolve) => {
+      let settled = false;
+      const finish = (value: Reply) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        input.signal?.removeEventListener("abort", onAbort);
+        this.pending.delete(id);
+        resolve(value);
+      };
+      const onAbort = () => {
+        cancelHost();
+        finish({ status: 499 });
+      };
+      const timer = setTimeout(() => {
+        cancelHost();
+        finish({ status: 504 });
+      }, input.deadlineMs);
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, finish);
+    });
+
+    const failEarly = (status: number) => {
+      const resolver = this.pending.get(id);
+      if (resolver) resolver({ status });
+      return { status };
+    };
+
+    try {
+      if (!input.body) {
+        ws.send(
+          JSON.stringify([
+            "peer-http",
+            id,
+            {
+              method: input.method,
+              path: input.path,
+              headers: input.headers,
+              body: null,
+              callerEnvironmentId: input.callerEnvironmentId,
+              callerLabel: input.callerLabel,
+              timeoutMs: input.hostTimeoutMs,
+            },
+          ]),
+        );
+        return await replyPromise;
+      }
+      const reader = input.body.getReader();
+      const buffered: Array<Uint8Array> = [];
+      let bufferedBytes = 0;
+      let streamed = false;
+      try {
+        while (true) {
+          if (input.signal?.aborted) {
+            await reader.cancel().catch(() => {});
+            return failEarly(499);
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          buffered.push(value);
+          bufferedBytes += value.byteLength;
+          if (bufferedBytes > PEER_HTTP_CHUNK_BYTES) {
+            streamed = true;
+            const errStatus = await sendChunked(buffered, reader);
+            if (errStatus !== null) {
+              await reader.cancel().catch(() => {});
+              cancelHost();
+              return failEarly(errStatus);
+            }
+            break;
+          }
+        }
+        if (!streamed) {
+          let singleBody: ArrayBuffer | null = null;
+          if (bufferedBytes > 0) {
+            const combined = new Uint8Array(bufferedBytes);
+            let offset = 0;
+            for (const part of buffered) {
+              combined.set(part, offset);
+              offset += part.byteLength;
+            }
+            singleBody = combined.buffer;
+          }
+          ws.send(
+            JSON.stringify([
+              "peer-http",
+              id,
+              {
+                method: input.method,
+                path: input.path,
+                headers: input.headers,
+                body: singleBody ? encode(singleBody) : null,
+                callerEnvironmentId: input.callerEnvironmentId,
+                callerLabel: input.callerLabel,
+                timeoutMs: input.hostTimeoutMs,
+              },
+            ]),
+          );
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return await replyPromise;
+    } catch {
+      cancelHost();
+      return failEarly(503);
+    }
+  }
   async issueCredential(owner: string, thumbprint: string) {
     if (this.machine?.owner !== owner) return null;
     return this.call("connect", thumbprint);
@@ -1714,7 +1895,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         const streamId = randomToken();
         let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
         let streamClosed = false;
-        const closeStream = () => {
+        const closeStream = (error?: Error) => {
           if (streamClosed) return;
           streamClosed = true;
           const entry = this.peerStreams.get(streamId);
@@ -1723,24 +1904,31 @@ export class MachineDO extends DurableObject<AppEnv> {
             this.peerStreams.delete(streamId);
           }
           try {
-            streamController?.close();
+            if (error) streamController?.error(error);
+            else streamController?.close();
           } catch {
             // Stream already closed or errored.
           }
         };
-        const readable = new ReadableStream<Uint8Array>({
-          start: (controller) => {
-            streamController = controller;
+        const notifyHostClose = () => {
+          try {
+            this.host?.send(JSON.stringify(["peer-stream-close", streamId]));
+          } catch {
+            // Host socket may already be closed.
+          }
+        };
+        const readable = new ReadableStream<Uint8Array>(
+          {
+            start: (controller) => {
+              streamController = controller;
+            },
+            cancel: () => {
+              closeStream();
+              notifyHostClose();
+            },
           },
-          cancel: () => {
-            closeStream();
-            try {
-              this.host?.send(JSON.stringify(["peer-stream-close", streamId]));
-            } catch {
-              // Host socket may already be closed.
-            }
-          },
-        });
+          new ByteLengthQueuingStrategy({ highWaterMark: PEER_STREAM_MAX_QUEUED_BYTES }),
+        );
         const head = await new Promise<{
           status: number;
           headers?: Record<string, string>;
@@ -1752,11 +1940,7 @@ export class MachineDO extends DurableObject<AppEnv> {
               entry.headSettled = true;
               resolveHead({ status: 504 });
               closeStream();
-              try {
-                this.host?.send(JSON.stringify(["peer-stream-close", streamId]));
-              } catch {
-                // Ignore host send errors.
-              }
+              notifyHostClose();
             }
           }, PEER_STREAM_HEAD_TIMEOUT_MS);
           this.peerStreams.set(streamId, {
@@ -1765,13 +1949,20 @@ export class MachineDO extends DurableObject<AppEnv> {
             headTimer,
             enqueue: (chunk) => {
               if (streamClosed) return;
+              const desired = streamController?.desiredSize ?? 0;
+              if (desired <= 0) {
+                closeStream(new Error("peer_stream_backpressure"));
+                notifyHostClose();
+                return;
+              }
               try {
                 streamController?.enqueue(chunk);
               } catch {
                 closeStream();
+                notifyHostClose();
               }
             },
-            close: closeStream,
+            close: () => closeStream(),
           });
           try {
             host.send(
@@ -1799,22 +1990,26 @@ export class MachineDO extends DurableObject<AppEnv> {
         }
         return new Response(readable, { status: head.status, headers: head.headers ?? {} });
       }
-      const body = request.body ? await request.arrayBuffer() : null;
-      if (body && body.byteLength > PEER_HTTP_MAX_BODY_BYTES) {
+      const declaredLength = Number(request.headers.get("content-length") ?? "");
+      if (Number.isFinite(declaredLength) && declaredLength > PEER_HTTP_MAX_BODY_BYTES) {
         return new Response(null, { status: 413 });
       }
-      const reply = await this.call(
-        "peer-http",
-        {
-          method: request.method,
-          path,
-          headers,
-          body: body ? encode(body) : null,
-          callerEnvironmentId,
-          callerLabel,
-        },
-        PEER_HTTP_TIMEOUT_MS,
-      );
+      const deadlineMs =
+        url.pathname === "/.well-known/t3/environment"
+          ? PEER_PROBE_TIMEOUT_MS
+          : PEER_HTTP_TIMEOUT_MS;
+      const hostTimeoutMs = Math.max(1_000, deadlineMs - 5_000);
+      const reply = await this.callPeerHttp({
+        method: request.method,
+        path,
+        headers,
+        body: request.body,
+        callerEnvironmentId,
+        callerLabel,
+        deadlineMs,
+        hostTimeoutMs,
+        signal: request.signal,
+      });
       return new Response(
         reply.body ? Uint8Array.from(atob(reply.body), (c) => c.charCodeAt(0)) : null,
         { status: reply.status, headers: reply.headers ?? {} },

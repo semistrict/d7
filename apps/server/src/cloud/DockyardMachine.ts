@@ -70,6 +70,11 @@ const encodeCollabThreadFrame = Schema.encodeEffect(
 const encodeSharedSidePanelPages = Schema.encodeEffect(Schema.fromJsonString(SharedSidePanelPages));
 
 const MAX_COLLAB_STREAMS = 64;
+const MAX_PEER_UPLOADS = 8;
+const PEER_HTTP_MAX_BODY_BYTES = 64 * 1024 * 1024;
+const PEER_HTTP_DEFAULT_TIMEOUT_MS = 300_000;
+const PEER_HTTP_MAX_TIMEOUT_MS = 300_000;
+const PEER_STREAM_CHUNK_BYTES = 512 * 1024;
 const PROJECT_FAVICON_ICNS_MIN_SIZE = 96;
 const MAX_REMOTE_FAVICON_SOURCE_BYTES = 2 * 1024 * 1024;
 
@@ -110,6 +115,15 @@ type HttpCall = {
 type PeerHttpCall = HttpCall & {
   callerEnvironmentId: string;
   callerLabel: string;
+  timeoutMs?: number;
+};
+type PeerHttpStart = {
+  path: string;
+  method: string;
+  headers: Record<string, string>;
+  callerEnvironmentId: string;
+  callerLabel: string;
+  timeoutMs?: number;
 };
 type PeerStreamOpen = {
   path: string;
@@ -160,7 +174,9 @@ async function localPeerRequest(
   host: string,
   forwardedProto: "http" | "https",
   peerSecret: string,
-  call: PeerHttpCall,
+  call: Omit<PeerHttpCall, "body">,
+  body: Buffer | null,
+  signal: AbortSignal,
 ) {
   const url = new URL(call.path, base);
   const method = Option.getOrElse(decodeHttpMethod(call.method), () => "GET" as const);
@@ -177,11 +193,15 @@ async function localPeerRequest(
   headers[DOCKYARD_PEER_SECRET_HEADER] = peerSecret;
   headers[DOCKYARD_PEER_ENV_ID_HEADER] = call.callerEnvironmentId;
   headers[DOCKYARD_PEER_LABEL_HEADER] = encodeURIComponent(call.callerLabel);
+  const requestedTimeout =
+    typeof call.timeoutMs === "number" && Number.isFinite(call.timeoutMs)
+      ? Math.max(1_000, Math.min(call.timeoutMs, PEER_HTTP_MAX_TIMEOUT_MS))
+      : PEER_HTTP_DEFAULT_TIMEOUT_MS;
   const res = await request(url, {
     method,
     headers,
-    body: call.body ? Buffer.from(call.body, "base64") : null,
-    signal: AbortSignal.timeout(60_000),
+    body,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(requestedTimeout)]),
   });
   const data = await res.body.arrayBuffer();
   return {
@@ -260,6 +280,15 @@ function bridge(
     const clients = new Map<string, Undici.WebSocket>();
     const collabs = new Map<string, AbortController>();
     const peerStreams = new Map<string, AbortController>();
+    const peerRequests = new Map<string, AbortController>();
+    const peerUploads = new Map<
+      string,
+      {
+        readonly call: PeerHttpStart;
+        readonly chunks: Array<Buffer>;
+        receivedBytes: number;
+      }
+    >();
     const base = "http://127.0.0.1:" + input.port;
     const lifetime = new AbortController();
     let lastPong = true;
@@ -292,6 +321,9 @@ function bridge(
       collabs.clear();
       for (const controller of peerStreams.values()) controller.abort();
       peerStreams.clear();
+      for (const controller of peerRequests.values()) controller.abort();
+      peerRequests.clear();
+      peerUploads.clear();
       socket.close();
       resolve();
     };
@@ -308,23 +340,83 @@ function bridge(
         lastPong = true;
         return;
       }
-      if (op === "http" || op === "connect" || op === "peer-http") {
+      const runPeerHttp = (call: Omit<PeerHttpCall, "body">, body: Buffer | null) => {
+        const controller = new AbortController();
+        peerRequests.set(id, controller);
+        const combinedSignal = AbortSignal.any([lifetime.signal, controller.signal]);
+        void localPeerRequest(
+          base,
+          input.host,
+          input.forwardedProto,
+          input.peerSecret,
+          call,
+          body,
+          combinedSignal,
+        )
+          .then(
+            (reply) => {
+              if (!controller.signal.aborted) send("reply", id, JSON.stringify(reply));
+            },
+            () => {
+              if (!controller.signal.aborted) send("reply", id, '{"status":503}');
+            },
+          )
+          .finally(() => {
+            if (peerRequests.get(id) === controller) peerRequests.delete(id);
+          });
+      };
+      if (op === "http" || op === "connect") {
         const result =
           op === "http"
             ? localRequest(base, input.host, input.forwardedProto, value as HttpCall)
-            : op === "peer-http"
-              ? localPeerRequest(
-                  base,
-                  input.host,
-                  input.forwardedProto,
-                  input.peerSecret,
-                  value as PeerHttpCall,
-                )
-              : input.mint(value as string);
+            : input.mint(value as string);
         void result.then(
           (reply) => send("reply", id, JSON.stringify(reply)),
           () => send("reply", id, '{"status":503}'),
         );
+        return;
+      }
+      if (op === "peer-http") {
+        const call = value as PeerHttpCall;
+        runPeerHttp(call, call.body ? Buffer.from(call.body, "base64") : null);
+        return;
+      }
+      if (op === "peer-http-start") {
+        const start = value as PeerHttpStart | null;
+        if (!start || peerUploads.size >= MAX_PEER_UPLOADS) {
+          send("reply", id, '{"status":429}');
+          return;
+        }
+        peerUploads.set(id, { call: start, chunks: [], receivedBytes: 0 });
+        return;
+      }
+      if (op === "peer-http-chunk") {
+        const upload = peerUploads.get(id);
+        if (!upload || typeof value !== "string") return;
+        const chunk = Buffer.from(value, "base64");
+        upload.receivedBytes += chunk.byteLength;
+        if (upload.receivedBytes > PEER_HTTP_MAX_BODY_BYTES) {
+          peerUploads.delete(id);
+          send("reply", id, '{"status":413}');
+          return;
+        }
+        upload.chunks.push(chunk);
+        return;
+      }
+      if (op === "peer-http-end") {
+        const upload = peerUploads.get(id);
+        if (!upload) return;
+        peerUploads.delete(id);
+        runPeerHttp(upload.call, Buffer.concat(upload.chunks, upload.receivedBytes));
+        return;
+      }
+      if (op === "peer-http-cancel") {
+        peerUploads.delete(id);
+        const controller = peerRequests.get(id);
+        if (controller) {
+          peerRequests.delete(id);
+          controller.abort();
+        }
         return;
       }
       if (op === "peer-stream-open") {
@@ -398,8 +490,15 @@ function bridge(
             for await (const chunk of res.body) {
               if (streamSignal.aborted) break;
               const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-              if (buf.byteLength > 0) {
-                send("peer-stream-chunk", id, buf.toString("base64"));
+              for (let offset = 0; offset < buf.byteLength; offset += PEER_STREAM_CHUNK_BYTES) {
+                if (streamSignal.aborted) break;
+                const slice = buf.subarray(
+                  offset,
+                  Math.min(offset + PEER_STREAM_CHUNK_BYTES, buf.byteLength),
+                );
+                if (slice.byteLength > 0) {
+                  send("peer-stream-chunk", id, slice.toString("base64"));
+                }
               }
             }
           } catch {
