@@ -87,6 +87,8 @@ export interface AppEnv {
   ASSETS?: Fetcher;
   AI?: Ai;
   BROWSER?: Fetcher;
+  /** Runs the code agents write for the organization's objects, each in a worker of its own. */
+  LOADER?: WorkerLoader;
 
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;

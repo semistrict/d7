@@ -21,8 +21,9 @@ import {
 import {
   DOCKYARD_THREAD_TOOLS_PATH,
   DOCKYARD_WATCH_HOLD_HEADER,
+  THREAD_TOOLS_VERSION,
 } from "@t3tools/contracts/dockyardProtocol";
-import { callThreadTool, orgToolCatalog, threadToolCatalog } from "../workstreams/threadTools.ts";
+import { callThreadTool, legacyCatalog, transactTool } from "../transact/tools.ts";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { orgStub, type AppEnv } from "../env.ts";
@@ -239,19 +240,32 @@ export async function handleDockyardMultiplayerRoutes(
   };
 
   if (pathname === DOCKYARD_THREAD_TOOLS_PATH) {
-    if (!machine || !canWrite)
-      return json({ error: "A linked machine with write access is required." }, 403);
-    if (method === "GET") return json({ tools: source ? threadToolCatalog : orgToolCatalog });
-    if (method === "POST")
-      return callThreadTool(orgDo, source, await readOptionalJsonObject(request), {
-        userId: session.userId,
-        login: session.githubLogin,
-        machineId: machine,
-        environmentId: triggeringEnvironmentId,
-        displayName,
-        avatarUrl: session.avatarUrl,
-        isAdmin: session.isAdmin,
+    if (!machine) return json({ error: "A linked machine is required." }, 403);
+    if (method === "GET") {
+      return json({
+        tools:
+          url.searchParams.get("v") === THREAD_TOOLS_VERSION
+            ? [transactTool]
+            : legacyCatalog(source !== undefined),
       });
+    }
+    if (method === "POST") {
+      return callThreadTool(
+        orgDo,
+        {
+          userId: session.userId,
+          login: session.githubLogin,
+          displayName,
+          avatarUrl: session.avatarUrl,
+          isAdmin: session.isAdmin,
+          canWrite,
+          machineId: machine,
+          environmentId: triggeringEnvironmentId,
+          threadId: source?.watcher ?? null,
+        },
+        await readOptionalJsonObject(request),
+      );
+    }
     return json({ error: "Method not allowed." }, 405);
   }
 
@@ -560,7 +574,7 @@ export async function handleDockyardMultiplayerRoutes(
       return json(
         {
           error:
-            'workstreamId is required. Call d7_list_workstreams to find an appropriate existing workstream for the project, or create a project-specific workstream with d7_create_workstream (never a generic "Team Backlog"), then retry with its workstreamId.',
+            'workstreamId is required. Look in d7.workstreams.list for an appropriate existing workstream for the project, or create a project-specific workstream with d7.workstreams.create (never a generic "Team Backlog"), then retry with its workstreamId.',
         },
         400,
       );

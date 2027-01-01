@@ -94,6 +94,9 @@ const SCHEDULE = {
 };
 
 interface WorkstreamVoiceTool {
+  /** The action in the cloud's API it runs, which takes the same input. */
+  readonly action: string;
+  readonly reads?: true;
   /** Shown while the tool runs. */
   readonly status: string;
   readonly description: string;
@@ -104,6 +107,8 @@ interface WorkstreamVoiceTool {
 /** Workstream operations available in a voice session. */
 const TOOLS = {
   d7_list_workstreams: {
+    action: "workstreams.list",
+    reads: true,
     status: "Listing workstreams…",
     description:
       "List Dockyard 7 workstreams in the active organization, optionally filtered by team slug.",
@@ -113,6 +118,7 @@ const TOOLS = {
     },
   },
   d7_create_workstream: {
+    action: "workstreams.create",
     status: "Creating workstream…",
     description:
       "Create a shared Dockyard 7 workstream with a title and brief goal. Defaults projectRepos to the active repo; if linkCurrentThread is omitted while a thread is active, offer to link that thread.",
@@ -130,6 +136,8 @@ const TOOLS = {
     required: ["title"],
   },
   d7_get_workstream: {
+    action: "workstreams.get",
+    reads: true,
     status: "Reading workstream…",
     description:
       "Read a Dockyard 7 workstream with its tasks, checks, skills/notes, participants, and the status, recap, and pull requests of its threads. For where it stands, d7_catch_up is shorter.",
@@ -137,6 +145,7 @@ const TOOLS = {
     required: ["workstreamId"],
   },
   d7_select: {
+    action: "workstreams.watch",
     status: "Watching workstream…",
     description:
       "Add or remove a workstream watch. Wake the active thread on cross-user and cross-machine workstream changes (PR opened/merged/closed/ready, plus checks/reviews once the owning thread settles; thread settled/unsettled/archived/deleted; run results, notes, tasks, checks) without sharing it. Optionally filter by threadIds and/or events. Returns the current workstream.",
@@ -156,6 +165,8 @@ const TOOLS = {
     required: ["workstreamId", "action"],
   },
   d7_catch_up: {
+    action: "workstreams.catchUp",
+    reads: true,
     status: "Catching up…",
     description:
       "Where work stands: what is done, in progress, blocked, and needs the user, and the pull requests with CI and review state. Use it for 'catch me up on' a piece of work and 'where is this at?'. Covers the active thread's Dockyard 7 workstreams, or all of the user's active ones when it has none.",
@@ -165,6 +176,7 @@ const TOOLS = {
     },
   },
   d7_merge_workstreams: {
+    action: "workstreams.merge",
     status: "Merging workstreams…",
     description:
       "Combine duplicate Dockyard 7 workstreams: moves all threads, tasks, checks, notes, and people into one and removes the others. It cannot be undone, and everyone in any of them can then open all the threads, so confirm with the user which one stays first.",
@@ -175,6 +187,7 @@ const TOOLS = {
     required: ["intoWorkstreamId", "workstreamIds"],
   },
   d7_update_workstream: {
+    action: "workstreams.update",
     status: "Updating workstream…",
     description:
       "Update a Dockyard 7 workstream's title, goal, status, template, team, project repos, or persistentAgent roster settings (pass null to unpublish). Status 'archived' retires it and keeps its history.",
@@ -193,6 +206,7 @@ const TOOLS = {
     required: ["workstreamId"],
   },
   d7_delete_workstream: {
+    action: "workstreams.delete",
     status: "Deleting workstream…",
     description:
       "Permanently delete a Dockyard 7 workstream with its tasks, checks, and notes, for everyone. Its threads survive. Only when the user asks for it to be deleted; otherwise archive it.",
@@ -200,6 +214,7 @@ const TOOLS = {
     required: ["workstreamId"],
   },
   d7_update_workstream_participants: {
+    action: "workstreams.updateParticipants",
     status: "Updating workstream people…",
     description:
       "Add or remove a Dockyard 7 workstream's people and teams. Participants can open all its threads, so add only those the user names. Look ids up with d7_list_members.",
@@ -213,10 +228,13 @@ const TOOLS = {
     required: ["workstreamId"],
   },
   d7_list_members: {
+    action: "members.list",
+    reads: true,
     status: "Listing members…",
     description: "List the active Dockyard 7 organization's members and teams, with their ids.",
   },
   d7_add_workstream_item: {
+    action: "items.add",
     status: "Adding workstream item…",
     description:
       "Add a task, check, or workstream-scoped skill note ('note') to a Dockyard 7 workstream.",
@@ -238,6 +256,7 @@ const TOOLS = {
     required: ["workstreamId", "kind", "title"],
   },
   d7_update_workstream_item: {
+    action: "items.update",
     status: "Updating workstream item…",
     description:
       "Edit a Dockyard 7 workstream's task, check, or note. To claim, complete, or pause a task use d7_task_action.",
@@ -256,6 +275,7 @@ const TOOLS = {
     required: ["workstreamId", "itemId"],
   },
   d7_reorder_workstream_tasks: {
+    action: "tasks.reorder",
     status: "Reordering tasks…",
     description:
       "Force-order open tasks in a Dockyard 7 workstream. Pass taskIds in top-to-bottom rank order, optionally with beforeTaskId, afterTaskId, or position ('top' or 'bottom').",
@@ -269,6 +289,7 @@ const TOOLS = {
     required: ["workstreamId", "taskIds"],
   },
   d7_move_workstream_items: {
+    action: "items.move",
     status: "Moving workstream items…",
     description:
       "Atomically move one or more tasks, checks, or notes from one Dockyard 7 workstream to another, preserving IDs, status, provenance, claims, and schedules.",
@@ -284,6 +305,7 @@ const TOOLS = {
     required: ["sourceWorkstreamId", "destinationWorkstreamId", "itemIds"],
   },
   d7_delete_workstream_item: {
+    action: "items.delete",
     status: "Deleting workstream item…",
     description:
       "Delete a task, check, or note from a Dockyard 7 workstream, or dismiss a suggested task.",
@@ -291,6 +313,7 @@ const TOOLS = {
     required: ["workstreamId", "itemId"],
   },
   d7_link_workstream_thread: {
+    action: "threads.link",
     status: "Linking threads to workstream…",
     description:
       "Link threads to a Dockyard 7 workstream, which shares them with all its participants.",
@@ -302,12 +325,14 @@ const TOOLS = {
     required: ["workstreamId"],
   },
   d7_unlink_workstream_thread: {
+    action: "threads.unlink",
     status: "Unlinking threads from workstream…",
     description: "Take threads out of a Dockyard 7 workstream.",
     properties: { workstreamId: WORKSTREAM_ID, threadIds: THREAD_IDS },
     required: ["workstreamId"],
   },
   d7_suggest_task: {
+    action: "tasks.suggest",
     status: "Suggesting task…",
     description:
       'Suggest a follow-up task or bug discovered outside the current job into a specific workstream. Inspect existing workstreams with d7_list_workstreams first to pick one that fits the associated project; if none exists, create a project-specific workstream with d7_create_workstream (setting projectRepos; never a generic "Team Backlog"). Auto-files after a 6-second countdown (unless dismissed or started now), stamped with provenance so any teammate can pick it up.',
@@ -330,6 +355,7 @@ const TOOLS = {
     required: ["workstreamId", "title", "prompt"],
   },
   d7_schedule_rollout: {
+    action: "tasks.rollout",
     status: "Scheduling rollout…",
     description:
       "Schedule a multi-stage team rollout (e.g. 10% -> 50% -> 100% over several days) inside a Dockyard 7 workstream so any teammate can pick up each stage when due.",
@@ -361,6 +387,8 @@ const TOOLS = {
     required: ["workstreamId", "stages"],
   },
   d7_list_tasks: {
+    action: "tasks.list",
+    reads: true,
     status: "Listing team tasks…",
     description:
       "List active, scheduled, and ready-to-pick-up Dockyard 7 tasks across the organization or within a specific workstream.",
@@ -382,6 +410,7 @@ const TOOLS = {
     },
   },
   d7_task_action: {
+    action: "tasks.act",
     status: "Updating task…",
     description:
       "Act on a Dockyard 7 workstream task: claim it for the active thread, release, complete, or snooze it, or pause and resume its schedule. For a suggested task that is counting down: hold, unhold, or file it now.",
@@ -403,6 +432,9 @@ const TOOLS = {
 export type VoiceWorkstreamToolName = keyof typeof TOOLS;
 
 const ENTRIES = Object.entries<WorkstreamVoiceTool>(TOOLS);
+
+export const voiceWorkstreamTool = (name: string): WorkstreamVoiceTool | undefined =>
+  Object.hasOwn(TOOLS, name) ? TOOLS[name as VoiceWorkstreamToolName] : undefined;
 
 export const WORKSTREAM_VOICE_TOOLS: ReadonlyArray<RealtimeFunctionToolDefinition> = ENTRIES.map(
   ([name, { description, properties, required }]) => ({

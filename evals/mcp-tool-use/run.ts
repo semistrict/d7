@@ -86,8 +86,8 @@ import {
 import { sidePanelsNote } from "../../apps/server/src/sidePanels/threadSidePanels.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
-import { threadToolCatalog } from "../../apps/cloud/src/workstreams/threadTools.ts";
-import { DockyardTaskToolkit } from "../../apps/server/src/mcp/toolkits/dockyardTask/tools.ts";
+import { actions as cloudActions } from "../../apps/cloud/src/transact/api.ts";
+import { transactTool } from "../../apps/cloud/src/transact/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
   automaticFeedbackNote,
@@ -129,7 +129,12 @@ import {
   SNOOZED_WAKE_NOTE,
 } from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
 import { type BackgroundWait, makeBackgroundWait } from "./backgroundWait.ts";
-import { CLAUDE_CODE_TOOLS, ClaudeCodeError, runClaudeCode, serveMcp } from "./claude-code.ts";
+import {
+  CLAUDE_CODE_TOOLS,
+  ClaudeCodeError,
+  runClaudeCode,
+  serveMcp,
+} from "../shared/claude-code.ts";
 import { DeviceExpect, gradeDevice } from "./device-grading.ts";
 import { FileLinksExpect, gradeFileLinks } from "./file-link-grading.ts";
 import {
@@ -626,7 +631,6 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   HtmlToolkit,
   MessageToolkit,
   SidePanelToolkit,
-  DockyardTaskToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -637,18 +641,17 @@ const t3InputDecoders = new Map(
     ),
   ]),
 );
-const cloudTools = threadToolCatalog.filter((tool) => !t3InputDecoders.has(tool.name));
 const t3Tools: ReadonlyArray<ApiTool> = [
   ...t3SourceTools.map((tool) => ({
     name: `${T3_PREFIX}${tool.name}`,
     description: Tool.getDescription(tool) ?? "",
     input_schema: advertisedJsonSchema(tool),
   })),
-  ...cloudTools.map(({ name, description, inputSchema }) => ({
-    name: T3_PREFIX + name,
-    description,
-    input_schema: inputSchema,
-  })),
+  {
+    name: T3_PREFIX + transactTool.name,
+    description: transactTool.description,
+    input_schema: transactTool.inputSchema,
+  },
 ];
 // T3 gates these on the `preview` capability, which agent browser access decides.
 const PREVIEW_TOOLS = new Set(
@@ -689,9 +692,6 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
-for (const tool of cloudTools) {
-  if (!tool.name.startsWith("d7_review_")) hiddenFromSubagents.add(T3_PREFIX + tool.name);
-}
 // T3 does not offer these to a client outside a thread.
 const hiddenFromOutsideClients = new Set(
   [
@@ -1204,6 +1204,8 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  /** What the code of a `d7_transact` call called, until it joins the graded calls. */
+  readonly cloudCalls: Array<Pick<Call, "tool" | "input">>;
   /** `world.pendingQuestions` request ids the agent answered. */
   readonly answered: Set<string>;
   /** Set by `withPullRequestMachine` for a case with `world.pullRequestMachine`. */
@@ -1272,6 +1274,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    cloudCalls: [],
     answered: new Set(),
   };
 };
@@ -2869,6 +2872,10 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   ) {
     return failed("Give `themeId`, `appearance`, or both. `theme` needs a `themeId`.");
   }
+  if (name === transactTool.name) {
+    const reply = yield* Effect.promise(() => transact(sample, valueText(input.code)));
+    return "error" in reply ? failed(valueText(reply.error)) : toolResult(call.id, reply);
+  }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
@@ -3404,6 +3411,34 @@ export const executeCodex = async (
   return valueText(context.__output.join("\n"));
 };
 
+/**
+ * Runs the code of a `d7_transact` call on the case's mocks, which name methods as the code does:
+ * `d7.workstreams.list`. Each method the code calls is graded as a call of its own. The cloud-tools
+ * eval runs such code on the real cloud.
+ */
+const transact = async (sample: Sample, code: string): Promise<Record<string, unknown>> => {
+  const methods = [...cloudActions.keys()].map((path) => `d7.${path}`);
+  const output = await executeCodex(
+    `const d7 = { me: { userId: "u_user", login: "user", threadId: "thread-1", environmentId: null } };
+    for (const { name } of ALL_TOOLS) {
+      const [, namespace, method] = name.split(".");
+      (d7[namespace] ??= {})[method] = tools[name];
+    }
+    try {
+      text({ result: (await (${code.trim().replace(/;$/, "")}\n)(d7)) ?? null });
+    } catch (error) {
+      text({ error: String(error) });
+    }`,
+    methods.map((name) => ({ name, description: "" })),
+    async (name, input) => {
+      sample.cloudCalls.push({ tool: name, input });
+      const mock = nextMock(sample, name, sample.testCase.setup.mocks?.[name], input);
+      return mock ?? (/\.(?:list|catchUp)$/.test(name) ? [] : { id: "new" });
+    },
+  ).catch((error: unknown) => JSON.stringify({ error: String(error) }));
+  return Option.getOrElse(decodeJson(output), () => ({ error: output })) as Record<string, unknown>;
+};
+
 const codexCatalog = (base: Base) => [
   ...base.t3.map((tool) => ({
     name: tool.name.replace("mcp__t3-code__", "mcp__t3_code__"),
@@ -3678,6 +3713,7 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
         });
       }),
     );
+    calls.push(...sample.cloudCalls.splice(0).map((call) => ({ step, ...call })));
     // Claude Code adds this text after a ToolSearch that loaded tools.
     const loaded = results.some((result) => Array.isArray(result.content));
     messages.push({ role: "user", content: [...results, ...(loaded ? [text(TOOL_LOADED)] : [])] });
@@ -3750,7 +3786,9 @@ export const claudeCodeGap = ({ setup, prompt, promptContext, expect }: McpToolU
   if (expect.shellMust ?? expect.shellMustNot ?? expect.secret ?? expect.device)
     return "it grades shell commands";
   const offered = (tool: string) =>
-    t3Tools.some(({ name }) => name === T3_PREFIX + tool) || CLAUDE_CODE_TOOLS.includes(tool);
+    cloudActions.has(tool.replace(/^d7\./, "")) ||
+    t3Tools.some(({ name }) => name === T3_PREFIX + tool) ||
+    CLAUDE_CODE_TOOLS.includes(tool);
   const missing = alternatives
     .flatMap(toolsNeeded)
     .find((tools) => !tools.split("|").some(offered));
@@ -3807,17 +3845,21 @@ const runInClaudeCode = Effect.fn("evaluateMcpToolUse.runInClaudeCode")(function
   const refused = (use: typeof ToolUse.Type) =>
     isT3Name(use.name) && valueText(result(use)?.content).includes("<tool_use_error>");
   return {
-    calls: run.responses.flatMap((response, step) =>
-      response
-        .filter(isToolUse)
-        .filter((use) => !refused(use))
-        .map((use) => {
-          const call = recordedCall(step, use);
-          const answer = result(use);
-          if (answer !== undefined) settle(call, answer);
-          return call;
-        }),
-    ),
+    calls: [
+      ...run.responses.flatMap((response, step) =>
+        response
+          .filter(isToolUse)
+          .filter((use) => !refused(use))
+          .map((use) => {
+            const call = recordedCall(step, use);
+            const answer = result(use);
+            if (answer !== undefined) settle(call, answer);
+            return call;
+          }),
+      ),
+      // The CLI does not say which response ran a method, and the order only matters for tools.
+      ...sample.cloudCalls.map((call) => ({ step: 0, ...call })),
+    ],
     text: texts.flat().join("\n\n"),
     stopReason: run.stopReason,
     finalText: run.stopReason === "end_turn" ? (texts.at(-1) ?? []).join("\n\n") : "",

@@ -78,6 +78,66 @@ export const DockyardThreadTool = Schema.Struct({
 });
 export type DockyardThreadTool = typeof DockyardThreadTool.Type;
 
+/** The one tool agents have for everything the cloud keeps: it runs their code in a transaction. */
+export const TRANSACT_TOOL_NAME = "d7_transact";
+/** Asks the catalog for that tool alone, without the ones it replaced. */
+export const THREAD_TOOLS_VERSION = "2";
+
+/** What only the calling machine knows about a tool call. Every part may be missing. */
+export const ThreadToolContext = Schema.Struct({
+  model: Schema.optional(Schema.String),
+  localProjectId: Schema.optional(Schema.String),
+  /** Where new tasks were found. */
+  provenance: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /** The checkout a review is requested for. */
+  checkout: Schema.optional(
+    Schema.Struct({
+      repo: Schema.optional(Schema.String),
+      branch: Schema.optional(Schema.String),
+      base: Schema.optional(Schema.String),
+      head: Schema.optional(Schema.String),
+    }),
+  ),
+  /** The machine's own threads among those the call names. */
+  threads: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: TrimmedNonEmptyString,
+        environmentId: Schema.optional(Schema.NullOr(Schema.String)),
+        title: Schema.optional(Schema.String),
+        branch: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+  /**
+   * What the caller is held to, with the reason it is told. A delegate does shared work, but what
+   * runs its parent's thread or speaks for the user is not its to change.
+   */
+  limit: Schema.optional(
+    Schema.Struct({
+      to: Schema.Literals(["reads", "delegated"]),
+      reason: Schema.String,
+    }),
+  ),
+});
+export type ThreadToolContext = typeof ThreadToolContext.Type;
+
+/** What a tool reply tells the calling machine as its `machine`, never shown to the agent. */
+export const ThreadToolMachineReply = Schema.Struct({
+  /** Workstreams made without saying whether the calling thread belongs in them. */
+  createdWorkstreamIds: Schema.optional(Schema.Array(Schema.String)),
+  /** The workstream the calling thread now coordinates. */
+  coordinating: Schema.optional(
+    Schema.Struct({
+      workstreamId: Schema.String,
+      title: Schema.String,
+      description: Schema.String,
+      avatarSeed: Schema.String,
+    }),
+  ),
+});
+export type ThreadToolMachineReply = typeof ThreadToolMachineReply.Type;
+
 export const WORKSTREAM_WATCH_PREFIX = "workstream-watch:";
 export const WORKSTREAM_PR_PREFIX = "workstream-pr:";
 export const DeliveryId = TrimmedNonEmptyString.check(Schema.isMaxLength(200));

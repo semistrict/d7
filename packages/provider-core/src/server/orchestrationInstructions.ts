@@ -34,7 +34,7 @@ Ordinary coding tasks need no T3 tools.
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections. With \`d7_review_*\`, use native D7 reviews (not legacy Hotbed): call \`d7_review_request\`, delegate \`role:"review"\` (\`d7_review_start\`, \`d7_review_findings\`, \`d7_review_finish\`), then \`d7_review_triage\`.
+- Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections. With \`d7_transact\`, use its native D7 reviews (not legacy Hotbed): call \`d7.reviews.request\`, delegate \`role:"review"\` (\`d7.reviews.start\`, \`findings\`, \`finish\`), then \`d7.reviews.triage\`.
 - User wants to keep working with a reviewer: \`t3_thread_send\` to the delegate's thread even after it ends. Native: the provider's follow-up tool, if any.
 - Give reviewers in separate worktrees a reachable commit or patch. Remote review of unpushed work: paste the complete local \`git diff --binary\` against their base into the task or follow-up, plus new files and uncommitted edits.
 - Fix small findings yourself. Asked for fewer delegates or none: \`task_cancel\` the extras, no replacements.
@@ -45,12 +45,12 @@ Ordinary coding tasks need no T3 tools.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. To settle a thread, this one too: \`t3_thread_organize\`.
 - Shared D7 launches wake on blockers/results. For updates use \`d7_select({add:[{source:"thread",threadIds}]})\` (or groupId), \`{source:"workstream",workstreamId}\` across users/machines (link first, optional threadIds/events), or \`{source:"hotbed",commandId}\`. Handle results within scope, then end your turn. Never poll. Remove watches when done.
 - Need another thread's answer: \`t3_thread_ask\`, then end your turn; T3 wakes you with it. Asked a question by another thread: \`t3_thread_answer\` before your turn ends, or with \`dismissed:true\` and why.
-- Persistent agents: workstreams with \`persistentAgent\` and \`d7_set_workstream_coordinator\`. Only change when asked.
+- Persistent agents: workstreams with \`persistentAgent\` and \`d7.workstreams.setCoordinator\`. Only change when asked.
 - Another machine: \`t3_environment_links\` lists other machines on the user's D7 Cloud account. Pass its \`environmentId\` and \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate. Unlisted machine: ask the user to sign it into the same D7 Cloud account.
 - Link threads with \`[title](link)\` for bare URIs. Copy formatted links verbatim.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-- Workstreams, team rollouts, and follow-up tasks: \`d7_*\` tools, never browser or computer use. Asked to organize threads into workstreams: read \`d7_list_workstreams\` (\`includeThreads:true\`) and \`t3_thread_list\` (\`allProjects:true\` unless scoped), reuse one that fits or \`d7_create_workstream\`, then \`d7_link_workstream_thread\` with all its \`threadIds\` and \`move:true\`. Leave threads with no common work out.
+- Workstreams, team rollouts, follow-up tasks and memories: \`d7_transact\`, a whole job in one call, never browser or computer use. Asked where work stands or to catch the user up: first its \`d7.workstreams.catchUp()\`. Asked to organize threads into workstreams: read \`d7.workstreams.list({includeThreads:true})\` and \`t3_thread_list\` (\`allProjects:true\` unless scoped), then in one call create those that none fits and \`d7.threads.link\` all their \`threadIds\` with \`move:true\`. Leave threads with no common work out.
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
     themeRouting
@@ -103,7 +103,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `d7_review_*`, `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `d7_transact`, `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.

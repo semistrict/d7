@@ -40,11 +40,16 @@ implementation here would have to agree with the Worker about every race.
 - **The machine offers abilities, not features.** [`DockyardThreads`](../../apps/server/src/cloud/DockyardThreads.ts)
   delivers a message to a thread, reports what a followed thread is doing, and holds a thread as
   waiting. A new feature should need none of its rules on the machine.
-- **Publish cloud-only thread tools in the [Worker catalog](../../apps/cloud/src/workstreams/threadTools.ts).**
-  Each new linked thread discovers them through MCP, including providers that defer tools until search.
-  The machine authenticates the caller and forwards only a tool name and arguments. Keep input validation,
-  authorization and execution together in the Worker so a new tool needs no desktop release.
-  Operations that inspect local checkouts or launch local runs still need machine support.
+- **Agents reach all of it with one tool, `d7_transact`.** The agent writes a JavaScript function, and
+  the organization's Durable Object runs it in a [dynamic Worker](../../apps/cloud/src/transact/sandbox.ts)
+  inside one storage transaction: everything it did is saved, or nothing. A new feature is a method in
+  [`transact/`](../../apps/cloud/src/transact/api.ts), where its schema is also the declaration agents
+  read, so it needs no desktop release.
+- **Nothing may leave the Durable Object inside the transaction.** A call to another Durable Object that
+  calls back would wait forever for the one that waits for it, and a rollback cannot unsend it. Queue
+  it with [`AfterCommit`](../../apps/cloud/src/durable-objects/afterCommit.ts).
+- **The old `d7_*` names stay callable.** Machines that have not updated still list them, and voice
+  sessions speak them, each as one method.
 - **The waiting thread is the authority on its holds.** A hold carries its own deadline and the words
   for it, so the thread is woken even if the Worker never returns. When the two disagree after a
   reconnect, the thread's own list wins and the Worker withdraws.

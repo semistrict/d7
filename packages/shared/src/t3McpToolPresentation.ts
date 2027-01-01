@@ -532,6 +532,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "D7 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "D7 tools"], "tool-search"),
+  d7_transact: tool(["Use", "Using", "Used", "Dockyard 7"], "workstream-read"),
   d7_list_workstreams: tool(["List", "Listing", "Listed", "workstreams"], "workstream-read"),
   d7_create_workstream: tool(["Create", "Creating", "Created", "a workstream"], "workstream-write"),
   d7_get_workstream: tool(["Read", "Reading", "Read", "a workstream"], "workstream-read"),
@@ -716,6 +717,61 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
     ],
 };
 
+const D7_CHANGES: T3McpToolDefinition = {
+  ...T3_MCP_TOOL_DEFINITIONS.d7_transact,
+  summaryAction: "workstream-write",
+};
+
+/** The tool each method of `d7_transact` code replaced. */
+const D7_METHOD_TOOLS: Readonly<Record<string, T3McpToolId>> = {
+  "workstreams.list": "d7_list_workstreams",
+  "workstreams.get": "d7_get_workstream",
+  "workstreams.catchUp": "d7_catch_up",
+  "workstreams.create": "d7_create_workstream",
+  "workstreams.update": "d7_update_workstream",
+  "workstreams.delete": "d7_delete_workstream",
+  "workstreams.merge": "d7_merge_workstreams",
+  "workstreams.updateParticipants": "d7_update_workstream_participants",
+  "workstreams.setCoordinator": "d7_set_workstream_coordinator",
+  "workstreams.saveCoordinatorState": "d7_save_coordinator_state",
+  "workstreams.events": "d7_list_workstream_events",
+  "workstreams.watch": "d7_watch_workstream",
+  "workstreams.suggestClose": "d7_suggest_close_workstream",
+  "threads.link": "d7_link_workstream_thread",
+  "threads.unlink": "d7_unlink_workstream_thread",
+  "items.add": "d7_add_workstream_item",
+  "items.update": "d7_update_workstream_item",
+  "items.delete": "d7_delete_workstream_item",
+  "items.move": "d7_move_workstream_items",
+  "tasks.list": "d7_list_tasks",
+  "tasks.suggest": "d7_suggest_task",
+  "tasks.act": "d7_task_action",
+  "tasks.reorder": "d7_reorder_workstream_tasks",
+  "members.list": "d7_list_members",
+  "reviews.request": "d7_review_request",
+  "reviews.list": "d7_review_list",
+  "reviews.show": "d7_review_show",
+  "reviews.start": "d7_review_start",
+  "reviews.findings": "d7_review_findings",
+  "reviews.finish": "d7_review_finish",
+  "reviews.triage": "d7_review_triage",
+  "reviews.lifecycle": "d7_review_lifecycle",
+  "reviews.respond": "d7_review_respond",
+  "reviews.walkthrough": "d7_review_walkthrough",
+};
+
+/** Code that changes one kind of thing, or only reads one, is shown as the tool that did that. */
+function transactDefinition(code: string): T3McpToolDefinition {
+  const methods = new Set([...code.matchAll(/\bd7\.(\w+\.\w+)\s*\(/g)].map(([, path]) => path!));
+  const tools = [...methods].map((path) =>
+    Object.hasOwn(D7_METHOD_TOOLS, path) ? T3_MCP_TOOLS[D7_METHOD_TOOLS[path]!]! : D7_CHANGES,
+  );
+  const changes = tools.filter(({ summaryAction }) => !summaryAction.endsWith("-read"));
+  const [only, ...others] = changes.length > 0 ? changes : tools;
+  if (only !== undefined && others.length === 0) return only;
+  return changes.length > 0 ? D7_CHANGES : T3_MCP_TOOL_DEFINITIONS.d7_transact;
+}
+
 /** Pass the call's input so an action tool resolves to the labels and summary of its action. */
 export function resolveT3McpToolDefinition(
   toolName: string | null | undefined,
@@ -741,6 +797,10 @@ export function resolveT3McpToolDefinition(
     (fields?.scheduledTaskId ?? asSummaryInput(fields?.args)?.scheduledTaskId) != null
   ) {
     return T3_MCP_TOOLS.update_scheduled_task!;
+  }
+  if (name === "d7_transact") {
+    const code = fields?.code ?? asSummaryInput(fields?.args)?.code;
+    return typeof code === "string" ? transactDefinition(code) : T3_MCP_TOOLS[name]!;
   }
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;

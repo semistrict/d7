@@ -167,8 +167,8 @@ describe("buildWorkstreamContext", () => {
       { withRoster: true },
     );
     expect(regular.persistentAgents.text).toContain("<persistent_agents>");
-    expect(regular.persistentAgents.text).toContain("d7_suggest_task");
-    expect(regular.persistentAgents.text).toContain("d7_add_workstream_item");
+    expect(regular.persistentAgents.text).toContain("d7.tasks.suggest");
+    expect(regular.persistentAgents.text).toContain("d7.items.add");
     expect(regular.persistentAgents.text).toContain("Hotbed Fixer");
     expect(regular.persistentAgents.text).toContain("@hotbed-fixer");
     expect(regular.persistentAgents.text).toContain("ws_hotbed");
@@ -209,7 +209,7 @@ describe("buildWorkstreamContext", () => {
     );
     expect(asCoord.persistentAgents.text).toContain("<your_persistent_identity>");
     expect(asCoord.persistentAgents.text).toContain("@hotbed-fixer");
-    expect(asCoord.persistentAgents.text).toContain("d7_save_coordinator_state");
+    expect(asCoord.persistentAgents.text).toContain("d7.workstreams.saveCoordinatorState");
     expect(asCoord.persistentAgents.text).toContain("<persistent_agents>");
     expect(asCoord.persistentAgents.text).toContain("@security-minder");
     const rosterSection = asCoord.persistentAgents.text.split("<persistent_agents>")[1] ?? "";

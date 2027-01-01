@@ -458,7 +458,7 @@ describe("idleGuidanceCandidate", () => {
     });
     const combinedPrompt = buildIdleGuidancePrompt(combined!);
     expect(combinedPrompt).toContain("Deprecate builtin hotbed-reviews skill");
-    expect(combinedPrompt).toContain("d7_task_action");
+    expect(combinedPrompt).toContain("d7.tasks.act");
     expect(combinedPrompt).toContain("ask_user_question");
 
     // A coordinator thread with an in-progress claimed task gets a focused task reminder once.
@@ -1112,7 +1112,7 @@ describe("IdleGuidanceReactor", () => {
           expect(cmd.type).toBe("message.dispatch");
           if (cmd.type === "message.dispatch") {
             expect(cmd.text).toContain("Deprecate builtin hotbed-reviews skill");
-            expect(cmd.text).toContain("d7_task_action");
+            expect(cmd.text).toContain("d7.tasks.act");
             expect(cmd.notification?.summary).toBe(IDLE_GUIDANCE_CLAIMED_TASKS_SUMMARY);
           }
         }).pipe(

@@ -1,5 +1,4 @@
 import * as NodeSqlite from "node:sqlite";
-import { expect } from "vite-plus/test";
 
 /** The server's end of a hibernatable socket: what it sent, and how it was closed. */
 export interface FakeSocket {
@@ -37,21 +36,48 @@ export function createFakeSocket(): FakeSocket {
 }
 
 /** Durable Object storage on real SQLite. The alarm only fires when a test runs it. */
-export function createDurableObjectState(): DurableObjectState & {
+export function createDurableObjectState(
+  db = new NodeSqlite.DatabaseSync(":memory:"),
+): DurableObjectState & {
   readonly alarmAt: () => number | null;
-  /** Ends when all work passed to `waitUntil` so far has. */
-  readonly background: () => Promise<unknown>;
+  /** Ends when all work passed to `waitUntil` has, including what that work adds. */
+  readonly background: () => Promise<void>;
+  /** Ends when what the constructor blocks on has. */
+  readonly ready: () => Promise<void>;
   readonly addSocket: (socket: FakeSocket, tags: ReadonlyArray<string>) => void;
   readonly removeSocket: (socket: FakeSocket) => void;
 } {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
-  let inTransaction = false;
+  let depth = 0;
+  /** As in workerd, a transaction inside another is a savepoint, and covers the alarm. */
+  const begin = () => {
+    const savepoint = `nested_${depth}`;
+    const alarmBefore = alarmAt;
+    db.exec(depth === 0 ? "BEGIN" : `SAVEPOINT ${savepoint}`);
+    depth += 1;
+    return (outcome: "COMMIT" | "ROLLBACK") => {
+      depth -= 1;
+      if (outcome === "ROLLBACK") alarmAt = alarmBefore;
+      if (depth === 0) db.exec(outcome);
+      else {
+        if (outcome === "ROLLBACK") db.exec(`ROLLBACK TO ${savepoint}`);
+        db.exec(`RELEASE ${savepoint}`);
+      }
+    };
+  };
   let alarmAt: number | null = null;
   const sockets = new Map<FakeSocket, ReadonlyArray<string>>();
   const background: Array<Promise<unknown>> = [];
+  let ready: Promise<void> = Promise.resolve();
   const state = {
     alarmAt: () => alarmAt,
-    background: () => Promise.all(background),
+    async background() {
+      while (background.length > 0) await Promise.all(background.splice(0));
+    },
+    ready: () => ready,
+    blockConcurrencyWhile(run: () => Promise<void> | void) {
+      ready = Promise.resolve(run());
+      return ready;
+    },
     addSocket: (socket: FakeSocket, tags: ReadonlyArray<string>) => sockets.set(socket, tags),
     removeSocket: (socket: FakeSocket) => sockets.delete(socket),
     acceptWebSocket(socket: FakeSocket, tags: ReadonlyArray<string> = []) {
@@ -78,33 +104,30 @@ export function createDurableObjectState(): DurableObjectState & {
         },
       },
       async transaction<A>(run: () => Promise<A>): Promise<A> {
-        db.exec("BEGIN");
+        const end = begin();
         try {
           const result = await run();
-          db.exec("COMMIT");
+          end("COMMIT");
           return result;
         } catch (error) {
-          db.exec("ROLLBACK");
+          end("ROLLBACK");
           throw error;
         }
       },
       transactionSync<A>(run: () => A): A {
-        if (inTransaction) return run();
-        inTransaction = true;
-        db.exec("BEGIN");
+        const end = begin();
         try {
           const result = run();
-          db.exec("COMMIT");
+          end("COMMIT");
           return result;
         } catch (error) {
-          db.exec("ROLLBACK");
+          end("ROLLBACK");
           throw error;
-        } finally {
-          inTransaction = false;
         }
       },
-      setAlarm: async (at: number) => {
-        alarmAt = at;
+      getAlarm: async () => alarmAt,
+      setAlarm: async (at: number | Date) => {
+        alarmAt = Number(at);
       },
       deleteAlarm: async () => {
         alarmAt = null;
@@ -112,6 +135,46 @@ export function createDurableObjectState(): DurableObjectState & {
     },
   };
   return state as unknown as ReturnType<typeof createDurableObjectState>;
+}
+
+/** Runs the modules of a dynamic worker in this process, so without its limits or isolation. */
+export function createWorkerLoader(): WorkerLoader {
+  const moduleUrl = (source: string, name: string) =>
+    `data:text/javascript,${encodeURIComponent(`${source}\n//# sourceURL=${name}`)}`;
+  const start = async (getCode: () => WorkerLoaderWorkerCode | Promise<WorkerLoaderWorkerCode>) => {
+    const { mainModule, modules } = await getCode();
+    let main = modules[mainModule] as string;
+    for (const [name, source] of Object.entries(modules)) {
+      main = main.replace(`"./${name}"`, () => JSON.stringify(moduleUrl(source as string, name)));
+    }
+    main = main.replace(
+      '"cloudflare:workers"',
+      JSON.stringify(moduleUrl("export class WorkerEntrypoint {}", "workers.js")),
+    );
+    const { default: Entrypoint } = await import(/* @vite-ignore */ moduleUrl(main, mainModule));
+    return new Entrypoint() as Record<string, (...args: Array<unknown>) => unknown>;
+  };
+  const get = (_name: string | null, getCode: Parameters<WorkerLoader["get"]>[1]) => ({
+    getEntrypoint: () =>
+      new Proxy(
+        {},
+        {
+          get:
+            (_, method: string) =>
+            async (...args: Array<unknown>) =>
+              (await start(getCode))[method]?.(...args),
+        },
+      ),
+  });
+  return {
+    get,
+    load: (code: WorkerLoaderWorkerCode) => get(null, () => code),
+  } as unknown as WorkerLoader;
+}
+
+// Without the test runner's `expect`, so evals can use this file too.
+function upgraded({ status }: { readonly status: number }) {
+  if (status !== 101) throw new Error(`Expected a socket upgrade, got ${status}.`);
 }
 
 /** Runs a socket upgrade, which Node's own `Response` cannot express, and returns its server end. */
@@ -135,7 +198,51 @@ export async function upgradeSocket(run: () => Promise<Response>): Promise<FakeS
     }
   };
   try {
-    expect((await run()).status).toBe(101);
+    upgraded(await run());
+  } finally {
+    Object.assign(globals, before);
+  }
+  return server;
+}
+
+/** Opens a person's live connection to the organization and returns what the server sends on it. */
+export async function openOrgLiveSocket(
+  org: { readonly fetch: (request: Request) => Promise<Response> },
+  user: { readonly userId: string; readonly login: string; readonly displayName: string },
+) {
+  const server = Object.assign(createFakeSocket(), {
+    accept() {},
+    addEventListener() {},
+  });
+  const globals = globalThis as Record<string, unknown>;
+  const before = {
+    WebSocketPair: globals.WebSocketPair,
+    Response: globals.Response,
+  };
+  globals.WebSocketPair = class {
+    0 = createFakeSocket();
+    1 = server;
+  };
+  globals.Response = class {
+    readonly status: number;
+    constructor(_body: unknown, init?: { status?: number }) {
+      this.status = init?.status ?? 200;
+    }
+  };
+  try {
+    const res = await org.fetch(
+      new Request("https://org.internal/live/ws", {
+        headers: {
+          Upgrade: "websocket",
+          "X-D7-User-Id": user.userId,
+          "X-D7-Session-Id": `sess_${user.userId}`,
+          "X-D7-Display-Name": user.displayName,
+          "X-D7-Can-Write": "1",
+          "X-D7-User-Login": user.login,
+        },
+      }),
+    );
+    upgraded(res);
   } finally {
     Object.assign(globals, before);
   }

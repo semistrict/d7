@@ -61,7 +61,7 @@ const RpcRequest = Schema.Struct({
 });
 
 /** Serves `tools` over MCP on a local port until the scope closes, and returns the URL. */
-export const serveMcp = Effect.fn("evaluateMcpToolUse.serveMcp")(function* <E, R>(
+export const serveMcp = Effect.fn("evals.serveMcp")(function* <E, R>(
   tools: ReadonlyArray<McpTool>,
   call: (name: string, input: unknown) => Effect.Effect<McpAnswer, E, R>,
 ) {
@@ -125,6 +125,9 @@ const StreamEvent = Schema.Struct({
   ),
   is_error: Schema.optional(Schema.Boolean),
   result: Schema.optional(Schema.String),
+  /** At API prices, also on a subscription. */
+  total_cost_usd: Schema.optional(Schema.Number),
+  duration_ms: Schema.optional(Schema.Number),
   usage: Schema.optional(
     Schema.Struct({
       input_tokens: Schema.Number,
@@ -158,7 +161,7 @@ export const readTurns = (events: ReadonlyArray<StreamEvent>) => {
 };
 
 /** Runs one prompt to the end of the agent's turn or `maxTurns`. */
-export const runClaudeCode = Effect.fn("evaluateMcpToolUse.runClaudeCode")(function* (options: {
+export const runClaudeCode = Effect.fn("evals.runClaudeCode")(function* (options: {
   readonly prompt: string;
   /** What T3 appends to Claude Code's system prompt. */
   readonly append: string;
@@ -168,6 +171,8 @@ export const runClaudeCode = Effect.fn("evaluateMcpToolUse.runClaudeCode")(funct
   /** Files of the throwaway project, by path relative to it. */
   readonly files: Readonly<Record<string, string>> | undefined;
   readonly mcpUrl: string;
+  /** The CLI's own tools. Without `ToolSearch`, the MCP tools are loaded up front. */
+  readonly tools?: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -200,7 +205,7 @@ export const runClaudeCode = Effect.fn("evaluateMcpToolUse.runClaudeCode")(funct
         "--setting-sources=",
         "--strict-mcp-config",
         `--mcp-config=${mcpConfig}`,
-        `--tools=${CLAUDE_CODE_TOOLS.join(",")}`,
+        `--tools=${(options.tools ?? CLAUDE_CODE_TOOLS).join(",")}`,
         "--allowedTools=mcp__t3-code",
         "--permission-mode=acceptEdits",
       ],
@@ -255,6 +260,9 @@ export const runClaudeCode = Effect.fn("evaluateMcpToolUse.runClaudeCode")(funct
     cwd,
     stopReason: capped ? "max_steps" : "end_turn",
     usage: end?.usage,
+    costUsd: end?.total_cost_usd,
+    durationMs: end?.duration_ms,
+    answer: end?.result ?? "",
     error,
   };
 });

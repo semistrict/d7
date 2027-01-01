@@ -1,0 +1,1844 @@
+[
+  {
+    "name": "d7_add_memory",
+    "description": "Save a native Dockyard 7 cloud memory (org-wide, project-scoped, or targeted to a specific user) with optional whenFiles globs. Automatically injects into matching threads.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "One-line summary of when this memory applies."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32000
+        },
+        "rationale": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["org", "project", "user"]
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Cloud project id (required for project scope; optional for user scope)."
+        },
+        "targetUserId": {
+          "type": "string",
+          "description": "Target org member userId (required for user scope)."
+        },
+        "whenFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16
+        }
+      },
+      "required": ["slug", "summary", "body"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_add_workstream_item",
+    "description": "Add a task, check, or note to a workstream.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["task", "check", "note"]
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "status": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low"]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "description": "Freeform or key:value tags."
+        },
+        "projectRepos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "description": "Repo slugs."
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "triggerKind": {
+              "type": "string",
+              "enum": ["immediate", "at_time", "after_task"]
+            },
+            "scheduledAtIso": {
+              "type": "string"
+            },
+            "dependsOnTaskId": {
+              "type": "string"
+            },
+            "delayHours": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Hours after dependency."
+            },
+            "avoidWeekends": {
+              "type": "boolean"
+            },
+            "timezone": {
+              "type": "string"
+            },
+            "gateMode": {
+              "type": "string",
+              "enum": ["none", "warn_on_failing_checks"]
+            }
+          }
+        },
+        "relevantPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20
+        }
+      },
+      "required": ["workstreamId", "kind", "title"]
+    }
+  },
+  {
+    "name": "d7_archive_memory",
+    "description": "Archive an obsolete Dockyard 7 cloud memory so it stops injecting into threads.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "memoryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": ["memoryId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_catch_up",
+    "description": "Where work stands: done, in progress, blocked, needs the user, and pull requests with CI and review state. Use it for 'catch me up' or 'where is this at?' and to hand work over. Covers this thread's workstreams, or all active ones of the user when it has none.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Not only this thread's."
+        }
+      }
+    }
+  },
+  {
+    "name": "d7_create_project",
+    "description": "Create an organization cloud project (or return the existing active project for the same canonical repository).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "repoFullName": {
+          "type": "string",
+          "description": "Repository slug, e.g. owner/repo."
+        },
+        "remoteUrl": {
+          "type": "string",
+          "description": "Git remote URL for cloning."
+        },
+        "defaultBranch": {
+          "type": "string"
+        }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_create_workstream",
+    "description": "Create a shared workstream with a title and brief goal. Defaults projectRepos to the current repo; if linkCurrentThread is omitted, offer to link this thread. Does not assign a coordinator (call `d7_set_workstream_coordinator` separately if this thread should coordinate it).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Brief statement of what the workstream aims to accomplish."
+        },
+        "template": {
+          "type": "string",
+          "enum": ["feature", "migration", "bug_sweep", "research", "custom"]
+        },
+        "teamSlug": {
+          "type": "string"
+        },
+        "teamId": {
+          "type": "string"
+        },
+        "projectRepos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "description": "Repo slugs (first is primary)."
+        },
+        "coordinatorModelSelection": {
+          "type": "object",
+          "properties": {
+            "instanceId": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "options": {
+              "type": "object"
+            }
+          },
+          "required": ["instanceId", "model"]
+        },
+        "persistentAgent": {
+          "type": "object",
+          "properties": {
+            "slug": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "description": "Publish on roster."
+        },
+        "linkCurrentThread": {
+          "type": "boolean",
+          "description": "Link current thread immediately."
+        }
+      },
+      "required": ["title"]
+    }
+  },
+  {
+    "name": "d7_delete_workstream",
+    "description": "Permanently delete a workstream with its tasks, checks and notes, for everyone. Threads survive. Only when the user asks; otherwise archive it with `d7_update_workstream`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        }
+      },
+      "required": ["workstreamId"]
+    }
+  },
+  {
+    "name": "d7_delete_workstream_item",
+    "description": "Delete a task, check, or note from a workstream, or dismiss a suggested task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        }
+      },
+      "required": ["workstreamId", "itemId"]
+    }
+  },
+  {
+    "name": "d7_get_memory",
+    "description": "Read the full body, rationale, and revision history of one Dockyard 7 cloud memory by id or slug.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "memoryId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Memory id (mem_...) or slug."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Optional cloud project id to disambiguate a slug."
+        }
+      },
+      "required": ["memoryId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_get_project",
+    "description": "Read one organization cloud project by id, including its bound machine checkouts.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["projectId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_get_workstream",
+    "description": "Read a workstream: goal, tasks, checks, notes, and each thread's status, recap, and pull requests. For where it stands, `d7_catch_up` is shorter.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        }
+      },
+      "required": ["workstreamId"]
+    }
+  },
+  {
+    "name": "d7_link_workstream_thread",
+    "description": "Link threads and share them with all workstream participants. When organizing use `move:true` to unlink them from other workstreams.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "threadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 50,
+          "description": "Default: this thread."
+        },
+        "move": {
+          "type": "boolean"
+        }
+      },
+      "required": ["workstreamId"]
+    }
+  },
+  {
+    "name": "d7_list_members",
+    "description": "List the active organization's members and teams, with the ids workstreams use.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_list_memories",
+    "description": "List Dockyard 7 cloud memories across the organization, scoped by org, project, or target user.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["org", "project", "user"]
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "targetUserId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "includeArchived": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_list_projects",
+    "description": "List organization cloud projects, their canonical repositories, shared scripts, and bound machine checkouts.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "includeArchived": {
+          "type": "boolean",
+          "description": "Include archived cloud projects."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_list_tasks",
+    "description": "List active, scheduled, and ready-to-pick-up tasks across the organization or within a specific workstream.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ready", "scheduled", "claimed", "todo", "in_progress", "review", "done", "all"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low", "none"]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "description": "Tags, key:value, or key:*."
+        },
+        "projectRepo": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "d7_list_workstream_events",
+    "description": "Query the unified event log for a workstream (tasks, checks, notes, thread updates, PR changes, membership, and coordinator changes), optionally after sinceSeq.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sinceSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Return events with seq strictly greater than sinceSeq."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum events to return (default 50)."
+        }
+      },
+      "required": ["workstreamId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_list_workstreams",
+    "description": "List workstreams in the active organization. `includeThreads` adds each one's threads: use it to see what is already organized.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "teamSlug": {
+          "type": "string"
+        },
+        "includeThreads": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "d7_merge_workstreams",
+    "description": "Combine duplicate workstreams: moves all threads, tasks, checks, notes, and people into one and removes the others. Cannot be undone, and everyone in any of them can then open all the threads, so merge only what the user names or confirms.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "intoWorkstreamId": {
+          "type": "string"
+        },
+        "workstreamIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 20,
+          "description": "The ones that go."
+        }
+      },
+      "required": ["intoWorkstreamId", "workstreamIds"]
+    }
+  },
+  {
+    "name": "d7_move_workstream_items",
+    "description": "Atomically move one or more tasks, checks, or notes from one workstream to another, preserving IDs, status, provenance, claims, and schedules. Cross-workstream task dependencies are rejected unless moved together in the same batch or onDependencyConflict is 'clear'.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sourceWorkstreamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "destinationWorkstreamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "itemIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "onDependencyConflict": {
+          "type": "string",
+          "enum": ["reject", "clear"],
+          "description": "Default 'reject'; pass 'clear' to detach cross-workstream dependsOnTaskId links."
+        }
+      },
+      "required": ["sourceWorkstreamId", "destinationWorkstreamId", "itemIds"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_reorder_workstream_tasks",
+    "description": "Force-order open tasks in a workstream. Pass `taskIds` in top-to-bottom rank order to pin them at the top (or list all open task ids for a total order), or use `beforeTaskId`, `afterTaskId`, or `position`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "taskIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 500
+        },
+        "beforeTaskId": {
+          "type": "string"
+        },
+        "afterTaskId": {
+          "type": "string"
+        },
+        "position": {
+          "type": "string",
+          "enum": ["top", "bottom"]
+        }
+      },
+      "required": ["workstreamId", "taskIds"]
+    }
+  },
+  {
+    "name": "d7_restore_memory",
+    "description": "Restore an archived Dockyard 7 cloud memory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "memoryId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["memoryId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_findings",
+    "description": "Report structured findings for a Dockyard 7 cloud review. Pass findings: [] when no issues are found. Include code excerpts in locations so readers see context without opening files.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        },
+        "reviewerId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "model": {
+          "type": "string"
+        },
+        "subagent": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "short_summary": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "summary": {
+                "type": "string",
+                "maxLength": 8000
+              },
+              "failureScenario": {
+                "type": "string",
+                "maxLength": 8000
+              },
+              "failure_scenario": {
+                "type": "string",
+                "maxLength": 8000
+              },
+              "category": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "severity": {
+                "type": "string",
+                "enum": ["important", "pre_existing", "nit"]
+              },
+              "verdict": {
+                "type": ["string", "null"],
+                "enum": ["confirmed", "plausible", "CONFIRMED", "PLAUSIBLE", null]
+              },
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "locations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "startLine": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "start_line": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "endLine": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "end_line": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "excerpt": {
+                      "type": "string",
+                      "maxLength": 4000
+                    }
+                  },
+                  "required": ["path"]
+                }
+              }
+            }
+          }
+        }
+      },
+      "required": ["reviewId", "findings"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_finish",
+    "description": "Finish (or fail) a reviewer's pass on a Dockyard 7 cloud review with a summary and optional full Markdown report. Auto-closes the review when all reviewers finish with no open/accepted findings.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        },
+        "reviewerId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "model": {
+          "type": "string"
+        },
+        "subagent": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["done", "failed"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "reportMarkdown": {
+          "type": "string",
+          "maxLength": 64000
+        }
+      },
+      "required": ["reviewId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_lifecycle",
+    "description": "Close, reopen, or cancel a Dockyard 7 cloud review. Closing submits any unfiled deferred findings as D7 workstream tasks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["close", "reopen", "cancel"]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": ["reviewId", "action"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_list",
+    "description": "List Dockyard 7 cloud code reviews in the organization, optionally filtered by projectId, threadId, repo, branch, workstreamId, or state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "workstreamId": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": ["requested", "in_progress", "done", "failed", "cancelled", "closed"]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_request",
+    "description": "Create a native Dockyard 7 cloud code review for a change (base..head). Returns the review id (rev_...) and the organization's configured default reviewer (providerInstanceId and model) to delegate via delegate_task (role: 'review').",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "Optional focus areas or review instructions."
+        },
+        "repo": {
+          "type": "string",
+          "description": "Repository slug or host/owner/repo."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Git branch name."
+        },
+        "base": {
+          "type": "string",
+          "description": "Base commit SHA."
+        },
+        "head": {
+          "type": "string",
+          "description": "Head commit SHA being reviewed."
+        },
+        "snapshotOf": {
+          "type": "string",
+          "description": "Original HEAD if snapshotted."
+        },
+        "implementerModel": {
+          "type": "string",
+          "description": "Exact model ID of the implementer."
+        },
+        "workstreamId": {
+          "type": "string",
+          "description": "Optional workstream for deferred findings."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "D7 cloud project id (auto-resolved from checkout or repo when omitted)."
+        },
+        "localProjectId": {
+          "type": "string",
+          "description": "Local T3 Code project id used to resolve the linked cloud project."
+        }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_respond",
+    "description": "Post a comment on a Dockyard 7 cloud review (overall, on a finding, or on a walkthrough step/hunk/line), submit a batched review with verdict (comment|request_changes|approve), or read responses (mode: 'list').",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["comment", "submit", "list"],
+          "description": "Default 'comment'. Use 'submit' for batched verdict, 'list' to read responses."
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "findingId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stepIndex": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hunkId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["comment", "request_changes", "approve"]
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "body": {
+                "type": "string",
+                "minLength": 1
+              },
+              "findingId": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "stepIndex": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "hunkId": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": ["body"]
+          }
+        },
+        "unreadOnly": {
+          "type": "boolean"
+        },
+        "markRead": {
+          "type": "boolean"
+        },
+        "asUser": {
+          "type": "boolean",
+          "description": "Only set true when recording the user's explicit word."
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": ["reviewId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_show",
+    "description": "Read full details of a Dockyard 7 cloud review by id (rev_...), including reviewers, findings, locations, decisions, quick actions, responses, walkthrough, and event log.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        }
+      },
+      "required": ["reviewId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_start",
+    "description": "Claim or join a Dockyard 7 cloud review as a reviewer, recording your exact model ID and optional subagent label. Multiple reviewers may review the same review.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        },
+        "model": {
+          "type": "string",
+          "description": "Exact reviewer model ID."
+        },
+        "subagent": {
+          "type": "string",
+          "description": "Optional label distinguishing concurrent reviewers."
+        }
+      },
+      "required": ["reviewId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_triage",
+    "description": "Triage one or more findings on a Dockyard 7 cloud review: accept, fixed (with commit/where/notes), defer (auto-filed into workstream tasks on close), dismiss, wont_fix, invalid (with evidence), or reopen. Auto-closes when no open or accepted findings remain.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        },
+        "findingIds": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "open",
+            "reopen",
+            "accept",
+            "accepted",
+            "fixed",
+            "defer",
+            "deferred",
+            "dismiss",
+            "dismissed",
+            "wont_fix",
+            "invalid"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "commit": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "where": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "evidence": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": ["reviewId", "findingIds", "decision"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_review_walkthrough",
+    "description": "Attach or read a hunk-composed narrative walkthrough for a Dockyard 7 cloud review.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reviewId": {
+          "type": ["string", "integer"],
+          "description": "Review id (rev_...)."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["get", "set"]
+        },
+        "overview": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "otherSummary": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["core", "supporting", "other"]
+              },
+              "narrative": {
+                "type": "string"
+              },
+              "hunks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "hunkId": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "startLine": {
+                      "type": "integer"
+                    },
+                    "endLine": {
+                      "type": "integer"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "diff": {
+                      "type": "string"
+                    },
+                    "movedFrom": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "required": ["title"]
+          }
+        }
+      },
+      "required": ["reviewId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_save_coordinator_state",
+    "description": "Save a compact running-state checkpoint for this workstream's coordinator persistent agent so another environment can take over cleanly if this machine goes offline.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Concise summary of the coordinator's current working state and findings."
+        },
+        "currentFocus": {
+          "type": ["string", "null"],
+          "maxLength": 400,
+          "description": "What the coordinator is actively driving or waiting on right now."
+        },
+        "nextSteps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "maxItems": 10,
+          "description": "Up to 10 concrete next steps."
+        },
+        "openQuestions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "maxItems": 10,
+          "description": "Up to 10 open questions or blockers."
+        }
+      },
+      "required": ["workstreamId", "summary"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_schedule_rollout",
+    "description": "Schedule a multi-stage team rollout (e.g. 10% -> 50% -> 100% over several days) inside a workstream so any teammate can pick up each stage when due.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string",
+                "maxLength": 2000
+              },
+              "priority": {
+                "type": "string",
+                "enum": ["urgent", "high", "medium", "low"]
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "description": "Freeform or key:value tags."
+              },
+              "projectRepos": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 12,
+                "description": "Repo slugs."
+              },
+              "scheduledAtIso": {
+                "type": "string"
+              },
+              "delayHoursAfterPrevious": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Hours after previous stage ends."
+              },
+              "avoidWeekends": {
+                "type": "boolean"
+              },
+              "timezone": {
+                "type": "string"
+              },
+              "gateMode": {
+                "type": "string",
+                "enum": ["none", "warn_on_failing_checks"]
+              }
+            },
+            "required": ["title", "prompt"]
+          },
+          "minItems": 1,
+          "maxItems": 10,
+          "description": "Ordered rollout stages (1-10)."
+        },
+        "relevantPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "description": "Paths or path:line."
+        }
+      },
+      "required": ["workstreamId", "stages"]
+    }
+  },
+  {
+    "name": "d7_select",
+    "description": "Add or remove a workstream subscription for the calling thread. Handle the returned snapshot now, then end your turn.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["add", "remove"]
+        },
+        "workstreamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "threadIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "maxItems": 50,
+          "description": "Optional linked thread ids in this workstream to watch. Omit to watch all visible threads and workstream items."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["pr", "lifecycle", "status", "items"]
+          },
+          "minItems": 1,
+          "description": "Optional event categories to wake on: `pr` (PR opened/merged/closed/ready; plus checks/reviews once the owning thread is settled), `lifecycle` (thread settled/unsettled/archived/deleted/linked/unlinked), `status` (run finished/failed/needs-user/recap), `items` (tasks/checks/notes/workstream updates). Omit to watch all."
+        }
+      },
+      "required": ["workstreamId", "action"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_set_task_link",
+    "description": "Link two filed workstream tasks. taskId blocks, is blocked by, or is related to otherTaskId. Set remove to unlink. Markdown links like [title](/workstreams/ws_…?item=wsi_…) create automatic backlinks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "otherTaskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relation": {
+          "type": "string",
+          "enum": ["blocks", "blocked_by", "related"]
+        },
+        "remove": {
+          "type": "boolean"
+        }
+      },
+      "required": ["taskId", "otherTaskId", "relation"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_set_workstream_coordinator",
+    "description": "Assign this thread as the workstream's active coordinator (atomically replacing any previous coordinator and starting its workstream watch), or step down with active: false.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "active": {
+          "type": "boolean",
+          "description": "True to assume the coordinator role; false to stop."
+        },
+        "modelSelection": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "instanceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "options": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "value": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["id", "value"],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              "required": ["instanceId", "model"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional model and options to remember on this workstream for future coordinator starts (null clears it)."
+        }
+      },
+      "required": ["workstreamId", "active"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_suggest_close_workstream",
+    "description": "Suggest closing a workstream when its goal is done, rendering a clickable confirmation card for the user. Clicking it marks the workstream completed and settles all its threads. Fails if any task is still incomplete or any other linked thread is still working.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ID of the workstream to suggest closing."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional concise summary of what was accomplished in this workstream."
+        }
+      },
+      "required": ["workstreamId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_suggest_task",
+    "description": "Suggest a follow-up task or bug discovered outside the current job into a specific workstream. Before calling, inspect existing workstreams with d7_list_workstreams to find one that fits the associated project; if none exists, create a project-specific workstream with d7_create_workstream (setting projectRepos; never a generic \"Team Backlog\"). Auto-files after a 6-second countdown (unless dismissed or started now), stamped with model, effort, and git checkout provenance so any teammate can pick it up.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Context and why this matters."
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low"]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "description": "Freeform or key:value tags."
+        },
+        "projectRepos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "description": "Repo slugs."
+        },
+        "workstreamId": {
+          "type": "string"
+        },
+        "relevantPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "description": "Paths or path:line."
+        },
+        "autoFileAfterMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60000,
+          "description": "Default 6000 ms, 0 for immediate."
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "triggerKind": {
+              "type": "string",
+              "enum": ["immediate", "at_time", "after_task"]
+            },
+            "scheduledAtIso": {
+              "type": "string"
+            },
+            "dependsOnTaskId": {
+              "type": "string"
+            },
+            "delayHours": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Hours after dependency."
+            },
+            "avoidWeekends": {
+              "type": "boolean"
+            },
+            "timezone": {
+              "type": "string"
+            },
+            "gateMode": {
+              "type": "string",
+              "enum": ["none", "warn_on_failing_checks"]
+            }
+          }
+        }
+      },
+      "required": ["title", "prompt", "workstreamId"]
+    }
+  },
+  {
+    "name": "d7_task_action",
+    "description": "Act on a workstream task. `claim` it for this thread, `release`, `complete`, `snooze` until `untilIso`, `pause`/`resume` its schedule. A suggested task counting down: `hold`, `unhold`, or `file` it now.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "claim",
+            "release",
+            "complete",
+            "snooze",
+            "pause",
+            "resume",
+            "hold",
+            "unhold",
+            "file"
+          ]
+        },
+        "takeOver": {
+          "type": "boolean",
+          "description": "`claim` only: take it from who holds it, if the user asks."
+        },
+        "outcomeSummary": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "`complete` only."
+        },
+        "untilIso": {
+          "type": "string"
+        }
+      },
+      "required": ["workstreamId", "itemId", "action"]
+    }
+  },
+  {
+    "name": "d7_unlink_workstream_thread",
+    "description": "Take threads out of a workstream. People added to a thread while it was linked keep access.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "threadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 50,
+          "description": "Default: this thread."
+        }
+      },
+      "required": ["workstreamId"]
+    }
+  },
+  {
+    "name": "d7_update_memory",
+    "description": "Update an existing Dockyard 7 cloud memory and append a revision.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "memoryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32000
+        },
+        "rationale": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["org", "project", "user"]
+        },
+        "projectId": {
+          "type": ["string", "null"]
+        },
+        "targetUserId": {
+          "type": ["string", "null"]
+        },
+        "whenFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16
+        }
+      },
+      "required": ["memoryId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_update_project",
+    "description": "Update an organization cloud project's shared title, description, repo metadata, or archive state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "repoFullName": {
+          "type": ["string", "null"]
+        },
+        "remoteUrl": {
+          "type": ["string", "null"]
+        },
+        "defaultBranch": {
+          "type": ["string", "null"]
+        },
+        "archived": {
+          "type": "boolean"
+        }
+      },
+      "required": ["projectId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "d7_update_workstream",
+    "description": "Update a workstream's title, goal, status, template, team, projects, or persistentAgent roster settings (`persistentAgent: null` unpublishes it). `status: archived` retires it and keeps its history.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused", "completed", "archived"]
+        },
+        "template": {
+          "type": "string",
+          "enum": ["feature", "migration", "bug_sweep", "research", "custom"]
+        },
+        "teamSlug": {
+          "type": "string"
+        },
+        "teamId": {
+          "type": "string"
+        },
+        "projectRepos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "description": "Repo slugs (first is primary)."
+        },
+        "coordinatorModelSelection": {
+          "type": "object",
+          "properties": {
+            "instanceId": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "options": {
+              "type": "object"
+            }
+          },
+          "required": ["instanceId", "model"]
+        },
+        "persistentAgent": {
+          "type": "object",
+          "properties": {
+            "slug": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": ["workstreamId"]
+    }
+  },
+  {
+    "name": "d7_update_workstream_item",
+    "description": "Edit a workstream's task, check, or note. Claiming, completing and pausing a task: `d7_task_action`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "status": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low", "none"]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "description": "Freeform or key:value tags."
+        },
+        "projectRepos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "description": "Repo slugs."
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "triggerKind": {
+              "type": "string",
+              "enum": ["immediate", "at_time", "after_task"]
+            },
+            "scheduledAtIso": {
+              "type": "string"
+            },
+            "dependsOnTaskId": {
+              "type": "string"
+            },
+            "delayHours": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Hours after dependency."
+            },
+            "avoidWeekends": {
+              "type": "boolean"
+            },
+            "timezone": {
+              "type": "string"
+            },
+            "gateMode": {
+              "type": "string",
+              "enum": ["none", "warn_on_failing_checks"]
+            }
+          }
+        }
+      },
+      "required": ["workstreamId", "itemId"]
+    }
+  },
+  {
+    "name": "d7_update_workstream_participants",
+    "description": "Add or remove a workstream's people and teams. Participants can open all its threads, so add only those the user names. Ids: `d7_list_members`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workstreamId": {
+          "type": "string"
+        },
+        "addUserIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
+        },
+        "removeUserIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
+        },
+        "addTeamIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
+        },
+        "removeTeamIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
+        }
+      },
+      "required": ["workstreamId"]
+    }
+  }
+]

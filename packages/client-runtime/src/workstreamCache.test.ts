@@ -520,11 +520,11 @@ it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent h
   expect(prompt).toContain("Opened PR #99.");
   expect(prompt).toContain("CI checks started on PR #99.");
   expect(prompt).toContain('#5 [task.created] Task created: "Verify canary"');
-  expect(prompt).toContain("d7_save_coordinator_state");
-  expect(prompt).toContain("d7_task_action");
+  expect(prompt).toContain("d7.workstreams.saveCoordinatorState");
+  expect(prompt).toContain("d7.tasks.act");
   expect(prompt).toContain("t3_thread_launch");
   expect(prompt).toContain("at least one thread running");
-  expect(prompt).toContain("d7_suggest_close_workstream");
+  expect(prompt).toContain("d7.workstreams.suggestClose");
 
   const persistentPrompt = buildWorkstreamCoordinatorPrompt({
     workstream: {
@@ -536,7 +536,7 @@ it("formats coordinator takeover prompts with hybrid checkpoint, recap, recent h
     mode: "start",
   });
   expect(persistentPrompt).toContain("at least one thread running");
-  expect(persistentPrompt).not.toContain("d7_suggest_close_workstream");
+  expect(persistentPrompt).not.toContain("d7.workstreams.suggestClose");
 });
 
 it("evicts removed-org entries and purges all Dockyard query cache databases on lost access", async () => {

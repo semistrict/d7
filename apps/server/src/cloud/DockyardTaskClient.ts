@@ -8,6 +8,10 @@ import {
   DOCKYARD_THREAD_TOOLS_PATH,
   DOCKYARD_WATCH_HOLD_HEADER,
   DockyardThreadTool,
+  THREAD_TOOLS_VERSION,
+  type ThreadToolContext,
+  ThreadToolMachineReply,
+  TRANSACT_TOOL_NAME,
   WorkstreamWatchHoldSyncJson,
 } from "@t3tools/contracts/dockyardProtocol";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -20,10 +24,6 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
-  workstreamCoordinatorAvatarSeed,
-  type WorkstreamCoordinatorModelSelection,
-  type WorkstreamPersistentAgentInput,
-  type WorkstreamTaskPriority,
 } from "@t3tools/contracts/workstreams";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
@@ -44,7 +44,6 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import {
-  CallingLocalProject,
   CallingThread,
   type DockyardJsonObject,
   makeDockyardApi,
@@ -55,6 +54,8 @@ import * as DockyardThreads from "./DockyardThreads.ts";
 const decodeThreadTools = Schema.decodeUnknownEffect(
   Schema.Struct({ tools: Schema.Array(DockyardThreadTool).check(Schema.isMaxLength(64)) }),
 );
+const encodeArguments = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeMachineReply = Schema.decodeUnknownOption(ThreadToolMachineReply);
 const decodeWatchHoldSyncOption = Schema.decodeUnknownOption(WorkstreamWatchHoldSyncJson);
 const WATCH_HOLD_HEADER_LOWER = DOCKYARD_WATCH_HOLD_HEADER.toLowerCase();
 
@@ -68,33 +69,29 @@ function parseWatchHoldHeader(raw: string | undefined) {
 }
 const WORKSTREAMS_PATH = "/api/dockyard/workstreams";
 const MAX_DIRTY_FILES = 20;
-const MAX_RELEVANT_PATHS = 20;
 const MAX_CHECKOUTS = 16;
 const GIT_INSPECT_TIMEOUT_MS = 5_000;
+const MAX_NAMED_THREADS = 100;
+const QUOTED_ID = /["'`]([^"'`\s]{1,200})["'`]/g;
+const MAY_FILE_WORK = /\b(?:create|add|suggest|rollout)\b/;
+const MAY_REQUEST_REVIEW = /\brequest\b/;
+const MAY_LINK_THREADS = /\blink(?:CurrentThread)?\b/;
+
+/** What agents get while the cloud's own definition has never arrived. */
+const TRANSACT_TOOL_STAND_IN: DockyardThreadTool = {
+  name: TRANSACT_TOOL_NAME,
+  description:
+    "Reads and changes everything shared in Dockyard 7 (workstreams, tasks, threads, projects, memories, code reviews, members) by running one JavaScript function in one transaction. First read its API: `async (d7) => Object.keys(d7.api)`, then `d7.api.types` and the parts you need.",
+  annotations: { idempotentHint: false, destructiveHint: false },
+  inputSchema: {
+    type: "object",
+    properties: { code: { type: "string", description: "One function, async (d7) => { … }." } },
+    required: ["code"],
+    additionalProperties: false,
+  },
+};
+
 const EFFORT_OPTION_KEYS = ["effort", "reasoningEffort", "thought_level", "variant"] as const;
-
-export type WorkstreamTaskTriggerKind = "immediate" | "at_time" | "after_task";
-export type WorkstreamTaskGateMode = "none" | "warn_on_failing_checks";
-export type WorkstreamTaskListStatus =
-  | "ready"
-  | "scheduled"
-  | "claimed"
-  | "todo"
-  | "in_progress"
-  | "review"
-  | "done"
-  | "all";
-export type WorkstreamTaskListPriority = WorkstreamTaskPriority | "none";
-
-export interface WorkstreamTaskScheduleInput {
-  readonly triggerKind?: WorkstreamTaskTriggerKind | undefined;
-  readonly scheduledAt?: number | undefined;
-  readonly dependsOnTaskId?: string | undefined;
-  readonly delayMs?: number | undefined;
-  readonly avoidWeekends?: boolean | undefined;
-  readonly timezone?: string | undefined;
-  readonly gateMode?: WorkstreamTaskGateMode | undefined;
-}
 
 export interface WorkstreamTaskCheckoutSnapshot {
   readonly path: string;
@@ -136,78 +133,12 @@ export interface WorkstreamTaskProvenance {
   readonly agent: WorkstreamTaskAgentProvenance | null;
   readonly source: WorkstreamTaskSourceProvenance;
   readonly checkouts: ReadonlyArray<WorkstreamTaskCheckoutSnapshot>;
-  readonly relevantPaths: ReadonlyArray<string>;
 }
-
-export interface DockyardSuggestTaskPayload {
-  readonly title: string;
-  readonly summary?: string | undefined;
-  readonly prompt: string;
-  readonly priority?: WorkstreamTaskPriority | null | undefined;
-  readonly tags?: ReadonlyArray<string> | undefined;
-  readonly projectRepos?: ReadonlyArray<string> | undefined;
-  readonly workstreamId: string;
-  readonly autoFileAfterMs: number;
-  readonly schedule?: WorkstreamTaskScheduleInput | undefined;
-  readonly provenance: WorkstreamTaskProvenance;
-}
-
-export interface DockyardListTasksQuery {
-  readonly workstreamId?: string | undefined;
-  readonly status?: WorkstreamTaskListStatus | undefined;
-  readonly priority?: WorkstreamTaskListPriority | undefined;
-  readonly tags?: ReadonlyArray<string> | undefined;
-  readonly projectRepo?: string | undefined;
-  readonly search?: string | undefined;
-  readonly linkedThreadId?: string | undefined;
-}
-
-export interface DockyardReorderWorkstreamTasksPayload {
-  readonly taskIds: ReadonlyArray<string>;
-  readonly beforeTaskId?: string | undefined;
-  readonly afterTaskId?: string | undefined;
-  readonly position?: "top" | "bottom" | undefined;
-}
-
-export type WorkstreamTemplate = "feature" | "migration" | "bug_sweep" | "research" | "custom";
-export type WorkstreamStatus = "active" | "paused" | "completed" | "archived";
-export type WorkstreamItemKind = "task" | "check" | "note";
 
 export interface DockyardCreateWorkstreamPayload {
   readonly title: string;
   readonly goal?: string | undefined;
-  readonly template?: WorkstreamTemplate | undefined;
-  readonly teamSlug?: string | null | undefined;
-  readonly teamId?: string | null | undefined;
   readonly projectRepos?: ReadonlyArray<string> | undefined;
-  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
-  readonly persistentAgent?: WorkstreamPersistentAgentInput | undefined;
-}
-
-export interface DockyardUpdateWorkstreamPayload {
-  readonly title?: string | undefined;
-  readonly goal?: string | undefined;
-  readonly status?: WorkstreamStatus | undefined;
-  readonly template?: WorkstreamTemplate | undefined;
-  readonly teamSlug?: string | null | undefined;
-  readonly teamId?: string | null | undefined;
-  readonly projectRepos?: ReadonlyArray<string> | undefined;
-  readonly coordinatorModelSelection?: WorkstreamCoordinatorModelSelection | null | undefined;
-  readonly persistentAgent?: WorkstreamPersistentAgentInput | null | undefined;
-}
-
-export interface DockyardAddWorkstreamItemPayload {
-  readonly kind: WorkstreamItemKind;
-  readonly title: string;
-  readonly body?: string | undefined;
-  readonly summary?: string | undefined;
-  readonly status?: string | null | undefined;
-  readonly priority?: WorkstreamTaskPriority | null | undefined;
-  readonly tags?: ReadonlyArray<string> | undefined;
-  readonly projectRepos?: ReadonlyArray<string> | undefined;
-  readonly prompt?: string | undefined;
-  readonly schedule?: WorkstreamTaskScheduleInput | undefined;
-  readonly provenance?: WorkstreamTaskProvenance | undefined;
 }
 
 export interface DockyardLinkWorkstreamThreadPayload {
@@ -220,33 +151,6 @@ export interface DockyardLinkWorkstreamThreadPayload {
 }
 
 export type DescribedLocalThread = DockyardLinkWorkstreamThreadPayload;
-
-export interface DockyardUpdateWorkstreamItemPayload {
-  readonly title?: string | undefined;
-  readonly body?: string | undefined;
-  readonly prompt?: string | undefined;
-  readonly status?: string | null | undefined;
-  readonly priority?: WorkstreamTaskPriority | null | undefined;
-  readonly tags?: ReadonlyArray<string> | undefined;
-  readonly projectRepos?: ReadonlyArray<string> | undefined;
-  readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
-}
-
-export interface DockyardParticipantsPayload {
-  readonly addUserIds?: ReadonlyArray<string> | undefined;
-  readonly removeUserIds?: ReadonlyArray<string> | undefined;
-  readonly addTeamIds?: ReadonlyArray<string> | undefined;
-  readonly removeTeamIds?: ReadonlyArray<string> | undefined;
-}
-
-export type WorkstreamTaskAction =
-  | "claim"
-  | "release"
-  | "complete"
-  | "snooze"
-  | "pause"
-  | "hold"
-  | "file";
 
 /** A workstream that a thread is linked to. Archived ones are never listed. */
 export interface ThreadWorkstream {
@@ -393,20 +297,6 @@ function extractEffortFromModelSelection(
   return null;
 }
 
-function sanitizeRelevantPaths(paths: ReadonlyArray<string> | undefined): ReadonlyArray<string> {
-  if (!paths || paths.length === 0) return [];
-  const seen = new Set<string>();
-  const result: Array<string> = [];
-  for (const raw of paths) {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0 || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    result.push(trimmed);
-    if (result.length >= MAX_RELEVANT_PATHS) break;
-  }
-  return result;
-}
-
 function nthSpaceTail(entry: string, spaceCount: number): string {
   let index = 0;
   for (let count = 0; count < spaceCount; count += 1) {
@@ -507,9 +397,20 @@ function parsePorcelainV2NullSeparated(stdout: string): ParsedPorcelainStatus {
 export interface ContextProvenanceInput {
   readonly threadId?: ThreadId | undefined;
   readonly projectId?: ProjectId | undefined;
-  readonly relevantPaths?: ReadonlyArray<string> | undefined;
   readonly agentProvider?: string | undefined;
   readonly agentName?: string | undefined;
+}
+
+export interface ThreadToolCallOptions {
+  /** Where tasks it files were found. Runs git, so only calls that may file some ask for it. */
+  readonly provenance?: Effect.Effect<WorkstreamTaskProvenance> | undefined;
+  readonly limit?: ThreadToolContext["limit"];
+}
+
+export interface ThreadToolCallResult {
+  readonly reply: DockyardJsonObject;
+  /** Workstreams the call made without saying whether the calling thread belongs in them. */
+  readonly createdWorkstreamIds: ReadonlyArray<string>;
 }
 
 type DockyardReply = Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
@@ -520,72 +421,27 @@ export class DockyardTaskClient extends Context.Service<
     readonly isLinked: Effect.Effect<boolean>;
     readonly collectProvenance: (
       scope: McpInvocationContext.McpInvocationScope,
-      relevantPaths?: ReadonlyArray<string>,
     ) => Effect.Effect<WorkstreamTaskProvenance>;
     readonly collectContextProvenance: (
       input: ContextProvenanceInput,
     ) => Effect.Effect<WorkstreamTaskProvenance>;
-    readonly suggestTask: (payload: DockyardSuggestTaskPayload) => DockyardReply;
-    readonly listTasks: (query?: DockyardListTasksQuery) => DockyardReply;
-    readonly listWorkstreams: (query?: {
-      readonly teamSlug?: string | undefined;
-      readonly includeThreads?: boolean | undefined;
-    }) => DockyardReply;
     readonly createWorkstream: (payload: DockyardCreateWorkstreamPayload) => DockyardReply;
-    readonly listThreadTools: (
-      threadId?: ThreadId,
-    ) => Effect.Effect<ReadonlyArray<DockyardThreadTool>>;
+    readonly listThreadTools: Effect.Effect<ReadonlyArray<DockyardThreadTool>>;
+    /** Calls `d7_transact`, or one action by its path, with what only this machine knows. */
     readonly callThreadTool: (
       name: string,
       args: Readonly<Record<string, unknown>>,
-    ) => DockyardReply;
+      options?: ThreadToolCallOptions,
+    ) => Effect.Effect<ThreadToolCallResult, OrchestratorMcpFailure>;
     readonly getWorkstream: (
       workstreamId: string,
       options?: { readonly acknowledgeObserved?: boolean },
     ) => DockyardReply;
-    readonly updateWorkstream: (
-      workstreamId: string,
-      payload: DockyardUpdateWorkstreamPayload,
-    ) => DockyardReply;
     readonly deleteWorkstream: (workstreamId: string) => DockyardReply;
-    readonly mergeWorkstreams: (
-      intoWorkstreamId: string,
-      workstreamIds: ReadonlyArray<string>,
-    ) => DockyardReply;
-    /** Where workstreams stand: one, or those of a thread, or all of the user's active ones. */
-    readonly catchUp: (query: {
-      readonly workstreamId?: string | undefined;
-      readonly threadId?: string | undefined;
-    }) => DockyardReply;
-    readonly updateParticipants: (
-      workstreamId: string,
-      payload: DockyardParticipantsPayload,
-    ) => DockyardReply;
-    readonly addWorkstreamItem: (
-      workstreamId: string,
-      payload: DockyardAddWorkstreamItemPayload,
-    ) => DockyardReply;
-    readonly updateWorkstreamItem: (
-      workstreamId: string,
-      itemId: string,
-      payload: DockyardUpdateWorkstreamItemPayload,
-    ) => DockyardReply;
-    readonly deleteWorkstreamItem: (workstreamId: string, itemId: string) => DockyardReply;
-    readonly reorderWorkstreamTasks: (
-      workstreamId: string,
-      payload: DockyardReorderWorkstreamTasksPayload,
-    ) => DockyardReply;
-    readonly runTaskAction: (
-      workstreamId: string,
-      itemId: string,
-      action: WorkstreamTaskAction,
-      payload: DockyardJsonObject,
-    ) => DockyardReply;
     readonly linkWorkstreamThread: (
       workstreamId: string,
       payload: DockyardLinkWorkstreamThreadPayload,
     ) => DockyardReply;
-    readonly unlinkWorkstreamThread: (workstreamId: string, threadId: string) => DockyardReply;
     /** Oldest link first. */
     readonly listThreadWorkstreams: (
       threadId: string,
@@ -598,8 +454,6 @@ export class DockyardTaskClient extends Context.Service<
     ) => Effect.Effect<DockyardLinkWorkstreamThreadPayload | null, OrchestratorMcpFailure>;
     /** How a thread on this machine is linked, or null when no such thread is here. */
     readonly describeThread: (threadId: ThreadId) => Effect.Effect<DescribedLocalThread | null>;
-    /** The active organization, its members and its teams. */
-    readonly getOrganization: Effect.Effect<DockyardJsonObject, OrchestratorMcpFailure>;
   }
 >()("t3/cloud/DockyardTaskClient") {}
 
@@ -620,21 +474,21 @@ const make = Effect.gen(function* () {
     const callerId = ThreadId.make(callerThreadId);
     yield* dockyardThreads.value.syncThreadHolds(callerId, parsed.value.holds, parsed.value.seq);
   });
-  const NO_THREAD_CATALOG_KEY = "__org__";
-  // A new thread gets a fresh list; outside clients share the org catalog cache key.
-  const catalogs = yield* Cache.makeWith(
-    (key: string) =>
-      requestJson("GET", DOCKYARD_THREAD_TOOLS_PATH).pipe(
-        Effect.provideService(
-          CallingThread,
-          key === NO_THREAD_CATALOG_KEY ? undefined : ThreadId.make(key),
-        ),
+  let lastTools: ReadonlyArray<DockyardThreadTool> = [TRANSACT_TOOL_STAND_IN];
+  const catalog = yield* Cache.makeWith(
+    (_: "tools") =>
+      requestJson("GET", `${DOCKYARD_THREAD_TOOLS_PATH}?v=${THREAD_TOOLS_VERSION}`).pipe(
         Effect.flatMap(decodeThreadTools),
         Effect.map(({ tools }) => tools),
+        Effect.tap((tools) =>
+          Effect.sync(() => {
+            lastTools = tools;
+          }),
+        ),
         Effect.timeout("2 seconds"),
       ),
     {
-      capacity: 256,
+      capacity: 1,
       timeToLive: (exit) => (exit._tag === "Success" ? "5 minutes" : "5 seconds"),
     },
   );
@@ -779,13 +633,11 @@ const make = Effect.gen(function* () {
 
   const collectProvenance = Effect.fn("DockyardTaskClient.collectProvenance")(function* (
     scope: McpInvocationContext.McpInvocationScope,
-    relevantPaths?: ReadonlyArray<string>,
   ) {
     const descriptor = Option.isSome(serverEnvironment)
       ? yield* serverEnvironment.value.getDescriptor.pipe(Effect.orElseSucceed(() => null))
       : null;
 
-    const cleanPaths = sanitizeRelevantPaths(relevantPaths);
     const environmentId = descriptor?.environmentId ?? scope.environmentId;
     const machineLabel = descriptor?.label ?? "";
 
@@ -801,7 +653,6 @@ const make = Effect.gen(function* () {
           turnId: null,
         },
         checkouts: [],
-        relevantPaths: cleanPaths,
       } satisfies WorkstreamTaskProvenance;
     }
 
@@ -840,7 +691,6 @@ const make = Effect.gen(function* () {
         turnId: thread?.activeRunId ?? thread?.latestRunId ?? null,
       },
       checkouts,
-      relevantPaths: cleanPaths,
     } satisfies WorkstreamTaskProvenance;
   });
 
@@ -849,7 +699,6 @@ const make = Effect.gen(function* () {
       const descriptor = Option.isSome(serverEnvironment)
         ? yield* serverEnvironment.value.getDescriptor.pipe(Effect.orElseSucceed(() => null))
         : null;
-      const cleanPaths = sanitizeRelevantPaths(input.relevantPaths);
       const environmentId = descriptor?.environmentId ?? "";
       const machineLabel = descriptor?.label ?? "";
 
@@ -907,32 +756,20 @@ const make = Effect.gen(function* () {
           turnId: thread?.activeRunId ?? thread?.latestRunId ?? null,
         },
         checkouts,
-        relevantPaths: cleanPaths,
       } satisfies WorkstreamTaskProvenance;
     },
   );
 
   const ensureCoordinatorPersistentIdentity = Effect.fn(
     "DockyardTaskClient.ensureCoordinatorPersistentIdentity",
-  )(function* (args: Readonly<Record<string, unknown>>, result: DockyardJsonObject) {
-    if (Option.isNone(orchestrator)) return;
+  )(function* ({
+    workstreamId,
+    title,
+    description,
+    avatarSeed,
+  }: NonNullable<ThreadToolMachineReply["coordinating"]>) {
     const callingThreadId = yield* CallingThread;
-    if (!callingThreadId) return;
-
-    const coordinator =
-      Predicate.isObject(result.coordinator) && !Array.isArray(result.coordinator)
-        ? (result.coordinator as Record<string, unknown>)
-        : null;
-    if (coordinator?.threadId !== callingThreadId) return;
-
-    const rawWorkstreamId =
-      typeof result.workstreamId === "string"
-        ? result.workstreamId.trim()
-        : typeof args.workstreamId === "string"
-          ? args.workstreamId.trim()
-          : "";
-    if (!rawWorkstreamId) return;
-
+    if (Option.isNone(orchestrator) || !callingThreadId) return;
     const thread = yield* orchestrator.value
       .getThreadShell(ThreadId.make(callingThreadId))
       .pipe(Effect.orElseSucceed(() => null));
@@ -946,40 +783,6 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    let workstreamTitle =
-      typeof result.workstreamTitle === "string" ? result.workstreamTitle.trim() : "";
-    let routingDescription =
-      Predicate.isObject(result.persistentAgent) &&
-      !Array.isArray(result.persistentAgent) &&
-      typeof (result.persistentAgent as Record<string, unknown>).description === "string"
-        ? ((result.persistentAgent as Record<string, unknown>).description as string).trim()
-        : typeof result.workstreamGoal === "string"
-          ? result.workstreamGoal.trim()
-          : "";
-    if (!workstreamTitle || !routingDescription) {
-      const detail = yield* requestJson("GET", workstreamPath(rawWorkstreamId)).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      const ws =
-        detail !== null &&
-        Predicate.isObject(detail.workstream) &&
-        !Array.isArray(detail.workstream)
-          ? (detail.workstream as Record<string, unknown>)
-          : null;
-      if (!workstreamTitle && typeof ws?.title === "string") {
-        workstreamTitle = ws.title.trim();
-      }
-      if (!routingDescription && ws !== null) {
-        const pa =
-          Predicate.isObject(ws.persistentAgent) && !Array.isArray(ws.persistentAgent)
-            ? (ws.persistentAgent as Record<string, unknown>)
-            : null;
-        routingDescription =
-          (typeof pa?.description === "string" ? pa.description.trim() : "") ||
-          (typeof ws.goal === "string" ? ws.goal.trim() : "");
-      }
-    }
-
     const existingTitle = thread.title.trim();
     const keepExistingTitle =
       existingTitle.length > 0 &&
@@ -987,191 +790,174 @@ const make = Effect.gen(function* () {
       !isPlaceholderThreadTitle(existingTitle);
     const identityName = keepExistingTitle
       ? existingTitle.slice(0, PERSISTENT_THREAD_NAME_MAX_LENGTH).trim() ||
-        formatWorkstreamCoordinatorName(workstreamTitle)
-      : formatWorkstreamCoordinatorName(workstreamTitle);
-    const identityDescription = formatWorkstreamCoordinatorDescription(
-      rawWorkstreamId,
-      workstreamTitle,
-      routingDescription,
-    );
-    const rawAvatarSeed =
-      typeof coordinator.avatarSeed === "string" && coordinator.avatarSeed.trim().length > 0
-        ? coordinator.avatarSeed.trim()
-        : workstreamCoordinatorAvatarSeed(rawWorkstreamId);
-    const identityAvatarSeed = rawAvatarSeed
-      .slice(0, PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH)
-      .trim();
-
+        formatWorkstreamCoordinatorName(title)
+      : formatWorkstreamCoordinatorName(title);
     const nowMs = yield* Clock.currentTimeMillis;
     yield* orchestrator.value.dispatch({
       type: "thread.persistent-identity.set",
       commandId: CommandId.make(
-        `server:dockyard-coordinator-identify:${rawWorkstreamId}:${thread.id}:${nowMs}`,
+        `server:dockyard-coordinator-identify:${workstreamId}:${thread.id}:${nowMs}`,
       ),
       threadId: thread.id,
       persistentIdentity: {
         name: TrimmedNonEmptyString.make(identityName),
-        description: TrimmedNonEmptyString.make(identityDescription),
-        avatarSeed: TrimmedNonEmptyString.make(identityAvatarSeed),
+        description: TrimmedNonEmptyString.make(
+          formatWorkstreamCoordinatorDescription(workstreamId, title, description),
+        ),
+        avatarSeed: TrimmedNonEmptyString.make(
+          avatarSeed.slice(0, PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH).trim(),
+        ),
       },
     });
+  });
+
+  const describeThread = Effect.fn("DockyardTaskClient.describeThread")(function* (
+    threadId: ThreadId,
+  ) {
+    const thread = Option.isSome(orchestrator)
+      ? yield* orchestrator.value.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null))
+      : null;
+    if (thread === null || thread.deletedAt !== null) return null;
+    const environmentId = Option.isSome(serverEnvironment)
+      ? yield* serverEnvironment.value.getEnvironmentId
+      : undefined;
+    // Without a worktree the thread has no branch of its own, only its project's checkout.
+    const branch =
+      thread.branch ??
+      (thread.worktreePath === null
+        ? null
+        : ((yield* inspectCheckout(thread.worktreePath))?.branch ?? null));
+    return {
+      threadId,
+      ...(environmentId === undefined ? {} : { environmentId }),
+      title: thread.title,
+      ...(branch === null ? {} : { branch }),
+    };
+  });
+
+  /** What a review of a thread's work covers: its checkout, from where it left the default branch. */
+  const reviewCheckout = Effect.fn("DockyardTaskClient.reviewCheckout")(function* (
+    thread: OrchestrationV2ThreadShell,
+  ) {
+    const [cwd] = yield* collectCheckoutPaths(thread);
+    if (cwd === undefined || Option.isNone(gitDriver)) return undefined;
+    const git = (operation: string, ...args: ReadonlyArray<string>) =>
+      gitDriver.value
+        .execute({
+          operation: `DockyardTaskClient.${operation}`,
+          cwd,
+          args,
+          allowNonZeroExit: true,
+          timeoutMs: GIT_INSPECT_TIMEOUT_MS,
+        })
+        .pipe(
+          Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout.trim() : "")),
+          Effect.orElseSucceed(() => ""),
+        );
+    const snapshot = yield* inspectCheckout(cwd);
+    const defaultHead = yield* git(
+      "reviewDefaultHead",
+      "symbolic-ref",
+      "--short",
+      "refs/remotes/origin/HEAD",
+    );
+    let base = "";
+    for (const ref of new Set([defaultHead, "origin/main", "origin/master"])) {
+      if (ref && !base) base = yield* git("reviewMergeBase", "merge-base", "HEAD", ref);
+    }
+    const repo = snapshot?.remoteUrl ?? snapshot?.repoFullName;
+    return {
+      ...(repo ? { repo } : {}),
+      ...(snapshot?.branch ? { branch: snapshot.branch } : {}),
+      ...(snapshot?.headSha ? { head: snapshot.headSha } : {}),
+      ...(base ? { base } : {}),
+    };
+  });
+
+  /** This machine's own threads among the ids written in a call. */
+  const namedThreads = Effect.fn("DockyardTaskClient.namedThreads")(function* (
+    text: string,
+    callerThreadId: string | undefined,
+  ) {
+    const named = [...text.matchAll(QUOTED_ID)].map(([, id]) => id!);
+    const ids = [...new Set([...(callerThreadId ? [callerThreadId] : []), ...named])];
+    const described = yield* Effect.forEach(
+      ids.slice(0, MAX_NAMED_THREADS),
+      (id) => describeThread(ThreadId.make(id)),
+      { concurrency: 4 },
+    );
+    return described.filter((thread) => thread !== null);
+  });
+
+  /** The code is read for what it may do, since git and the thread store take time to ask. */
+  const toolContext = Effect.fn("DockyardTaskClient.toolContext")(function* (
+    name: string,
+    args: Readonly<Record<string, unknown>>,
+    { provenance, limit }: ThreadToolCallOptions,
+  ) {
+    const text =
+      typeof args.code === "string"
+        ? args.code
+        : `${name} ${yield* encodeArguments(args).pipe(Effect.orElseSucceed(() => ""))}`;
+    const callerThreadId = yield* CallingThread;
+    const thread =
+      callerThreadId && Option.isSome(orchestrator)
+        ? yield* orchestrator.value
+            .getThreadShell(ThreadId.make(callerThreadId))
+            .pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const found = yield* Effect.all(
+      {
+        provenance: provenance && MAY_FILE_WORK.test(text) ? provenance : Effect.undefined,
+        checkout:
+          thread && MAY_REQUEST_REVIEW.test(text) ? reviewCheckout(thread) : Effect.undefined,
+        threads: MAY_LINK_THREADS.test(text)
+          ? namedThreads(text, callerThreadId)
+          : Effect.undefined,
+      },
+      { concurrency: "unbounded" },
+    );
+    const model = thread?.modelSelection.model?.trim();
+    return {
+      ...(model ? { model } : {}),
+      ...(thread ? { localProjectId: thread.projectId } : {}),
+      ...(found.provenance ? { provenance: { ...found.provenance } } : {}),
+      ...(found.checkout ? { checkout: found.checkout } : {}),
+      ...(found.threads ? { threads: found.threads } : {}),
+      ...(limit ? { limit } : {}),
+    } satisfies ThreadToolContext;
   });
 
   return DockyardTaskClient.of({
     isLinked,
     collectProvenance,
     collectContextProvenance,
-    suggestTask: Effect.fn("DockyardTaskClient.suggestTask")(function* (payload) {
-      return yield* requestJson("POST", "/api/dockyard/tasks/suggest", payload);
-    }),
-    listTasks: Effect.fn("DockyardTaskClient.listTasks")(function* (query) {
-      const params = new URLSearchParams();
-      if (query?.workstreamId !== undefined) {
-        params.set("workstreamId", query.workstreamId);
-      }
-      if (query?.status !== undefined) {
-        params.set("status", query.status);
-      }
-      if (query?.priority !== undefined) {
-        params.set("priority", query.priority);
-      }
-      if (query?.tags !== undefined) {
-        for (const tag of query.tags) {
-          params.append("tag", tag);
-        }
-      }
-      if (query?.projectRepo !== undefined) {
-        params.set("projectRepo", query.projectRepo);
-      }
-      if (query?.search !== undefined) {
-        params.set("search", query.search);
-      }
-      if (query?.linkedThreadId !== undefined) {
-        params.set("linkedThreadId", query.linkedThreadId);
-      }
-      const search = params.toString();
-      return yield* requestJson("GET", `/api/dockyard/tasks${search ? `?${search}` : ""}`);
-    }),
-    listWorkstreams: Effect.fn("DockyardTaskClient.listWorkstreams")(function* (query) {
-      const params = new URLSearchParams();
-      if (query?.teamSlug !== undefined) params.set("teamSlug", query.teamSlug);
-      if (query?.includeThreads === true) params.set("include", "threads");
-      const search = params.toString();
-      return yield* requestJson("GET", `${WORKSTREAMS_PATH}${search ? `?${search}` : ""}`);
-    }),
     createWorkstream: Effect.fn("DockyardTaskClient.createWorkstream")(function* (payload) {
       return yield* requestJson("POST", WORKSTREAMS_PATH, payload);
     }),
-    listThreadTools: Effect.fn("DockyardTaskClient.listThreadTools")((threadId) =>
-      Cache.get(catalogs, threadId ?? NO_THREAD_CATALOG_KEY).pipe(Effect.orElseSucceed(() => [])),
+    listThreadTools: Cache.get(catalog, "tools").pipe(
+      Effect.catch(() => Effect.sync(() => lastTools)),
     ),
-    callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")(function* (name, args) {
-      let effectiveArgs: Record<string, unknown> = { ...args };
-      let callingLocalProjectId: string | undefined;
-      if (name.startsWith("d7_review_")) {
-        const callerThreadId = yield* CallingThread;
-        if (callerThreadId && Option.isSome(orchestrator)) {
-          const thread = yield* orchestrator.value
-            .getThreadShell(ThreadId.make(callerThreadId))
-            .pipe(Effect.orElseSucceed(() => null));
-          callingLocalProjectId = thread?.projectId;
-          const model = thread?.modelSelection.model?.trim() || undefined;
-          if (name === "d7_review_request") {
-            if (!effectiveArgs.implementerModel && model) {
-              effectiveArgs.implementerModel = model;
-            }
-            if (!effectiveArgs.localProjectId && thread?.projectId) {
-              effectiveArgs.localProjectId = thread.projectId;
-            }
-            if (
-              thread &&
-              (!effectiveArgs.repo ||
-                !effectiveArgs.branch ||
-                !effectiveArgs.head ||
-                !effectiveArgs.base)
-            ) {
-              const checkoutPaths = yield* collectCheckoutPaths(thread).pipe(
-                Effect.orElseSucceed(() => [] as Array<string>),
-              );
-              const primaryPath = checkoutPaths[0];
-              if (primaryPath) {
-                const snapshot = yield* inspectCheckout(primaryPath).pipe(
-                  Effect.orElseSucceed(() => null),
-                );
-                if (snapshot) {
-                  if (!effectiveArgs.repo && snapshot.remoteUrl) {
-                    effectiveArgs.repo = snapshot.remoteUrl;
-                  } else if (!effectiveArgs.repo && snapshot.repoFullName) {
-                    effectiveArgs.repo = snapshot.repoFullName;
-                  }
-                  if (!effectiveArgs.branch && snapshot.branch) {
-                    effectiveArgs.branch = snapshot.branch;
-                  }
-                  if (!effectiveArgs.head && snapshot.headSha) {
-                    effectiveArgs.head = snapshot.headSha;
-                  }
-                }
-                if (!effectiveArgs.base && Option.isSome(gitDriver)) {
-                  const defaultHead = yield* gitDriver.value
-                    .execute({
-                      operation: "DockyardTaskClient.reviewDefaultHead",
-                      cwd: primaryPath,
-                      args: ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-                      allowNonZeroExit: true,
-                      timeoutMs: GIT_INSPECT_TIMEOUT_MS,
-                    })
-                    .pipe(Effect.orElseSucceed(() => null));
-                  const candidates = [
-                    ...(defaultHead && defaultHead.exitCode === 0 && defaultHead.stdout.trim()
-                      ? [defaultHead.stdout.trim()]
-                      : []),
-                    "origin/main",
-                    "origin/master",
-                  ];
-                  for (const ref of new Set(candidates)) {
-                    const baseRef = yield* gitDriver.value
-                      .execute({
-                        operation: "DockyardTaskClient.reviewMergeBase",
-                        cwd: primaryPath,
-                        args: ["merge-base", "HEAD", ref],
-                        allowNonZeroExit: true,
-                        timeoutMs: GIT_INSPECT_TIMEOUT_MS,
-                      })
-                      .pipe(Effect.orElseSucceed(() => null));
-                    if (baseRef && baseRef.exitCode === 0 && baseRef.stdout.trim()) {
-                      effectiveArgs.base = baseRef.stdout.trim();
-                      break;
-                    }
-                  }
-                }
-              }
-            }
-          } else if (
-            (name === "d7_review_start" ||
-              name === "d7_review_findings" ||
-              name === "d7_review_finish" ||
-              name === "d7_review_triage" ||
-              name === "d7_review_respond") &&
-            !effectiveArgs.model &&
-            model
-          ) {
-            effectiveArgs.model = model;
-          }
-        }
-      }
-      const { data: result, headers } = yield* requestJsonWithHeaders(
-        "POST",
-        DOCKYARD_THREAD_TOOLS_PATH,
-        {
-          name,
-          arguments: effectiveArgs,
-        },
-      ).pipe(Effect.provideService(CallingLocalProject, callingLocalProjectId));
-      if (name === "d7_set_workstream_coordinator" && args.active === true) {
-        yield* ensureCoordinatorPersistentIdentity(args, result).pipe(Effect.ignore);
+    callThreadTool: Effect.fn("DockyardTaskClient.callThreadTool")(function* (
+      name,
+      args,
+      options = {},
+    ) {
+      const { data, headers } = yield* requestJsonWithHeaders("POST", DOCKYARD_THREAD_TOOLS_PATH, {
+        name,
+        arguments: args,
+        context: yield* toolContext(name, args, options),
+      });
+      const { machine: told, ...reply } = data;
+      const machine: ThreadToolMachineReply = Option.getOrElse(
+        decodeMachineReply(told),
+        () => ({}),
+      );
+      if (machine.coordinating) {
+        yield* ensureCoordinatorPersistentIdentity(machine.coordinating).pipe(Effect.ignore);
       }
       yield* applyWatchHoldHeader(headers);
-      return result;
+      return { reply, createdWorkstreamIds: machine.createdWorkstreamIds ?? [] };
     }),
     getWorkstream: Effect.fn("DockyardTaskClient.getWorkstream")(function* (workstreamId, options) {
       const path =
@@ -1180,66 +966,9 @@ const make = Effect.gen(function* () {
           : workstreamPath(workstreamId);
       return yield* requestJson("GET", path);
     }),
-    updateWorkstream: Effect.fn("DockyardTaskClient.updateWorkstream")(
-      function* (workstreamId, payload) {
-        return yield* requestJson("PATCH", workstreamPath(workstreamId), payload);
-      },
-    ),
     deleteWorkstream: Effect.fn("DockyardTaskClient.deleteWorkstream")(function* (workstreamId) {
       return yield* requestJson("DELETE", workstreamPath(workstreamId));
     }),
-    mergeWorkstreams: Effect.fn("DockyardTaskClient.mergeWorkstreams")(
-      function* (intoWorkstreamId, workstreamIds) {
-        return yield* requestJson("POST", workstreamPath(intoWorkstreamId, "merge"), {
-          workstreamIds,
-        });
-      },
-    ),
-    catchUp: Effect.fn("DockyardTaskClient.catchUp")(function* ({ workstreamId, threadId }) {
-      const params = new URLSearchParams();
-      if (workstreamId !== undefined) params.set("workstreamId", workstreamId);
-      if (threadId !== undefined) params.set("threadId", threadId);
-      const search = params.toString();
-      return yield* requestJson("GET", `/api/dockyard/catch-up${search ? `?${search}` : ""}`);
-    }),
-    updateParticipants: Effect.fn("DockyardTaskClient.updateParticipants")(
-      function* (workstreamId, payload) {
-        return yield* requestJson("PUT", workstreamPath(workstreamId, "participants"), payload);
-      },
-    ),
-    addWorkstreamItem: Effect.fn("DockyardTaskClient.addWorkstreamItem")(
-      function* (workstreamId, payload) {
-        return yield* requestJson("POST", workstreamPath(workstreamId, "items"), payload);
-      },
-    ),
-    updateWorkstreamItem: Effect.fn("DockyardTaskClient.updateWorkstreamItem")(
-      function* (workstreamId, itemId, payload) {
-        return yield* requestJson("PATCH", workstreamPath(workstreamId, "items", itemId), payload);
-      },
-    ),
-    deleteWorkstreamItem: Effect.fn("DockyardTaskClient.deleteWorkstreamItem")(
-      function* (workstreamId, itemId) {
-        return yield* requestJson("DELETE", workstreamPath(workstreamId, "items", itemId));
-      },
-    ),
-    reorderWorkstreamTasks: Effect.fn("DockyardTaskClient.reorderWorkstreamTasks")(
-      function* (workstreamId, payload) {
-        return yield* requestJson(
-          "POST",
-          workstreamPath(workstreamId, "tasks", "reorder"),
-          payload,
-        );
-      },
-    ),
-    runTaskAction: Effect.fn("DockyardTaskClient.runTaskAction")(
-      function* (workstreamId, itemId, action, payload) {
-        return yield* requestJson(
-          "POST",
-          workstreamPath(workstreamId, "items", itemId, action),
-          payload,
-        );
-      },
-    ),
     linkWorkstreamThread: Effect.fn("DockyardTaskClient.linkWorkstreamThread")(
       function* (workstreamId, payload) {
         const { data: result, headers } = yield* requestJsonWithHeaders(
@@ -1249,11 +978,6 @@ const make = Effect.gen(function* () {
         );
         yield* applyWatchHoldHeader(headers);
         return result;
-      },
-    ),
-    unlinkWorkstreamThread: Effect.fn("DockyardTaskClient.unlinkWorkstreamThread")(
-      function* (workstreamId, threadId) {
-        return yield* requestJson("DELETE", workstreamPath(workstreamId, "threads", threadId));
       },
     ),
     listThreadWorkstreams: Effect.fn("DockyardTaskClient.listThreadWorkstreams")(
@@ -1286,28 +1010,7 @@ const make = Effect.gen(function* () {
         ...(access.title ? { title: access.title } : {}),
       };
     }),
-    describeThread: Effect.fn("DockyardTaskClient.describeThread")(function* (threadId) {
-      const thread = Option.isSome(orchestrator)
-        ? yield* orchestrator.value.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null))
-        : null;
-      if (thread === null || thread.deletedAt !== null) return null;
-      const environmentId = Option.isSome(serverEnvironment)
-        ? yield* serverEnvironment.value.getEnvironmentId
-        : undefined;
-      // Without a worktree the thread has no branch of its own, only its project's checkout.
-      const branch =
-        thread.branch ??
-        (thread.worktreePath === null
-          ? null
-          : ((yield* inspectCheckout(thread.worktreePath))?.branch ?? null));
-      return {
-        threadId,
-        ...(environmentId === undefined ? {} : { environmentId }),
-        title: thread.title,
-        ...(branch === null ? {} : { branch }),
-      };
-    }),
-    getOrganization: requestJson("GET", "/api/dockyard/context"),
+    describeThread,
   });
 });
 

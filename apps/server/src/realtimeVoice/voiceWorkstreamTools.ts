@@ -1,43 +1,24 @@
 import {
-  WORKSTREAM_TOOL_STATUS_LABELS,
   type VoiceWorkstreamToolName,
+  voiceWorkstreamTool,
 } from "@t3tools/shared/realtimeVoiceWorkstreamTools";
 import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
 } from "@t3tools/contracts/auth";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { RealtimeVoiceToolRequest } from "@t3tools/contracts/realtimeVoice";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
-import * as Record from "effect/Record";
-import * as Schema from "effect/Schema";
-import * as Tool from "effect/ai/Tool";
 
 import { CallingThread } from "../cloud/dockyardApi.ts";
 import type * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
-import {
-  makeWorkstreamOperations,
-  type WorkstreamToolName,
-} from "../mcp/toolkits/dockyardTask/operations.ts";
-import { DockyardTaskToolkit } from "../mcp/toolkits/dockyardTask/tools.ts";
-
-const { tools } = DockyardTaskToolkit;
-const decodeInput = Record.map(tools, (tool) =>
-  Schema.decodeUnknownEffect<Schema.Decoder<unknown>>(tool.parametersSchema),
-);
 
 export const isWorkstreamTool = (name: string): name is VoiceWorkstreamToolName =>
-  Object.hasOwn(WORKSTREAM_TOOL_STATUS_LABELS, name);
-
-const isLocal = (name: string): name is WorkstreamToolName => Object.hasOwn(tools, name);
+  voiceWorkstreamTool(name) !== undefined;
 
 export const workstreamToolScope = (name: VoiceWorkstreamToolName): AuthEnvironmentScope =>
-  isLocal(name) && Context.get(tools[name].annotations, Tool.Readonly)
-    ? AuthOrchestrationReadScope
-    : AuthOrchestrationOperateScope;
+  voiceWorkstreamTool(name)?.reads ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope;
 
 /** Text the user can empty on purpose. Elsewhere voice models send "" for a value they don't have. */
 const CLEARABLE_TEXT = new Set(["goal", "body", "summary"]);
@@ -65,53 +46,23 @@ function withoutBlanks(value: unknown, name: VoiceWorkstreamToolName): unknown {
   return kept;
 }
 
-const THREAD_BOUND_CLOUD_TOOLS: ReadonlySet<VoiceWorkstreamToolName> = new Set(["d7_select"]);
-
+/** A speaker asks for one thing at a time, so each voice tool is one action, not code. */
 export const runWorkstreamTool = Effect.fn("voiceWorkstreamTools.runWorkstreamTool")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
   name: VoiceWorkstreamToolName,
   args: Record<string, unknown>,
   { threadId, projectId }: Pick<RealtimeVoiceToolRequest, "threadId" | "projectId">,
 ) {
-  const cleanedArgs = withoutBlanks(args, name) as Record<string, unknown>;
-  if (!isLocal(name)) {
-    if (THREAD_BOUND_CLOUD_TOOLS.has(name) && !threadId)
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: "Open a thread to use this tool.",
-      });
-    return yield* client
-      .callThreadTool(name, cleanedArgs)
-      .pipe(Effect.provideService(CallingThread, threadId));
-  }
-  // An unknown argument is refused: ignored, it would let the call act on the active thread instead.
-  const input = yield* decodeInput[name](cleanedArgs, {
-    onExcessProperty: "error",
-  }).pipe(
-    Effect.mapError(
-      (error) => new OrchestratorMcpFailure({ code: "invalid_request", message: error.message }),
-    ),
-  );
-  const operations = makeWorkstreamOperations(client, {
-    threadId,
-    provenance: (relevantPaths) =>
-      client.collectContextProvenance({
+  const { action } = voiceWorkstreamTool(name)!;
+  const { reply } = yield* client
+    .callThreadTool(action, withoutBlanks(args, name) as Record<string, unknown>, {
+      provenance: client.collectContextProvenance({
         threadId,
         projectId,
-        relevantPaths,
         agentProvider: "orb",
         agentName: "Orb",
       }),
-  });
-  return yield* runLocal(operations, name, input).pipe(
-    Effect.provideService(CallingThread, threadId),
-  );
+    })
+    .pipe(Effect.provideService(CallingThread, threadId));
+  return reply;
 });
-
-function runLocal<Name extends WorkstreamToolName>(
-  operations: ReturnType<typeof makeWorkstreamOperations>,
-  name: Name,
-  input: unknown,
-) {
-  return operations[name](input as Tool.Parameters<(typeof tools)[Name]>);
-}

@@ -19,8 +19,6 @@ export const linkThread = Effect.fn("workstreamLinks.linkThread")(function* (
     readonly workstreamId: string;
     readonly threadId: ThreadId;
     readonly followLaunch?: boolean | undefined;
-    /** Also unlinks it from its other workstreams, once it is in this one. */
-    readonly move?: boolean | undefined;
   },
 ) {
   const { workstreamId, threadId } = input;
@@ -42,24 +40,10 @@ export const linkThread = Effect.fn("workstreamLinks.linkThread")(function* (
       message: `Thread \`${threadId}\` is not on this machine and is not shared through D7.`,
     });
   }
-  const others =
-    input.move === true
-      ? (yield* client.listThreadWorkstreams(threadId, { workstreamId }))
-          .map((workstream) => workstream.workstreamId)
-          .filter((id) => id !== workstreamId)
-      : [];
   yield* client.linkWorkstreamThread(
     workstreamId,
     input.followLaunch ? { ...thread, followLaunch: true } : thread,
   );
-  yield* Effect.forEach(others, (id) => client.unlinkWorkstreamThread(id, threadId), {
-    discard: true,
-  });
-  return {
-    threadId,
-    ...(thread.title === undefined ? {} : { title: thread.title }),
-    movedFrom: others,
-  };
 });
 
 const decodeWorkstream = Schema.decodeUnknownOption(

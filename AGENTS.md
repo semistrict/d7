@@ -78,7 +78,7 @@ The most common defect here is fixing only the path you tested.
 - Add each command field to both the wire schema in `packages/contracts` and the matching MCP input. Expose user commands through a shared service reachable by MCP and scheduled tasks.
 - [Translate UI changes](docs/internals/14_i18n.md). Run `vp run i18n:generate` in each affected app (`apps/web`, `apps/desktop`, or `apps/mobile` for both mobile clients). Translate the catalogs and run `vp run i18n:check` at the root. Marketing uses `apps/marketing/src/i18n`.
 
-- **Agents.** Capabilities a user triggers are service methods reachable by MCP tools and scheduled tasks, not inline handler code. A new field on a user command reaches the matching MCP tool's input too. New `d7_*` tools that do not need local machine state (git provenance or local thread shells) go in `apps/cloud/src/workstreams/threadTools.ts` (`/api/dockyard/thread-tools`), not `apps/server/src/mcp/toolkits/dockyardTask/`, so existing desktop and CLI installs get them immediately on Cloud deploy without upgrading.
+- **Agents.** Capabilities a user triggers are service methods reachable by MCP tools and scheduled tasks, not inline handler code. A new field on a user command reaches the matching MCP tool's input too. Everything in D7 Cloud is one tool, `d7_transact`, which runs the agent's JavaScript in one transaction. Add a method in `apps/cloud/src/transact/` instead of a new `d7_*` tool: existing installs get it when the cloud deploys.
 
 ## Taste
 
@@ -102,7 +102,7 @@ Consult the [internal docs](docs/README.md#internals) for unfamiliar constraints
 
 For this project (`semistrict/d7`), ship completed changes via a pull request to `origin/main` by default rather than pushing directly to `main`:
 
-1. Get one round of native Dockyard 7 code review by default before merging (use additional rounds for very large or risky changes): call `d7_review_request`, delegate with `delegate_task` (`role: "review"`) instructing the reviewer to call `d7_review_start`, `d7_review_findings`, and `d7_review_finish`, and record decisions with `d7_review_triage` (do not use legacy `hotbed review`).
+1. Get one round of native Dockyard 7 code review by default before merging (use additional rounds for very large or risky changes): in `d7_transact`, call `d7.reviews.request`, delegate with `delegate_task` (`role: "review"`) instructing the reviewer to call `d7.reviews.start`, `d7.reviews.findings`, and `d7.reviews.finish`, and record decisions with `d7.reviews.triage` (do not use legacy `hotbed review`).
 2. Open a PR (`pull_request_create`), and for any UI, visual, or interactive change attach required visual evidence to the PR description before merging (see [Pull requests](#pull-requests)).
 3. Babysit the PR to green (`d7_select({add:[{source:"pr",url,until:"merged"}]})`), fixing check failures and real review/bot findings until checks and bots are green on the latest commit.
 4. Merge the PR yourself (`pull_request_merge`) without waiting for user intervention, then verify the production deployment of the merged commit before handing back.

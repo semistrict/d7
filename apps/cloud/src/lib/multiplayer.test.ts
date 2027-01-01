@@ -724,6 +724,27 @@ describe("authenticateMachineSession", () => {
     );
     expect(threadlessMoveTool?.orgId).toBe("gh_user_349160");
 
+    // 2e. Code carries its ids in its text, so a workstream named there picks the org too.
+    const transact = (code: string) =>
+      authenticateMachineSession(
+        new Request("https://d7.example/api/dockyard/thread-tools", {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "X-D7-Thread-Id": "thr_langchain_repo",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ name: "d7_transact", arguments: { code } }),
+        }),
+        env,
+      );
+    const named = await transact(
+      'async (d7) => d7.items.add({ workstreamId: "ws_personal_l1", kind: "note", title: "N" })',
+    );
+    expect(named?.orgId).toBe("gh_user_349160");
+    const unnamed = await transact("async (d7) => d7.workstreams.list()");
+    expect(unnamed?.orgId).toBe("gh_org_langchain");
+
     // 3. Explicit workstreamId query on thread access/workstream-context scopes thread moves to the
     // destination workstream's org rather than the thread's own org.
     const scopedMoveLookup = await authenticateMachineSession(
@@ -2279,71 +2300,15 @@ async function createTestOrgHarness(
   db = new NodeSqlite.DatabaseSync(":memory:"),
   legacyData?: string,
 ) {
-  let inTx = false;
-  const sql = {
-    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
-      return {
-        [Symbol.iterator]: () => rows[Symbol.iterator](),
-        one: () => rows[0],
-        toArray: () => rows,
-      };
-    },
-  };
+  const state = createDurableObjectState(db);
   if (legacyData) {
-    runSqlMigrations(sql as unknown as SqlStorage, orgMigrations);
+    runSqlMigrations(state.storage.sql, orgMigrations);
     db.exec(legacyData);
   }
-  let ready: Promise<void> | undefined;
-  let scheduledAlarmAt: number | null = null;
-  const ctx = {
-    waitUntil: () => {},
-    blockConcurrencyWhile: async (fn: () => Promise<void> | void) => {
-      ready = Promise.resolve(fn());
-      await ready;
-    },
-    storage: {
-      sql,
-      setAlarm: async (ts: number | Date) => {
-        scheduledAlarmAt = ts instanceof Date ? ts.getTime() : ts;
-      },
-      deleteAlarm: async () => {
-        scheduledAlarmAt = null;
-      },
-      getAlarm: async () => scheduledAlarmAt,
-      transaction: async <T>(fn: () => Promise<T>) => {
-        db.exec("BEGIN");
-        try {
-          const result = await fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        }
-      },
-      transactionSync: <T>(fn: () => T): T => {
-        if (inTx) return fn();
-        inTx = true;
-        db.exec("BEGIN");
-        try {
-          const result = fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        } finally {
-          inTx = false;
-        }
-      },
-    },
-  };
 
   const orgEnv = {} as AppEnv;
-  const orgDo = new OrgDO(ctx as unknown as DurableObjectState, orgEnv);
-  await ready;
+  const orgDo = new OrgDO(state, orgEnv);
+  await state.ready();
   await orgDo.ensureOrg({
     orgId: "gt_org_acme",
     slug: "acme",
@@ -2519,7 +2484,7 @@ async function createTestOrgHarness(
     orgEnv,
     orgDo,
     env,
-    getScheduledAlarm: () => scheduledAlarmAt,
+    getScheduledAlarm: state.alarmAt,
     dispatchCollaboratorPrompt,
     connectLiveSocket,
     alice: makeSession("gt:alice", "alice", "Alice Chen", "https://forge.example/alice.png"),
@@ -6573,8 +6538,8 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       );
       expect(missingWsRes?.status).toBe(400);
       const missingWsBody = (await missingWsRes!.json()) as { error: string };
-      expect(missingWsBody.error).toContain("d7_list_workstreams");
-      expect(missingWsBody.error).toContain("d7_create_workstream");
+      expect(missingWsBody.error).toContain("d7.workstreams.list");
+      expect(missingWsBody.error).toContain("d7.workstreams.create");
       expect(await orgDo.listWorkstreams()).toHaveLength(0);
 
       const ws = await orgDo.createWorkstream({

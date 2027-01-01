@@ -29,6 +29,7 @@ import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
 import { MACHINE_HISTORY_MAX_THREAD_BYTES } from "../lib/machine-history.ts";
+import { toolCallScope, type ToolCallScope } from "../transact/scope.ts";
 import {
   resolveThreadTargetOrgDecision,
   syncedShellThreadOrProjectBinding,
@@ -563,11 +564,12 @@ async function extractMachineThreadScopeHints(
   let localProjectId = url.searchParams.get("projectId")?.trim() || null;
   let fallbackRepoHint = url.searchParams.get("repo")?.trim() || null;
   const method = request.method.toUpperCase();
-  const isCreateWorkstream = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+  const isCreateRoute = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+  let toolCall: ToolCallScope | null = null;
 
   if (
     method === "POST" &&
-    (isCreateWorkstream ||
+    (isCreateRoute ||
       url.pathname === "/api/dockyard/tasks/suggest" ||
       url.pathname === "/api/dockyard/reviews" ||
       url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
@@ -607,36 +609,11 @@ async function extractMachineThreadScopeHints(
           localProjectId = body.localProjectId.trim();
         }
       } else if (url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
-        const args = body.arguments;
-        if (args && typeof args === "object") {
-          const record = args as {
-            workstreamId?: unknown;
-            sourceWorkstreamId?: unknown;
-            intoWorkstreamId?: unknown;
-            repo?: unknown;
-            localProjectId?: unknown;
-          };
-          const wsId =
-            typeof record.workstreamId === "string" && record.workstreamId.trim()
-              ? record.workstreamId.trim()
-              : typeof record.sourceWorkstreamId === "string" && record.sourceWorkstreamId.trim()
-                ? record.sourceWorkstreamId.trim()
-                : typeof record.intoWorkstreamId === "string" && record.intoWorkstreamId.trim()
-                  ? record.intoWorkstreamId.trim()
-                  : "";
-          if (!requestedWorkstreamId && wsId) {
-            requestedWorkstreamId = wsId;
-          }
-          const repoArg = record.repo;
-          if (!fallbackRepoHint && typeof repoArg === "string" && repoArg.trim()) {
-            fallbackRepoHint = repoArg.trim();
-          }
-          const localProjectArg = record.localProjectId;
-          if (!localProjectId && typeof localProjectArg === "string" && localProjectArg.trim()) {
-            localProjectId = localProjectArg.trim();
-          }
-        }
-      } else if (!fallbackRepoHint && isCreateWorkstream && Array.isArray(body.projectRepos)) {
+        toolCall = toolCallScope(body);
+        requestedWorkstreamId ??= toolCall.workstreamId;
+        fallbackRepoHint ??= toolCall.repo;
+        localProjectId ??= toolCall.localProjectId;
+      } else if (!fallbackRepoHint && isCreateRoute && Array.isArray(body.projectRepos)) {
         const firstRepo = body.projectRepos.find(
           (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
         );
@@ -648,11 +625,13 @@ async function extractMachineThreadScopeHints(
     localProjectId = headerLocalProjectId;
   }
 
+  const isCreateWorkstream = isCreateRoute || toolCall?.createsWorkstream === true;
   const isImplicitTaskSuggest =
     method === "POST" && url.pathname === "/api/dockyard/tasks/suggest" && !requestedWorkstreamId;
   const isImplicitWrite =
     isCreateWorkstream ||
     isImplicitTaskSuggest ||
+    toolCall?.addsUnplaced === true ||
     (method !== "GET" &&
       method !== "HEAD" &&
       !requestedWorkstreamId &&
