@@ -275,9 +275,34 @@ const make = Effect.gen(function* () {
       return { workstreamError: message };
     }
     const workstream = outcome.value.success;
-    return workstream === undefined
-      ? { workstreamError: "D7 returned a workstream this version cannot read." }
-      : { workstream };
+    if (workstream === undefined) {
+      return { workstreamError: "D7 returned a workstream this version cannot read." };
+    }
+    const taskId = request?.taskId?.trim();
+    if (taskId) {
+      const linkedEnvironmentId =
+        "environmentId" in child
+          ? child.environmentId
+          : ((yield* client.describeThread(child.threadId))?.environmentId ?? null);
+      yield* client
+        .runTaskAction(workstream.id, taskId, "claim", {
+          linkedThreadId: child.threadId,
+          linkedEnvironmentId,
+        })
+        .pipe(
+          Effect.provideService(CallingThread, parent?.id),
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not claim workstream task for launched thread", {
+              workstreamId: workstream.id,
+              taskId,
+              threadId: child.threadId,
+              cause,
+            }),
+          ),
+          Effect.ignore,
+        );
+    }
+    return { workstream };
   });
 
   return SpawnWorkstreams.of({ share, remember });

@@ -1026,6 +1026,7 @@ export async function claimWorkstreamTask(
     readonly linkedThreadId?: string | null | undefined;
     readonly linkedEnvironmentId?: string | null | undefined;
     readonly ttlMs?: number | null | undefined;
+    readonly forceTakeover?: boolean | undefined;
   },
 ): Promise<ClaimWorkstreamTaskResult> {
   try {

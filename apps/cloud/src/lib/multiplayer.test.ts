@@ -7003,6 +7003,46 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
       };
       expect(otherLinked.tasks).toEqual([]);
 
+      // Claiming with only linkedThreadId resolves environmentId from the workstream thread
+      // without inheriting a stale environmentId from the previous claim.
+      const linkThreadRes = await handleDockyardRoutes(
+        new Request(`https://acme.d7.example/api/dockyard/workstreams/${ws.id}/threads`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            threadId: "thr_remote_worker",
+            environmentId: "env_remote_worker",
+            title: "Remote worker thread",
+          }),
+        }),
+        env,
+        bob,
+      );
+      expect(linkThreadRes?.status).toBe(200);
+
+      const reassignRes = await handleDockyardRoutes(
+        new Request(
+          `https://acme.d7.example/api/dockyard/workstreams/${ws.id}/items/${task.id}/claim`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              linkedThreadId: "thr_remote_worker",
+            }),
+          },
+        ),
+        env,
+        bob,
+      );
+      expect(reassignRes?.status).toBe(200);
+      const reassigned = (await reassignRes!.json()) as { item: WorkstreamItemRecord };
+      expect(reassigned.item.claim).toMatchObject({
+        userId: bob.userId,
+        expiresAt: null,
+        linkedThreadId: "thr_remote_worker",
+        linkedEnvironmentId: "env_remote_worker",
+      });
+
       // Admin (Alice) CAN release Bob's claim
       const adminRelease = await handleDockyardRoutes(
         new Request(

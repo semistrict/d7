@@ -466,11 +466,16 @@ const DeleteWorkstreamItemTool = Tool.make("d7_delete_workstream_item", {
 
 const TaskActionTool = Tool.make("d7_task_action", {
   description:
-    "Act on a workstream task. `claim` it for this thread, `release`, `complete`, `snooze` until `untilIso`, `pause`/`resume` its schedule. A suggested task counting down: `hold`, `unhold`, or `file` it now.",
+    "Act on a workstream task. `claim` it for a thread (default: this thread; pass `threadId` for another working thread), `release`, `complete`, `snooze` until `untilIso`, `pause`/`resume` its schedule. A suggested task counting down: `hold`, `unhold`, or `file` it now.",
   parameters: Schema.Struct({
     workstreamId: TrimmedNonEmptyString,
     itemId: TrimmedNonEmptyString,
     action: WorkstreamTaskActionSchema,
+    threadId: Schema.optional(
+      ThreadId.annotate({
+        description: "`claim` only: thread working on this task. Default: this thread.",
+      }),
+    ),
     takeOver: Schema.optional(
       Schema.Boolean.annotate({
         description: "`claim` only: take it from who holds it, if the user asks.",

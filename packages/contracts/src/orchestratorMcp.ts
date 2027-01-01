@@ -389,6 +389,11 @@ export const OrchestratorMcpSpawnWorkstream = Schema.Struct({
   workstreamId: Schema.optional(
     TrimmedNonEmptyString.annotate({ description: "Join this one. Default: yours." }),
   ),
+  taskId: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Workstream task id the new thread will work on; claims it for the thread.",
+    }),
+  ),
   title: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
       description: "Names the common work, if you have no workstream yet.",

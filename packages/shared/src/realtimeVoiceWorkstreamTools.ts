@@ -392,6 +392,7 @@ const TOOLS = {
         ["claim", "release", "complete", "snooze", "pause", "resume", "hold", "unhold", "file"],
         "What to do.",
       ),
+      threadId: text("claim only: thread working on the task (defaults to the active thread)."),
       takeOver: flag("claim only: take it from whoever holds it, if the user asks."),
       outcomeSummary: text("complete only: what came of it."),
       untilIso: text("snooze only: ISO-8601 timestamp."),

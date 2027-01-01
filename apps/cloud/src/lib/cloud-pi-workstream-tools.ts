@@ -873,6 +873,11 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
       untilMs: opt(num({ description: "Epoch ms for snooze." })),
       resumeAfterMs: opt(num({ description: "Milliseconds for hold auto-resume." })),
       outcomeSummary: opt(str({ description: "Outcome summary when completing a task." })),
+      threadId: opt(
+        str({
+          description: "Thread ID working on the task when claiming (defaults to this thread).",
+        }),
+      ),
       forceTakeover: opt(bool({ description: "Take over a task claimed by someone else." })),
     }),
     execute: (args, api) =>
@@ -889,13 +894,16 @@ export function createCloudPiWorkstreamExtension(host: CloudPiWorkstreamHost): E
           };
           switch (args.action) {
             case "claim": {
+              const targetThreadId = args.threadId?.trim() || caller.threadId;
+              const linkedEnvironmentId =
+                targetThreadId === caller.threadId ? caller.environmentId : undefined;
               const res = await caller.org.claimWorkstreamTask(
                 args.workstreamId,
                 args.itemId,
                 actor,
                 {
-                  linkedThreadId: caller.threadId,
-                  linkedEnvironmentId: caller.environmentId,
+                  linkedThreadId: targetThreadId,
+                  ...(linkedEnvironmentId !== undefined ? { linkedEnvironmentId } : {}),
                   ...(args.forceTakeover ? { forceTakeover: true } : {}),
                 },
                 caller.watcher,

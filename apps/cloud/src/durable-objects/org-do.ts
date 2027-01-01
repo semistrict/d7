@@ -9501,6 +9501,31 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     return { ok: true, item, workstream: latestWs, task };
   }
 
+  private resolveThreadEnvironmentIdSync(
+    wsId: string,
+    threadId: string,
+    actorUserId: string,
+  ): string | null {
+    const wsThread = this.ctx.storage.sql
+      .exec<WorkstreamThreadRow>(
+        "SELECT * FROM org_workstream_threads WHERE workstream_id = ? AND thread_id = ? LIMIT 1",
+        wsId,
+        threadId,
+      )
+      .toArray()[0];
+    const access = this.readThreadAccessRowSync(threadId);
+    if (access) {
+      const role = this.resolveEffectiveThreadRoleSync(access, {
+        viewerUserId: actorUserId,
+        viewerTeamIds: this.getUserTeamIds(actorUserId),
+        viewerCanWrite: true,
+      });
+      if (role === "none") return null;
+      return cleanOptionalId(wsThread?.environment_id ?? access.environmentId);
+    }
+    return cleanOptionalId(wsThread?.environment_id);
+  }
+
   async claimWorkstreamTask(
     wsId: string,
     itemId: string,
@@ -9586,12 +9611,18 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         : row.claimed_by_user_id === actor.userId
           ? (row.linked_thread_id ?? null)
           : null;
-    const linkedEnvironmentId =
+    const explicitLinkedEnvironmentId =
       options?.linkedEnvironmentId !== undefined
         ? cleanOptionalId(options.linkedEnvironmentId)
-        : row.claimed_by_user_id === actor.userId
+        : row.claimed_by_user_id === actor.userId &&
+            linkedThreadId === (row.linked_thread_id ?? null)
           ? (row.linked_environment_id ?? null)
           : null;
+    const linkedEnvironmentId =
+      linkedThreadId === null
+        ? null
+        : (explicitLinkedEnvironmentId ??
+          this.resolveThreadEnvironmentIdSync(wsId, linkedThreadId, actor.userId));
     const claimExpiresAt = linkedThreadId ? null : now + UNLINKED_TASK_CLAIM_TTL_MS;
 
     const prevSchedule = this.parseScheduleRowSync(row);

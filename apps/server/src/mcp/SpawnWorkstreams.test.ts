@@ -42,10 +42,17 @@ const fakeDockyard = (options?: {
   const follows: Array<[string | undefined, string]> = [];
   const linkedCalls: Array<string> = [];
   const createPayloads: Array<DockyardTaskClient.DockyardCreateWorkstreamPayload> = [];
+  const taskActions: Array<{
+    readonly workstreamId: string;
+    readonly itemId: string;
+    readonly action: DockyardTaskClient.WorkstreamTaskAction;
+    readonly payload: Readonly<Record<string, unknown>>;
+  }> = [];
   const client = {
     isLinked: Effect.succeed(true),
     collectProvenance: () => Effect.succeed({ checkouts: [{ repoFullName: "acme/app" }] }),
-    describeThread: (threadId: string) => Effect.succeed({ threadId, title: threadId }),
+    describeThread: (threadId: string) =>
+      Effect.succeed({ threadId, title: threadId, environmentId: EnvironmentId.make("env-local") }),
     listThreadWorkstreams: (threadId: string) =>
       Effect.sync(() =>
         [...workstreams.values()]
@@ -82,11 +89,22 @@ const fakeDockyard = (options?: {
             workstreams.get(id)?.threads.push(threadId);
             return {};
           }),
+    runTaskAction: (
+      workstreamId: string,
+      itemId: string,
+      action: DockyardTaskClient.WorkstreamTaskAction,
+      payload: Readonly<Record<string, unknown>>,
+    ) =>
+      Effect.sync(() => {
+        taskActions.push({ workstreamId, itemId, action, payload });
+        return {};
+      }),
   } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
   return {
     follows,
     linkedCalls,
     createPayloads,
+    taskActions,
     members: () => [...workstreams.values()].map(({ title, threads }) => ({ title, threads })),
     layer: SpawnWorkstreams.layer.pipe(
       Layer.provide(Layer.succeed(DockyardTaskClient.DockyardTaskClient, client)),
@@ -358,5 +376,37 @@ it.effect("explicit workstreamId links launched threads from subagents and outsi
       { title: "Explicit", threads: ["thread-from-sub", "thread-from-outside"] },
     ]);
     expect(dockyard.follows).toEqual([[subagent.id, "thread-from-sub"]]);
+  }).pipe(Effect.provide(dockyard.layer));
+});
+
+it.effect("workstream.taskId claims the task for the newly launched thread", () => {
+  const dockyard = fakeDockyard({
+    workstreams: [{ id: "ws_tasks", title: "Tasks WS", status: "active", threads: [PARENT] }],
+  });
+  return Effect.gen(function* () {
+    expect(
+      yield* share({
+        parent: shell,
+        child: {
+          threadId: ThreadId.make("thread-worker"),
+          environmentId: EnvironmentId.make("env-worker"),
+          title: "Worker",
+        },
+        request: { taskId: "wsi_123" },
+      }),
+    ).toEqual({
+      workstream: { id: "ws_tasks", title: "Tasks WS", created: false },
+    });
+    expect(dockyard.taskActions).toEqual([
+      {
+        workstreamId: "ws_tasks",
+        itemId: "wsi_123",
+        action: "claim",
+        payload: {
+          linkedThreadId: "thread-worker",
+          linkedEnvironmentId: "env-worker",
+        },
+      },
+    ]);
   }).pipe(Effect.provide(dockyard.layer));
 });
