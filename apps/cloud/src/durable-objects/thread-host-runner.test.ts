@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
 
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -10,6 +11,7 @@ import type { HostId } from "@t3tools/contracts/hostRunner";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { HostRunner, startHostRunnerTunnel } from "../../../server/src/hostRunner/HostRunner.ts";
+import { StateMigrator } from "../../../server/src/hostRunner/StateMigrator.ts";
 import { BUILD_MIGRATION_HEAD } from "../../../server/src/persistence/Migrations.ts";
 import type { AppEnv } from "../env.ts";
 import {
@@ -713,6 +715,246 @@ describe("ThreadDO + ShellDO + HostDO + local HostRunner", () => {
       null,
     );
     expect(await statusAfter!.json()).toEqual({
+      projects: 1,
+      totalThreads: 1,
+      nativeThreads: 0,
+      pendingThreads: 0,
+      migratedThreads: 1,
+    });
+  });
+
+  it("drives the real StateMigrator end-to-end from a local SQLite database into ShellDO and per-thread ThreadDOs and passes verify", async () => {
+    const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "d7-e2e-migrate-"));
+    tempDirs.push(tmpDir);
+    const dbPath = NodePath.join(tmpDir, "statev2.sqlite");
+    const progressFilePath = NodePath.join(tmpDir, "migration-progress.json");
+
+    // Seed a real local SQLite DB with projects, threads, runs, messages, and turn items.
+    const db = new NodeSqlite.DatabaseSync(dbPath);
+    const now = "2027-01-01T11:00:00.000Z";
+    db.exec(`
+      CREATE TABLE projection_projects (
+        project_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        scripts_json TEXT NOT NULL,
+        default_model_selection_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT,
+        deleted_at TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        default_provider TEXT NOT NULL,
+        runtime_mode TEXT NOT NULL,
+        interaction_mode TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT,
+        deleted_at TEXT,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_runs (
+        run_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        status TEXT NOT NULL,
+        requested_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_nodes (
+        node_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        started_at TEXT,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_messages (
+        message_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        role TEXT NOT NULL,
+        streaming INTEGER NOT NULL,
+        text TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_turn_items (
+        turn_item_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        ordinal INTEGER NOT NULL DEFAULT 0,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_checkpoints (
+        checkpoint_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        captured_at TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_plans (
+        plan_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_provider_sessions (
+        provider_session_id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        payload_json TEXT NOT NULL
+      );
+    `);
+    db.prepare(
+      `INSERT INTO projection_projects VALUES (?, ?, ?, '[]', NULL, ?, ?, NULL, NULL)`,
+    ).run("proj_main", "Dockyard 7", "/Users/ramon/d7", now, now);
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, 'claudeAgent', 'full-access', 'default', ?, ?, NULL, NULL, ?)`,
+    ).run(
+      "thr_migrated_a",
+      "proj_main",
+      "Thin Desktop Shell Migration",
+      now,
+      now,
+      JSON.stringify({ id: "thr_migrated_a", title: "Thin Desktop Shell Migration" }),
+    );
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, 1, 'claudeAgent', 'completed', ?, ?, ?, ?)`,
+    ).run(
+      "run_migrated_a",
+      "thr_migrated_a",
+      now,
+      now,
+      now,
+      JSON.stringify({ id: "run_migrated_a", status: "completed" }),
+    );
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, 'user', 0, ?, ?, ?, ?)`,
+    ).run(
+      "msg_migrated_a",
+      "thr_migrated_a",
+      "run_migrated_a",
+      "Migrate my 16GB local DB cleanly!",
+      now,
+      now,
+      JSON.stringify({ id: "msg_migrated_a", text: "Migrate my 16GB local DB cleanly!" }),
+    );
+    db.close();
+
+    const hostInstances = new Map<string, InstanceType<typeof HostDO>>();
+    const shellInstances = new Map<string, InstanceType<typeof ShellDO>>();
+    const threadInstances = new Map<string, InstanceType<typeof ThreadDO>>();
+    const env = {
+      SESSION_SECRET: "test-session-secret-0123456789abcdef",
+      HOST_DO: {
+        getByName(name: string) {
+          let instance = hostInstances.get(name);
+          if (!instance) {
+            instance = new HostDO(createDurableObjectState(), env);
+            hostInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      SHELL_DO: {
+        getByName(name: string) {
+          let instance = shellInstances.get(name);
+          if (!instance) {
+            instance = new ShellDO(createDurableObjectState(), env);
+            shellInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      THREAD_DO: {
+        getByName(name: string) {
+          let instance = threadInstances.get(name);
+          if (!instance) {
+            instance = new ThreadDO(createDurableObjectState(), env);
+            threadInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+    } as unknown as AppEnv;
+
+    const hostId = "macbook-e2e" as HostId;
+    const enrollRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/hosts/enroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostId, label: "E2E MacBook" }),
+      }),
+      env,
+      makeFakeSession("gh:ramon"),
+    );
+    const { token } = (await enrollRes!.json()) as { readonly token: string };
+
+    const cloudFetch: typeof globalThis.fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const res = await handleHostRunnerApiRoutes(req, env, null);
+      return res ?? new Response("Not Found", { status: 404 });
+    };
+
+    const migrator = new StateMigrator();
+    const shellResult = await migrator.migrateShell({
+      dbPath,
+      cloudOrigin: "https://semistrict.d7.example",
+      hostId,
+      token,
+      fetchImpl: cloudFetch,
+    });
+    expect(shellResult.importedProjects).toBe(1);
+    expect(shellResult.importedThreads).toBe(1);
+
+    const threadsResult = await migrator.migrateThreads({
+      dbPath,
+      cloudOrigin: "https://semistrict.d7.example",
+      hostId,
+      token,
+      progressFilePath,
+      fetchImpl: cloudFetch,
+    });
+    expect(threadsResult.failed).toEqual([]);
+    expect(threadsResult.uploaded).toBe(1);
+
+    // Re-running with the same checkpoint skips already-migrated threads cleanly.
+    const secondRun = await migrator.migrateThreads({
+      dbPath,
+      cloudOrigin: "https://semistrict.d7.example",
+      hostId,
+      token,
+      progressFilePath,
+      fetchImpl: cloudFetch,
+    });
+    expect(secondRun.skipped).toBe(1);
+    expect(secondRun.uploaded).toBe(0);
+
+    // Verify confirms 100% digest + message count parity against the real ThreadDO.
+    const verified = await migrator.verify({
+      dbPath,
+      cloudOrigin: "https://semistrict.d7.example",
+      hostId,
+      token,
+      fetchImpl: cloudFetch,
+    });
+    expect(verified).toMatchObject({
+      total: 1,
+      matched: 1,
+      mismatched: 0,
+      missing: 0,
+    });
+
+    // And the ShellDO FTS index finds the migrated thread immediately.
+    const shellDo = env.SHELL_DO!.getByName("gh:ramon") as unknown as InstanceType<typeof ShellDO>;
+    expect(shellDo.searchThreads("Migration")).toHaveLength(1);
+    expect(shellDo.getMigrationCounts()).toEqual({
       projects: 1,
       totalThreads: 1,
       nativeThreads: 0,
