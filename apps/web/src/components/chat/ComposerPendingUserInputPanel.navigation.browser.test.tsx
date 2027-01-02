@@ -656,4 +656,14 @@ it("steps through multi-question UserQuestionDetailDialog with Next/Previous, in
   await expect
     .element(screen.getByRole("group", { name: "Where should transcripts land?" }))
     .toBeVisible();
+
+  // Focusing empty Other keeps the selected preset honest and Enter does not advance with empty Other.
+  const composerOption = screen.getByRole("button", { name: /Composer/ });
+  const q2Other = screen.getByRole("textbox", { name: "Other: type your own answer…" });
+  await userEvent.click(q2Other);
+  await expect.element(composerOption).toHaveAttribute("aria-pressed", "true");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByRole("group", { name: "Where should transcripts land?" }))
+    .toBeVisible();
 });

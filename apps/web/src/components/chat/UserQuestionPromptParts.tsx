@@ -23,7 +23,7 @@ export interface QuestionTabItem {
  * Drawn with ui/radio-group's look instead of using its Radio: Radio only checks inside a
  * RadioGroup, whose arrow keys select options and would trip the single-select auto-advance.
  */
-export function QuestionOptionRadio({ checked }: { readonly checked: boolean }) {
+function QuestionOptionRadio({ checked }: { readonly checked: boolean }) {
   return (
     <span
       aria-hidden
@@ -353,7 +353,7 @@ export function QuestionOtherInlineRow({
   const [focused, setFocused] = useState(false);
 
   const hasText = value.trim().length > 0;
-  const selected = hasText || (!multiSelect && focused);
+  const selected = hasText;
   const placeholder = !hasOptions
     ? gt`Type your answer…`
     : multiSelect
@@ -443,6 +443,7 @@ export function QuestionOtherInlineRow({
                 event.key === "Enter" &&
                 !event.shiftKey &&
                 !event.nativeEvent.isComposing &&
+                hasText &&
                 onEnterSubmit
               ) {
                 event.preventDefault();

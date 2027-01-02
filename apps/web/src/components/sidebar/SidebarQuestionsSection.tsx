@@ -1,6 +1,7 @@
 import {
   filterUserQuestions,
   formatUserQuestionSelectionSummary,
+  isSidebarCatchUpQuestion,
   isUserQuestionAttentionStatus,
 } from "@t3tools/client-runtime/user-question";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -52,11 +53,11 @@ export function SidebarQuestionsSection({
   const [showResolved, setShowResolved] = useState(false);
   const [selectedQuestionKey, setSelectedQuestionKey] = useState<string | null>(null);
 
-  // Live pending questions already pull their thread to the top with an inline composer prompt;
-  // the sidebar list is for catching up on timed-out or assumed questions.
+  // Live pending and ordinarily answered questions stay in their thread;
+  // the sidebar list is only for catching up on timed-out or auto-answered questions.
   const allQuestions = allUnfilteredQuestions.filter(
     (entry) =>
-      entry.question.status !== "pending" &&
+      isSidebarCatchUpQuestion(entry.question) &&
       (scopedThreadIds == null || scopedThreadIds.has(entry.question.threadId)) &&
       (excludedThreadIds == null || !excludedThreadIds.has(entry.question.threadId)),
   );

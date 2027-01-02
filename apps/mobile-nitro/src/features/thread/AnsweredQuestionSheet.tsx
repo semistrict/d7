@@ -55,7 +55,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { Pressable } from "../../ui/Pressable.tsx";
+import { Pressable, useTouchStart } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
@@ -504,6 +504,7 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
       autoAdvanceTimerRef.current = null;
     }
   };
+  const otherTouchRecognizers = useTouchStart(clearAutoAdvance);
 
   useEffect(() => {
     const clear = () => {
@@ -1035,55 +1036,62 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                       ? m(msg("Other: add your own answer…"))
                       : m(msg("Other: type your own answer…"));
                   return (
-                    <Pressable
-                      onPress={() => otherInputRef.current?.focus()}
-                      layout={{
-                        flexDirection: "row",
-                        alignItems: "flex-start",
-                        gap: 10,
-                        padding: 12,
-                        borderWidth: 1,
-                      }}
-                      style={{
-                        background: otherSelected
-                          ? colorWithAlpha(theme.primaryText, 0.12)
-                          : theme.cardAlt,
-                        borderColor: otherSelected
-                          ? colorWithAlpha(theme.primaryText, 0.45)
-                          : theme.border,
-                        cornerRadius: 14,
-                      }}
-                    >
-                      {hasOptions ? (
-                        <View layout={{ paddingTop: 2 }}>
-                          <Icon
-                            name={
-                              activeQuestion.multiSelect
-                                ? otherSelected
-                                  ? "checkmark.square.fill"
-                                  : "square"
-                                : otherSelected
-                                  ? "checkmark.circle.fill"
-                                  : "circle"
-                            }
-                            size={16}
-                            color={otherSelected ? theme.primaryText : theme.iconSubtle}
-                          />
-                        </View>
-                      ) : null}
-                      <TextInput
-                        ref={otherInputRef}
-                        key={`${activeQuestion.id}:${customTextRevision}`}
-                        multiline
-                        placeholder={otherPlaceholder}
-                        defaultValue={activeCustomText}
-                        onTextChanged={(change) =>
-                          handleChangeCustomText(activeQuestion, change.text)
-                        }
-                        onBeforeTextChange={(edit) => (!submitting ? edit.proposedText : edit.text)}
-                        layout={{ flex: 1, minHeight: 22 }}
-                      />
-                    </Pressable>
+                    <View gestureRecognizers={otherTouchRecognizers}>
+                      <Pressable
+                        onPress={() => {
+                          clearAutoAdvance();
+                          otherInputRef.current?.focus();
+                        }}
+                        layout={{
+                          flexDirection: "row",
+                          alignItems: "flex-start",
+                          gap: 10,
+                          padding: 12,
+                          borderWidth: 1,
+                        }}
+                        style={{
+                          background: otherSelected
+                            ? colorWithAlpha(theme.primaryText, 0.12)
+                            : theme.cardAlt,
+                          borderColor: otherSelected
+                            ? colorWithAlpha(theme.primaryText, 0.45)
+                            : theme.border,
+                          cornerRadius: 14,
+                        }}
+                      >
+                        {hasOptions ? (
+                          <View layout={{ paddingTop: 2 }}>
+                            <Icon
+                              name={
+                                activeQuestion.multiSelect
+                                  ? otherSelected
+                                    ? "checkmark.square.fill"
+                                    : "square"
+                                  : otherSelected
+                                    ? "checkmark.circle.fill"
+                                    : "circle"
+                              }
+                              size={16}
+                              color={otherSelected ? theme.primaryText : theme.iconSubtle}
+                            />
+                          </View>
+                        ) : null}
+                        <TextInput
+                          ref={otherInputRef}
+                          key={`${activeQuestion.id}:${customTextRevision}`}
+                          multiline
+                          placeholder={otherPlaceholder}
+                          defaultValue={activeCustomText}
+                          onTextChanged={(change) =>
+                            handleChangeCustomText(activeQuestion, change.text)
+                          }
+                          onBeforeTextChange={(edit) =>
+                            !submitting ? edit.proposedText : edit.text
+                          }
+                          layout={{ flex: 1, minHeight: 22 }}
+                        />
+                      </Pressable>
+                    </View>
                   );
                 })()
               ) : activeQuestion.allowCustomAnswer !== false &&

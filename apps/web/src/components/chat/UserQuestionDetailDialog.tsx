@@ -202,7 +202,6 @@ export function UserQuestionDetailDialog({
   const [customTextByQuestionId, setCustomTextByQuestionId] = useState<Record<string, string>>(() =>
     initialQuestionCustomText(questions, baselineAnswers),
   );
-  const [otherFocusedQuestionId, setOtherFocusedQuestionId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const status: UserQuestionRecord["status"] = record ? record.status : "answered";
@@ -232,8 +231,6 @@ export function UserQuestionDetailDialog({
   const activeQuestion = progress.activeQuestion;
   const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
   const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
-  const activeOtherFocused =
-    activeQuestion !== null && otherFocusedQuestionId === activeQuestion.id;
   const { submissionAnswers, answersChanged, isLastQuestion, canAdvance } = progress;
 
   const clearAutoAdvance = () => {
@@ -257,28 +254,24 @@ export function UserQuestionDetailDialog({
 
   const handleSelectQuestionIndex = (nextIndex: number) => {
     clearAutoAdvance();
-    setOtherFocusedQuestionId(null);
     setActiveIndex(Math.min(Math.max(nextIndex, 0), Math.max(questions.length - 1, 0)));
   };
 
   const handleAdvanceQuestion = () => {
     clearAutoAdvance();
     if (!canAdvance || isLastQuestion) return;
-    setOtherFocusedQuestionId(null);
     setActiveIndex(progress.questionIndex + 1);
   };
 
   const handlePreviousQuestion = () => {
     clearAutoAdvance();
     if (progress.questionIndex <= 0) return;
-    setOtherFocusedQuestionId(null);
     setActiveIndex(progress.questionIndex - 1);
   };
 
   const handleToggleOption = (question: OrchestrationV2UserInputQuestion, optionValue: string) => {
     if (inputsDisabled) return;
     clearAutoAdvance();
-    setOtherFocusedQuestionId(null);
     setSelectedByQuestionId((existing) => {
       const current = existing[question.id] ?? [];
       if (question.multiSelect) {
@@ -498,6 +491,7 @@ export function UserQuestionDetailDialog({
     (status === "answered" && !answersChanged);
 
   const handleEnterFromOther = () => {
+    if (activeCustomText.trim().length === 0) return;
     if (primaryStepsNext) {
       handleAdvanceQuestion();
     } else if (!submitDisabled) {
@@ -642,8 +636,7 @@ export function UserQuestionDetailDialog({
                     const optionValue = option.value ?? option.label;
                     const isSelected = activeQuestion.multiSelect
                       ? activeSelected.includes(optionValue)
-                      : !activeOtherFocused &&
-                        (activeQuestion.allowCustomAnswer === false ||
+                      : (activeQuestion.allowCustomAnswer === false ||
                           activeCustomText.trim().length === 0) &&
                         activeSelected.includes(optionValue);
                     const wasAssumed = questionSelectionIncludes(
@@ -685,14 +678,7 @@ export function UserQuestionDetailDialog({
                       textAlignClassName={questionTextAlign}
                       onChange={(nextValue) => handleChangeCustomText(activeQuestion, nextValue)}
                       onFocusChange={(focused) => {
-                        if (focused) {
-                          clearAutoAdvance();
-                          setOtherFocusedQuestionId(activeQuestion.id);
-                        } else {
-                          setOtherFocusedQuestionId((current) =>
-                            current === activeQuestion.id ? null : current,
-                          );
-                        }
+                        if (focused) clearAutoAdvance();
                       }}
                       onEnterSubmit={handleEnterFromOther}
                     />

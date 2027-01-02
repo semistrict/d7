@@ -32,6 +32,22 @@ export function isUserQuestionAttentionStatus(status: UserQuestionStatus): boole
   return status === "awaiting_user" || status === "unanswered" || status === "assumed";
 }
 
+/**
+ * Whether a question belongs in the sidebar catch-up section: either it currently needs
+ * post-timeout/assumption attention, or it previously timed out / was auto-answered.
+ * Live `pending` questions and ordinarily answered questions stay in their thread.
+ */
+export function isSidebarCatchUpQuestion(
+  question: Pick<UserQuestionRecord, "status" | "assumption" | "waitingReason">,
+): boolean {
+  if (question.status === "pending") return false;
+  return (
+    isUserQuestionAttentionStatus(question.status) ||
+    question.assumption !== null ||
+    question.waitingReason !== null
+  );
+}
+
 export function sortUserQuestions(
   questions: ReadonlyArray<UserQuestionRecord>,
 ): ReadonlyArray<UserQuestionRecord> {

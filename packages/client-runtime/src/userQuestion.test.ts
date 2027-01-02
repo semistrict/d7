@@ -28,6 +28,7 @@ import {
   initialQuestionCustomText,
   initialQuestionSelections,
   isQuestionSelectionComplete,
+  isSidebarCatchUpQuestion,
   isUserQuestionAttentionStatus,
   resolveAnsweredQuestionMessage,
 } from "./userQuestion.ts";
@@ -321,6 +322,40 @@ describe("answered question message resolution", () => {
     expect(isUserQuestionAttentionStatus("answered")).toBe(false);
     expect(isUserQuestionAttentionStatus("accepted")).toBe(false);
     expect(isUserQuestionAttentionStatus("dismissed")).toBe(false);
+
+    // Sidebar catch-up excludes live pending and ordinarily answered questions,
+    // while retaining timed-out, assumed, and resolved assumption/timeout history.
+    expect(
+      isSidebarCatchUpQuestion(
+        makeRecord({ status: "pending", assumption: null, waitingReason: null }),
+      ),
+    ).toBe(false);
+    expect(
+      isSidebarCatchUpQuestion(
+        makeRecord({ status: "answered", assumption: null, waitingReason: null }),
+      ),
+    ).toBe(false);
+    expect(
+      isSidebarCatchUpQuestion(makeRecord({ status: "awaiting_user", waitingReason: "Blocked" })),
+    ).toBe(true);
+    expect(
+      isSidebarCatchUpQuestion(makeRecord({ status: "unanswered", waitingReason: null })),
+    ).toBe(true);
+    expect(
+      isSidebarCatchUpQuestion(
+        makeRecord({
+          status: "accepted",
+          assumption: {
+            selections: { runtime: "PiDurable" },
+            reasoning: "Best fit",
+            recordedAt: "2026-12-28T14:40:00.000Z",
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isSidebarCatchUpQuestion(makeRecord({ status: "answered", waitingReason: "Needed scope" })),
+    ).toBe(true);
   });
 
   it("derives per-step advance readiness independently from full submission completeness", () => {
