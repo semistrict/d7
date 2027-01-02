@@ -257,5 +257,10 @@ describe("T3 device instructions", () => {
     const runtimeBlock = buildRuntimeInstructions({ harness: "acpRegistry", model: "default" });
     assert.equal(stripT3PromptInstructions(`${steered}\n${runtimeBlock}`), "Wait, why SQLite?");
     assert.equal(withSteeredMessageReplyNote("msg_empty", "   "), "   ");
+
+    // Literal user text resembling a steered tag must not be stripped on replay.
+    const literalTag =
+      'Look at this tag:\n\n<t3_steered_message id="example">example</t3_steered_message>';
+    assert.equal(stripT3PromptInstructions(literalTag), literalTag);
   });
 });

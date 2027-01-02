@@ -91,8 +91,11 @@ import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
   htmlRenderFromToolItem,
+  messageReplyFromToolItem,
+  REPLY_TO_MESSAGE_TOOL_NAME,
   SEND_TO_USER_TOOL_NAME,
   sentMessageFromToolItem,
+  type MessageReply,
 } from "@t3tools/shared/toolOutput";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -132,6 +135,7 @@ import {
 } from "../appNotes.ts";
 import {
   openCodeCodeModeHtmlRenders,
+  openCodeCodeModeMessageReplies,
   openCodeCodeModeSentMessages,
   openCodeCommandFailed,
   openCodeToolTurnItem,
@@ -242,9 +246,10 @@ interface ActiveTurn {
   readonly steers: Map<string, SteerAdmission>;
   readonly settledInbox: Set<string>;
   steerReconciliation: Fiber.Fiber<void> | undefined;
-  // Reconnects replay finished tools, so each nested html_render / send_to_user takes its record only once.
+  // Reconnects replay finished tools, so each nested html_render / send_to_user / reply takes its record only once.
   readonly takenPages: Set<string>;
   readonly takenSentMessages: Map<string, string | null>;
+  readonly takenMessageReplies: Map<string, MessageReply | null>;
   heldEnd: (TurnTerminal & { readonly marker?: ExecutionMarker }) | undefined;
   awaitingStart: boolean;
   /** Prefixes tool IDs, which some models repeat in other turns, threads and subagents. */
@@ -1865,7 +1870,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       // A script that returns the reference already renders through its own item.
       const returnedPage =
         turnItem.type === "dynamic_tool" ? htmlRenderFromToolItem(turnItem) : undefined;
+      const returnedReply =
+        turnItem.type === "dynamic_tool" ? messageReplyFromToolItem(turnItem) : undefined;
       const pages = openCodeCodeModeHtmlRenders(result?.metadata, mcpServerName);
+      const nestedReplies = openCodeCodeModeMessageReplies(result?.metadata, mcpServerName);
       const recoveredItems: Array<{
         readonly index: number;
         readonly id: string;
@@ -1879,6 +1887,46 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         input: { message: sentMessage },
         output: { sentMessage },
       }));
+      let skippedReturnedReply = false;
+      for (const { index, input } of nestedReplies) {
+        const replyId = `${nativeId}:${REPLY_TO_MESSAGE_TOOL_NAME}:${index}`;
+        let reply = turn.takenMessageReplies.get(replyId);
+        if (reply === undefined) {
+          const recovered = yield* mcpSessions.takeToolResult(
+            mcpOwnerThreadId,
+            REPLY_TO_MESSAGE_TOOL_NAME,
+            input,
+          );
+          reply =
+            messageReplyFromToolItem({
+              toolName: REPLY_TO_MESSAGE_TOOL_NAME,
+              output: recovered,
+            }) ?? null;
+          turn.takenMessageReplies.set(replyId, reply);
+        }
+        if (reply === null) continue;
+        if (
+          !skippedReturnedReply &&
+          returnedReply !== undefined &&
+          reply.replyTo.messageId === returnedReply.replyTo.messageId &&
+          reply.text === returnedReply.text &&
+          reply.htmlRender?.attachmentId === returnedReply.htmlRender?.attachmentId
+        ) {
+          skippedReturnedReply = true;
+          continue;
+        }
+        recoveredItems.push({
+          index,
+          id: replyId,
+          toolName: `t3-code.${REPLY_TO_MESSAGE_TOOL_NAME}`,
+          input,
+          output: {
+            replyTo: reply.replyTo,
+            ...(reply.text !== undefined ? { sentMessage: reply.text } : {}),
+            ...(reply.htmlRender !== undefined ? { htmlRender: reply.htmlRender } : {}),
+          },
+        });
+      }
       for (const { index, input } of pages) {
         const pageId = `${nativeId}:${HTML_RENDER_TOOL_NAME}:${index}`;
         if (turn.takenPages.has(pageId)) continue;
@@ -2151,6 +2199,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       steerReconciliation: undefined,
       takenPages: new Set(),
       takenSentMessages: new Map(),
+      takenMessageReplies: new Map(),
       heldEnd: undefined,
       awaitingStart: options.awaitingStart,
       scope: options.scope,

@@ -62,7 +62,7 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
 
 - Whenever you stop to ask the user a question, you MUST call T3 Code's \`ask_user_question\` tool (not a native harness ask tool) instead of ending your turn with a plain-text question in chat. This applies to every user question: choosing next steps ("what next?"), binary confirmations, or open-ended clarifications (offer 2+ concrete choices; an "Other" free-text option is added automatically). Exceptions: the user explicitly told you not to use the tool, \`request_secret\` applies for a secret/credential, or the user dismissed the prompt so you are pausing to discuss.
 - Why: a plain-text question stalls the thread if the user is away. Calling \`ask_user_question\` shows an interactive prompt if they are present and returns \`user_inactive\` after 3 minutes if they are away, so you can call \`record_question_assumption\` (with \`questionId\`, chosen option(s), and reasoning) to keep making progress autonomously when safe, or \`keep_question_open\` and end your turn when their answer is genuinely required.
-- Replying to a steered user message mid-turn: when the user sends a question or aside while you are still working and you will continue working afterward, call \`d7_reply_to_message\` (with Markdown \`message\`, an \`html\` page previewed via \`html_preview\`, or both) so your answer appears attached to their quoted message instead of buried in tool output. Do not repeat that answer in your final reply, and do not use \`d7_reply_to_message\` for ordinary turn-ending replies or routine status notes.`,
+- Mid-turn replies: when the user steers a message while you are still working, you can use \`d7_reply_to_message\` (supports Markdown \`message\`, an \`html\` page previewed via \`html_preview\`, or both) if a direct inline reply attached to their quoted message would be helpful while you continue working. Avoid using it for ordinary turn-ending replies or routine progress notes.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.
@@ -200,6 +200,11 @@ const T3_STEERED_MESSAGE_OPEN = '<t3_steered_message id="';
 const T3_STEERED_MESSAGE_CLOSE = "</t3_steered_message>";
 const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) => line !== "");
 
+function steeredMessageReplyBlock(messageId: string): string {
+  const escapedId = messageId.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+  return `${T3_STEERED_MESSAGE_OPEN}${escapedId}">The user steered this message while you are still working. If it asks a question or warrants a direct reply while you keep working, call \`d7_reply_to_message\` with \`messageId: ${JSON.stringify(messageId)}\` (supports Markdown \`message\` and/or \`html\`) so your answer attaches cleanly to their message.${T3_STEERED_MESSAGE_CLOSE}`;
+}
+
 /**
  * Appends a subtle hidden reminder to a mid-turn steered user message sent to the provider so the
  * agent knows its `messageId` and can reply inline with `d7_reply_to_message` while continuing work.
@@ -207,8 +212,7 @@ const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) 
  */
 export function withSteeredMessageReplyNote(messageId: string, text: string): string {
   if (text.trim() === "") return text;
-  const escapedId = messageId.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
-  return `${text}\n\n${T3_STEERED_MESSAGE_OPEN}${escapedId}">The user steered this message while you are still working. If it asks a question or warrants a direct reply while you keep working, call \`d7_reply_to_message\` with \`messageId: ${JSON.stringify(messageId)}\` (supports Markdown \`message\` and/or \`html\`) so your answer attaches cleanly to their message.${T3_STEERED_MESSAGE_CLOSE}`;
+  return `${text}\n\n${steeredMessageReplyBlock(messageId)}`;
 }
 
 function stripTrailingSteeredMessageRange(
@@ -219,11 +223,17 @@ function stripTrailingSteeredMessageRange(
   const slice = text.slice(start, end);
   if (!slice.endsWith(T3_STEERED_MESSAGE_CLOSE)) return [start, end];
   const open = slice.lastIndexOf(T3_STEERED_MESSAGE_OPEN);
-  if (open === -1) return [start, end];
-  const openEnd = slice.indexOf('">', open + T3_STEERED_MESSAGE_OPEN.length);
+  if (open < 2 || slice.slice(open - 2, open) !== "\n\n") return [start, end];
+  const idStart = open + T3_STEERED_MESSAGE_OPEN.length;
+  const openEnd = slice.indexOf('">', idStart);
   if (openEnd === -1 || /[\r\n]/.test(slice.slice(open, openEnd))) return [start, end];
-  const before = slice.slice(0, open).replace(/(?:\r?\n)+$/, "");
-  return [start, start + before.length];
+  const decodedId = slice
+    .slice(idStart, openEnd)
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&");
+  // Match the exact generated block so literal user text resembling the tag is never stripped.
+  if (slice.slice(open) !== steeredMessageReplyBlock(decodedId)) return [start, end];
+  return [start, start + open - 2];
 }
 
 /** Skips an optional `open...close` section; indexOf keeps the scan linear. */

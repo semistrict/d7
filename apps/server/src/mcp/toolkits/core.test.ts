@@ -826,6 +826,181 @@ it.effect(
   },
 );
 
+it.effect(
+  "d7_reply_to_message does not fall back to an earlier turn's steer when the active run has no steer",
+  () => {
+    const run1Id = RunId.make("run-1");
+    const run2Id = RunId.make("run-2");
+    const turn1SteerId = MessageId.make("msg-turn1-steer");
+    const turn2PromptId = MessageId.make("msg-turn2-prompt");
+    const now = DateTime.makeUnsafe(2_000);
+
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const args = { message: "Targeting the current turn's question." };
+      const res = yield* server
+        .callTool({ name: "d7_reply_to_message", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(res.isError).not.toBe(true);
+      expect(yield* mcpSessions.takeToolResult(threadId, "d7_reply_to_message", args)).toEqual({
+        replyTo: {
+          messageId: turn2PromptId,
+          text: "Now check the auth middleware.",
+        },
+        sentMessage: "Targeting the current turn's question.",
+      });
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerMessageToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(McpProviderSessions.layer),
+          Layer.provide(ThreadViewers.layer),
+          Layer.provide(
+            Layer.succeed(PreviewBrowser.PreviewBrowser, {
+              executable: Effect.succeed("/bin/false"),
+              installed: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(
+            layerCoreSupport({
+              seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+              wrapThreads: () => ({
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    thread: McpToolAccessTestkit.liveThreadShell(threadId),
+                    runs: [
+                      makeRun(threadId, run1Id, now, {
+                        ordinal: 1,
+                        status: "completed",
+                        activeAttemptId: null,
+                        userMessageId: MessageId.make("msg-turn1-prompt"),
+                        providerInstanceId: ProviderInstanceId.make("codex"),
+                        modelSelection: {
+                          instanceId: ProviderInstanceId.make("codex"),
+                          model: "gpt-5.4",
+                        },
+                        startedAt: now,
+                        completedAt: now,
+                      }),
+                      makeRun(threadId, run2Id, now, {
+                        ordinal: 2,
+                        status: "running",
+                        activeAttemptId: null,
+                        userMessageId: turn2PromptId,
+                        providerInstanceId: ProviderInstanceId.make("codex"),
+                        modelSelection: {
+                          instanceId: ProviderInstanceId.make("codex"),
+                          model: "gpt-5.4",
+                        },
+                        startedAt: now,
+                      }),
+                    ],
+                    messages: [
+                      {
+                        id: turn1SteerId,
+                        threadId,
+                        runId: run1Id,
+                        nodeId: null,
+                        role: "user",
+                        text: "Old steer from turn 1",
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "user",
+                        creationSource: "web",
+                        createdAt: now,
+                        updatedAt: now,
+                      },
+                      {
+                        id: turn2PromptId,
+                        threadId,
+                        runId: run2Id,
+                        nodeId: null,
+                        role: "user",
+                        text: "Now check the auth middleware.",
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "user",
+                        creationSource: "web",
+                        createdAt: now,
+                        updatedAt: now,
+                      },
+                    ],
+                    turnItems: [
+                      {
+                        type: "user_message",
+                        id: TurnItemId.make("item-turn1-steer"),
+                        threadId,
+                        runId: run1Id,
+                        nodeId: null,
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 2,
+                        status: "completed",
+                        title: null,
+                        messageId: turn1SteerId,
+                        inputIntent: "steer",
+                        text: "Old steer from turn 1",
+                        attachments: [],
+                        createdBy: "user",
+                        creationSource: "web",
+                        startedAt: now,
+                        completedAt: now,
+                        updatedAt: now,
+                      },
+                      {
+                        type: "user_message",
+                        id: TurnItemId.make("item-turn2-prompt"),
+                        threadId,
+                        runId: run2Id,
+                        nodeId: null,
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 3,
+                        status: "completed",
+                        title: null,
+                        messageId: turn2PromptId,
+                        inputIntent: "turn_start",
+                        text: "Now check the auth middleware.",
+                        attachments: [],
+                        createdBy: "user",
+                        creationSource: "web",
+                        startedAt: now,
+                        completedAt: now,
+                        updatedAt: now,
+                      },
+                    ],
+                    attempts: [],
+                    nodes: [],
+                    providerThreads: [],
+                    providerTurns: [],
+                    plans: [],
+                    subagents: [],
+                    runtimeRequests: [],
+                    checkpoints: [],
+                    contextHandoffs: [],
+                    contextTransfers: [],
+                    queuedRuns: [],
+                    userQuestions: [],
+                    pullRequests: [],
+                    issues: [],
+                  } as never),
+              }),
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
+
 it.effect("t3_queue lists, reads, edits, reorders, and cancels on_next_turn messages", () => {
   const dispatched: Array<unknown> = [];
   const nextTurnMessages = [

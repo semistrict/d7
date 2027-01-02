@@ -11,6 +11,7 @@ import {
 import {
   MAX_TOOL_OUTPUT_IMAGES,
   readToolOutputImage,
+  REPLY_TO_MESSAGE_TOOL_NAME,
   SEND_TO_USER_TOOL_NAME,
   sentMessageFromToolItem,
   type ToolOutputImage,
@@ -249,6 +250,14 @@ export function openCodeCodeModeSentMessages(
   mcpServerName: string,
 ): ReadonlyArray<{ readonly index: number; readonly input: Record<string, unknown> }> {
   return openCodeCodeModeToolCalls(completedMetadata, mcpServerName, SEND_TO_USER_TOOL_NAME);
+}
+
+/** Code Mode reports nested calls with their input but no result, so message replies are found by input. */
+export function openCodeCodeModeMessageReplies(
+  completedMetadata: unknown,
+  mcpServerName: string,
+): ReadonlyArray<{ readonly index: number; readonly input: Record<string, unknown> }> {
+  return openCodeCodeModeToolCalls(completedMetadata, mcpServerName, REPLY_TO_MESSAGE_TOOL_NAME);
 }
 
 const MAX_JSON_STRING_UNWRAP_DEPTH = 4;

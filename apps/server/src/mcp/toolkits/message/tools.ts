@@ -1,10 +1,8 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  HTML_RENDER_LAYOUT_GUIDE,
   HTML_RENDER_MAX_HEIGHT,
   HTML_RENDER_MAX_TITLE_LENGTH,
   HTML_RENDER_MIN_HEIGHT,
-  HTML_RENDER_THEME_GUIDE,
 } from "@t3tools/shared/htmlRender";
 import {
   REPLY_TO_MESSAGE_TOOL_NAME,
@@ -67,7 +65,8 @@ const ReplyHtmlInput = Schema.Struct({
 // Affects only the caller's thread, so read-only sandboxes and plan mode may use it.
 // `html.path` still checks runtimeMode === "full-access" via resolveHtmlPageSource.
 const ReplyToMessageTool = Tool.make(REPLY_TO_MESSAGE_TOOL_NAME, {
-  description: `Reply directly to a user's message in this thread as an iMessage-style inline reply quoting their original question. Use this when the user steers a question or comment while you are working and you will continue working afterward, so your answer is visibly attached to their question instead of getting lost in tool output. Pass Markdown (\`message\`), a self-contained HTML page (\`html\`, preview with \`html_preview\` first; ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}), or both. Don't repeat the answer in your final reply, and don't use this for ordinary turn-ending answers or routine progress notes.`,
+  description:
+    "Reply directly to a user's message in this thread as an iMessage-style inline reply quoting their original question. Use this when the user steers a question while you continue working so your answer stays visibly attached to their message. Pass Markdown (`message`), a self-contained HTML page (`html`, preview with `html_preview` first; theme and layout rules are in `html_render`), or both. Don't repeat it in your final reply.",
   parameters: Schema.Struct({
     messageId: Schema.optional(Schema.String).annotate({
       description:

@@ -78,14 +78,6 @@ function resolveTargetUserMessage(input: {
     }
   }
 
-  const latestSteer = orderedItems.findLast(
-    (item) => isSteerIntent(item.inputIntent) && isHumanUserMessage(item),
-  );
-  if (latestSteer !== undefined) {
-    const resolved = byId.get(latestSteer.messageId);
-    if (resolved !== undefined) return resolved;
-  }
-
   const latestHumanItem = orderedItems.findLast((item) => isHumanUserMessage(item));
   if (latestHumanItem !== undefined) {
     const resolved = byId.get(latestHumanItem.messageId);

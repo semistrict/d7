@@ -184,19 +184,30 @@ function LinkedThreadEntry(props: {
     );
   }
   if (entry.type === "message-reply") {
+    const { replyTo, text, htmlRender } = entry.reply;
     return (
       <View className="gap-1.5">
         <View className="max-w-[88%] self-start rounded-2xl rounded-bl-md border border-border/70 bg-user-bubble/70 px-3 py-1.5">
           <Text numberOfLines={3} className="text-xs text-user-bubble-foreground/80">
-            {entry.reply.replyTo.text || m(msg("Attachment"))}
+            {replyTo.text || m(msg("Attachment"))}
           </Text>
         </View>
-        {entry.reply.text ? (
-          <View className="rounded-2xl border border-border bg-card px-3 py-2">
-            <SelectableMarkdownText
-              markdown={markdownWithCodexArtifactTemplateNames(entry.reply.text, m)}
-              textStyle={styles.nativeTextStyle}
-            />
+        {text || htmlRender ? (
+          <View className="gap-2 rounded-2xl border border-border bg-card px-3 py-2">
+            {text ? (
+              <SelectableMarkdownText
+                markdown={markdownWithCodexArtifactTemplateNames(text, m)}
+                textStyle={styles.nativeTextStyle}
+              />
+            ) : null}
+            {htmlRender ? (
+              <View className="flex-row items-center justify-between gap-2 rounded-xl border border-border/70 bg-background px-2.5 py-2">
+                <Text numberOfLines={1} className="flex-1 text-xs font-medium text-foreground">
+                  {htmlRender.title}
+                </Text>
+                <Text className="text-[10px] font-medium text-foreground-secondary">HTML</Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
