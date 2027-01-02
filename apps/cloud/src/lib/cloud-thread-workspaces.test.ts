@@ -116,6 +116,23 @@ describe("CloudThreadWorkspaces", () => {
     expect(t.workspaces.has(one)).toBe(false);
   });
 
+  it("keeps the machine of a deleted thread if it has work that is nowhere else", async () => {
+    const t = setUp((_cmd, args) =>
+      args[1]?.includes("find_work") ? { stdout: "?? a.txt\n" } : undefined,
+    );
+    const one = t.addThread("one");
+    await t.workspaces.open(one);
+    t.abandon("one");
+    for (let sweep = 0; sweep < 2; sweep++) {
+      t.workspaces.prepareSpare();
+      await t.settle();
+    }
+    expect(t.workspaces.has(one)).toBe(true);
+    expect(t.commandsOf("find_work")).toHaveLength(1);
+    await t.workspaces.unlink();
+    expect(t.machines.size).toBe(0);
+  });
+
   it("destroys the root after its forks, and those that it could not destroy later", async () => {
     const t = setUp();
     const one = t.addThread("one");
@@ -123,11 +140,12 @@ describe("CloudThreadWorkspaces", () => {
     await t.settle();
     t.connect(false);
     await t.workspaces.unlink();
-    expect(t.destroyed.at(-1)).toBe("root");
+    expect(t.destroyed).not.toContain("root");
     expect(await t.workspaces.destroyDeleted()).toBe(false);
     t.connect(true);
     expect(await t.workspaces.destroyDeleted()).toBe(true);
-    expect([...t.machines.keys()]).toEqual(["root"]);
+    expect(t.destroyed.at(-1)).toBe("root");
+    expect(t.machines.size).toBe(0);
     await expect(t.workspaces.open(one)).rejects.toThrow("deleted");
   });
 
@@ -172,6 +190,30 @@ describe("CloudThreadWorkspaces", () => {
       ["main", "main", ""],
       ["main", "feature", "main"],
     ]);
+  });
+
+  it("gives a thread the spare from before until the new one has loaded the project", async () => {
+    let finish = () => {};
+    const loaded = new Promise<void>((resolve) => (finish = resolve));
+    let loads = 0;
+    const t = setUp(async (_cmd, args) => {
+      if (args[1]?.includes("ls-tree")) {
+        if (++loads === 2) await loaded;
+        return { stdout: `${OLD}\n` };
+      }
+      return args[1]?.includes("git reset") ? { stdout: `${NEW}\n` } : {};
+    });
+    t.workspaces.prepareSpare();
+    await t.settle();
+    const [[before]] = t.forks() as [[string, unknown]];
+    t.push();
+    await t.workspaces.refresh();
+    await vi.waitFor(() => expect(loads).toBe(2));
+    const one = t.addThread("one");
+    await t.workspaces.writeFile(`${one}/a.txt`, btoa("one"));
+    expect(t.machines.get(before)!.files.has(`${one}/a.txt`)).toBe(true);
+    finish();
+    await t.settle();
   });
 
   it("checks a project out again in each thread whose fork may have work in it", async () => {

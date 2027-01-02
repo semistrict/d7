@@ -695,15 +695,10 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     }
 
     for (const cellId of this.env.WORKSPACE_DISK ? cellIds : []) {
-      await deleteR2Prefix(this.env.WORKSPACE_DISK!, cladefsCellPrefix(cellId)).catch((err) => {
-        console.warn(
-          "[dockyard7-vm] Failed to delete CladeFS cell objects on destroy:",
-          err instanceof Error ? err.message : String(err),
-        );
-      });
+      await deleteR2Prefix(this.env.WORKSPACE_DISK!, cladefsCellPrefix(cellId));
     }
 
-    // With the disk, its swap and its identity. The next machine here starts with a blank disk.
+    // Last, for if the above fails, it takes the ids to try again. With the disk, its swap and its identity. The next machine here starts with a blank disk.
     await this.ctx.storage.deleteAll();
   }
 }

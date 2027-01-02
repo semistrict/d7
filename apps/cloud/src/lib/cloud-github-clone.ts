@@ -635,9 +635,10 @@ cd -- "$1"
 find .git -name '*.lock' -type f -mmin +60 -delete
 refuse() { echo "The checkout has work in it that is not on GitHub: $PWD" >&2; exit 1; }
 at() { echo "$(git symbolic-ref HEAD) $(git rev-parse HEAD)"; }
-changes=$(git status --porcelain)
-before="refs/heads/$2 $(git rev-parse "refs/remotes/origin/$2")"
-[ -z "$changes" ] && [ "$(at)" = "$before" ] || refuse
+changes=$(git status --porcelain --untracked-files=normal)
+commits=$(git rev-list --max-count=1 HEAD --not --remotes)
+before=$(at)
+[ -z "$changes$commits" ] && [ "\${before% *}" = "refs/heads/$2" ] || refuse
 git fetch --quiet origin "$2"
 [ "$(at)" = "$before" ] || refuse
 git reset --quiet --keep "refs/remotes/origin/$2"
@@ -665,14 +666,19 @@ export async function updateRootCheckout(
   setCloudProjectHead(sql, repo.project_id, updated.stdout.trim());
 }
 
+// Prints something if the checkout $1 has what no remote has. Git's settings can hide files from it.
+const FIND_WORK = `find_work() (
+  set -e
+  cd -- "$1"
+  git status --porcelain --untracked-files=normal $2
+  git rev-list --max-count=1 HEAD --branches --not --remotes
+  git for-each-ref refs/stash
+)`;
+
 const REMOVE_ROOT_CHECKOUT = `set -e
-cd -- "$1"
-changes=$(git status --porcelain --ignored)
-commits=$(git rev-list --max-count=1 HEAD --branches --not --remotes)
-stash=$(git for-each-ref refs/stash)
-[ -z "$changes$commits$stash" ] || exit 0
-cd /
-rm -rf -- "$1"`;
+${FIND_WORK}
+work=$(find_work "$1" --ignored)
+[ -n "$work" ] || rm -rf -- "$1"`;
 
 /** Removes the root machine's checkout, unless anything in it is not on GitHub. */
 export async function removeRootCheckout(
@@ -684,9 +690,21 @@ export async function removeRootCheckout(
   });
 }
 
+const WORK_IN_WORKTREES = `set -e
+${FIND_WORK}
+for checkout in "$1"/*/*/; do find_work "$checkout"; done`;
+
+/** Whether the guest has work in a worktree below `path` that is not on GitHub. So if git can't tell. */
+export async function hasWorkInWorktrees(vm: DoAgentToolExec, path: string): Promise<boolean> {
+  const { exitCode, stdout } = await vm.exec("/bin/bash", ["-c", WORK_IN_WORKTREES, "work", path], {
+    timeout: CLONE_TIMEOUT_MS,
+  });
+  return exitCode !== 0 || stdout !== "";
+}
+
 const WARM_CHECKOUT = `set -e
 cd -- "$1"
-changes=$(git --no-optional-locks status --porcelain)
+changes=$(git --no-optional-locks status --porcelain --untracked-files=normal)
 git ls-tree -r HEAD >/dev/null
 locks=$(find .git -name '*.lock' -type f)
 [ -n "$changes$locks" ] || [ "$(git symbolic-ref HEAD)" != "refs/heads/$2" ] || git rev-parse HEAD`;

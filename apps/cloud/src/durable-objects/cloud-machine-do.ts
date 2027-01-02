@@ -218,7 +218,7 @@ const USER_QUESTION_WAIT_MS = 20_000;
 /** For a command the user runs with `!`. */
 const SHELL_COMMAND_TIMEOUT_MS = 10 * 60_000;
 const PROJECT_REFRESH_INTERVAL_MS = 24 * 60 * 60_000;
-/** The files of a deleted thread may be the only copy of its work, so they stay for a while. */
+/** How long the files of a deleted thread stay. Those with work that is nowhere else stay longer. */
 const DELETED_WORKTREE_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const DESTROY_RETRY_MS = 10 * 60_000;
 
@@ -562,13 +562,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     await this.#syncNextAlarm(options);
   }
 
-  /** Projects are refreshed every day, and whenever a thread starts in one. */
+  /** Every day, next to what threads do when they start. Also cleans up after deleted ones. */
   async #scheduleProjectRefresh(): Promise<void> {
     const scheduled = this.#sql
       .exec("SELECT 1 FROM d7_cloud_do_alarm_sources WHERE source = 'projects'")
       .toArray();
-    if (scheduled.length > 0 || !this.#workspaces) return;
-    if (listCloudProjectRepos(this.#sql).length === 0) return;
+    if (scheduled.length > 0 || !this.#workspaces?.needsMaintenance) return;
     await this.#setAlarmSource("projects", Date.now() + PROJECT_REFRESH_INTERVAL_MS);
   }
 
@@ -794,7 +793,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       sql: this.#sql,
       env: this.env,
       machines: this.env.LINUX_VM_DO,
-      rootName: this.ctx.id.toString(),
+      rootName: this.#readMeta("root_machine") ?? this.ctx.id.toString(),
       owner: () => {
         const owner = this.#machine?.owner;
         if (!owner) throw new Error("The machine was unlinked.");
@@ -1592,7 +1591,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       await oldRuntime.dispose().catch(() => {});
     }
     await this.#workspaces?.unlink();
-    this.#workspaces = this.#makeWorkspaces();
 
     this.ctx.storage.transactionSync(() => {
       const tables = this.ctx.storage.sql
@@ -1620,7 +1618,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
         remaining = failed;
       }
+      this.#writeMeta("root_machine", `${this.ctx.id.toString()}/${crypto.randomUUID()}`);
     });
+    this.#workspaces = this.#makeWorkspaces();
     if (typeof this.ctx.storage.deleteAlarm === "function") {
       await this.ctx.storage.deleteAlarm();
     }
@@ -2515,7 +2515,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         .toArray().length > 0;
     if (refreshDue) await this.#scheduleProjectRefresh();
     await this.#syncNextAlarm();
-    if (refreshDue) await this.#workspaces?.refresh();
+    if (refreshDue) {
+      await this.#workspaces?.refresh();
+      this.#workspaces?.prepareSpare();
+    }
   }
 
   async #notifyDelegatedTaskLifecycle(event: DoWsRpcThreadLifecycleEvent): Promise<void> {

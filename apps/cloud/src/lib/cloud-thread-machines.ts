@@ -11,7 +11,8 @@ export const CLOUD_THREAD_MACHINES_MIGRATION = {
       state TEXT NOT NULL,
       root_heads TEXT,
       heads TEXT NOT NULL DEFAULT '{}',
-      base_ref TEXT
+      base_ref TEXT,
+      has_work INTEGER NOT NULL DEFAULT 0
     )`,
     // The commit that the root's checkout was last brought to. Null while that is not known.
     "ALTER TABLE d7_cloud_do_project_repos ADD COLUMN head TEXT",
@@ -53,21 +54,27 @@ export class CloudThreadMachines {
   readonly #machines: LinuxVmDoNamespace;
   readonly #rootName: string;
   readonly #isAbandoned: (threadId: string) => boolean;
+  readonly #hasWork: (machine: LinuxVmDoStub) => Promise<boolean>;
   /** What is being done to a machine, for whoever else needs it done. */
   readonly #starting = new Map<string, Promise<void>>();
   readonly #opening = new Map<string, Promise<void>>();
 
-  /** `isAbandoned` tells whether nobody can want the files of a thread back. */
+  /**
+   * The machine of a thread that `isAbandoned` is destroyed, unless it `hasWork` that is nowhere else.
+   * That one stays until all are destroyed.
+   */
   constructor(
     sql: DoSqlStorage,
     machines: LinuxVmDoNamespace,
     rootName: string,
     isAbandoned: (threadId: string) => boolean,
+    hasWork: (machine: LinuxVmDoStub) => Promise<boolean>,
   ) {
     this.#sql = sql;
     this.#machines = machines;
     this.#rootName = rootName;
     this.#isAbandoned = isAbandoned;
+    this.#hasWork = hasWork;
   }
 
   get root(): LinuxVmDoStub {
@@ -85,10 +92,20 @@ export class CloudThreadMachines {
     return this.#rowOf(threadId) !== undefined;
   }
 
-  /** Gives the thread a machine, if it has none. At once, so that no two threads get the same one. */
-  assign(threadId: string, baseRef: string | null = null): void {
+  /** Whether there are machines that `destroyDeleted` may have to destroy, now or later. */
+  get needsCleaning(): boolean {
+    return this.#select("state = 'deleted' OR has_work = 0").length > 0;
+  }
+
+  /**
+   * Gives the thread a machine, if it has none. At once, so that no two threads get the same one. Best
+   * is one that has loaded the project, even if that is not the newest one.
+   */
+  assign(threadId: string, projectId: string, baseRef: string | null = null): void {
     if (this.has(threadId)) return;
-    const { machine } = this.#spares()[0] ?? this.#insert();
+    const spares = this.#spares();
+    const { machine } =
+      spares.find(({ heads }) => projectId in JSON.parse(heads)) ?? spares[0] ?? this.#insert();
     this.#sql.exec(
       "UPDATE d7_cloud_do_thread_machines SET thread_id = ?, base_ref = ? WHERE machine = ?",
       threadId,
@@ -100,9 +117,10 @@ export class CloudThreadMachines {
   /** The thread's machine. A new one is open once `prepare` has put the thread's project in place. */
   async open(
     threadId: string,
+    projectId: string,
     prepare: (machine: LinuxVmDoStub, start: ThreadMachineStart) => Promise<void>,
   ): Promise<LinuxVmDoStub> {
-    this.assign(threadId);
+    this.assign(threadId, projectId);
     const { machine, state } = this.#rowOf(threadId)!;
     const stub = this.#stub(machine);
     if (state !== "open") {
@@ -124,36 +142,42 @@ export class CloudThreadMachines {
   }
 
   /**
-   * Has a machine with the root's files started for the next new thread. Until it has, which a large
-   * change to the root can delay by minutes, threads get the one with the files from before. Then
-   * `warm` has it load each project, for as long as it is a spare one, and returns the project's head.
+   * Has a machine with the root's files started for the next new thread, and has `warm` load each
+   * project there, which returns the project's head. Until all that is done, which a large change to
+   * the root can delay by minutes, there also is the one with the files from before.
    */
   async prepareSpare<T extends { readonly project_id: string }>(
-    projects: Iterable<T>,
+    projects: ReadonlyArray<T>,
     warm: (machine: LinuxVmDoStub, project: T) => Promise<string | null>,
   ): Promise<void> {
+    if (projects.length === 0) return this.#deleteSparesExcept("");
     const rootHeads = this.#rootHeads();
     const { machine } =
       this.#spares().find((it) => it.root_heads === null || it.root_heads === rootHeads) ??
       this.#insert();
     await this.#start(machine);
     await this.#stub(machine).exec("true"); // It may have stopped since.
-    this.#sql.exec(
-      "UPDATE d7_cloud_do_thread_machines SET state = 'deleted' WHERE thread_id IS NULL AND machine <> ?",
-      machine,
-    );
     const readSpare = () => this.#spares().find((spare) => spare.machine === machine);
     for (const project of projects) {
       if (!readSpare()) return;
       const head = await warm(this.#stub(machine), project);
       const spare = readSpare();
-      if (!spare || head === null) continue;
+      if (!spare) return;
+      if (head === null) continue;
       this.#sql.exec(
         "UPDATE d7_cloud_do_thread_machines SET heads = ? WHERE machine = ?",
         JSON.stringify({ ...JSON.parse(spare.heads), [project.project_id]: head }),
         machine,
       );
     }
+    this.#deleteSparesExcept(machine);
+  }
+
+  #deleteSparesExcept(machine: string): void {
+    this.#sql.exec(
+      "UPDATE d7_cloud_do_thread_machines SET state = 'deleted' WHERE thread_id IS NULL AND machine <> ?",
+      machine,
+    );
   }
 
   /** At once. `destroyDeleted` destroys it. */
@@ -164,11 +188,14 @@ export class CloudThreadMachines {
     );
   }
 
-  /** Destroys the root too, last, for the others read parts of its disk. */
+  /** Destroys the root too. Its name can't be used again, for `destroyDeleted` may have to go on. */
   async destroyAll(): Promise<void> {
     this.#sql.exec("UPDATE d7_cloud_do_thread_machines SET state = 'deleted', thread_id = NULL");
+    this.#sql.exec(
+      "INSERT OR REPLACE INTO d7_cloud_do_thread_machines (machine, state) VALUES (?, 'deleted')",
+      this.#rootName,
+    );
     await this.destroyDeleted();
-    await this.root.destroy().catch(() => {});
   }
 
   #start(machine: string): Promise<void> {
@@ -206,16 +233,40 @@ export class CloudThreadMachines {
 
   /** Also those of abandoned threads. False if one could not be destroyed, and has to be later. */
   async destroyDeleted(): Promise<boolean> {
-    for (const { thread_id: threadId } of this.#select("thread_id IS NOT NULL")) {
-      if (this.#isAbandoned(threadId!)) this.delete(threadId!);
+    for (const row of this.#select("thread_id IS NOT NULL AND has_work = 0")) {
+      if (this.#isAbandoned(row.thread_id!)) await this.#deleteAbandoned(row).catch(() => {});
     }
-    await Promise.allSettled(
-      this.#select("state = 'deleted'").map(async ({ machine }) => {
-        await this.#stub(machine).destroy();
-        this.#sql.exec("DELETE FROM d7_cloud_do_thread_machines WHERE machine = ?", machine);
-      }),
-    );
-    return this.#select("state = 'deleted'").length === 0;
+    const failed = new Set<string>();
+    for (;;) {
+      const deleted = this.#select("state = 'deleted'").map(({ machine }) => machine);
+      // Forks read parts of the root's disk, so it goes after all of them, which have its name first.
+      const next = deleted.filter(
+        (machine) =>
+          !failed.has(machine) && !deleted.some((other) => other.startsWith(`${machine}/`)),
+      );
+      if (next.length === 0) return deleted.length === 0;
+      await Promise.all(
+        next.map(async (machine) => {
+          try {
+            await this.#stub(machine).destroy();
+            this.#sql.exec("DELETE FROM d7_cloud_do_thread_machines WHERE machine = ?", machine);
+          } catch {
+            failed.add(machine);
+          }
+        }),
+      );
+    }
+  }
+
+  async #deleteAbandoned({ machine, thread_id: threadId, state }: MachineRow): Promise<void> {
+    if (state === "open" && (await this.#hasWork(this.#stub(machine)))) {
+      this.#sql.exec(
+        "UPDATE d7_cloud_do_thread_machines SET has_work = 1 WHERE machine = ?",
+        machine,
+      );
+    } else {
+      this.delete(threadId!);
+    }
   }
 
   #rootHeads(): string {

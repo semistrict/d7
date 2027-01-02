@@ -5,6 +5,7 @@ import type { AppEnv, LinuxVmDoNamespace, LinuxVmDoStub } from "../env.ts";
 import {
   CLOUD_WORKSPACE_BASE_DIR,
   createWorktree,
+  hasWorkInWorktrees,
   listCloudProjectRepos,
   normalizeCloudCloneDestinationPath,
   readCloudProjectRepoByProjectId,
@@ -57,7 +58,7 @@ interface CloudThreadWorkspacesDeps {
   readonly worktreeOf: (
     threadId: string,
   ) => { readonly repo: CloudProjectRepoRow; readonly branch: string | null } | null;
-  /** Whether nobody can want the files of the thread's worktree back. */
+  /** Whether all threads in the worktree were deleted long ago. */
   readonly isAbandoned: (threadId: string) => boolean;
   readonly background: (work: Promise<unknown>) => void;
 }
@@ -81,6 +82,7 @@ export class CloudThreadWorkspaces {
       deps.machines,
       deps.rootName,
       deps.isAbandoned,
+      (machine) => hasWorkInWorktrees(deps.exec(machine), WORKTREES_DIR),
     );
   }
 
@@ -90,8 +92,10 @@ export class CloudThreadWorkspaces {
 
   /** Starts on a worktree for a thread without work, so that its first command waits less. */
   createWorktree(threadId: string, baseRef: string | null): void {
+    const repo = this.#deps.worktreeOf(threadId)?.repo;
+    if (!repo) return;
     this.#machines.delete(threadId);
-    this.#machines.assign(threadId, baseRef);
+    this.#machines.assign(threadId, repo.project_id, baseRef);
     this.#deps.background(this.#openWorktree(threadId).catch(() => {})); // Its first turn tries again.
   }
 
@@ -139,6 +143,11 @@ export class CloudThreadWorkspaces {
     }
   }
 
+  /** Whether `refresh` and `prepareSpare` may have something to do tomorrow. */
+  get needsMaintenance(): boolean {
+    return this.#machines.needsCleaning || listCloudProjectRepos(this.#deps.sql).length > 0;
+  }
+
   /** One change at a time. New worktrees get the projects as they are after it. */
   async changeRoot<T>(change: (vm: DoAgentToolExec) => Promise<T>): Promise<T> {
     const changed = this.#rootChanges.then(() => {
@@ -170,12 +179,9 @@ export class CloudThreadWorkspaces {
       .then(async () => {
         this.#spareRequested = false;
         if (this.#unlinked) return;
-        const repos = listCloudProjectRepos(this.#deps.sql);
-        if (repos.length > 0) {
-          await this.#machines.prepareSpare(repos, (machine, repo) =>
-            warmCheckout(this.#deps.exec(machine), repo),
-          );
-        }
+        await this.#machines.prepareSpare(listCloudProjectRepos(this.#deps.sql), (machine, repo) =>
+          warmCheckout(this.#deps.exec(machine), repo),
+        );
         await this.destroyDeleted();
       })
       .catch((error) => console.warn(`[cloud-thread-workspaces] ${String(error)}`));
@@ -197,7 +203,7 @@ export class CloudThreadWorkspaces {
     const worktree = this.#deps.worktreeOf(threadId);
     if (this.#unlinked || !worktree) throw new Error("This worktree was deleted.");
     const { repo, branch } = worktree;
-    return this.#machines.open(threadId, async (machine, { heads, baseRef }) => {
+    return this.#machines.open(threadId, repo.project_id, async (machine, { heads, baseRef }) => {
       const head = heads[repo.project_id] ?? null;
       const wasOld = await createWorktree({
         ...this.#checkout(this.#deps.exec(machine), repo),

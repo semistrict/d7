@@ -2692,6 +2692,7 @@ describe("CloudMachineDO", () => {
             await opts?.githubToken?.("semistrict/other"),
           );
         }
+        if (args[1]?.includes("find_work")) return { stdout: "" };
         return { stdout: `linux-vm-do:${cmd} ${args.join(" ")}` };
       },
     });
@@ -2924,7 +2925,7 @@ describe("CloudMachineDO", () => {
         contents: "joined",
       });
       await deleteThread((joined!.value as { threadId: string }).threadId);
-      // It can be the only copy of the thread's work, so it stays for a week.
+      // It goes after a week, for nothing in it is the thread's only copy.
       const isThere = () => vms.machines.has(runs.at(-1)!.machine);
       expect(isThere()).toBe(true);
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 24 * 60 * 60_000);
