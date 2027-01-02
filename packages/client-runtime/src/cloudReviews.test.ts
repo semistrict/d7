@@ -8,10 +8,13 @@ import {
   canonicalReviewRepoFromHostAndSlug,
   cloudFindingAvailableActions,
   cloudFindingFeedbackActionLabel,
+  cloudFindingIsDeviation,
+  cloudFindingKindLabel,
   cloudReviewCommitRange,
   cloudReviewCountsSummary,
   cloudReviewMatchesPullRequest,
   cloudReviewMatchesThread,
+  cloudReviewTotalFindings,
   cloudReviewTriageSummary,
   defaultReviewerToModelSelection,
   formatCloudFindingFeedbackPrompt,
@@ -20,6 +23,7 @@ import {
   matchCloudReviewToSubagent,
   mergeCloudReviews,
   modelSelectionToDefaultReviewer,
+  partitionCloudFindings,
   resolveCloudFindingFeedbackEligibility,
   resolveCloudReviewTargetThreadId,
   sortCloudFindings,
@@ -88,6 +92,61 @@ describe("cloudReviews", () => {
     expect(formatCloudReviewLocation({ path: "crates/vmm/cluster.rs", startLine: 10 })).toBe(
       "crates/vmm/cluster.rs:10",
     );
+  });
+
+  it("partitions deviation findings separately and includes them in counts summary", () => {
+    const review = makeReview({
+      counts: {
+        important: 1,
+        preExisting: 0,
+        nits: 0,
+        deviations: 2,
+        open: 3,
+        accepted: 0,
+        responses: 0,
+      },
+    });
+    expect(cloudReviewTotalFindings(review)).toBe(3);
+    expect(cloudReviewCountsSummary(review)).toBe("1 important · 2 deviations");
+
+    const singular = makeReview({
+      counts: {
+        important: 0,
+        preExisting: 0,
+        nits: 0,
+        deviations: 1,
+        open: 1,
+        accepted: 0,
+        responses: 0,
+      },
+    });
+    expect(cloudReviewCountsSummary(singular)).toBe("1 deviation");
+
+    const { codeFindings, deviationFindings } = partitionCloudFindings([
+      { id: 1, title: "Code bug", severity: "important", decision: "open", locations: [] },
+      {
+        id: 2,
+        kind: "deviation",
+        title: "Edited unrequested file",
+        severity: "important",
+        decision: "open",
+        locations: [],
+      },
+      {
+        id: 3,
+        kind: "deviation",
+        title: "Added extra option",
+        severity: "nit",
+        decision: "fixed",
+        locations: [],
+      },
+    ]);
+    expect(codeFindings.map((f) => f.id)).toEqual([1]);
+    expect(deviationFindings.map((f) => f.id)).toEqual([2, 3]);
+    expect(cloudFindingIsDeviation(deviationFindings[0]!)).toBe(true);
+    expect(cloudFindingIsDeviation(codeFindings[0]!)).toBe(false);
+    expect(cloudFindingKindLabel("deviation")).toBe("Deviation");
+    expect(cloudFindingKindLabel("code")).toBe("Code");
   });
 
   it("sorts unresolved findings before resolved ones and important before nit", () => {

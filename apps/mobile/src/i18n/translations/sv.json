@@ -3912,6 +3912,8 @@
   "7854883064210044": ["PR #", { "i": 1, "v": "v" }],
   "785ab3baf50c6767": ["Återkalla den här sessionen på ", ["environment"], "?"],
   "786049ff32ad6d3f": "important",
+  "5893ea7ed495ef26": "avvikelse",
+  "5abee8f635bd58e6": "avvikelser",
   "7862e9408c2e2094": "Reläet avvisade miljöns anslutningsbegäran.",
   "7869c8cfc8bfe524": [["product"], "-sessionen är inte tillgänglig."],
   "786ba7fdc0d8c3cb": "Dubbeltryck för att öppna. Tryck och håll för snabbåtgärder.",
@@ -4567,8 +4569,14 @@
   ],
   "8cd74f9ea1fb9909": "I morse",
   "8cdd3205cb66be11": "Could not update review state.",
+  "f7f4e450f08c3d3d": "Avvikelser från användarens anvisningar",
+  "5026e2f54e1f7a88": "Kodfynd",
+  "c26a1e13bcb5dfc9": "Användarens anvisningar (avkortad)",
+  "98068bc5480d18dc": "Användarens anvisningar",
   "8cdd7f00d12998d9": "Går ut om ett ögonblick",
   "8ce1e5e9400aac65": "Nit",
+  "6cc8761ff1c56ae6": "Avvikelse",
+  "702837a99c7757f5": "Kod",
   "8cf08120081a2455": [
     [
       "term",

@@ -5,6 +5,8 @@ import {
   cloudFindingAvailableActions,
   cloudFindingDecisionLabel,
   cloudFindingFeedbackActionLabel,
+  cloudFindingIsDeviation,
+  cloudFindingKindLabel,
   cloudReviewCountsSummary,
   cloudReviewStateLabel,
   cloudReviewTriageSummary,
@@ -14,9 +16,9 @@ import {
   formatCloudReviewLocation,
   matchCloudReviewToSubagent,
   modelSelectionToDefaultReviewer,
+  partitionCloudFindings,
   resolveCloudFindingFeedbackEligibility,
   resolveCloudReviewTargetThreadId,
-  sortCloudFindings,
   sortCloudReviews,
   type CloudFindingFeedbackAction,
 } from "@t3tools/client-runtime/cloud-reviews";
@@ -293,6 +295,9 @@ function NitroCloudFindingRow(props: {
     );
   };
 
+  const isDeviation = cloudFindingIsDeviation(props.finding);
+  const kindLabel = isDeviation ? cloudFindingKindLabel("deviation", m) : null;
+
   return (
     <View layout={{ gap: 4, paddingTop: 4 }}>
       <View
@@ -303,15 +308,35 @@ function NitroCloudFindingRow(props: {
           gap: 8,
         }}
       >
-        <Text
-          fontSize={12}
-          fontWeight="medium"
-          color={theme.foreground}
-          numberOfLines={2}
-          layout={{ flex: 1 }}
+        <View
+          layout={{
+            flex: 1,
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "baseline",
+            gap: 6,
+          }}
         >
-          {`F${props.finding.id} ${props.finding.title}`}
-        </Text>
+          {kindLabel ? (
+            <View
+              layout={{ paddingHorizontal: 5, paddingVertical: 1 }}
+              style={{ background: theme.subtle, cornerRadius: 4 }}
+            >
+              <Text fontSize={10} fontWeight="medium" color={theme.primary}>
+                {kindLabel}
+              </Text>
+            </View>
+          ) : null}
+          <Text
+            fontSize={12}
+            fontWeight="medium"
+            color={theme.foreground}
+            numberOfLines={2}
+            layout={{ flex: 1 }}
+          >
+            {`F${props.finding.id} ${props.finding.title}`}
+          </Text>
+        </View>
         <Text fontSize={11} color={theme.muted}>
           {cloudFindingDecisionLabel(props.finding.decision, m)}
         </Text>
@@ -513,6 +538,7 @@ export function NitroCloudReviewExpandableCard(props: {
   const m = useMessages();
   const findingFeedback = useNitroCloudFindingFeedback(props.environmentId, props.threadId ?? null);
   const [expanded, setExpanded] = useState(false);
+  const [showUserGuidance, setShowUserGuidance] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<CloudReviewSubmissionVerdict>("comment");
@@ -536,7 +562,7 @@ export function NitroCloudReviewExpandableCard(props: {
   const activeReview = detail ?? props.review;
   const countsSummary = cloudReviewCountsSummary(activeReview, m);
   const triageSummary = cloudReviewTriageSummary(activeReview, m);
-  const findings = sortCloudFindings(activeReview.findings);
+  const { codeFindings, deviationFindings } = partitionCloudFindings(activeReview.findings);
   const responses = detail?.responses ?? [];
   const walkthroughSteps = detail?.walkthrough?.steps ?? [];
 
@@ -760,18 +786,77 @@ export function NitroCloudReviewExpandableCard(props: {
             </Text>
           ) : null}
 
-          {findings.map((finding) => (
-            <NitroCloudFindingRow
-              key={`${activeReview.id}:${finding.id}`}
-              review={activeReview}
-              finding={finding}
-              canOperate={canOperate}
-              busy={busy}
-              onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
-              onReopen={(findingId) => void handleReopen(findingId)}
-              findingFeedback={findingFeedback}
-            />
-          ))}
+          {deviationFindings.length > 0 ? (
+            <View layout={{ gap: 4 }}>
+              <Text fontSize={11} fontWeight="medium" color={theme.primary}>
+                {m(msg("Deviations from user guidance"))}
+              </Text>
+              {deviationFindings.map((finding) => (
+                <NitroCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {codeFindings.length > 0 ? (
+            <View layout={{ gap: 4 }}>
+              {deviationFindings.length > 0 ? (
+                <Text fontSize={11} fontWeight="medium" color={theme.muted}>
+                  {m(msg("Code findings"))}
+                </Text>
+              ) : null}
+              {codeFindings.map((finding) => (
+                <NitroCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {detail?.userGuidance ? (
+            <View layout={{ gap: 4, paddingTop: 4 }}>
+              <Pressable
+                onPress={() => setShowUserGuidance((prev) => !prev)}
+                layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+              >
+                <Icon
+                  name={showUserGuidance ? "chevron.down" : "chevron.right"}
+                  size={10}
+                  color={theme.muted}
+                />
+                <Text fontSize={11} fontWeight="medium" color={theme.muted}>
+                  {detail.userGuidanceTruncated
+                    ? m(msg("User guidance (truncated)"))
+                    : m(msg("User guidance"))}
+                </Text>
+              </Pressable>
+              {showUserGuidance ? (
+                <View
+                  layout={{ paddingHorizontal: 8, paddingVertical: 6 }}
+                  style={{ background: theme.subtle, cornerRadius: 6 }}
+                >
+                  <Text fontSize={11} color={theme.muted}>
+                    {detail.userGuidance}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
 
           {walkthroughSteps.length > 0 ? (
             <View layout={{ gap: 4, paddingTop: 4 }}>

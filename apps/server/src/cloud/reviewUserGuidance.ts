@@ -1,0 +1,726 @@
+import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import type { UserQuestionRecord } from "@t3tools/contracts/userQuestion";
+import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { composerContextProviderTextForDisplay } from "@t3tools/shared/composerContextReferences";
+import {
+  getQuestionAnswerText,
+  parseAnsweredQuestionMessageId,
+  questionAnswerEntries,
+} from "@t3tools/shared/questionAnswers";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import { turnItemsSinceContextBoundary } from "../orchestration-v2/contextBoundary.ts";
+import { visibleConversationItems } from "../orchestration-v2/ContextHandoffService.ts";
+import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import type * as UserQuestions from "../questions/UserQuestions.ts";
+
+export const MAX_USER_GUIDANCE_BYTES = 32 * 1024;
+const MIN_ENTRY_BODY_BYTES = 512;
+const MAX_FORK_DEPTH = 8;
+
+const utf8Encoder = new TextEncoder();
+
+export function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
+
+/** Slices `text` to at most `maxBytes` UTF-8 bytes without splitting code points. */
+function sliceUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (utf8ByteLength(text) <= maxBytes) return text;
+
+  let bytes = 0;
+  let endIndex = 0;
+  for (const ch of text) {
+    const chBytes = utf8Encoder.encode(ch).byteLength;
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    endIndex += ch.length;
+  }
+
+  // Prefer cutting cleanly at a nearby newline or space in the last 10% of the slice.
+  const raw = text.slice(0, endIndex);
+  const softFloor = Math.floor(raw.length * 0.9);
+  const lastNewline = raw.lastIndexOf("\n");
+  if (lastNewline >= softFloor) {
+    return raw.slice(0, lastNewline);
+  }
+  const lastSpace = raw.lastIndexOf(" ");
+  if (lastSpace >= softFloor) {
+    return raw.slice(0, lastSpace);
+  }
+  return raw;
+}
+
+export type ReviewUserGuidanceEntryKind =
+  | "user_request"
+  | "user_message"
+  | "user_steer"
+  | "question_answer"
+  | "accepted_assumption"
+  | "dismissed_question"
+  | "unreviewed_assumption"
+  | "approval_feedback";
+
+export interface ReviewUserGuidanceEntry {
+  readonly kind: ReviewUserGuidanceEntryKind;
+  readonly label: string;
+  readonly body: string;
+  readonly threadId: string;
+  readonly itemId?: string | undefined;
+  readonly questionId?: string | undefined;
+  readonly timestampMs?: number | undefined;
+}
+
+export interface ReviewUserGuidanceResult {
+  readonly summary: string;
+  readonly truncated: boolean;
+}
+
+function formatEntryHeader(
+  index: number,
+  entry: ReviewUserGuidanceEntry,
+  primaryThreadId: string,
+): string {
+  const refs: Array<string> = [];
+  if (entry.threadId !== primaryThreadId) {
+    refs.push(`thread: ${entry.threadId}`);
+  }
+  if (entry.itemId) {
+    refs.push(`item: ${entry.itemId}`);
+  } else if (entry.questionId) {
+    refs.push(`question: ${entry.questionId}`);
+  }
+  const suffix = refs.length > 0 ? ` (${refs.join(", ")})` : "";
+  return `### ${index}. ${entry.label}${suffix}`;
+}
+
+function formatEntryTruncationTrailer(
+  entry: ReviewUserGuidanceEntry,
+  omittedBytes: number,
+): string {
+  if (entry.itemId) {
+    return `\n[... truncated ${omittedBytes} bytes; read full item with t3_thread_read({ threadId: "${entry.threadId}", view: "activity", itemId: "${entry.itemId}" })]`;
+  }
+  return `\n[... truncated ${omittedBytes} bytes; inspect thread "${entry.threadId}" with t3_thread_read({ threadId: "${entry.threadId}", view: "messages" })]`;
+}
+
+function formatTruncationBanner(input: {
+  readonly threadId: string;
+  readonly totalEntries: number;
+  readonly keptEntries: number;
+  readonly omittedEntries: number;
+  readonly clippedEntries: number;
+  readonly maxBytes: number;
+}): string {
+  const limitLabel =
+    input.maxBytes % 1024 === 0 ? `${input.maxBytes / 1024} KB` : `${input.maxBytes} bytes`;
+  const details: Array<string> = [];
+  if (input.omittedEntries > 0) {
+    details.push(
+      `showing ${input.keptEntries} of ${input.totalEntries} entries (${input.omittedEntries} middle ${input.omittedEntries === 1 ? "entry" : "entries"} omitted)`,
+    );
+  } else {
+    details.push(`all ${input.totalEntries} entries listed`);
+  }
+  if (input.clippedEntries > 0) {
+    details.push(
+      `${input.clippedEntries} included ${input.clippedEntries === 1 ? "entry was" : "entries were"} cut off`,
+    );
+  }
+  return `NOTE: This user guidance summary was truncated to fit the ${limitLabel} limit (${details.join("; ")}). Do not assume omitted or cut-off text was unimportant. Use \`t3_thread_read\` on thread \`${input.threadId}\` (e.g. \`t3_thread_read({ threadId: "${input.threadId}", view: "messages" })\` or \`view: "activity"\` with \`itemId\`/\`textOffset\`) to read the full user guidance whenever needed.`;
+}
+
+function formatOmissionMarker(input: {
+  readonly threadId: string;
+  readonly omittedCount: number;
+  readonly fromIndex: number;
+  readonly toIndex: number;
+}): string {
+  const range =
+    input.fromIndex === input.toIndex
+      ? `entry ${input.fromIndex}`
+      : `entries ${input.fromIndex}-${input.toIndex}`;
+  return `[... ${input.omittedCount} user guidance ${input.omittedCount === 1 ? "entry" : "entries"} omitted (${range}); inspect thread \`${input.threadId}\` with \`t3_thread_read\` ...]`;
+}
+
+/**
+ * Formats collected user guidance into a length-limited summary (default max 32 KB).
+ * Keeps short messages verbatim via water-filling and points to `t3_thread_read` if cut off.
+ */
+export function formatReviewUserGuidance(input: {
+  readonly threadId: string;
+  readonly entries: ReadonlyArray<ReviewUserGuidanceEntry>;
+  readonly maxBytes?: number | undefined;
+}): ReviewUserGuidanceResult | undefined {
+  const entries = input.entries.filter((entry) => entry.body.trim().length > 0);
+  if (entries.length === 0) return undefined;
+
+  const maxBytes = Math.max(256, input.maxBytes ?? MAX_USER_GUIDANCE_BYTES);
+  const threadLine = `Thread: ${input.threadId}`;
+
+  const fullBlocks = entries.map(
+    (entry, index) => `${formatEntryHeader(index + 1, entry, input.threadId)}\n${entry.body}`,
+  );
+  const fullSummary = `${threadLine}\n\n${fullBlocks.join("\n\n")}`;
+  if (utf8ByteLength(fullSummary) <= maxBytes) {
+    return { summary: fullSummary, truncated: false };
+  }
+
+  // Reserve space for the worst-case banner and omission marker before choosing kept entries.
+  const maxBannerBytes = utf8ByteLength(
+    formatTruncationBanner({
+      threadId: input.threadId,
+      totalEntries: entries.length,
+      keptEntries: entries.length,
+      omittedEntries: entries.length,
+      clippedEntries: entries.length,
+      maxBytes,
+    }),
+  );
+  const maxOmissionBytes =
+    entries.length > 2
+      ? utf8ByteLength(
+          formatOmissionMarker({
+            threadId: input.threadId,
+            omittedCount: entries.length,
+            fromIndex: 2,
+            toIndex: entries.length,
+          }),
+        ) + 2
+      : 0;
+  const fixedPrefixBytes = maxBannerBytes + 2 + utf8ByteLength(threadLine) + 2;
+
+  interface IndexedEntry {
+    readonly index: number; // 1-based position in `entries`
+    readonly entry: ReviewUserGuidanceEntry;
+    readonly header: string;
+    readonly headerBytes: number;
+    readonly bodyBytes: number;
+    readonly maxTrailerBytes: number;
+  }
+
+  const indexed: ReadonlyArray<IndexedEntry> = entries.map((entry, idx) => {
+    const header = formatEntryHeader(idx + 1, entry, input.threadId);
+    const bodyBytes = utf8ByteLength(entry.body);
+    return {
+      index: idx + 1,
+      entry,
+      header,
+      headerBytes: utf8ByteLength(header),
+      bodyBytes,
+      maxTrailerBytes: utf8ByteLength(formatEntryTruncationTrailer(entry, bodyBytes)),
+    };
+  });
+
+  const entryFloorBytes = (item: IndexedEntry) =>
+    item.headerBytes + 1 + Math.min(item.bodyBytes, MIN_ENTRY_BODY_BYTES + item.maxTrailerBytes);
+
+  // Decide which entries to keep: all if they fit at floor, else first + newest tail.
+  let kept: ReadonlyArray<IndexedEntry>;
+  const allFloorBytes =
+    fixedPrefixBytes +
+    indexed.reduce((sum, item) => sum + entryFloorBytes(item), 0) +
+    Math.max(0, indexed.length - 1) * 2;
+
+  if (allFloorBytes <= maxBytes) {
+    kept = indexed;
+  } else {
+    const selected: Array<IndexedEntry> = [indexed[0]!];
+    let used = fixedPrefixBytes + maxOmissionBytes + entryFloorBytes(indexed[0]!);
+    const tail: Array<IndexedEntry> = [];
+    for (let i = indexed.length - 1; i >= 1; i -= 1) {
+      const candidate = indexed[i]!;
+      const needed = 2 + entryFloorBytes(candidate);
+      if (used + needed > maxBytes) break;
+      tail.unshift(candidate);
+      used += needed;
+    }
+    kept = [...selected, ...tail];
+  }
+
+  const omittedCount = entries.length - kept.length;
+  const omissionMarker =
+    omittedCount > 0
+      ? formatOmissionMarker({
+          threadId: input.threadId,
+          omittedCount,
+          fromIndex: 2,
+          toIndex: kept.length > 1 ? kept[1]!.index - 1 : entries.length,
+        })
+      : null;
+
+  // Water-fill remaining body budget so short messages stay completely verbatim.
+  const blockCount = kept.length + (omissionMarker ? 1 : 0);
+  const overheadBytes =
+    fixedPrefixBytes +
+    (omissionMarker ? utf8ByteLength(omissionMarker) : 0) +
+    Math.max(0, blockCount - 1) * 2 +
+    kept.reduce((sum, item) => sum + item.headerBytes + 1, 0);
+
+  let remainingBudget = Math.max(0, maxBytes - overheadBytes);
+  const allocatedBodies = new Map<number, { readonly text: string; readonly clipped: boolean }>();
+  let unfixed: Array<IndexedEntry> = [...kept];
+
+  while (unfixed.length > 0) {
+    const share = Math.floor(remainingBudget / unfixed.length);
+    const fit = unfixed.filter((item) => item.bodyBytes <= share);
+    if (fit.length === 0) break;
+    for (const item of fit) {
+      allocatedBodies.set(item.index, { text: item.entry.body, clipped: false });
+      remainingBudget = Math.max(0, remainingBudget - item.bodyBytes);
+    }
+    unfixed = unfixed.filter((item) => item.bodyBytes > share);
+  }
+
+  let clippedCount = 0;
+  for (let i = 0; i < unfixed.length; i += 1) {
+    const item = unfixed[i]!;
+    const share = Math.floor(remainingBudget / (unfixed.length - i));
+    const textBudget = Math.max(0, share - item.maxTrailerBytes);
+    const prefix = sliceUtf8Bytes(item.entry.body, textBudget);
+    const omittedBytes = Math.max(1, item.bodyBytes - utf8ByteLength(prefix));
+    const trailer = formatEntryTruncationTrailer(item.entry, omittedBytes);
+    const combined =
+      textBudget > 0 && utf8ByteLength(prefix + trailer) <= share
+        ? prefix + trailer
+        : sliceUtf8Bytes(item.entry.body, share);
+    allocatedBodies.set(item.index, { text: combined, clipped: true });
+    remainingBudget = Math.max(0, remainingBudget - utf8ByteLength(combined));
+    clippedCount += 1;
+  }
+
+  const banner = formatTruncationBanner({
+    threadId: input.threadId,
+    totalEntries: entries.length,
+    keptEntries: kept.length,
+    omittedEntries: omittedCount,
+    clippedEntries: clippedCount,
+    maxBytes,
+  });
+
+  const blocks: Array<string> = [];
+  for (let i = 0; i < kept.length; i += 1) {
+    const item = kept[i]!;
+    const renderedBody = allocatedBodies.get(item.index)?.text ?? "";
+    blocks.push(`${item.header}\n${renderedBody}`);
+    if (i === 0 && omissionMarker !== null) {
+      blocks.push(omissionMarker);
+    }
+  }
+
+  let summary = `${banner}\n\n${threadLine}\n\n${blocks.join("\n\n")}`;
+  if (utf8ByteLength(summary) > maxBytes) {
+    summary = sliceUtf8Bytes(summary, maxBytes);
+  }
+  return { summary, truncated: true };
+}
+
+function formatQuestionSelectionList(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  record: Readonly<Record<string, unknown>>,
+  valueLabel: string,
+): string {
+  return questions
+    .map((question) => {
+      const answerText = getQuestionAnswerText(record[question.id], question).trim();
+      const heading = question.header
+        ? `**${question.header}**: ${question.question}`
+        : question.question;
+      return `${heading}\n- ${valueLabel}: ${answerText || "(none selected)"}`;
+    })
+    .join("\n\n");
+}
+
+function isDirectUserGuidanceMessage(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+): boolean {
+  return (
+    item.createdBy === "user" &&
+    item.scheduledTaskId === undefined &&
+    item.idleCompaction === undefined &&
+    item.senderThreadId === undefined &&
+    item.linkedSender === undefined &&
+    item.workflowScript !== true
+  );
+}
+
+function formatAttachmentsLine(
+  attachments: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>["attachments"],
+): string | null {
+  if (attachments.length === 0) return null;
+  const names = attachments.map((attachment) => {
+    const isPasted =
+      attachment.type === "file" &&
+      "source" in attachment &&
+      attachment.source?._tag === "pasted-text";
+    return isPasted ? `${attachment.name} (pasted text)` : attachment.name;
+  });
+  return `[Attachments: ${names.join(", ")}]`;
+}
+
+function formatApprovalFeedbackEntry(
+  request: OrchestrationV2RuntimeRequest,
+  threadId: string,
+): ReviewUserGuidanceEntry | null {
+  if (request.kind === "user_input") return null;
+  const feedback = request.feedback?.trim();
+  if (!feedback) return null;
+  const qualifier = [request.kind, request.decision].filter(Boolean).join(", ");
+  return {
+    kind: "approval_feedback",
+    label: `Approval feedback (${qualifier})`,
+    body: feedback,
+    threadId,
+    timestampMs: DateTime.toEpochMillis(request.resolvedAt ?? request.createdAt),
+  };
+}
+
+function formatUserQuestionRecordEntry(record: UserQuestionRecord): ReviewUserGuidanceEntry | null {
+  if (record.status === "answered" && record.answer !== null) {
+    const lines = formatQuestionSelectionList(
+      record.questions,
+      record.answer.answers,
+      record.answer.overturnedAssumption
+        ? "User's answer (overturned assumption)"
+        : "User's answer",
+    );
+    const assumptionNote =
+      record.answer.overturnedAssumption && record.assumption?.reasoning
+        ? `\n\n(Replaced earlier assumption: ${record.assumption.reasoning})`
+        : "";
+    return {
+      kind: "question_answer",
+      label: record.answer.overturnedAssumption
+        ? "Question answered (overturned assumption)"
+        : "Question answered",
+      body: `${lines}${assumptionNote}`,
+      threadId: record.threadId,
+      questionId: record.id,
+      timestampMs:
+        Date.parse(record.answer.answeredAt) || Date.parse(record.updatedAt) || undefined,
+    };
+  }
+  if (record.status === "accepted" && record.assumption !== null) {
+    const lines = formatQuestionSelectionList(
+      record.questions,
+      record.assumption.selections,
+      "Accepted assumption",
+    );
+    return {
+      kind: "accepted_assumption",
+      label: "User accepted assumption",
+      body: `${lines}\n\nReasoning: ${record.assumption.reasoning}`,
+      threadId: record.threadId,
+      questionId: record.id,
+      timestampMs:
+        (record.acceptedAt ? Date.parse(record.acceptedAt) : NaN) ||
+        Date.parse(record.updatedAt) ||
+        undefined,
+    };
+  }
+  if (record.status === "dismissed") {
+    const lines = record.questions
+      .map((question) =>
+        question.header ? `**${question.header}**: ${question.question}` : question.question,
+      )
+      .join("\n");
+    return {
+      kind: "dismissed_question",
+      label: "User dismissed question",
+      body: `${lines}\n- User dismissed this prompt without approving an option.`,
+      threadId: record.threadId,
+      questionId: record.id,
+      timestampMs:
+        (record.dismissedAt ? Date.parse(record.dismissedAt) : NaN) ||
+        Date.parse(record.updatedAt) ||
+        undefined,
+    };
+  }
+  if (record.status === "assumed" && record.assumption !== null) {
+    const lines = formatQuestionSelectionList(
+      record.questions,
+      record.assumption.selections,
+      "Unreviewed agent assumption (not yet confirmed by user)",
+    );
+    return {
+      kind: "unreviewed_assumption",
+      label: "Unreviewed agent assumption",
+      body: `${lines}\n\nReasoning: ${record.assumption.reasoning}`,
+      threadId: record.threadId,
+      questionId: record.id,
+      timestampMs:
+        Date.parse(record.assumption.recordedAt) || Date.parse(record.updatedAt) || undefined,
+    };
+  }
+  return null;
+}
+
+interface ThreadGuidanceSegment {
+  readonly threadId: ThreadId;
+  readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+}
+
+/**
+ * Collects a length-limited (<= 32 KB) summary of all ways the user guided `threadId`:
+ * direct user prompts and steers (including inherited fork history after the latest `/clear`),
+ * answered `ask_user_question` / `user_input_request` prompts, accepted/dismissed/unreviewed
+ * assumptions, and approval/plan feedback.
+ */
+export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectReviewUserGuidance")(
+  function* (input: {
+    readonly threadId: ThreadId;
+    readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
+    readonly userQuestions?: Option.Option<UserQuestions.UserQuestions["Service"]> | undefined;
+    readonly maxBytes?: number | undefined;
+  }) {
+    const segments: Array<ThreadGuidanceSegment> = [];
+    const visited = new Set<ThreadId>();
+    let currentThreadId: ThreadId | null = input.threadId;
+    let throughRunId: RunId | undefined;
+
+    if (typeof input.orchestrator.getThreadRecords !== "function") return undefined;
+
+    for (let depth = 0; depth < MAX_FORK_DEPTH && currentThreadId !== null; depth += 1) {
+      if (visited.has(currentThreadId)) break;
+      visited.add(currentThreadId);
+      const loaded: Pick<
+        OrchestrationV2ThreadProjection,
+        "thread" | "runs" | "attempts" | "turnItems" | "runtimeRequests"
+      > | null = yield* input.orchestrator
+        .getThreadRecords(currentThreadId, ["runs", "attempts", "turnItems", "runtimeRequests"], {
+          ...(throughRunId === undefined ? {} : { throughRunId }),
+          supersededAttemptsOnly: true,
+          turnItemTypes: ["user_message", "user_input_request"],
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (loaded === null) break;
+
+      const { boundary, turnItems: boundedItems } = turnItemsSinceContextBoundary({
+        runs: loaded.runs,
+        turnItems: loaded.turnItems,
+      });
+      const visibleItems = visibleConversationItems(
+        { runs: loaded.runs, attempts: loaded.attempts },
+        boundedItems,
+      ).toSorted((left, right) => left.ordinal - right.ordinal);
+
+      const visibleRunIds = new Set(
+        loaded.runs
+          .filter((run) => run.status !== "rolled_back" && run.ordinal >= boundary)
+          .map((run) => run.id),
+      );
+      const visibleNodes = new Set(
+        visibleItems.flatMap((item) =>
+          item.nodeId !== null && (item.runId === null || visibleRunIds.has(item.runId))
+            ? [item.nodeId]
+            : [],
+        ),
+      );
+      const relevantRuntimeRequests = loaded.runtimeRequests.filter((request) =>
+        boundary === 0 ? true : visibleNodes.has(request.nodeId),
+      );
+
+      segments.unshift({
+        threadId: currentThreadId,
+        items: visibleItems,
+        runtimeRequests: relevantRuntimeRequests,
+      });
+
+      const forkedFrom: OrchestrationV2ThreadProjection["thread"]["forkedFrom"] =
+        loaded.thread.forkedFrom;
+      if (boundary > 0 || forkedFrom?.type !== "run") break;
+      currentThreadId = forkedFrom.threadId;
+      throughRunId = forkedFrom.runId;
+    }
+
+    // Batch-resolve full text for any user_message whose turn-item body was deduplicated.
+    const messagesByThread = new Map<ThreadId, ReadonlyMap<MessageId, { readonly text: string }>>();
+    for (const segment of segments) {
+      const omittedIds = segment.items.flatMap((item) =>
+        item.type === "user_message" &&
+        isDirectUserGuidanceMessage(item) &&
+        item.textOmitted === true
+          ? [item.messageId]
+          : [],
+      );
+      if (omittedIds.length === 0 || typeof input.orchestrator.getMessagesById !== "function") {
+        continue;
+      }
+      const resolved = yield* input.orchestrator
+        .getMessagesById(segment.threadId, omittedIds)
+        .pipe(Effect.orElseSucceed(() => new Map()));
+      messagesByThread.set(segment.threadId, resolved);
+    }
+
+    const seenQuestionIds = new Set<string>();
+    const seenRequestIds = new Set<string>();
+    const entries: Array<ReviewUserGuidanceEntry> = [];
+    let sawFirstUserMessage = false;
+
+    for (const segment of segments) {
+      const resolvedMessages = messagesByThread.get(segment.threadId);
+      const segmentEntries: Array<{
+        readonly order: number;
+        readonly timestampMs: number;
+        readonly entry: ReviewUserGuidanceEntry;
+      }> = [];
+      let order = 0;
+
+      for (const item of segment.items) {
+        if (item.type === "user_message") {
+          if (!isDirectUserGuidanceMessage(item)) continue;
+          const rawText =
+            item.textOmitted === true
+              ? (resolvedMessages?.get(item.messageId)?.text ?? item.text)
+              : item.text;
+          const cleaned = composerContextProviderTextForDisplay(
+            expandAssistantCitationsForProvider(rawText),
+          ).trim();
+          const attachmentsLine = formatAttachmentsLine(item.attachments);
+          const body = [cleaned, attachmentsLine].filter(Boolean).join("\n\n").trim();
+          if (!body) continue;
+
+          const answeredMeta = parseAnsweredQuestionMessageId(item.messageId);
+          let kind: ReviewUserGuidanceEntryKind;
+          let label: string;
+          if (answeredMeta !== null) {
+            if (answeredMeta.kind === "async-answer") {
+              seenRequestIds.add(answeredMeta.requestId);
+            } else if (answeredMeta.questionId !== undefined) {
+              seenQuestionIds.add(answeredMeta.questionId);
+            }
+            kind = "question_answer";
+            label = "Question answered";
+          } else if (
+            item.inputIntent === "steer" ||
+            item.inputIntent === "promoted_queued_to_steer"
+          ) {
+            kind = "user_steer";
+            label = "User steer";
+          } else if (!sawFirstUserMessage) {
+            sawFirstUserMessage = true;
+            kind = "user_request";
+            label = "User request";
+          } else {
+            kind = "user_message";
+            label = "User follow-up";
+          }
+
+          const timestampMs = DateTime.toEpochMillis(item.updatedAt);
+          segmentEntries.push({
+            order: order++,
+            timestampMs,
+            entry: {
+              kind,
+              label,
+              body,
+              threadId: segment.threadId,
+              itemId: item.id,
+              timestampMs,
+            },
+          });
+          continue;
+        }
+
+        if (item.type === "user_input_request") {
+          if (item.questionAnswer === undefined || item.answeredBy !== undefined) continue;
+          if (seenRequestIds.has(item.requestId)) continue;
+          seenRequestIds.add(item.requestId);
+          const qaEntries = questionAnswerEntries(item.questionAnswer, item.questions);
+          const body = qaEntries
+            .map((qa) => {
+              const heading = qa.header
+                ? `**${qa.header}**: ${qa.question ?? qa.id}`
+                : (qa.question ?? qa.id);
+              const answerText = qa.noneSelected ? "(none selected)" : qa.text || "(no answer)";
+              return `${heading}\n- User's answer: ${answerText}`;
+            })
+            .join("\n\n")
+            .trim();
+          if (!body) continue;
+          const timestampMs = DateTime.toEpochMillis(item.updatedAt);
+          segmentEntries.push({
+            order: order++,
+            timestampMs,
+            entry: {
+              kind: "question_answer",
+              label: "Question answered",
+              body,
+              threadId: segment.threadId,
+              itemId: item.id,
+              timestampMs,
+            },
+          });
+        }
+      }
+
+      for (const request of segment.runtimeRequests) {
+        const entry = formatApprovalFeedbackEntry(request, segment.threadId);
+        if (entry === null) continue;
+        segmentEntries.push({
+          order: order++,
+          timestampMs: entry.timestampMs ?? 0,
+          entry,
+        });
+      }
+
+      segmentEntries.sort((left, right) =>
+        left.timestampMs !== right.timestampMs
+          ? left.timestampMs - right.timestampMs
+          : left.order - right.order,
+      );
+      for (const item of segmentEntries) {
+        entries.push(item.entry);
+      }
+    }
+
+    // Include sidebar UserQuestions records not already captured from timeline items
+    // (e.g. accepted assumptions, dismissed prompts, unreviewed assumptions).
+    if (input.userQuestions && Option.isSome(input.userQuestions)) {
+      const listed = yield* input.userQuestions.value
+        .list({ threadId: input.threadId, includeResolved: true })
+        .pipe(Effect.orElseSucceed(() => ({ questions: [] })));
+      const extra: Array<ReviewUserGuidanceEntry> = [];
+      for (const record of listed.questions) {
+        if (seenQuestionIds.has(record.id)) continue;
+        if (record.requestId !== null && seenRequestIds.has(record.requestId)) continue;
+        const entry = formatUserQuestionRecordEntry(record);
+        if (entry !== null) extra.push(entry);
+      }
+      if (extra.length > 0) {
+        extra.sort((left, right) => (left.timestampMs ?? 0) - (right.timestampMs ?? 0));
+        // Merge chronologically with timeline entries while preserving relative order on ties.
+        const merged = [
+          ...entries.map((entry, idx) => ({ entry, idx })),
+          ...extra.map((entry, idx) => ({ entry, idx: entries.length + idx })),
+        ].toSorted((left, right) => {
+          const lt = left.entry.timestampMs;
+          const rt = right.entry.timestampMs;
+          if (lt !== undefined && rt !== undefined && lt !== rt) return lt - rt;
+          return left.idx - right.idx;
+        });
+        return formatReviewUserGuidance({
+          threadId: input.threadId,
+          entries: merged.map((item) => item.entry),
+          maxBytes: input.maxBytes,
+        });
+      }
+    }
+
+    return formatReviewUserGuidance({
+      threadId: input.threadId,
+      entries,
+      maxBytes: input.maxBytes,
+    });
+  },
+);

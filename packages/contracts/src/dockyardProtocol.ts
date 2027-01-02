@@ -98,6 +98,13 @@ export const ThreadToolContext = Schema.Struct({
       head: Schema.optional(Schema.String),
     }),
   ),
+  /** Length-limited summary of how the user guided the thread, attached when requesting a review. */
+  userGuidance: Schema.optional(
+    Schema.Struct({
+      summary: Schema.String,
+      truncated: Schema.Boolean,
+    }),
+  ),
   /** The machine's own threads among those the call names. */
   threads: Schema.optional(
     Schema.Array(

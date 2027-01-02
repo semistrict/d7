@@ -13143,8 +13143,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             : loc.path,
         )
         .join(", ");
+      const findingKindLabel =
+        finding.kind === "deviation" ? `deviation, ${finding.severity}` : finding.severity;
       const bodyParts = [
-        `Deferred from D7 Review ${review.id} (${review.title}), finding F${finding.id} (${finding.severity}).`,
+        `Deferred from D7 Review ${review.id} (${review.title}), finding F${finding.id} (${findingKindLabel}).`,
         finding.summary ? `\n${finding.summary}` : "",
         finding.failureScenario ? `\nFailure scenario: ${finding.failureScenario}` : "",
         locText ? `\nLocations: ${locText}` : "",

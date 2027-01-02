@@ -1,5 +1,6 @@
 import type {
   CloudFindingDecision,
+  CloudFindingKind,
   CloudFindingQuickAction,
   CloudFindingSeverity,
   CloudReview,
@@ -103,6 +104,19 @@ export function cloudFindingSeverityLabel(
   }
 }
 
+export function cloudFindingIsDeviation(finding: Pick<CloudReviewFinding, "kind">): boolean {
+  return finding.kind === "deviation";
+}
+
+export function cloudFindingKindLabel(kind: CloudFindingKind, resolve: M = mSource): string {
+  switch (kind) {
+    case "deviation":
+      return resolve(msg({ context: "Cloud finding kind" })`Deviation`);
+    case "code":
+      return resolve(msg({ context: "Cloud finding kind" })`Code`);
+  }
+}
+
 export function cloudFindingDecisionLabel(
   decision: CloudFindingDecision,
   resolve: M = mSource,
@@ -154,7 +168,12 @@ export function cloudReviewVerdictLabel(
 }
 
 export function cloudReviewTotalFindings(review: Pick<CloudReview, "counts">): number {
-  return review.counts.important + review.counts.preExisting + review.counts.nits;
+  return (
+    review.counts.important +
+    review.counts.preExisting +
+    review.counts.nits +
+    (review.counts.deviations ?? 0)
+  );
 }
 
 export function cloudReviewCountsSummary(
@@ -165,6 +184,16 @@ export function cloudReviewCountsSummary(
   if (review.counts.important > 0) {
     parts.push(
       `${review.counts.important} ${resolve(msg({ context: "Cloud finding count" })`important`)}`,
+    );
+  }
+  const deviations = review.counts.deviations ?? 0;
+  if (deviations > 0) {
+    parts.push(
+      `${deviations} ${
+        deviations === 1
+          ? resolve(msg({ context: "Cloud finding count" })`deviation`)
+          : resolve(msg({ context: "Cloud finding count" })`deviations`)
+      }`,
     );
   }
   if (review.counts.preExisting > 0) {
@@ -240,6 +269,25 @@ export function sortCloudFindings(
     if (severityDiff !== 0) return severityDiff;
     return left.id - right.id;
   });
+}
+
+export function partitionCloudFindings(findings: ReadonlyArray<CloudReviewFinding>): {
+  readonly codeFindings: ReadonlyArray<CloudReviewFinding>;
+  readonly deviationFindings: ReadonlyArray<CloudReviewFinding>;
+} {
+  const code: CloudReviewFinding[] = [];
+  const deviations: CloudReviewFinding[] = [];
+  for (const finding of findings) {
+    if (cloudFindingIsDeviation(finding)) {
+      deviations.push(finding);
+    } else {
+      code.push(finding);
+    }
+  }
+  return {
+    codeFindings: sortCloudFindings(code),
+    deviationFindings: sortCloudFindings(deviations),
+  };
 }
 
 export function sortCloudReviews(reviews: ReadonlyArray<CloudReview>): ReadonlyArray<CloudReview> {

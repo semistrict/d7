@@ -2,12 +2,26 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import { TRANSACT_TOOL_NAME } from "@t3tools/contracts/dockyardProtocol";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { UserQuestionId, type UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,11 +41,17 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as UserQuestions from "../questions/UserQuestions.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { CallingThread } from "./dockyardApi.ts";
 import * as DockyardLink from "./DockyardLink.ts";
 import * as DockyardTaskClient from "./DockyardTaskClient.ts";
+import {
+  formatReviewUserGuidance,
+  MAX_USER_GUIDANCE_BYTES,
+  utf8ByteLength,
+} from "./reviewUserGuidance.ts";
 
 const EPOCH = DateTime.makeUnsafe("2026-12-21T05:00:00.000Z");
 const TEST_ENV_ID = EnvironmentId.make("env-d7-test");
@@ -587,3 +607,326 @@ it("strips credentials from remote URLs and normalizes owner/repo names", () => 
   );
   expect(DockyardTaskClient.extractRepoFullName("/tmp/local-repo")).toBeNull();
 });
+
+it("formats user guidance verbatim under 32 KB and truncates clearly with t3_thread_read pointers above 32 KB", () => {
+  const short = formatReviewUserGuidance({
+    threadId: "thr_short",
+    entries: [
+      {
+        kind: "user_request",
+        label: "User request",
+        body: "Fix the bug in foo.ts and do not rename public exports.",
+        threadId: "thr_short",
+        itemId: "ti_1",
+      },
+      {
+        kind: "user_steer",
+        label: "User steer",
+        body: "Also keep the existing error code.",
+        threadId: "thr_short",
+        itemId: "ti_2",
+      },
+    ],
+  });
+  expect(short).toBeDefined();
+  expect(short!.truncated).toBe(false);
+  expect(short!.summary).toContain("Fix the bug in foo.ts and do not rename public exports.");
+  expect(short!.summary).toContain("Also keep the existing error code.");
+  expect(short!.summary).not.toContain("truncated to fit");
+
+  // One huge message + short follow-ups: water-filling preserves short messages verbatim
+  const giantBody = `IMPORTANT HEADER\n${"line of pasted logs with unicode 🚀\n".repeat(1500)}`;
+  const mixed = formatReviewUserGuidance({
+    threadId: "thr_mixed",
+    entries: [
+      {
+        kind: "user_request",
+        label: "User request",
+        body: "Keep changes strictly inside src/auth.ts.",
+        threadId: "thr_mixed",
+        itemId: "ti_1",
+      },
+      {
+        kind: "user_message",
+        label: "User follow-up",
+        body: giantBody,
+        threadId: "thr_mixed",
+        itemId: "ti_2",
+      },
+      {
+        kind: "user_steer",
+        label: "User steer",
+        body: "Never change the wire protocol.",
+        threadId: "thr_mixed",
+        itemId: "ti_3",
+      },
+    ],
+  });
+  expect(mixed).toBeDefined();
+  expect(mixed!.truncated).toBe(true);
+  expect(utf8ByteLength(mixed!.summary)).toBeLessThanOrEqual(MAX_USER_GUIDANCE_BYTES);
+  expect(mixed!.summary).toContain("Keep changes strictly inside src/auth.ts.");
+  expect(mixed!.summary).toContain("Never change the wire protocol.");
+  expect(mixed!.summary).toContain('itemId: "ti_2"');
+  expect(mixed!.summary).toContain("t3_thread_read");
+
+  // Very many messages: keeps initial request + most recent tail and marks omitted middle range
+  const manyEntries = Array.from({ length: 120 }, (_, i) => ({
+    kind: (i === 0 ? "user_request" : "user_message") as "user_request" | "user_message",
+    label: i === 0 ? "User request" : "User follow-up",
+    body: `Message #${i + 1}: ${"detail ".repeat(80)}`,
+    threadId: "thr_many",
+    itemId: `ti_${i + 1}`,
+  }));
+  const many = formatReviewUserGuidance({ threadId: "thr_many", entries: manyEntries });
+  expect(many).toBeDefined();
+  expect(many!.truncated).toBe(true);
+  expect(utf8ByteLength(many!.summary)).toBeLessThanOrEqual(MAX_USER_GUIDANCE_BYTES);
+  expect(many!.summary).toContain("Message #1:");
+  expect(many!.summary).toContain("Message #120:");
+  expect(many!.summary).toContain("middle entries omitted");
+  expect(many!.summary).toContain("t3_thread_read");
+});
+
+it.effect(
+  "attaches collected user guidance (messages, steers, Q&A, assumptions, approval feedback) on reviews.request",
+  () =>
+    Effect.gen(function* () {
+      const http = makeMockHttpClient(() => ({ status: 200, body: { result: null } }));
+      const run1 = RunId.make("run-1");
+      const run2 = RunId.make("run-2");
+      const rolledBackRun = RunId.make("run-rb");
+      const node1 = NodeId.make("node-1");
+      const t1 = DateTime.makeUnsafe("2026-12-21T05:01:00.000Z");
+      const t2 = DateTime.makeUnsafe("2026-12-21T05:02:00.000Z");
+      const t3 = DateTime.makeUnsafe("2026-12-21T05:03:00.000Z");
+      const t4 = DateTime.makeUnsafe("2026-12-21T05:04:00.000Z");
+      const t5 = DateTime.makeUnsafe("2026-12-21T05:05:00.000Z");
+
+      const baseItem = (id: string, runId: RunId, ordinal: number, at: DateTime.Utc) => ({
+        id: TurnItemId.make(id),
+        threadId: TEST_THREAD_ID,
+        runId,
+        nodeId: node1,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed" as const,
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+      });
+
+      const turnItems: ReadonlyArray<OrchestrationV2TurnItem> = [
+        {
+          ...baseItem("ti_user_1", run1, 1, t1),
+          createdBy: "user",
+          creationSource: "web",
+          type: "user_message",
+          messageId: MessageId.make("msg-1"),
+          inputIntent: "turn_start",
+          text: "",
+          textOmitted: true,
+          attachments: [],
+        },
+        {
+          ...baseItem("ti_agent_noise", run1, 2, t1),
+          createdBy: "agent",
+          creationSource: "server",
+          type: "user_message",
+          messageId: MessageId.make("msg-agent"),
+          inputIntent: "turn_start",
+          text: "Automated agent wake message that must be ignored",
+          attachments: [],
+        },
+        {
+          ...baseItem("ti_qa", run1, 3, t2),
+          type: "user_input_request",
+          requestId: RuntimeRequestId.make("req-qa-1"),
+          questions: [
+            {
+              id: "storage",
+              header: "Storage",
+              question: "Where should settings live?",
+              options: [{ label: "Local", description: "Local only" }],
+              multiSelect: false,
+            },
+          ],
+          questionAnswer: {
+            requestId: RuntimeRequestId.make("req-qa-1"),
+            answers: { storage: "Local" },
+            attachmentsByQuestionId: {},
+          },
+        },
+        {
+          ...baseItem("ti_steer", run2, 4, t3),
+          createdBy: "user",
+          creationSource: "web",
+          type: "user_message",
+          messageId: MessageId.make("msg-steer"),
+          inputIntent: "steer",
+          text: "Do not add any new CLI flags.",
+          attachments: [],
+        },
+        {
+          ...baseItem("ti_rolled_back", rolledBackRun, 5, t4),
+          createdBy: "user",
+          creationSource: "web",
+          type: "user_message",
+          messageId: MessageId.make("msg-rb"),
+          inputIntent: "turn_start",
+          text: "Rolled back request that must not appear",
+          attachments: [],
+        },
+      ];
+
+      const runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest> = [
+        {
+          id: RuntimeRequestId.make("req-approval-1"),
+          nodeId: node1,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "resolved",
+          responseCapability: { type: "live", providerSessionId: null },
+          createdAt: t4,
+          resolvedAt: t4,
+          decision: "decline",
+          feedback: "Never run rm -rf in tests.",
+        },
+      ];
+
+      const userQuestionRecords: ReadonlyArray<UserQuestionRecord> = [
+        {
+          id: UserQuestionId.make("uq_accepted"),
+          threadId: TEST_THREAD_ID,
+          projectId: TEST_PROJECT_ID,
+          threadTitle: "Test",
+          runId: run1,
+          nodeId: node1,
+          requestId: null,
+          status: "accepted",
+          questions: [
+            {
+              id: "format",
+              header: "Format",
+              question: "Output JSON or YAML?",
+              options: [{ label: "JSON", description: "JSON format" }],
+              multiSelect: false,
+            },
+          ],
+          waitingReason: null,
+          assumption: {
+            selections: { format: "JSON" },
+            reasoning: "Matches existing endpoints.",
+            recordedAt: "2026-12-21T05:05:00.000Z",
+          },
+          answer: null,
+          acceptedAt: "2026-12-21T05:05:00.000Z",
+          dismissedAt: null,
+          createdAt: "2026-12-21T05:04:30.000Z",
+          updatedAt: "2026-12-21T05:05:00.000Z",
+        },
+      ];
+
+      const shell = makeThreadShell();
+      const layer = DockyardTaskClient.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NodePath.layer,
+            http.layer,
+            linkLayer(Effect.succeed(makeCredentials())),
+            environmentLayer,
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                getThreadShell: () => Effect.succeed(shell),
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    thread: { id: TEST_THREAD_ID, forkedFrom: null },
+                    runs: [
+                      {
+                        id: run1,
+                        ordinal: 1,
+                        status: "completed",
+                        freshContext: false,
+                        startedAt: t1,
+                        userMessageId: MessageId.make("msg-1"),
+                      },
+                      {
+                        id: run2,
+                        ordinal: 2,
+                        status: "running",
+                        freshContext: false,
+                        startedAt: t3,
+                        userMessageId: MessageId.make("msg-steer"),
+                      },
+                      {
+                        id: rolledBackRun,
+                        ordinal: 3,
+                        status: "rolled_back",
+                        freshContext: false,
+                        startedAt: t4,
+                        userMessageId: MessageId.make("msg-rb"),
+                      },
+                    ],
+                    attempts: [],
+                    turnItems,
+                    runtimeRequests,
+                  }),
+                getMessagesById: () =>
+                  Effect.succeed(
+                    new Map([
+                      [MessageId.make("msg-1"), { text: "Add a 32 KB user guidance summary." }],
+                    ]),
+                  ),
+              } as unknown as Orchestrator.OrchestratorV2["Service"]),
+            ),
+            Layer.succeed(
+              UserQuestions.UserQuestions,
+              UserQuestions.UserQuestions.of({
+                list: () => Effect.succeed({ questions: userQuestionRecords }),
+              } as unknown as UserQuestions.UserQuestions["Service"]),
+            ),
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                getById: () =>
+                  Effect.succeedSome({
+                    id: TEST_PROJECT_ID,
+                    workspaceRoot: "/repo/main",
+                  } as Project),
+              } as unknown as ProjectService.ProjectService["Service"]),
+            ),
+            makeGitDriverLayer(() => ({ exitCode: 1, stdout: "" })),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const client = yield* DockyardTaskClient.DockyardTaskClient;
+        yield* client.callThreadTool(TRANSACT_TOOL_NAME, {
+          code: 'async (d7) => d7.reviews.request({ title: "Check guidance" })',
+        });
+      }).pipe(Effect.provideService(CallingThread, TEST_THREAD_ID), Effect.provide(layer));
+
+      const body = http.requests[0]?.body as {
+        context?: { userGuidance?: { summary: string; truncated: boolean } };
+      };
+      expect(body.context?.userGuidance?.truncated).toBe(false);
+      const summary = body.context?.userGuidance?.summary ?? "";
+      expect(summary).toContain("Add a 32 KB user guidance summary.");
+      expect(summary).toContain("Where should settings live?");
+      expect(summary).toContain("User's answer: Local");
+      expect(summary).toContain("Do not add any new CLI flags.");
+      expect(summary).toContain("Never run rm -rf in tests.");
+      expect(summary).toContain("User accepted assumption");
+      expect(summary).toContain("Output JSON or YAML?");
+      expect(summary).not.toContain("Automated agent wake message");
+      expect(summary).not.toContain("Rolled back request");
+      expect(t5).toBeDefined();
+    }),
+);

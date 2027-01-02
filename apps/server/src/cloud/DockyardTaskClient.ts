@@ -44,6 +44,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { isPlaceholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as UserQuestions from "../questions/UserQuestions.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import {
@@ -53,6 +54,7 @@ import {
   parseReply,
 } from "./dockyardApi.ts";
 import * as DockyardThreads from "./DockyardThreads.ts";
+import { collectReviewUserGuidance } from "./reviewUserGuidance.ts";
 
 const decodeThreadTools = Schema.decodeUnknownEffect(
   Schema.Struct({ tools: Schema.Array(DockyardThreadTool).check(Schema.isMaxLength(64)) }),
@@ -518,6 +520,7 @@ const make = Effect.gen(function* () {
   const workspaceFolders = yield* Effect.serviceOption(WorkspaceFolders.WorkspaceFolders);
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const gitDriver = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
+  const userQuestions = yield* Effect.serviceOption(UserQuestions.UserQuestions);
 
   const isLinked = credentials.pipe(Effect.map((creds) => creds !== null));
 
@@ -925,11 +928,19 @@ const make = Effect.gen(function* () {
             .getThreadShell(ThreadId.make(callerThreadId))
             .pipe(Effect.orElseSucceed(() => null))
         : null;
+    const wantsReviewContext = thread !== null && MAY_REQUEST_REVIEW.test(text);
     const found = yield* Effect.all(
       {
         provenance: provenance && MAY_FILE_WORK.test(text) ? provenance : Effect.undefined,
-        checkout:
-          thread && MAY_REQUEST_REVIEW.test(text) ? reviewCheckout(thread) : Effect.undefined,
+        checkout: wantsReviewContext ? reviewCheckout(thread) : Effect.undefined,
+        userGuidance:
+          wantsReviewContext && Option.isSome(orchestrator)
+            ? collectReviewUserGuidance({
+                threadId: thread.id,
+                orchestrator: orchestrator.value,
+                userQuestions,
+              })
+            : Effect.undefined,
         threads: MAY_LINK_THREADS.test(text)
           ? namedThreads(text, callerThreadId)
           : Effect.undefined,
@@ -942,6 +953,7 @@ const make = Effect.gen(function* () {
       ...(thread ? { localProjectId: thread.projectId } : {}),
       ...(found.provenance ? { provenance: { ...found.provenance } } : {}),
       ...(found.checkout ? { checkout: found.checkout } : {}),
+      ...(found.userGuidance ? { userGuidance: found.userGuidance } : {}),
       ...(found.threads ? { threads: found.threads } : {}),
       ...(limit ? { limit } : {}),
     } satisfies ThreadToolContext;

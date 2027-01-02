@@ -5,6 +5,8 @@ import {
   cloudFindingAvailableActions,
   cloudFindingDecisionLabel,
   cloudFindingFeedbackActionLabel,
+  cloudFindingIsDeviation,
+  cloudFindingKindLabel,
   cloudReviewCountsSummary,
   cloudReviewStateLabel,
   cloudReviewTriageSummary,
@@ -14,9 +16,9 @@ import {
   formatCloudReviewLocation,
   matchCloudReviewToSubagent,
   modelSelectionToDefaultReviewer,
+  partitionCloudFindings,
   resolveCloudFindingFeedbackEligibility,
   resolveCloudReviewTargetThreadId,
-  sortCloudFindings,
   sortCloudReviews,
   type CloudFindingFeedbackAction,
 } from "@t3tools/client-runtime/cloud-reviews";
@@ -284,12 +286,22 @@ function MobileCloudFindingRow({
     );
   };
 
+  const isDeviation = cloudFindingIsDeviation(finding);
+  const kindLabel = isDeviation ? cloudFindingKindLabel("deviation", m) : null;
+
   return (
     <View className="gap-1 border-t border-border/40 pt-1.5">
       <View className="flex-row items-baseline justify-between gap-2">
-        <Text className="min-w-0 flex-1 font-t3-medium text-xs" numberOfLines={2}>
-          F{finding.id} {finding.title}
-        </Text>
+        <View className="min-w-0 flex-1 flex-row flex-wrap items-baseline gap-1.5">
+          {kindLabel ? (
+            <Text className="rounded bg-subtle px-1 py-0.5 font-t3-medium text-3xs text-accent">
+              {kindLabel}
+            </Text>
+          ) : null}
+          <Text className="min-w-0 flex-1 font-t3-medium text-xs" numberOfLines={2}>
+            F{finding.id} {finding.title}
+          </Text>
+        </View>
         <Text className="shrink-0 text-3xs text-foreground-muted">
           {cloudFindingDecisionLabel(finding.decision, m)}
         </Text>
@@ -468,6 +480,7 @@ export function MobileCloudReviewExpandableCard({
   const m = useMessages();
   const findingFeedback = useMobileCloudFindingFeedback(environmentId, threadId);
   const [expanded, setExpanded] = useState(false);
+  const [showUserGuidance, setShowUserGuidance] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<CloudReviewSubmissionVerdict>("comment");
@@ -496,7 +509,7 @@ export function MobileCloudReviewExpandableCard({
   const activeReview = detail ?? review;
   const countsSummary = cloudReviewCountsSummary(activeReview, m);
   const triageSummary = cloudReviewTriageSummary(activeReview, m);
-  const findings = sortCloudFindings(activeReview.findings);
+  const { codeFindings, deviationFindings } = partitionCloudFindings(activeReview.findings);
   const responses = detail?.responses ?? [];
   const walkthroughSteps = detail?.walkthrough?.steps ?? [];
 
@@ -667,18 +680,75 @@ export function MobileCloudReviewExpandableCard({
           ) : null}
           {errorText ? <Text className="text-2xs text-danger-foreground">{errorText}</Text> : null}
 
-          {findings.map((finding) => (
-            <MobileCloudFindingRow
-              key={`${activeReview.id}:${finding.id}`}
-              review={activeReview}
-              finding={finding}
-              canOperate={canOperate}
-              busy={busy}
-              onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
-              onReopen={(findingId) => void handleReopen(findingId)}
-              findingFeedback={findingFeedback}
-            />
-          ))}
+          {deviationFindings.length > 0 ? (
+            <View className="gap-1">
+              <Text className="font-t3-medium text-2xs text-accent">
+                {gt`Deviations from user guidance`}
+              </Text>
+              {deviationFindings.map((finding) => (
+                <MobileCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {codeFindings.length > 0 ? (
+            <View className="gap-1">
+              {deviationFindings.length > 0 ? (
+                <Text className="font-t3-medium text-2xs text-foreground-muted">
+                  {gt`Code findings`}
+                </Text>
+              ) : null}
+              {codeFindings.map((finding) => (
+                <MobileCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {detail?.userGuidance ? (
+            <View className="gap-1 border-t border-border/40 pt-1.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showUserGuidance }}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setShowUserGuidance((prev) => !prev);
+                }}
+                className="flex-row items-center gap-1.5 active:opacity-60"
+              >
+                <SymbolView
+                  name={showUserGuidance ? "chevron.down" : "chevron.right"}
+                  size={10}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text className="font-t3-medium text-2xs text-foreground-muted">
+                  {detail.userGuidanceTruncated ? gt`User guidance (truncated)` : gt`User guidance`}
+                </Text>
+              </Pressable>
+              {showUserGuidance ? (
+                <Text className="rounded bg-subtle/60 px-2 py-1.5 text-3xs text-foreground-muted">
+                  {detail.userGuidance}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
 
           {walkthroughSteps.length > 0 ? (
             <View className="gap-1 border-t border-border/40 pt-1.5">
