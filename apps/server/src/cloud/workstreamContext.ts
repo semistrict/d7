@@ -207,7 +207,7 @@ function buildGuidance(
       ? ""
       : `\n\n(${omitted} additional workstream ${omitted === 1 ? "note" : "notes"} omitted for size; read them all with \`d7.workstreams.get("ws_…").items()\` in \`d7_transact\`.)`;
   return {
-    text: `<workstream_skills>\nThis thread belongs to the following Dockyard 7 workstream(s). Its work serves their goals. Treat their notes as workstream-scoped skills and shared conventions that apply to all work in this thread:\n\n${sections.map((blocks) => blocks.join("\n\n")).join("\n\n")}${footer}\n</workstream_skills>`,
+    text: `<workstream_skills>\nThis thread belongs to the following Dockyard 7 workstream(s). Its work serves their goals. Treat their notes as workstream-scoped skills and shared conventions that apply to all work in this thread. Use the workstream's tasks in \`d7_transact\` by default: when work splits into more than you can finish now, surfaces follow-ups, or produces a list of avenues that can't all be pursued at once, file them as tasks on \`d7.workstreams.get("ws_…")\` (\`addItem({ kind: "task", title, body, prompt })\` or \`suggestTask\`) instead of leaving them only in chat:\n\n${sections.map((blocks) => blocks.join("\n\n")).join("\n\n")}${footer}\n</workstream_skills>`,
     fingerprint: JSON.stringify(
       workstreams.map(({ workstreamId, title, goal, notes }) => [
         workstreamId,

@@ -77,6 +77,7 @@ import {
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { bareThreadLinkHref, formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
+import { buildWorkstreamContext } from "../../apps/server/src/cloud/workstreamContext.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
@@ -497,6 +498,46 @@ export const McpToolUseCase = Schema.Struct({
     ),
     /** Names of the thread's side panels, which T3 puts ahead of `prompt`. */
     sidePanels: Schema.optional(Schema.Array(Schema.String)),
+    /** Workstreams this thread belongs to, rendered with `buildWorkstreamContext` as T3 sends them. */
+    workstreams: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          workstreamId: Schema.String,
+          title: Schema.String,
+          goal: Schema.String,
+          notes: Schema.optional(
+            Schema.Array(
+              Schema.Struct({
+                id: Schema.String,
+                title: Schema.String,
+                body: Schema.String,
+                updatedAt: Schema.optional(Schema.Number),
+              }),
+            ),
+          ),
+          threads: Schema.optional(
+            Schema.Array(
+              Schema.Struct({
+                threadId: Schema.String,
+                title: Schema.String,
+                branch: Schema.NullOr(Schema.String),
+                status: Schema.NullOr(Schema.String),
+              }),
+            ),
+          ),
+          openTasks: Schema.optional(
+            Schema.Array(
+              Schema.Struct({
+                id: Schema.String,
+                title: Schema.String,
+                status: Schema.String,
+                claimedBy: Schema.NullOr(Schema.String),
+              }),
+            ),
+          ),
+        }),
+      ),
+    ),
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
@@ -1552,6 +1593,7 @@ export const buildMessages = (sample: Sample) => {
   const prompt = withInlineContext(
     [
       sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
+      ...workstreamContextBlocks(testCase.setup.workstreams),
       sidePanelsNote((testCase.setup.sidePanels ?? []).map((name) => ({ name }))),
     ]
       .filter((part) => part !== "")
@@ -3790,12 +3832,36 @@ const isProjectFiles = (files: unknown): files is Readonly<Record<string, string
   isTextFiles(files) &&
   Object.keys(files).every((file) => !file.startsWith("/") && !file.split("/").includes(".."));
 
+const workstreamContextBlocks = (
+  workstreams: McpToolUseCase["setup"]["workstreams"],
+): ReadonlyArray<string> => {
+  if (workstreams === undefined || workstreams.length === 0) return [];
+  const built = buildWorkstreamContext(
+    {
+      workstreams: workstreams.map((ws) => ({
+        ...ws,
+        notes: (ws.notes ?? []).map((note) => ({ updatedAt: 1, ...note })),
+      })),
+    },
+    { withRoster: true },
+  );
+  return [built.guidance.text, built.roster.text].filter((part) => part !== "");
+};
+
 /**
  * Why Claude Code cannot run a case, if it cannot. It starts a real thread from one prompt in a
  * folder of real files, so the case may have no earlier turns, no shell and no made-up machine.
  */
 export const claudeCodeGap = ({ setup, prompt, promptContext, expect }: McpToolUseCase) => {
-  const { role, mocks: _mocks, world, context: _context, harness: _harness, ...rest } = setup;
+  const {
+    role,
+    mocks: _mocks,
+    world,
+    context: _context,
+    harness: _harness,
+    workstreams: _workstreams,
+    ...rest
+  } = setup;
   const extra = Object.entries(rest).find(
     ([, value]) => value !== undefined && !(Array.isArray(value) && value.length === 0),
   )?.[0];
@@ -3850,9 +3916,13 @@ const runInClaudeCode = Effect.fn("evaluateMcpToolUse.runInClaudeCode")(function
         })),
       ),
   );
-  const { context, world } = testCase.setup;
+  const { context, world, workstreams } = testCase.setup;
+  const promptBody = withInlineContext(
+    workstreamContextBlocks(workstreams).join("\n\n"),
+    testCase.prompt,
+  );
   const run = yield* runClaudeCode({
-    prompt: [...(context ? [valueText(reminder(context).text)] : []), testCase.prompt].join("\n\n"),
+    prompt: [...(context ? [valueText(reminder(context).text)] : []), promptBody].join("\n\n"),
     append: base.append,
     model: config.model,
     effort: config.effort,

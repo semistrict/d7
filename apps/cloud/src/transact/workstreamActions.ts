@@ -188,7 +188,7 @@ export const workstreamActions = {
   }),
 
   create: action({
-    doc: "Creates a workstream. projectRepos defaults to this checkout's repository. Set linkCurrentThread when this thread's work belongs to it; if unsure, offer that to the user.",
+    doc: "Creates a workstream (with a clear title and goal). projectRepos defaults to this checkout's repository. Set linkCurrentThread: true when this thread's work or tasks belong to it; if unsure, offer that to the user.",
     writes: true,
     input: {
       title: Title,
