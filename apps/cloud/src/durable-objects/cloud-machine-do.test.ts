@@ -2348,6 +2348,59 @@ describe("CloudMachineDO", () => {
       expect(writeRes?._tag).toBe("Success");
       expect(writeChunks.length).toBeGreaterThan(1);
       expect(writeChunks.every((chunk) => chunk.length <= 48_000)).toBe(true);
+
+      // A project can be renamed, and removed with the threads its person confirmed.
+      const project = { projectId: "proj-d7-cloud" };
+      const readShell = async () =>
+        JSON.parse(new TextDecoder().decode((await machine.history("usr_alice", "shell"))!)) as {
+          snapshotSequence: number;
+          projects: Array<{ id: string; title: string }>;
+          threads: Array<{ id: string }>;
+        };
+      const renamed = await rpcCall("rename", WS_METHODS.projectsMutate, {
+        ...project,
+        type: "project.update",
+        commandId: "cmd-rename",
+        title: "Dockyard",
+      });
+      expect(renamed?.value).toMatchObject({
+        id: "proj-d7-cloud",
+        title: "Dockyard",
+        repositoryIdentity: { canonicalKey: "github.com/semistrict/d7" },
+      });
+      const createThread = (threadId: string) =>
+        rpcCall(`create-${threadId}`, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+          ...project,
+          type: "thread.create",
+          commandId: `cmd-create-${threadId}`,
+          threadId,
+          title: threadId,
+        });
+      await createThread("thread-seen");
+      const { snapshotSequence } = await readShell();
+      await createThread("thread-new");
+      const removal = { ...project, type: "project.delete", force: true, snapshotSequence };
+      const unseen = await rpcCall("remove-1", WS_METHODS.projectsMutate, {
+        ...removal,
+        commandId: "cmd-remove-1",
+        expectedThreadIds: ["thread-seen"],
+      });
+      expect(JSON.stringify(unseen)).toContain("has new threads since removal was confirmed");
+      expect((await readShell()).threads).toHaveLength(2);
+
+      const removed = await rpcCall("remove-2", WS_METHODS.projectsMutate, {
+        ...removal,
+        commandId: "cmd-remove-2",
+        expectedThreadIds: ["thread-seen", "thread-new"],
+      });
+      expect(removed?.value).toMatchObject({ id: "proj-d7-cloud", deletedAt: expect.any(String) });
+      const shell = await readShell();
+      expect(shell.threads).toEqual([]);
+      expect(shell.projects.map((p) => p.id)).not.toContain("proj-d7-cloud");
+      const refsAfterRemoval = await rpcCall("refs2", WS_METHODS.vcsListRefs, {
+        cwd: "/home/agent/workspace/d7",
+      });
+      expect(refsAfterRemoval?.value).toMatchObject({ isRepo: false });
     } finally {
       registerCloudMachineVmFactory(null);
       fetchMock.mockRestore();

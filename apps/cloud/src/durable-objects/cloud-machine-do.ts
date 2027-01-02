@@ -82,6 +82,7 @@ import {
 import {
   buildCloudRepositoryIdentity,
   cloneGitHubRepoIntoVm,
+  deleteCloudProjectRepo,
   discoverCloudSourceControl,
   listCloudGitHubBranches,
   listCloudProjectRepos,
@@ -2676,6 +2677,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
   }
 
+  #forgetProjectRepo(projectId: string): void {
+    this.#cloneAttempts.get(projectId)?.abort();
+    this.#cloneAttempts.delete(projectId);
+    this.#lastCloneRequests.delete(projectId);
+    deleteCloudProjectRepo(this.#sql, projectId);
+    if (this.#projectClones.delete(projectId)) {
+      this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
+    }
+  }
+
   #startCloneAttempt(projectId: string): AbortController {
     this.#cloneAttempts.get(projectId)?.abort();
     const attempt = new AbortController();
@@ -3057,6 +3068,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       sourceControl: this.#sourceControlHandler(machine),
       getProjectRepositoryIdentity: (projectId, workspaceRoot) =>
         this.#getProjectRepositoryIdentity(projectId, workspaceRoot),
+      onProjectDeleted: (projectId) => this.#forgetProjectRepo(projectId),
       getVcsStatus: async (cwd) => {
         const repo = this.#findRepoByCwd(cwd);
         if (!repo) {

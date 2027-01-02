@@ -230,6 +230,10 @@ export function readCloudProjectRepoByWorkspaceRoot(
   return row ?? null;
 }
 
+export function deleteCloudProjectRepo(sql: DoSqlStorage, projectId: string): void {
+  sql.exec("DELETE FROM d7_cloud_do_project_repos WHERE project_id = ?", projectId);
+}
+
 export function listCloudProjectRepos(sql: DoSqlStorage): ReadonlyArray<CloudProjectRepoRow> {
   return sql
     .exec("SELECT * FROM d7_cloud_do_project_repos ORDER BY created_at DESC")

@@ -22,7 +22,9 @@ import {
   type ProjectCloneSnapshot,
   type ProjectCloneStartResult,
 } from "@t3tools/contracts/projectClone";
+import { Project, ProjectMutation } from "@t3tools/contracts/project";
 import {
+  isListedThreadLineage,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2AppThread,
   OrchestrationV2ArchivedShellSnapshot,
@@ -79,6 +81,8 @@ const encodeSourceControlDiscovery = Schema.encodeSync(
   Schema.toCodecJson(SourceControlDiscoveryResult),
 );
 const encodeProjectCloneList = Schema.encodeSync(Schema.toCodecJson(ProjectCloneListEvent));
+const decodeProjectMutation = Schema.decodeUnknownSync(Schema.toCodecJson(ProjectMutation));
+const encodeProject = Schema.encodeSync(Schema.toCodecJson(Project));
 
 const DEFAULT_PROVIDER_INSTANCE = ProviderInstanceId.make("pi");
 const DEFAULT_PROVIDER_DRIVER = ProviderDriverKind.make("pi");
@@ -227,6 +231,7 @@ export interface DoWsRpcContext {
     projectId: string,
     workspaceRoot: string,
   ) => RepositoryIdentity | null;
+  readonly onProjectDeleted?: (projectId: ProjectId) => void;
   readonly getVcsStatus?: (cwd: string) => Promise<{
     readonly isRepo: boolean;
     readonly refName: string | null;
@@ -1578,6 +1583,89 @@ export async function dispatchCloudDoCommand(
   cmd: Record<string, unknown>,
 ): Promise<{ sequence: number }> {
   return handleDispatchCommand(ctx, cmd);
+}
+
+function readCloudProject(
+  ctx: DoWsRpcContext,
+  projectId: ProjectId,
+): Promise<ProjectStore.ProjectRow | null> {
+  return ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const store = yield* ProjectStore.ProjectStoreV2;
+      return Option.getOrNull(yield* store.get(projectId, { includeDeleted: true }));
+    }),
+  );
+}
+
+type CloudProjectDeletion = Extract<ProjectMutation, { readonly type: "project.delete" }>;
+
+/** The project's threads, or an error if the person who confirmed the removal had not seen them all. */
+function readThreadsToDelete(
+  ctx: DoWsRpcContext,
+  { projectId, force, expectedThreadIds, snapshotSequence }: CloudProjectDeletion,
+): Promise<ReadonlyArray<ThreadId>> {
+  return ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const shell = yield* projections.getShellSnapshot({ projectId });
+      const threads = [...shell.threads, ...shell.archivedThreads];
+      if (threads.length > 0 && force !== true) {
+        throw new Error("The project still has threads. Delete them first.");
+      }
+      if (expectedThreadIds !== undefined && snapshotSequence !== undefined) {
+        const expected = new Set(expectedThreadIds);
+        for (const thread of shell.threads) {
+          if (expected.has(thread.id) || !isListedThreadLineage(thread.lineage)) continue;
+          if ((yield* eventStore.latestSequence({ threadId: thread.id })) > snapshotSequence) {
+            throw new Error(
+              "The project has new threads since removal was confirmed. Review them and try again.",
+            );
+          }
+        }
+      }
+      return threads.map((thread) => thread.id);
+    }),
+  );
+}
+
+async function mutateCloudProject(
+  ctx: DoWsRpcContext,
+  mutation: ProjectMutation,
+): Promise<Project> {
+  const { commandId, projectId } = mutation;
+  if (mutation.type === "project.create") {
+    throw new Error("Dockyard Cloud adds projects by cloning a GitHub repository.");
+  }
+  if (mutation.type === "project.update") {
+    const { workspaceRoot, trackedFolders, trackFolders, untrackFolders, ...changes } = mutation;
+    if ([workspaceRoot, trackedFolders, trackFolders, untrackFolders].some(Boolean)) {
+      throw new Error("Dockyard Cloud cannot change the folders of a project.");
+    }
+    await handleDispatchCommand(ctx, { ...changes, type: "project.meta.update" });
+  } else {
+    if ((await readCloudProject(ctx, projectId))?.deletedAt === null) {
+      // Threads go first, so a removal that stops halfway can be repeated.
+      for (const threadId of await readThreadsToDelete(ctx, mutation)) {
+        await ctx.abortRun?.(threadId);
+        await handleDispatchCommand(ctx, {
+          type: "thread.delete",
+          commandId: `${commandId}:delete-thread:${threadId}`,
+          threadId,
+        });
+      }
+    }
+    await handleDispatchCommand(ctx, { type: "project.delete", commandId, projectId });
+    ctx.onProjectDeleted?.(projectId);
+  }
+  const row = await readCloudProject(ctx, projectId);
+  if (row === null) throw new Error("The project was not found.");
+  const { projectId: id, hasCustomTitle: _, ...project } = row;
+  return {
+    ...project,
+    id,
+    repositoryIdentity: ctx.getProjectRepositoryIdentity?.(id, row.workspaceRoot) ?? null,
+  };
 }
 
 async function ensureCloudScratchProject(ctx: DoWsRpcContext): Promise<ProjectId> {
@@ -3143,6 +3231,12 @@ export async function handleDoWsRpcMessage(
           isRepo: listed.isRepo,
           hasOriginRemote: listed.hasPrimaryRemote,
         });
+        continue;
+      }
+
+      if (frame.tag === WS_METHODS.projectsMutate) {
+        const project = await mutateCloudProject(ctx, decodeProjectMutation(frame.payload));
+        sendExitSuccess(ws, requestId, encodeProject(project));
         continue;
       }
 
