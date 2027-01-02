@@ -85,6 +85,7 @@ import {
   SidebarMenuItem,
   useSidebarMobile,
 } from "../../ui/sidebar";
+import { useSearchCollapsible } from "../../sidebar/useSearchCollapsible";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { TooltipScrollDismissArea } from "../../ui/tooltip";
@@ -925,7 +926,8 @@ function CollapsibleSidebarGroup({
   actions,
   scrolls = false,
   defaultExpanded = true,
-  forceExpanded = false,
+  expanded: controlledExpanded,
+  onToggleExpanded,
   children,
   ...props
 }: {
@@ -935,18 +937,20 @@ function CollapsibleSidebarGroup({
   /** Keeps a long list from pushing the threads below it out of view. */
   readonly scrolls?: boolean;
   readonly defaultExpanded?: boolean;
-  readonly forceExpanded?: boolean;
+  readonly expanded?: boolean | undefined;
+  readonly onToggleExpanded?: (() => void) | undefined;
   readonly children: ReactNode;
 } & Omit<ComponentProps<typeof SidebarGroup>, "title" | "children">) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const isExpanded = forceExpanded || expanded;
+  const [uncontrolledExpanded, setUncontrolledExpanded] = useState(defaultExpanded);
+  const isExpanded = controlledExpanded ?? uncontrolledExpanded;
+  const handleToggle = onToggleExpanded ?? (() => setUncontrolledExpanded((value) => !value));
   return (
     <SidebarGroup {...props}>
       <div className="flex items-center justify-between gap-1 px-1">
         <button
           type="button"
           aria-expanded={isExpanded}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={handleToggle}
           className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ChevronDownIcon
@@ -985,12 +989,14 @@ function useCloseMobileSidebar() {
 function WorkstreamsSidebarGroup({
   count = 0,
   actions,
-  forceExpanded = false,
+  expanded,
+  onToggleExpanded,
   children,
 }: {
   readonly count?: number;
   readonly actions?: ReactNode;
-  readonly forceExpanded?: boolean;
+  readonly expanded?: boolean | undefined;
+  readonly onToggleExpanded?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   return (
@@ -1001,7 +1007,8 @@ function WorkstreamsSidebarGroup({
       count={count}
       actions={actions}
       scrolls
-      forceExpanded={forceExpanded}
+      expanded={expanded}
+      onToggleExpanded={onToggleExpanded}
     >
       {children}
     </CollapsibleSidebarGroup>
@@ -1010,11 +1017,13 @@ function WorkstreamsSidebarGroup({
 
 function SharedThreadsSidebarGroup({
   count = 0,
-  forceExpanded = false,
+  expanded,
+  onToggleExpanded,
   children,
 }: {
   readonly count?: number;
-  readonly forceExpanded?: boolean;
+  readonly expanded?: boolean | undefined;
+  readonly onToggleExpanded?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   return (
@@ -1023,7 +1032,8 @@ function SharedThreadsSidebarGroup({
       title={<T>Shared Threads</T>}
       count={count}
       defaultExpanded={false}
-      forceExpanded={forceExpanded}
+      expanded={expanded}
+      onToggleExpanded={onToggleExpanded}
     >
       {children}
     </CollapsibleSidebarGroup>
@@ -1107,6 +1117,7 @@ function WorkstreamsSidebarSectionConnected({
   });
 
   const isSearching = (searchQuery ?? "").trim().length > 0;
+  const { isExpanded, toggleExpanded } = useSearchCollapsible(true, isSearching);
   const visibleWorkstreams = isSearching
     ? workstreams.toSorted(
         (left, right) =>
@@ -1388,7 +1399,8 @@ function WorkstreamsSidebarSectionConnected({
       {showGroup ? (
         <WorkstreamsSidebarGroup
           count={filteredWorkstreams.length}
-          forceExpanded={isSearching}
+          expanded={isExpanded}
+          onToggleExpanded={toggleExpanded}
           actions={
             <div className="flex shrink-0 items-center gap-1.5">
               {onlinePeers.length > 0 ? (
@@ -1507,6 +1519,8 @@ function SharedThreadsSidebarSectionConnected({
   const storeProjects = useProjects();
   const closeMobileSidebar = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const isSearching = (searchQuery ?? "").trim().length > 0;
+  const { isExpanded, toggleExpanded } = useSearchCollapsible(false, isSearching);
   const [showAllSharedThreads, setShowAllSharedThreads] = useState(false);
 
   const sharedThreads =
@@ -1534,13 +1548,16 @@ function SharedThreadsSidebarSectionConnected({
     return null;
   }
 
-  const isSearching = (searchQuery ?? "").trim().length > 0;
   const visibleSharedThreads = showAllSharedThreads
     ? filteredSharedThreads
     : filteredSharedThreads.slice(0, 8);
 
   return (
-    <SharedThreadsSidebarGroup count={filteredSharedThreads.length} forceExpanded={isSearching}>
+    <SharedThreadsSidebarGroup
+      count={filteredSharedThreads.length}
+      expanded={isExpanded}
+      onToggleExpanded={toggleExpanded}
+    >
       {visibleSharedThreads.map((thread) => {
         const encodedPath = thread.environmentId
           ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
