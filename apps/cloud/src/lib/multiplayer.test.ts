@@ -3479,15 +3479,18 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     first.socket.close();
     const replay = await connect();
     expect(replay.deliveries).toEqual(first.deliveries);
-    machine.webSocketMessage(
-      replay.socket as unknown as WebSocket,
-      encodeMachineFrame({
-        type: "delivered",
-        deliveryId: replay.deliveries[0]!.id,
-        outcome: { type: "accepted", sequence: 1 },
-      }),
-    );
-    replay.socket.close();
+    const acknowledge = ({ socket, deliveries }: typeof replay, sequence: number) => {
+      machine.webSocketMessage(
+        socket as unknown as WebSocket,
+        encodeMachineFrame({
+          type: "delivered",
+          deliveryId: deliveries[0]!.id,
+          outcome: { type: "accepted", sequence },
+        }),
+      );
+      socket.close();
+    };
+    acknowledge(replay, 1);
     await link("ui", true);
     await orgDo.recordWorkstreamThread(alice.userId, "ui", done);
     expect(getScheduledAlarm()).toBeNull();
@@ -3500,11 +3503,62 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     expect(last.deliveries).toMatchObject([
       { threadId: "coordinator", notice: { outcome: "failed" } },
     ]);
-    expect(last.deliveries[0]?.text).toContain("Outstanding launches here: 0");
+    expect(last.deliveries[0]?.text).toContain("Outstanding launches here: 3");
     expect(last.deliveries[0]?.text).toContain('"threadId":"mobile"');
     expect(last.deliveries[0]?.text).toContain('"threadId":"api"');
+    acknowledge(last, 2);
     await orgDo.recordWorkstreamThread(alice.userId, "api", failed);
-    await orgDo.recordWorkstreamThread(alice.userId, "ui", { ...done, finishedAt: 300 });
+    expect(getScheduledAlarm()).toBeNull();
+
+    // A merge can happen after a turn ends and before the thread settles.
+    const pr = {
+      url: "https://github.com/acme/ui/pull/1",
+      repository: "acme/ui",
+      number: 1,
+      title: "Checkout",
+      isDraft: false,
+      checks: null,
+      review: null,
+    };
+    for (const state of ["open", "merged"] as const) {
+      await orgDo.recordWorkstreamThread(alice.userId, "ui", {
+        ...done,
+        about: { title: "UI", branch: null, pullRequests: [{ ...pr, state }] },
+      });
+    }
+    await flush();
+    const merged = await connect();
+    expect(merged.deliveries).toMatchObject([{ threadId: "coordinator" }]);
+    expect(merged.deliveries[0]?.text).toContain("merged");
+    expect(merged.deliveries[0]?.text).toContain("Outstanding launches here: 3");
+    acknowledge(merged, 3);
+
+    await orgDo.recordWorkstreamThread(alice.userId, "mobile", { ...done, finishedAt: 250 });
+    const removed = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example${DOCKYARD_THREAD_TOOLS_PATH}`, {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Machine ${VALID_MACHINE_KEY}`,
+          "X-D7-Thread-Id": "coordinator",
+        },
+        body: JSON.stringify({
+          name: "workstreams.watch",
+          arguments: { action: "remove", workstreamId: ws.id, threadIds: ["mobile"] },
+        }),
+      }),
+      env,
+      alice,
+    );
+    expect(removed?.status).toBe(200);
+    const settled = { status: "settled" as const, finishedAt: 300 };
+    await orgDo.recordWorkstreamThread(alice.userId, "mobile", settled);
+    expect(getScheduledAlarm()).toBeNull();
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", settled);
+    await flush();
+    const final = await connect();
+    expect(final.deliveries[0]?.text).toContain('"topic":"settled"');
+    expect(final.deliveries[0]?.text).toContain("Outstanding launches here: 1");
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", { ...done, finishedAt: 400 });
     expect(getScheduledAlarm()).toBeNull();
   });
 

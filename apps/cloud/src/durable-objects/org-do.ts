@@ -4921,10 +4921,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     filter?: WorkstreamWatchFilter,
   ) {
     if (!watching) {
-      await this.watches.removeSelection(workstream, who);
-      await this.afterCommit.run(() =>
-        this.machine(who.machine).recallWorkstreamNotice(who.owner, who.watcher, workstream, true),
-      );
+      await this.watches.removeSelection(workstream, who, filter?.threadIds);
+      if (!filter?.threadIds) {
+        await this.afterCommit.run(() =>
+          this.machine(who.machine).recallWorkstreamNotice(
+            who.owner,
+            who.watcher,
+            workstream,
+            true,
+          ),
+        );
+      }
       return { workstreamId: workstream, watching };
     }
     const current = this.getWorkstreamRowSync(workstream);
