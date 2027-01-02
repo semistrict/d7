@@ -1,8 +1,13 @@
 import type {
   PullRequestReviewGuideExcerpt,
+  PullRequestReviewGuideNote,
   PullRequestReviewGuideStop,
 } from "@t3tools/contracts/pullRequestReviewGuide";
-import type { ReviewGuideGenerationResult } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ReviewGuideGeneratedExcerpt,
+  ReviewGuideGeneratedNote,
+  ReviewGuideGenerationResult,
+} from "@t3tools/provider-core/server/textGeneration";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 
 const MAX_EXCERPT_LINES = 25;
@@ -17,9 +22,33 @@ interface FileHunks {
   readonly old: Array<LineRange>;
 }
 
+export interface ReviewGuideFileContents {
+  readonly new?: string | undefined;
+  readonly old?: string | undefined;
+}
+
 export interface ReviewGuideChange {
   readonly files: ReadonlyArray<string>;
   readonly hunks: ReadonlyMap<string, FileHunks>;
+  readonly oldPaths: ReadonlyMap<string, string>;
+}
+
+export type MatchLinesResult =
+  | { readonly kind: "matched"; readonly startLine: number; readonly endLine: number }
+  | { readonly kind: "not-found" }
+  | { readonly kind: "ambiguous"; readonly matchCount: number };
+
+export interface RejectedReviewGuideMatch {
+  readonly path: string;
+  readonly side?: "new" | "old" | undefined;
+  readonly field: "startMatch" | "endMatch" | "range" | "lineMatch";
+  readonly reason: "not-found" | "ambiguous" | "reversed";
+  readonly matchCount?: number | undefined;
+}
+
+export interface NormalizedReviewGuide {
+  readonly stops: ReadonlyArray<PullRequestReviewGuideStop>;
+  readonly rejectedMatches: ReadonlyArray<RejectedReviewGuideMatch>;
 }
 
 export const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
@@ -45,6 +74,7 @@ const HEADER_CANDIDATE = /(?:^|\n)((?:diff --git |--- |\+\+\+ |@@)[^\n]*?)(?=\r?
 
 export function parseReviewGuideChange(nameOnly: string, patch: string): ReviewGuideChange {
   const hunks = new Map<string, FileHunks>();
+  const oldPaths = new Map<string, string>();
   let oldPath: string | null = null;
   let current: FileHunks | null = null;
   // Inside a file's hunks a `--- ` or `+++ ` line is a removed or added source line, not a header.
@@ -61,6 +91,9 @@ export function parseReviewGuideChange(nameOnly: string, patch: string): ReviewG
     } else if (!inHunks && line.startsWith("+++ ")) {
       const path = headerPath(line, "b/") ?? oldPath;
       if (path === null) continue;
+      if (oldPath !== null && oldPath !== path) {
+        oldPaths.set(path, oldPath);
+      }
       current = hunks.get(path) ?? { new: [], old: [] };
       hunks.set(path, current);
     } else if (current !== null) {
@@ -73,22 +106,87 @@ export function parseReviewGuideChange(nameOnly: string, patch: string): ReviewG
       if (added !== null) current.new.push(added);
     }
   }
-  return { files: nameOnly.split("\0").filter((path) => path !== ""), hunks };
+  return { files: nameOnly.split("\0").filter((path) => path !== ""), hunks, oldPaths };
+}
+
+export function splitFileLines(content: string): ReadonlyArray<string> {
+  if (content === "") return [];
+  const normalized = content.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const withoutTrailingNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  return withoutTrailingNewline.split("\n");
+}
+
+function splitMatchLines(match: string): ReadonlyArray<string> {
+  const normalized = match.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const withoutTrailingNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  if (withoutTrailingNewline === "") return [];
+  const lines = withoutTrailingNewline.split("\n");
+  if (lines.every((line) => line.trim() === "")) return [];
+  return lines;
+}
+
+/**
+ * Finds `matchText` as consecutive whole lines in `fileLines`, enforcing that it occurs at most
+ * once in the file (must be distinct). Falls back to whitespace-trimmed whole-line comparison only
+ * when exact comparison finds zero matches, while still requiring uniqueness across the file.
+ */
+export function matchDistinctLines(
+  fileLines: ReadonlyArray<string>,
+  matchText: string,
+): MatchLinesResult {
+  const needle = splitMatchLines(matchText);
+  if (needle.length === 0 || needle.length > fileLines.length) {
+    return { kind: "not-found" };
+  }
+
+  const findMatches = (equals: (fileLine: string, needleLine: string) => boolean) => {
+    const hits: Array<number> = [];
+    const lastStart = fileLines.length - needle.length;
+    for (let index = 0; index <= lastStart; index += 1) {
+      let matched = true;
+      for (let offset = 0; offset < needle.length; offset += 1) {
+        if (!equals(fileLines[index + offset]!, needle[offset]!)) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) hits.push(index);
+    }
+    return hits;
+  };
+
+  const exact = findMatches((a, b) => a === b);
+  if (exact.length === 1) {
+    const first = exact[0]!;
+    return { kind: "matched", startLine: first + 1, endLine: first + needle.length };
+  }
+  if (exact.length > 1) {
+    return { kind: "ambiguous", matchCount: exact.length };
+  }
+
+  const trimmed = findMatches((a, b) => a.trim() === b.trim());
+  if (trimmed.length === 1) {
+    const first = trimmed[0]!;
+    return { kind: "matched", startLine: first + 1, endLine: first + needle.length };
+  }
+  if (trimmed.length > 1) {
+    return { kind: "ambiguous", matchCount: trimmed.length };
+  }
+
+  return { kind: "not-found" };
 }
 
 function clampExcerpt(
   excerpt: PullRequestReviewGuideExcerpt,
   change: ReviewGuideChange,
 ): ReadonlyArray<PullRequestReviewGuideExcerpt> {
-  const start = Math.min(excerpt.start, excerpt.end);
-  const end = Math.max(excerpt.start, excerpt.end);
   return (change.hunks.get(excerpt.path)?.[excerpt.side] ?? [])
-    .filter((hunk) => hunk.start <= end && start <= hunk.end)
+    .filter((hunk) => hunk.start <= excerpt.end && excerpt.start <= hunk.end)
     .map((hunk, index) => ({
       ...excerpt,
       caption: index === 0 ? excerpt.caption : "",
-      start: Math.max(start, hunk.start),
-      end: Math.min(end, hunk.end),
+      start: Math.max(excerpt.start, hunk.start),
+      end: Math.min(excerpt.end, hunk.end),
     }));
 }
 
@@ -130,18 +228,144 @@ const nonEmpty = (value: string) => value.trim() !== "";
 export function normalizeReviewGuide(
   guide: ReviewGuideGenerationResult,
   change: ReviewGuideChange,
-): ReviewGuideGenerationResult {
+  fileContents: ReadonlyMap<string, ReviewGuideFileContents>,
+): NormalizedReviewGuide {
   const changed = new Set(change.files);
   const inChange = (path: string) => changed.has(path);
+  const rejectedMatches: Array<RejectedReviewGuideMatch> = [];
+  const lineCache = new Map<string, ReadonlyArray<string> | null>();
+
+  const getFileLines = (path: string, side: "new" | "old"): ReadonlyArray<string> | null => {
+    const key = `${side}\0${path}`;
+    const cached = lineCache.get(key);
+    if (cached !== undefined) return cached;
+    const content = fileContents.get(path)?.[side];
+    const lines = content === undefined ? null : splitFileLines(content);
+    lineCache.set(key, lines);
+    return lines;
+  };
+
+  const resolveExcerpt = (
+    excerpt: ReviewGuideGeneratedExcerpt,
+  ): ReadonlyArray<PullRequestReviewGuideExcerpt> => {
+    if (!inChange(excerpt.path)) return [];
+    const fileLines = getFileLines(excerpt.path, excerpt.side);
+    if (fileLines === null) {
+      rejectedMatches.push({
+        path: excerpt.path,
+        side: excerpt.side,
+        field: "startMatch",
+        reason: "not-found",
+      });
+      return [];
+    }
+    const startMatch = matchDistinctLines(fileLines, excerpt.startMatch);
+    if (startMatch.kind !== "matched") {
+      rejectedMatches.push({
+        path: excerpt.path,
+        side: excerpt.side,
+        field: "startMatch",
+        reason: startMatch.kind,
+        ...(startMatch.kind === "ambiguous" ? { matchCount: startMatch.matchCount } : {}),
+      });
+      return [];
+    }
+    const endMatch = matchDistinctLines(fileLines, excerpt.endMatch);
+    if (endMatch.kind !== "matched") {
+      rejectedMatches.push({
+        path: excerpt.path,
+        side: excerpt.side,
+        field: "endMatch",
+        reason: endMatch.kind,
+        ...(endMatch.kind === "ambiguous" ? { matchCount: endMatch.matchCount } : {}),
+      });
+      return [];
+    }
+    if (startMatch.startLine > endMatch.startLine || startMatch.endLine > endMatch.endLine) {
+      rejectedMatches.push({
+        path: excerpt.path,
+        side: excerpt.side,
+        field: "range",
+        reason: "reversed",
+      });
+      return [];
+    }
+    return clampExcerpt(
+      {
+        path: excerpt.path,
+        side: excerpt.side,
+        start: startMatch.startLine,
+        end: endMatch.endLine,
+        caption: excerpt.caption,
+      },
+      change,
+    );
+  };
+
+  const resolveNote = (
+    note: ReviewGuideGeneratedNote,
+    excerpts: ReadonlyArray<PullRequestReviewGuideExcerpt>,
+  ): PullRequestReviewGuideNote | null => {
+    if (!nonEmpty(note.title)) return null;
+    const pathExcerpts = excerpts.filter((excerpt) => excerpt.path === note.path);
+    if (pathExcerpts.length === 0) return null;
+    const sides = [...new Set(pathExcerpts.map((excerpt) => excerpt.side))];
+    let recordedAmbiguous = false;
+    for (const side of sides) {
+      const fileLines = getFileLines(note.path, side);
+      if (fileLines === null) continue;
+      const matched = matchDistinctLines(fileLines, note.lineMatch);
+      if (matched.kind === "ambiguous") {
+        recordedAmbiguous = true;
+        rejectedMatches.push({
+          path: note.path,
+          side,
+          field: "lineMatch",
+          reason: "ambiguous",
+          matchCount: matched.matchCount,
+        });
+        continue;
+      }
+      if (matched.kind !== "matched") continue;
+      const sideExcerpts = pathExcerpts.filter((excerpt) => excerpt.side === side);
+      const exactAnchor = sideExcerpts.find(
+        (excerpt) => excerpt.start <= matched.startLine && matched.startLine <= excerpt.end,
+      );
+      if (exactAnchor !== undefined) {
+        return {
+          path: note.path,
+          line: matched.startLine,
+          title: note.title,
+          body: note.body,
+        };
+      }
+      const overlappingAnchor = sideExcerpts.find(
+        (excerpt) => excerpt.start <= matched.endLine && matched.startLine <= excerpt.end,
+      );
+      if (overlappingAnchor !== undefined) {
+        return {
+          path: note.path,
+          line: Math.max(matched.startLine, overlappingAnchor.start),
+          title: note.title,
+          body: note.body,
+        };
+      }
+    }
+    if (!recordedAmbiguous) {
+      rejectedMatches.push({
+        path: note.path,
+        ...(sides.length === 1 ? { side: sides[0] } : {}),
+        field: "lineMatch",
+        reason: "not-found",
+      });
+    }
+    return null;
+  };
 
   const shaped: Array<PullRequestReviewGuideStop> = guide.stops
     .filter((stop) => nonEmpty(stop.title))
     .map((stop) => {
-      const excerpts = mergeExcerpts(
-        stop.excerpts.flatMap((excerpt) =>
-          inChange(excerpt.path) ? clampExcerpt(excerpt, change) : [],
-        ),
-      );
+      const excerpts = mergeExcerpts(stop.excerpts.flatMap(resolveExcerpt));
       return {
         ...stop,
         attention: stop.attention !== null && nonEmpty(stop.attention.note) ? stop.attention : null,
@@ -149,16 +373,10 @@ export function normalizeReviewGuide(
         files: stop.files
           .filter((file) => inChange(file.path))
           .map(({ path, note }) => (note?.trim() ? { path, note } : { path })),
-        notes: stop.notes.filter(
-          (note) =>
-            nonEmpty(note.title) &&
-            excerpts.some(
-              (excerpt) =>
-                excerpt.path === note.path &&
-                excerpt.start <= note.line &&
-                note.line <= excerpt.end,
-            ),
-        ),
+        notes: stop.notes.flatMap((note) => {
+          const resolved = resolveNote(note, excerpts);
+          return resolved === null ? [] : [resolved];
+        }),
         questions: stop.questions.filter(nonEmpty),
       };
     });
@@ -191,5 +409,5 @@ export function normalizeReviewGuide(
     });
   }
 
-  return { ...guide, stops };
+  return { stops, rejectedMatches };
 }

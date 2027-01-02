@@ -2,7 +2,7 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
+import type { PullRequestReviewGuideStop } from "@t3tools/contracts/pullRequestReviewGuide";
 import type { BranchNamingOptions } from "@t3tools/contracts/settings";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
@@ -129,10 +129,34 @@ export interface ReviewGuideGenerationInput {
   projectId?: ProjectId | null | undefined;
 }
 
-export type ReviewGuideGenerationResult = Omit<
-  PullRequestReviewGuide,
-  "headSha" | "generatedAt" | "modelSelection"
->;
+export interface ReviewGuideGeneratedExcerpt {
+  readonly path: string;
+  readonly side: "new" | "old";
+  readonly startMatch: string;
+  readonly endMatch: string;
+  readonly caption: string;
+}
+
+export interface ReviewGuideGeneratedNote {
+  readonly path: string;
+  readonly lineMatch: string;
+  readonly title: string;
+  readonly body: string;
+}
+
+export interface ReviewGuideGeneratedStop {
+  readonly title: string;
+  readonly summary: string;
+  readonly attention: PullRequestReviewGuideStop["attention"];
+  readonly excerpts: ReadonlyArray<ReviewGuideGeneratedExcerpt>;
+  readonly files: ReadonlyArray<{ readonly path: string; readonly note: string }>;
+  readonly notes: ReadonlyArray<ReviewGuideGeneratedNote>;
+  readonly questions: ReadonlyArray<string>;
+}
+
+export interface ReviewGuideGenerationResult {
+  readonly stops: ReadonlyArray<ReviewGuideGeneratedStop>;
+}
 
 export interface TranscriptionPostProcessingInput {
   cwd: string;

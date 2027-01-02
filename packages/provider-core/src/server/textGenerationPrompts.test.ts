@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildPrContentPrompt } from "./textGenerationPrompts.ts";
-import { normalizeCliError } from "./textGenerationUtils.ts";
+import { buildPrContentPrompt, buildReviewGuidePrompt } from "./textGenerationPrompts.ts";
+import { normalizeCliError, toJsonSchemaObject } from "./textGenerationUtils.ts";
 
 describe("normalizeCliError", () => {
   it("does not expose CLI failure details in the public error message", () => {
@@ -40,5 +40,30 @@ describe("buildPrContentPrompt", () => {
     });
     expect(prompt).toContain("Always leave the PR/MR description completely empty.");
     expect(prompt).not.toContain(requiredHeadings);
+  });
+});
+
+describe("buildReviewGuidePrompt", () => {
+  it("uses distinct match lines instead of line numbers in the prompt and output schema", () => {
+    const { prompt, outputSchema } = buildReviewGuidePrompt({
+      number: 42,
+      title: "Switch review guide to match lines",
+      description: "Avoids LLM line number errors.",
+      baseBranch: "main",
+      baseCommit: "abc1234",
+      settledReview: "",
+    });
+
+    expect(prompt).toContain("startMatch");
+    expect(prompt).toContain("endMatch");
+    expect(prompt).toContain("lineMatch");
+    expect(prompt).toContain("match at most once");
+    expect(prompt).not.toContain("Line numbers you return are NEW-side numbers");
+
+    const schemaJson = JSON.stringify(toJsonSchemaObject(outputSchema));
+    expect(schemaJson).toContain('"startMatch"');
+    expect(schemaJson).toContain('"endMatch"');
+    expect(schemaJson).toContain('"lineMatch"');
+    expect(schemaJson).not.toContain('"type":"integer"');
   });
 });
