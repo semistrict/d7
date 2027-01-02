@@ -1,3 +1,7 @@
+import {
+  DOCKYARD_VOICE_STATUS_PATH,
+  DOCKYARD_VOICE_TRANSCRIBE_PATH,
+} from "@t3tools/shared/dockyardVoice";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -12,14 +16,13 @@ import * as Option from "effect/Option";
 
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import "~/index.css";
-import { act, fakeTimers, render } from "../../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import {
   ComposerPromptEditorTiptap,
   type ComposerPromptEditorHandle,
 } from "../ComposerPromptEditorTiptap";
 import { ComposerContextActionsContext } from "../composerContextActions";
-import { chooseAudioDestination } from "../../speech/voiceConsent";
 import { HiddenThreadContext } from "./backgroundThread";
 import { GlobalVoiceInputIndicator } from "./GlobalVoiceInputIndicator";
 
@@ -75,44 +78,18 @@ vi.mock(import("../../state/presentation"), async (importOriginal) => {
 vi.mock(import("../../speech/runEnvironmentSpeech"), () => ({
   runEnvironmentSpeech: Effect.runPromise as never,
 }));
-vi.mock(import("@t3tools/client-runtime/voice-input"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  getEnvironmentSpeechStatus: (() =>
-    Effect.succeed({
-      supported: true,
-      state: "ready",
-      modelId: "test-model",
-      model: "Test",
-      size: 1,
-      supportsStreaming: false,
-      supportsTranslation: false,
-      acceleration: "auto",
-      benchmarkTier: "accelerated",
-      modelUnloadTimeout: "min_15",
-      gpuDevices: [],
-    })) as never,
-}));
-vi.mock(import("../../speech/browserVoiceInput"), () => ({
-  createAppleSpeechVoiceInputPlatform: vi.fn() as never,
-  createBrowserVoiceInputPlatform: (() => ({
-    recorder: {
-      uri: "blob:recording",
-      prepareToRecordAsync: async () => {},
-      record() {},
-      stop: async () => {},
-    },
-    transcriber: {
-      prepare: async () => ({
-        locale: "en",
-        transcribe: async () => {
-          mocks.transcribeCalls += 1;
-          return mocks.transcript ?? "dictated comment";
-        },
-      }),
-    },
-    cancelRecording() {},
-    deleteRecording() {},
-  })) as never,
+vi.mock(import("../../lib/dockyardTransport"), () => ({
+  fetchDockyard: async (path: string) => {
+    if (path === DOCKYARD_VOICE_STATUS_PATH) {
+      return Response.json({ available: true });
+    }
+    if (path === DOCKYARD_VOICE_TRANSCRIBE_PATH) {
+      mocks.transcribeCalls += 1;
+      const text = await (mocks.transcript ?? Promise.resolve("dictated comment"));
+      return Response.json({ text });
+    }
+    return new Response(null, { status: 404 });
+  },
 }));
 vi.mock(import("./AssistantCitationSource"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -346,7 +323,69 @@ describe("citation comment voice persistence across thread switches", () => {
     };
   }
 
+  let activeAudioContext: { emit: () => void } | null = null;
+
+  function stubBrowserMic() {
+    class FakeTrack {
+      readyState: MediaStreamTrackState = "live";
+      muted = false;
+      addEventListener() {}
+      removeEventListener() {}
+      stop() {
+        this.readyState = "ended";
+      }
+    }
+    class FakeScriptProcessor {
+      onaudioprocess:
+        | ((event: { inputBuffer: { getChannelData: () => Float32Array } }) => void)
+        | null = null;
+      connect() {}
+      disconnect() {}
+    }
+    class FakeAudioContext {
+      sampleRate = 16_000;
+      state: AudioContextState = "running";
+      destination = {};
+      audioWorklet = undefined;
+      private processor: FakeScriptProcessor | null = null;
+      constructor() {
+        activeAudioContext = {
+          emit: () =>
+            this.processor?.onaudioprocess?.({
+              inputBuffer: { getChannelData: () => new Float32Array(1_600).fill(0.2) },
+            }),
+        };
+      }
+      createMediaStreamSource() {
+        return { connect: () => {} };
+      }
+      createScriptProcessor() {
+        this.processor = new FakeScriptProcessor();
+        return this.processor;
+      }
+      async resume() {}
+      async close() {
+        this.state = "closed";
+      }
+      addEventListener() {}
+    }
+    const audio = stubGlobal("AudioContext", FakeAudioContext);
+    const mic = vi
+      .spyOn(navigator.mediaDevices, "getUserMedia")
+      .mockResolvedValue({ getTracks: () => [new FakeTrack()] } as unknown as MediaStream);
+    return {
+      [Symbol.dispose]() {
+        activeAudioContext = null;
+        mic.mockRestore();
+        audio[Symbol.dispose]();
+      },
+    };
+  }
+
   async function startDictation() {
+    await vi.waitFor(() =>
+      expect(document.querySelector('button[aria-label="Start voice input"]')).not.toBeNull(),
+    );
     const start = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Start voice input"]',
     );
@@ -355,6 +394,7 @@ describe("citation comment voice persistence across thread switches", () => {
     await vi.waitFor(() =>
       expect(document.querySelector('button[aria-label="Stop voice input"]')).not.toBeNull(),
     );
+    activeAudioContext?.emit();
   }
 
   async function stopDictation() {
@@ -420,10 +460,7 @@ describe("citation comment voice persistence across thread switches", () => {
 
   it("preserves an in-flight citation comment transcript on thread A after switching to thread B", async () => {
     using source = setup();
-    chooseAudioDestination({
-      kind: "environment",
-      environmentId: EnvironmentId.make("environment"),
-    });
+    using _mic = stubBrowserMic();
     const finishTranscript = deferTranscript();
     const storedPrompts: Record<string, string> = {
       "thread-a": `See ${serializeAssistantCitation(citation)} `,
@@ -473,10 +510,7 @@ describe("citation comment voice persistence across thread switches", () => {
 
   it("saves typed text and keeps transcribing when a KeepAlive thread hides, while Cancel and Escape discard dictation", async () => {
     using source = setup();
-    chooseAudioDestination({
-      kind: "environment",
-      environmentId: EnvironmentId.make("environment"),
-    });
+    using _mic = stubBrowserMic();
     const finishFirst = deferTranscript();
     const storedPrompts: Record<string, string> = {
       "thread-keepalive": `See ${serializeAssistantCitation(citation)} `,

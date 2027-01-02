@@ -313,6 +313,24 @@ function normalizeFindingKind(raw: string | null | undefined): CloudFindingKind 
   ) {
     return "deviation";
   }
+  if (
+    cleaned === "shortcut" ||
+    cleaned === "shortcuts" ||
+    cleaned === "workaround" ||
+    cleaned === "workarounds" ||
+    cleaned === "craft" ||
+    cleaned === "ownership" ||
+    cleaned === "hack" ||
+    cleaned === "hacks" ||
+    cleaned === "inelegant" ||
+    cleaned === "refactor" ||
+    cleaned === "refactoring" ||
+    cleaned === "tech_debt" ||
+    cleaned === "technical_debt" ||
+    cleaned === "code_smell"
+  ) {
+    return "shortcut";
+  }
   return "code";
 }
 
@@ -323,7 +341,7 @@ function normalizeSeverity(
   const cleaned = (raw ?? "").trim().toLowerCase().replaceAll("-", "_");
   if (cleaned === "important" || cleaned === "critical" || cleaned === "high") return "important";
   if (cleaned === "pre_existing" || cleaned === "preexisting") return "pre_existing";
-  if (!cleaned && kind === "deviation") return "important";
+  if (!cleaned && (kind === "deviation" || kind === "shortcut")) return "important";
   return "nit";
 }
 
@@ -374,14 +392,16 @@ function computeCounts(
   let preExisting = 0;
   let nits = 0;
   let deviations = 0;
+  let shortcuts = 0;
   let open = 0;
   let accepted = 0;
   for (const finding of findings) {
-    // Keep severity totals inclusive of deviations so clients that predate `deviations` still see non-zero counts.
+    // Keep severity totals inclusive of non-code kinds so clients that predate them still see non-zero counts.
     if (finding.severity === "important") important += 1;
     else if (finding.severity === "pre_existing") preExisting += 1;
     else nits += 1;
     if (finding.kind === "deviation") deviations += 1;
+    else if (finding.kind === "shortcut") shortcuts += 1;
     if (finding.decision === "open") open += 1;
     else if (finding.decision === "accepted") accepted += 1;
   }
@@ -390,6 +410,7 @@ function computeCounts(
     preExisting,
     nits,
     ...(deviations > 0 ? { deviations } : {}),
+    ...(shortcuts > 0 ? { shortcuts } : {}),
     open,
     accepted,
     responses: responses.length,
@@ -1235,7 +1256,7 @@ export class CloudReviews {
       }
       added.push({
         id: nextFindingId,
-        ...(kind === "deviation" ? { kind: "deviation" } : {}),
+        ...(kind !== "code" ? { kind } : {}),
         title,
         severity,
         decision: "open",

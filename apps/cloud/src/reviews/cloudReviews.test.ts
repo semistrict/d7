@@ -1,3 +1,10 @@
+import {
+  CLOUD_REVIEW_FINDING_KINDS_HEADER,
+  CloudReviewDetail,
+  CloudReviewFinding,
+  CloudReview,
+} from "@t3tools/contracts/cloudReviews";
+import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardRoutes } from "../http/dockyard-routes.ts";
@@ -758,6 +765,7 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(reqBody.review.userGuidance).toBeUndefined();
     expect(reqBody.review.userGuidanceTruncated).toBe(true);
     expect(reqBody.guidance).toContain('kind: "deviation"');
+    expect(reqBody.guidance).toContain('kind: "shortcut"');
     expect(reqBody.guidance).toContain("t3_thread_read");
     expect(reqBody.guidance).toContain("thr_impl_1");
 
@@ -802,10 +810,11 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(startBody.review.userGuidance).toContain("Only update foo.ts, never touch bar.ts.");
     expect(startBody.review.userGuidanceTruncated).toBe(true);
     expect(startBody.reviewerGuidance).toContain('kind: "deviation"');
+    expect(startBody.reviewerGuidance).toContain('kind: "shortcut"');
     expect(startBody.reviewerGuidance).toContain("t3_thread_read");
     expect(startBody.reviewerGuidance).toContain("thr_impl_1");
 
-    // Reviewer reports one ordinary code finding and one deviation finding (without explicit severity)
+    // Reviewer reports one ordinary code finding, one deviation finding, and one shortcut finding
     const findingsRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
       name: "reviews.findings",
       arguments: {
@@ -825,6 +834,13 @@ describe("Dockyard 7 Cloud reviews", () => {
             file: "bar.ts",
             line: 1,
           },
+          {
+            kind: "shortcut",
+            title: "Bolted on special-case flag instead of refactoring parser",
+            summary: "Avoided refactoring the shared parser and duplicated condition handling.",
+            file: "foo.ts",
+            line: 40,
+          },
         ],
       },
     });
@@ -839,6 +855,7 @@ describe("Dockyard 7 Cloud reviews", () => {
               preExisting: number;
               nits: number;
               deviations?: number;
+              shortcuts?: number;
               open: number;
             };
             findings: Array<{ id: number; kind?: string; severity: string }>;
@@ -849,15 +866,44 @@ describe("Dockyard 7 Cloud reviews", () => {
     // Write reply omits 32 KB userGuidance body; severity counts remain inclusive for legacy clients
     expect(findingsBody.review.userGuidance).toBeUndefined();
     expect(findingsBody.review.counts).toMatchObject({
-      important: 2,
+      important: 3,
       preExisting: 0,
       nits: 0,
       deviations: 1,
-      open: 2,
+      shortcuts: 1,
+      open: 3,
     });
     expect(findingsBody.review.findings[0]?.kind).toBeUndefined();
     expect(findingsBody.review.findings[1]?.kind).toBe("deviation");
     expect(findingsBody.review.findings[1]?.severity).toBe("important");
+    expect(findingsBody.review.findings[2]?.kind).toBe("shortcut");
+    expect(findingsBody.review.findings[2]?.severity).toBe("important");
+
+    // Alias normalization maps workaround/craft labels to "shortcut" on direct DO calls
+    const aliasReport = await org.reportCloudReviewFindings(
+      reviewId,
+      {
+        findings: [
+          {
+            kind: "workaround",
+            title: "Temporary shim instead of fixing caller contract",
+            severity: "nit",
+          },
+        ],
+      },
+      { kind: "agent", userId: "u_alice", displayName: "Alice", threadId: "thr_rev_1" },
+      { userId: "u_alice", canWrite: true },
+    );
+    expect(aliasReport?.addedFindings[0]?.kind).toBe("shortcut");
+    expect(aliasReport?.addedFindings[0]?.severity).toBe("nit");
+    expect(aliasReport?.review.counts).toMatchObject({
+      important: 3,
+      preExisting: 0,
+      nits: 1,
+      deviations: 1,
+      shortcuts: 2,
+      open: 4,
+    });
 
     // Live review.upserted summaries never leak userGuidance or userGuidanceTruncated
     expect(broadcasted.length).toBeGreaterThan(0);
@@ -890,5 +936,82 @@ describe("Dockyard 7 Cloud reviews", () => {
       new TextEncoder().encode(httpCreateData.review.userGuidance ?? "").byteLength,
     ).toBeLessThanOrEqual(32 * 1024);
     expect(httpCreateData.review.userGuidance).toContain("t3_thread_read");
+
+    // 3. Legacy T3 server (machine-proxy without X-D7-Review-Finding-Kinds) receives shortcut
+    //    findings without the unsupported literal so closed PR #92 decoders still decode list & detail.
+    const LegacyFinding = Schema.Struct({
+      ...CloudReviewFinding.fields,
+      kind: Schema.optionalKey(Schema.Literals(["code", "deviation"])),
+    });
+    const LegacyReview = Schema.Struct({
+      ...CloudReview.fields,
+      findings: Schema.Array(LegacyFinding),
+    });
+    const LegacyDetail = Schema.Struct({
+      ...CloudReviewDetail.fields,
+      findings: Schema.Array(LegacyFinding),
+    });
+    const decodeLegacyList = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ reviews: Schema.Array(LegacyReview) })),
+    );
+    const decodeLegacyDetail = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ review: LegacyDetail })),
+    );
+
+    const legacyMachineSession = makeSession("gh_org_reviews", "u_alice", "alice");
+    const legacyListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews"),
+      env,
+      legacyMachineSession,
+    );
+    expect(legacyListRes?.status).toBe(200);
+    const decodedLegacyList = decodeLegacyList(await legacyListRes!.text());
+    const legacyListed = decodedLegacyList.reviews.find((r) => r.id === reviewId);
+    expect(legacyListed?.findings).toHaveLength(4);
+    expect(legacyListed?.findings.find((f) => f.id === 2)?.kind).toBe("deviation");
+    expect(legacyListed?.findings.find((f) => f.id === 3)?.kind).toBeUndefined();
+    expect(legacyListed?.counts.important).toBe(3);
+
+    const legacyDetailRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/reviews/${reviewId}`),
+      env,
+      legacyMachineSession,
+    );
+    expect(legacyDetailRes?.status).toBe(200);
+    const decodedLegacyDetail = decodeLegacyDetail(await legacyDetailRes!.text());
+    expect(decodedLegacyDetail.review.findings.find((f) => f.id === 2)?.kind).toBe("deviation");
+    expect(decodedLegacyDetail.review.findings.find((f) => f.id === 3)?.kind).toBeUndefined();
+
+    // Updated T3 server declaring X-D7-Review-Finding-Kinds receives kind: "shortcut" intact
+    const modernListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews", {
+        headers: { [CLOUD_REVIEW_FINDING_KINDS_HEADER]: "code,deviation,shortcut" },
+      }),
+      env,
+      legacyMachineSession,
+    );
+    expect(modernListRes?.status).toBe(200);
+    const modernListData = (await modernListRes!.json()) as {
+      reviews: Array<{ id: string; findings: Array<{ id: number; kind?: string }> }>;
+    };
+    expect(
+      modernListData.reviews.find((r) => r.id === reviewId)?.findings.find((f) => f.id === 3)?.kind,
+    ).toBe("shortcut");
+
+    // Browser session also receives kind: "shortcut" without needing the header
+    const browserSession: CloudSession = {
+      ...legacyMachineSession,
+      sessionMethod: "browser-session-cookie",
+    };
+    const browserDetailRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/reviews/${reviewId}`),
+      env,
+      browserSession,
+    );
+    expect(browserDetailRes?.status).toBe(200);
+    const browserDetailData = (await browserDetailRes!.json()) as {
+      review: { findings: Array<{ id: number; kind?: string }> };
+    };
+    expect(browserDetailData.review.findings.find((f) => f.id === 3)?.kind).toBe("shortcut");
   });
 });

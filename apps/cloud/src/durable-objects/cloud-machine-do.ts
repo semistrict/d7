@@ -1022,7 +1022,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   async #reportThreadToWorkstreamOrgs(
     threadId: ThreadId,
-    event?: DoWsRpcThreadLifecycleEvent,
+    event?: DoWsRpcThreadLifecycleEvent | "merged",
   ): Promise<void> {
     const machine = this.#machine;
     if (!machine) return;
@@ -2097,6 +2097,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     extensions.push(
       createCloudPiForgeExtension({
         env: this.env,
+        onPullRequestMerged: () => {
+          this.ctx.waitUntil(this.#reportThreadToWorkstreamOrgs(input.threadId, "merged"));
+        },
         getOwner: () => this.#machine?.owner ?? null,
         canMutate,
         onToolStart,

@@ -1,10 +1,13 @@
-import type {
-  CloudFindingQuickAction,
-  CloudReviewBatchCommentInput,
-  CloudReviewDefaultReviewer,
-  CloudReviewOptionValue,
-  CloudReviewState,
-  CloudReviewSubmissionVerdict,
+import {
+  CLOUD_REVIEW_FINDING_KINDS_HEADER,
+  type CloudFindingQuickAction,
+  type CloudReview,
+  type CloudReviewBatchCommentInput,
+  type CloudReviewDefaultReviewer,
+  type CloudReviewFinding,
+  type CloudReviewOptionValue,
+  type CloudReviewState,
+  type CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
 import { orgStub, type AppEnv } from "../env.ts";
 import { formatOrgMemberLabel } from "../lib/message-author.ts";
@@ -27,6 +30,52 @@ function json(data: unknown, status = 200): Response {
       "Cache-Control": "private, no-store",
     },
   });
+}
+
+const LEGACY_MACHINE_FINDING_KINDS = new Set<string>(["code", "deviation"]);
+
+function supportedFindingKindsForRequest(
+  request: Request,
+  session: CloudSession,
+): ReadonlySet<string> | null {
+  const header = request.headers.get(CLOUD_REVIEW_FINDING_KINDS_HEADER)?.trim();
+  if (header) {
+    if (header === "*") return null;
+    return new Set(
+      header
+        .split(",")
+        .map((entry) => entry.trim().toLowerCase())
+        .filter(Boolean),
+    );
+  }
+  // Older T3 servers (machine-proxy without the capability header) decode CloudFindingKind
+  // with a closed literal schema that only accepts "code" and "deviation".
+  return session.sessionMethod === "machine-proxy" ? LEGACY_MACHINE_FINDING_KINDS : null;
+}
+
+function projectFindingForCaller(
+  finding: CloudReviewFinding,
+  supportedKinds: ReadonlySet<string> | null,
+): CloudReviewFinding {
+  if (supportedKinds === null || !finding.kind || supportedKinds.has(finding.kind)) {
+    return finding;
+  }
+  const { kind: _unsupported, ...rest } = finding;
+  return rest;
+}
+
+function projectReviewForCaller<T extends CloudReview>(
+  review: T,
+  supportedKinds: ReadonlySet<string> | null,
+): T {
+  if (supportedKinds === null || review.findings.length === 0) return review;
+  let changed = false;
+  const findings = review.findings.map((finding) => {
+    const next = projectFindingForCaller(finding, supportedKinds);
+    if (next !== finding) changed = true;
+    return next;
+  });
+  return changed ? { ...review, findings } : review;
 }
 
 async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
@@ -322,7 +371,10 @@ export async function handleDockyardReviewRoutes(
         },
         viewer,
       );
-      return json({ reviews });
+      const supportedKinds = supportedFindingKindsForRequest(request, session);
+      return json({
+        reviews: reviews.map((review) => projectReviewForCaller(review, supportedKinds)),
+      });
     }
     if (method === "POST") {
       if (!canWrite) return json({ error: "Forbidden: write permission required." }, 403);
@@ -369,7 +421,11 @@ export async function handleDockyardReviewRoutes(
           },
           actor,
         );
-        return json(result, 201);
+        const supportedKinds = supportedFindingKindsForRequest(request, session);
+        return json(
+          { ...result, review: projectReviewForCaller(result.review, supportedKinds) },
+          201,
+        );
       } catch (error) {
         return json(
           { error: error instanceof Error ? error.message : "Could not create review." },
@@ -403,7 +459,10 @@ export async function handleDockyardReviewRoutes(
           { unreadOnly, markRead },
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        const supportedKinds = supportedFindingKindsForRequest(request, session);
+        return result
+          ? json({ ...result, review: projectReviewForCaller(result.review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       } catch (error) {
         const status = isCloudReviewForbiddenError(error) ? 403 : 400;
         return json(
@@ -433,6 +492,7 @@ export async function handleDockyardReviewRoutes(
     if (!body) return json({ error: "Expected JSON object body." }, 400);
     const actor = buildActor(request, session, displayName, body);
 
+    const supportedKinds = supportedFindingKindsForRequest(request, session);
     try {
       if (action === "start") {
         const result = await orgDo.startCloudReviewReviewer(
@@ -447,7 +507,9 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        return result
+          ? json({ ...result, review: projectReviewForCaller(result.review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       }
 
       if (action === "findings") {
@@ -465,7 +527,15 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        return result
+          ? json({
+              ...result,
+              review: projectReviewForCaller(result.review, supportedKinds),
+              addedFindings: result.addedFindings.map((finding) =>
+                projectFindingForCaller(finding, supportedKinds),
+              ),
+            })
+          : json({ error: "Review not found." }, 404);
       }
 
       if (action === "finish") {
@@ -486,7 +556,9 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        return result
+          ? json({ ...result, review: projectReviewForCaller(result.review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       }
 
       if (action === "triage") {
@@ -521,7 +593,9 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        return result
+          ? json({ ...result, review: projectReviewForCaller(result.review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       }
 
       if (action === "lifecycle") {
@@ -536,7 +610,9 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        return result
+          ? json({ ...result, review: projectReviewForCaller(result.review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       }
 
       if (action === "responses") {
@@ -555,7 +631,9 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        return result
+          ? json({ ...result, review: projectReviewForCaller(result.review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       }
 
       if (action === "submit") {
@@ -577,7 +655,9 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return result ? json(result) : json({ error: "Review not found." }, 404);
+        return result
+          ? json({ ...result, review: projectReviewForCaller(result.review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       }
 
       if (action === "walkthrough") {
@@ -590,7 +670,9 @@ export async function handleDockyardReviewRoutes(
           actor,
           viewer,
         );
-        return review ? json({ review }) : json({ error: "Review not found." }, 404);
+        return review
+          ? json({ review: projectReviewForCaller(review, supportedKinds) })
+          : json({ error: "Review not found." }, 404);
       }
     } catch (error) {
       const status = isCloudReviewForbiddenError(error) ? 403 : 400;
@@ -612,7 +694,10 @@ export async function handleDockyardReviewRoutes(
     if (method !== "GET") return json({ error: "Method not allowed." }, 405);
     const idOrNumber = decodeURIComponent(singleMatch[1]);
     const review = await orgDo.getCloudReviewDetail(idOrNumber, viewer);
-    return review ? json({ review }) : json({ error: "Review not found." }, 404);
+    const supportedKinds = supportedFindingKindsForRequest(request, session);
+    return review
+      ? json({ review: projectReviewForCaller(review, supportedKinds) })
+      : json({ error: "Review not found." }, 404);
   }
 
   return json({ error: "Not found." }, 404);

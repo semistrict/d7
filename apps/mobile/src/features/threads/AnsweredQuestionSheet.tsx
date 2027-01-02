@@ -4,9 +4,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  buildQuestionSubmissionAnswers,
+  deriveUserQuestionStepProgress,
   formatUserQuestionSelectionSummary,
-  haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
   isQuestionSelectionComplete,
@@ -38,8 +37,8 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { Image } from "expo-image";
 import { part, plural, T, useGT } from "gt-react-native";
-import { createContext, useState } from "react";
-import { Alert, Pressable, TextInput, View } from "react-native";
+import { createContext, useEffect, useRef, useState } from "react";
+import { Alert, Pressable, TextInput, View, type TextInputInstance } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -397,6 +396,8 @@ export function AnsweredQuestionSheet(props: {
   const reopenUserQuestion = useAtomCommand(serverEnvironment.reopenUserQuestion);
   const dispatchCommand = useAtomCommand(orchestrationDispatchCommand);
 
+  const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const otherInputRef = useRef<TextInputInstance>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedByQuestionId, setSelectedByQuestionId] = useState<
     Record<string, ReadonlyArray<string>>
@@ -406,37 +407,69 @@ export function AnsweredQuestionSheet(props: {
   );
   const [submitting, setSubmitting] = useState(false);
 
-  const boundedIndex = Math.min(activeIndex, Math.max(questions.length - 1, 0));
-  const activeQuestion = questions[boundedIndex];
   const status: UserQuestionRecord["status"] = record ? record.status : "answered";
-  const isOpenOrAssumed =
-    status === "pending" ||
-    status === "awaiting_user" ||
-    status === "unanswered" ||
-    status === "assumed";
+  const isOpenUnanswered =
+    status === "pending" || status === "awaiting_user" || status === "unanswered";
+  const isOpenOrAssumed = isOpenUnanswered || status === "assumed";
   const isEditable = isOpenOrAssumed || status === "accepted" || status === "answered";
+  const inputsDisabled = !isEditable || !canOperate || submitting;
 
-  const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
-  const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
   const previousAnswersSource = record
     ? record.answer?.answers
     : target.kind === "native"
       ? target.currentAnswers
       : undefined;
-  const submissionAnswers = buildQuestionSubmissionAnswers(
+  const progress = deriveUserQuestionStepProgress({
     questions,
     selectedByQuestionId,
     customTextByQuestionId,
-    previousAnswersSource,
-  );
-  const answersChanged = haveQuestionAnswersChanged(
-    questions,
-    previousAnswersSource,
-    submissionAnswers,
-  );
+    activeIndex,
+    baselineAnswers: previousAnswersSource,
+  });
+  const activeQuestion = progress.activeQuestion;
+  const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
+  const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
+  const { submissionAnswers, answersChanged, isLastQuestion, canAdvance } = progress;
+
+  const clearAutoAdvance = () => {
+    if (autoAdvanceTimerRef.current !== null) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the single-select auto-advance timer when the active question changes, inputs disable, or the sheet unmounts
+  useEffect(() => {
+    const clear = () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+    };
+    if (inputsDisabled || activeQuestion?.id === undefined) clear();
+    return clear;
+  }, [activeQuestion?.id, inputsDisabled]);
+
+  const handleSelectQuestionIndex = (nextIndex: number) => {
+    clearAutoAdvance();
+    setActiveIndex(Math.min(Math.max(nextIndex, 0), Math.max(questions.length - 1, 0)));
+  };
+
+  const handleAdvanceQuestion = () => {
+    clearAutoAdvance();
+    if (!canAdvance || isLastQuestion) return;
+    setActiveIndex(progress.questionIndex + 1);
+  };
+
+  const handlePreviousQuestion = () => {
+    clearAutoAdvance();
+    if (progress.questionIndex <= 0) return;
+    setActiveIndex(progress.questionIndex - 1);
+  };
 
   const handleToggleOption = (question: OrchestrationV2UserInputQuestion, optionValue: string) => {
-    if (!isEditable || !canOperate || submitting) return;
+    if (inputsDisabled) return;
+    clearAutoAdvance();
     setSelectedByQuestionId((existing) => {
       const current = existing[question.id] ?? [];
       if (question.multiSelect) {
@@ -449,6 +482,28 @@ export function AnsweredQuestionSheet(props: {
     });
     if (!question.multiSelect) {
       setCustomTextByQuestionId((existing) => ({ ...existing, [question.id]: "" }));
+      if (isOpenUnanswered && !isLastQuestion) {
+        const nextIndex = progress.questionIndex + 1;
+        autoAdvanceTimerRef.current = setTimeout(() => {
+          autoAdvanceTimerRef.current = null;
+          setActiveIndex(nextIndex);
+        }, 200);
+      }
+    }
+  };
+
+  const handleChangeCustomText = (
+    question: OrchestrationV2UserInputQuestion,
+    nextValue: string,
+  ) => {
+    if (inputsDisabled) return;
+    clearAutoAdvance();
+    setCustomTextByQuestionId((existing) => ({
+      ...existing,
+      [question.id]: nextValue,
+    }));
+    if (!question.multiSelect && nextValue.trim().length > 0) {
+      setSelectedByQuestionId((existing) => ({ ...existing, [question.id]: [] }));
     }
   };
 
@@ -586,18 +641,23 @@ export function AnsweredQuestionSheet(props: {
   return (
     <Sheet title={activeQuestion?.header ?? gt`Question`} onClose={props.onClose} fullHeight>
       <SheetScrollView contentContainerClassName="gap-4 px-4 pb-8 pt-3">
-        <View className="flex-row items-center gap-2">
+        <View className="flex-row items-center justify-between gap-2">
           <View className="rounded-full bg-subtle-strong px-2.5 py-0.5">
             <Text className="text-xs font-t3-medium text-foreground">
               {statusLabel(status, gt)}
             </Text>
           </View>
+          {questions.length > 1 ? (
+            <Text className="text-xs font-t3-medium tabular-nums text-foreground-muted">
+              {progress.questionIndex + 1}/{questions.length}
+            </Text>
+          ) : null}
         </View>
 
         {questions.length > 1 ? (
           <View className="flex-row flex-wrap gap-1.5">
             {questions.map((question, index) => {
-              const isActive = index === boundedIndex;
+              const isActive = index === progress.questionIndex;
               const hasSelection = isQuestionSelectionComplete(
                 question,
                 selectedByQuestionId[question.id],
@@ -609,7 +669,7 @@ export function AnsweredQuestionSheet(props: {
                   key={question.id}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: isActive }}
-                  onPress={() => setActiveIndex(index)}
+                  onPress={() => handleSelectQuestionIndex(index)}
                   className={cn(
                     "flex-row items-center gap-1 rounded-lg px-2.5 py-1",
                     isActive ? "bg-primary/15 border border-primary/40" : "bg-subtle",
@@ -799,102 +859,239 @@ export function AnsweredQuestionSheet(props: {
                   </Pressable>
                 );
               })}
-            </View>
-
-            {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
-              <View className="gap-1.5">
-                <Text className="text-xs font-t3-medium text-foreground-muted">
-                  <T>Other (custom answer)</T>
-                </Text>
-                <TextInput
-                  multiline
-                  editable={!submitting}
-                  value={activeCustomText}
-                  onChangeText={(nextValue) =>
-                    setCustomTextByQuestionId((existing) => ({
-                      ...existing,
-                      [activeQuestion.id]: nextValue,
-                    }))
-                  }
-                  placeholder={
-                    activeQuestion.multiSelect
-                      ? gt`Add a custom answer or extra guidance…`
-                      : gt`Type a custom answer or extra guidance…`
-                  }
-                  placeholderTextColorClassName="accent-foreground-muted"
-                  className="min-h-20 rounded-xl border border-border-subtle bg-card px-3 py-2.5 text-sm text-foreground"
-                  textAlignVertical="top"
-                />
-              </View>
-            ) : activeQuestion.allowCustomAnswer !== false && activeCustomText.trim().length > 0 ? (
-              <View className="gap-1.5">
-                <Text className="text-xs font-t3-medium text-foreground-muted">
-                  <T>Other (custom answer)</T>
-                </Text>
-                <View className="rounded-xl border border-border-subtle bg-card px-3 py-2.5">
-                  <Text className="text-sm text-foreground">{activeCustomText}</Text>
+              {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
+                (() => {
+                  const hasCustomText = activeCustomText.trim().length > 0;
+                  const otherSelected = hasCustomText;
+                  const hasOptions = activeQuestion.options.length > 0;
+                  const otherPlaceholder = !hasOptions
+                    ? gt`Type your answer`
+                    : activeQuestion.multiSelect
+                      ? gt`Other: add your own answer…`
+                      : gt`Other: type your own answer…`;
+                  return (
+                    <Pressable
+                      disabled={submitting}
+                      onPress={() => {
+                        clearAutoAdvance();
+                        otherInputRef.current?.focus();
+                      }}
+                      className={cn(
+                        "flex-row items-start gap-3 rounded-xl border px-3 py-2.5",
+                        otherSelected
+                          ? "border-primary/45 bg-primary/10"
+                          : "border-border-subtle bg-card",
+                      )}
+                    >
+                      {hasOptions ? (
+                        <View className="pt-0.5">
+                          {activeQuestion.multiSelect ? (
+                            <View
+                              className={cn(
+                                "size-5 items-center justify-center rounded-md border",
+                                otherSelected
+                                  ? "border-primary bg-primary"
+                                  : "border-foreground/55 bg-transparent",
+                              )}
+                            >
+                              {otherSelected ? (
+                                <SymbolView
+                                  name="checkmark"
+                                  size={12}
+                                  tintColorClassName="accent-primary-foreground"
+                                />
+                              ) : null}
+                            </View>
+                          ) : (
+                            <RadioIndicator selected={otherSelected} />
+                          )}
+                        </View>
+                      ) : null}
+                      <TextInput
+                        ref={otherInputRef}
+                        multiline
+                        editable={!submitting}
+                        value={activeCustomText}
+                        onFocus={() => {
+                          clearAutoAdvance();
+                        }}
+                        onChangeText={(nextValue) =>
+                          handleChangeCustomText(activeQuestion, nextValue)
+                        }
+                        placeholder={otherPlaceholder}
+                        placeholderTextColorClassName="accent-foreground-muted"
+                        className="min-h-6 flex-1 p-0 text-sm text-foreground"
+                        textAlignVertical="top"
+                      />
+                    </Pressable>
+                  );
+                })()
+              ) : activeQuestion.allowCustomAnswer !== false &&
+                activeCustomText.trim().length > 0 ? (
+                <View className="flex-row items-start gap-3 rounded-xl border border-primary/45 bg-primary/10 px-3 py-2.5">
+                  {activeQuestion.options.length > 0 ? (
+                    <View className="pt-0.5">
+                      {activeQuestion.multiSelect ? (
+                        <View className="size-5 items-center justify-center rounded-md border border-primary bg-primary">
+                          <SymbolView
+                            name="checkmark"
+                            size={12}
+                            tintColorClassName="accent-primary-foreground"
+                          />
+                        </View>
+                      ) : (
+                        <RadioIndicator selected />
+                      )}
+                    </View>
+                  ) : null}
+                  <Text className="min-w-0 flex-1 text-sm text-foreground">{activeCustomText}</Text>
                 </View>
-              </View>
-            ) : null}
+              ) : null}
+            </View>
           </View>
         ) : null}
 
         <View className="gap-2 pt-2">
-          {isOpenOrAssumed && record !== null ? (
-            <>
-              <Button
-                tone="primary"
-                fullWidth
-                label={
-                  record.status === "assumed" ? gt`Override & send to thread` : gt`Submit answer`
-                }
-                disabled={submitting || !canOperate || submissionAnswers === null}
-                loading={submitting}
-                onPress={() => void handleSubmit()}
-              />
-              {record.status === "assumed" ? (
-                <Button
-                  tone="secondary"
-                  fullWidth
-                  label={gt`Accept assumption`}
-                  disabled={submitting || !canOperate}
-                  onPress={() => void handleAcceptAssumption()}
-                />
-              ) : null}
-              <Button
-                tone="text"
-                fullWidth
-                label={gt`Dismiss`}
-                disabled={submitting || !canOperate}
-                onPress={() => void handleDismiss()}
-              />
-            </>
-          ) : (
-            <>
-              {isEditable && submissionAnswers !== null ? (
-                <Button
-                  tone="primary"
-                  fullWidth
-                  label={
-                    status === "accepted" ? gt`Override & send to thread` : gt`Send updated answer`
-                  }
-                  disabled={submitting || !canOperate || (status === "answered" && !answersChanged)}
-                  loading={submitting}
-                  onPress={() => void handleSubmit()}
-                />
-              ) : null}
-              {record !== null ? (
-                <Button
-                  tone="secondary"
-                  fullWidth
-                  icon="arrow.clockwise"
-                  label={gt`Reopen`}
-                  disabled={submitting || !canOperate}
-                  onPress={() => void handleReopen()}
-                />
-              ) : null}
-            </>
-          )}
+          {(() => {
+            const canGoPrevious = questions.length > 1 && progress.questionIndex > 0;
+            const primaryStepsNext =
+              questions.length > 1 &&
+              !isLastQuestion &&
+              (isOpenUnanswered || submissionAnswers === null);
+            const submitDisabled =
+              submitting ||
+              !canOperate ||
+              submissionAnswers === null ||
+              (status === "answered" && !answersChanged);
+            const submitLabel =
+              record?.status === "assumed" || status === "accepted"
+                ? gt`Override & send to thread`
+                : !isOpenOrAssumed
+                  ? gt`Send updated answer`
+                  : questions.length > 1
+                    ? gt`Submit answers`
+                    : gt`Submit answer`;
+
+            if (isOpenOrAssumed && record !== null) {
+              return (
+                <>
+                  <View className="flex-row items-center gap-2">
+                    {canGoPrevious ? (
+                      <Button
+                        tone="secondary"
+                        label={gt`Previous`}
+                        disabled={submitting}
+                        onPress={handlePreviousQuestion}
+                      />
+                    ) : null}
+                    <View className="min-w-0 flex-1">
+                      {primaryStepsNext ? (
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={gt`Next question`}
+                          disabled={submitting || !canOperate || !canAdvance}
+                          onPress={handleAdvanceQuestion}
+                        />
+                      ) : (
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={submitLabel}
+                          disabled={submitDisabled}
+                          loading={submitting}
+                          onPress={() => void handleSubmit()}
+                        />
+                      )}
+                    </View>
+                  </View>
+                  {!primaryStepsNext && questions.length > 1 && !isLastQuestion ? (
+                    <Button
+                      tone="secondary"
+                      fullWidth
+                      label={gt`Next question`}
+                      disabled={submitting || !canAdvance}
+                      onPress={handleAdvanceQuestion}
+                    />
+                  ) : null}
+                  {record.status === "assumed" ? (
+                    <Button
+                      tone="secondary"
+                      fullWidth
+                      label={gt`Accept assumption`}
+                      disabled={submitting || !canOperate}
+                      onPress={() => void handleAcceptAssumption()}
+                    />
+                  ) : null}
+                  <Button
+                    tone="text"
+                    fullWidth
+                    label={gt`Dismiss`}
+                    disabled={submitting || !canOperate}
+                    onPress={() => void handleDismiss()}
+                  />
+                </>
+              );
+            }
+
+            return (
+              <>
+                {isEditable ? (
+                  <View className="flex-row items-center gap-2">
+                    {canGoPrevious ? (
+                      <Button
+                        tone="secondary"
+                        label={gt`Previous`}
+                        disabled={submitting}
+                        onPress={handlePreviousQuestion}
+                      />
+                    ) : null}
+                    {primaryStepsNext ? (
+                      <View className="min-w-0 flex-1">
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={gt`Next question`}
+                          disabled={submitting || !canOperate || !canAdvance}
+                          onPress={handleAdvanceQuestion}
+                        />
+                      </View>
+                    ) : submissionAnswers !== null ? (
+                      <View className="min-w-0 flex-1">
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={submitLabel}
+                          disabled={submitDisabled}
+                          loading={submitting}
+                          onPress={() => void handleSubmit()}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+                {isEditable && !primaryStepsNext && questions.length > 1 && !isLastQuestion ? (
+                  <Button
+                    tone="secondary"
+                    fullWidth
+                    label={gt`Next question`}
+                    disabled={submitting || !canAdvance}
+                    onPress={handleAdvanceQuestion}
+                  />
+                ) : null}
+                {record !== null ? (
+                  <Button
+                    tone="secondary"
+                    fullWidth
+                    icon="arrow.clockwise"
+                    label={gt`Reopen`}
+                    disabled={submitting || !canOperate}
+                    onPress={() => void handleReopen()}
+                  />
+                ) : null}
+              </>
+            );
+          })()}
         </View>
       </SheetScrollView>
     </Sheet>

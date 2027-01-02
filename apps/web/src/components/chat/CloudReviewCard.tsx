@@ -3,6 +3,7 @@ import {
   cloudFindingDecisionLabel,
   cloudFindingFeedbackActionLabel,
   cloudFindingIsDeviation,
+  cloudFindingIsShortcut,
   cloudFindingKindLabel,
   cloudFindingSeverityLabel,
   cloudReviewCommitRange,
@@ -109,8 +110,13 @@ function CloudFindingRow({
   const canInteract = canAdd || canSend;
   const canExpand = hasDetail || canInteract;
   const isDeviation = cloudFindingIsDeviation(finding);
+  const isShortcut = cloudFindingIsShortcut(finding);
   const severityLabel = cloudFindingSeverityLabel(finding.severity, m);
-  const kindLabel = isDeviation ? cloudFindingKindLabel("deviation", m) : null;
+  const kindLabel = isDeviation
+    ? cloudFindingKindLabel("deviation", m)
+    : isShortcut
+      ? cloudFindingKindLabel("shortcut", m)
+      : null;
   const decisionLabel = cloudFindingDecisionLabel(finding.decision, m);
   const actions = cloudFindingAvailableActions(finding);
   if (selectedAction !== null && !actions.includes(selectedAction)) {
@@ -182,14 +188,25 @@ function CloudFindingRow({
           aria-label={kindLabel ? `${kindLabel} (${severityLabel})` : severityLabel}
           className={cn(
             "mt-1.5 size-1.5 shrink-0 rounded-full",
-            isDeviation ? "bg-warning" : SEVERITY_DOT_CLASS[finding.severity],
+            isDeviation
+              ? "bg-warning"
+              : isShortcut
+                ? "bg-info"
+                : SEVERITY_DOT_CLASS[finding.severity],
           )}
         />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline justify-between gap-2">
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
               {kindLabel ? (
-                <span className="shrink-0 rounded bg-warning-surface px-1 py-0 text-2xs font-medium text-warning-foreground">
+                <span
+                  className={cn(
+                    "shrink-0 rounded px-1 py-0 text-2xs font-medium",
+                    isDeviation
+                      ? "bg-warning-surface text-warning-foreground"
+                      : "bg-info/10 text-info-foreground dark:bg-info/16",
+                  )}
+                >
                   {kindLabel}
                 </span>
               ) : null}
@@ -398,8 +415,12 @@ function CloudReviewExpandedBody({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { codeFindings, deviationFindings } = partitionCloudFindings(review.findings);
-  const hasFindings = codeFindings.length > 0 || deviationFindings.length > 0;
+  const { codeFindings, deviationFindings, shortcutFindings } = partitionCloudFindings(
+    review.findings,
+  );
+  const hasFindings =
+    codeFindings.length > 0 || deviationFindings.length > 0 || shortcutFindings.length > 0;
+  const hasSpecialFindings = deviationFindings.length > 0 || shortcutFindings.length > 0;
   const commitRange = cloudReviewCommitRange(review);
   const totalFindings = cloudReviewTotalFindings(review);
 
@@ -442,9 +463,27 @@ function CloudReviewExpandedBody({
               </ul>
             </div>
           ) : null}
+          {shortcutFindings.length > 0 ? (
+            <div className="flex flex-col gap-0.5">
+              <p className="px-1.5 text-2xs font-medium text-info-foreground">
+                <T>Shortcuts &amp; workarounds</T>
+              </p>
+              <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                {shortcutFindings.map((finding) => (
+                  <CloudFindingRow
+                    key={`${review.id}:${finding.id}`}
+                    review={review}
+                    finding={finding}
+                    compact={compact}
+                    findingFeedback={findingFeedback}
+                  />
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {codeFindings.length > 0 ? (
             <div className="flex flex-col gap-0.5">
-              {deviationFindings.length > 0 ? (
+              {hasSpecialFindings ? (
                 <p className="px-1.5 text-2xs font-medium text-muted-foreground">
                   <T>Code findings</T>
                 </p>

@@ -200,7 +200,7 @@ const ItemStatus = Schema.Union([
 
 export const itemActions = {
   add: action({
-    doc: "Adds an item. Only tasks take priority, tags, projectRepos, prompt and schedule.",
+    doc: "Adds a task, check, or note. File tasks for follow-ups, multi-step work, or avenues left to pursue later. Only tasks take priority, tags, projectRepos, prompt and schedule.",
     writes: true,
     input: {
       workstreamId: Id,

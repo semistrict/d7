@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   cloudFindingDecisionLabel,
   cloudFindingIsDeviation,
+  cloudFindingIsShortcut,
   cloudFindingKindLabel,
   cloudFindingQuickActionLabel,
   cloudFindingSeverityLabel,
@@ -118,8 +119,13 @@ function FindingDetailCard({
   const [sendingReply, setSendingReply] = useState(false);
 
   const isDeviation = cloudFindingIsDeviation(finding);
+  const isShortcut = cloudFindingIsShortcut(finding);
   const severityLabel = cloudFindingSeverityLabel(finding.severity, m);
-  const kindLabel = isDeviation ? cloudFindingKindLabel("deviation", m) : null;
+  const kindLabel = isDeviation
+    ? cloudFindingKindLabel("deviation", m)
+    : isShortcut
+      ? cloudFindingKindLabel("shortcut", m)
+      : null;
   const decisionLabel = cloudFindingDecisionLabel(finding.decision, m);
   const isUnresolved = finding.decision === "open" || finding.decision === "accepted";
 
@@ -143,7 +149,11 @@ function FindingDetailCard({
             aria-label={kindLabel ? `${kindLabel} (${severityLabel})` : severityLabel}
             className={cn(
               "mt-1.5 size-2 shrink-0 rounded-full",
-              isDeviation ? "bg-warning" : SEVERITY_DOT_CLASS[finding.severity],
+              isDeviation
+                ? "bg-warning"
+                : isShortcut
+                  ? "bg-info"
+                  : SEVERITY_DOT_CLASS[finding.severity],
             )}
           />
           <div className="min-w-0 flex-1">
@@ -157,7 +167,7 @@ function FindingDetailCard({
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
               {kindLabel ? (
-                <Badge variant="warning" size="sm">
+                <Badge variant={isDeviation ? "warning" : "info"} size="sm">
                   {kindLabel}
                 </Badge>
               ) : null}
@@ -405,8 +415,11 @@ export function CloudReviewDetailDialog({
   const [panelViewport, setPanelViewport] = useState<HTMLDivElement | null>(null);
 
   const activeReview = detail ?? review;
-  const { codeFindings, deviationFindings } = partitionCloudFindings(activeReview.findings);
-  const findingsCount = codeFindings.length + deviationFindings.length;
+  const { codeFindings, deviationFindings, shortcutFindings } = partitionCloudFindings(
+    activeReview.findings,
+  );
+  const findingsCount = codeFindings.length + deviationFindings.length + shortcutFindings.length;
+  const hasSpecialFindings = deviationFindings.length > 0 || shortcutFindings.length > 0;
   const commitRange = cloudReviewCommitRange(activeReview);
   const hasWalkthrough = Boolean(detail?.walkthrough && detail.walkthrough.steps.length > 0);
   const responses = detail?.responses ?? [];
@@ -731,9 +744,32 @@ export function CloudReviewDetailDialog({
                         </ul>
                       </div>
                     ) : null}
+                    {shortcutFindings.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        <h4 className="text-xs font-medium text-info-foreground">
+                          <T>
+                            Shortcuts &amp; workarounds (<Var>{shortcutFindings.length}</Var>)
+                          </T>
+                        </h4>
+                        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                          {shortcutFindings.map((finding) => (
+                            <FindingDetailCard
+                              key={finding.id}
+                              finding={finding}
+                              workstreamId={activeReview.workstreamId}
+                              canOperate={canOperate}
+                              busy={busy}
+                              onQuickAction={(id, action) => void handleQuickAction(id, action)}
+                              onReopen={(id) => void handleReopenFinding(id)}
+                              onReply={handleReplyFinding}
+                            />
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                     {codeFindings.length > 0 ? (
                       <div className="flex flex-col gap-2">
-                        {deviationFindings.length > 0 ? (
+                        {hasSpecialFindings ? (
                           <h4 className="text-xs font-medium text-muted-foreground">
                             <T>
                               Code findings (<Var>{codeFindings.length}</Var>)

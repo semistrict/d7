@@ -72,6 +72,8 @@ export const workstreamWatchHoldsMigration: SqlMigration = {
 export interface WorkstreamThreadNews {
   readonly status: WorkstreamThreadStatus;
   readonly fromWatch?: boolean;
+  /** A cloud forge tool merged a PR directly, without a local PR watch. */
+  readonly mergedPullRequest?: boolean;
   /** Thread that initiated the latest lifecycle change (`settle`/`unsettle`/`archive`/`unarchive`). */
   readonly lifecycleActorThreadId?: string;
   /** Thread whose agent interrupted the latest turn, when a person did not. */

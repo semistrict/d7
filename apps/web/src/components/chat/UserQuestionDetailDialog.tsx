@@ -5,9 +5,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  buildQuestionSubmissionAnswers,
+  deriveUserQuestionStepProgress,
   formatUserQuestionSelectionSummary,
-  haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
   isQuestionSelectionComplete,
@@ -29,12 +28,13 @@ import {
   ArrowUpRightIcon,
   CheckCircle2Icon,
   CheckIcon,
+  ChevronLeftIcon,
   CircleHelpIcon,
   GitBranchIcon,
   RotateCcwIcon,
   XCircleIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { RichText } from "../RichText";
 import { cn, randomUUID } from "../../lib/utils";
@@ -43,12 +43,10 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUserQuestionRecord } from "../../state/userQuestions";
-import { textDirection } from "../../textDirection";
-import ChatMarkdown from "../ChatMarkdown";
+import { markdownFieldsDirection } from "../../textDirection";
 import { Badge } from "../ui/badge";
 import { ThreadLink } from "../entityLinks/EntityLink";
 import { Button } from "../ui/button";
-import { CheckboxMark } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -58,10 +56,14 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
-import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { QuestionCountdown } from "./QuestionCountdown";
-import { QuestionOptionPreviewDisclosure } from "./QuestionOptionPreviewDisclosure";
+import {
+  QuestionOptionRow,
+  QuestionOtherInlineRow,
+  QuestionPromptText,
+  QuestionTabList,
+} from "./UserQuestionPromptParts";
 
 export type QuestionDialogTarget =
   | {
@@ -149,21 +151,6 @@ export function QuestionStatusIcon({
   }
 }
 
-function OptionRadioMark({ checked }: { readonly checked: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-foreground/55 bg-background dark:bg-input/32",
-      )}
-    >
-      {checked ? (
-        <span className="-inset-px absolute flex items-center justify-center rounded-full bg-primary before:size-1.5 before:rounded-full before:bg-primary-foreground" />
-      ) : null}
-    </span>
-  );
-}
-
 export function UserQuestionDetailDialog({
   target,
   onClose,
@@ -206,6 +193,8 @@ export function UserQuestionDetailDialog({
     reportFailure: false,
   });
 
+  const questionTextId = useId();
+  const autoAdvanceTimerRef = useRef<number | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedByQuestionId, setSelectedByQuestionId] = useState<
     Record<string, ReadonlyArray<string>>
@@ -215,42 +204,74 @@ export function UserQuestionDetailDialog({
   );
   const [submitting, setSubmitting] = useState(false);
 
-  const boundedIndex = Math.min(activeIndex, Math.max(questions.length - 1, 0));
-  const activeQuestion = questions[boundedIndex];
   const status: UserQuestionRecord["status"] = record ? record.status : "answered";
-  const isOpenOrAssumed =
-    status === "pending" ||
-    status === "awaiting_user" ||
-    status === "unanswered" ||
-    status === "assumed";
+  const isOpenUnanswered =
+    status === "pending" || status === "awaiting_user" || status === "unanswered";
+  const isOpenOrAssumed = isOpenUnanswered || status === "assumed";
   const isEditable = isOpenOrAssumed || status === "accepted" || status === "answered";
+  const inputsDisabled = !isEditable || !canOperate || submitting;
   const threadRef = threadId ? { environmentId, threadId } : undefined;
   const threadLink = threadRef
     ? formatThreadLink(threadRef, record?.threadTitle ?? undefined)
     : gt`a thread`;
-
-  const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
-  const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
 
   const previousAnswersSource = record
     ? record.answer?.answers
     : target.kind === "native"
       ? target.currentAnswers
       : undefined;
-  const submissionAnswers = buildQuestionSubmissionAnswers(
+
+  const progress = deriveUserQuestionStepProgress({
     questions,
     selectedByQuestionId,
     customTextByQuestionId,
-    previousAnswersSource,
-  );
-  const answersChanged = haveQuestionAnswersChanged(
-    questions,
-    previousAnswersSource,
-    submissionAnswers,
-  );
+    activeIndex,
+    baselineAnswers: previousAnswersSource,
+  });
+  const activeQuestion = progress.activeQuestion;
+  const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
+  const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
+  const { submissionAnswers, answersChanged, isLastQuestion, canAdvance } = progress;
+
+  const clearAutoAdvance = () => {
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the single-select auto-advance timer when the active question changes, inputs disable, or the dialog unmounts
+  useEffect(() => {
+    const clear = () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+    };
+    if (inputsDisabled || activeQuestion?.id === undefined) clear();
+    return clear;
+  }, [activeQuestion?.id, inputsDisabled]);
+
+  const handleSelectQuestionIndex = (nextIndex: number) => {
+    clearAutoAdvance();
+    setActiveIndex(Math.min(Math.max(nextIndex, 0), Math.max(questions.length - 1, 0)));
+  };
+
+  const handleAdvanceQuestion = () => {
+    clearAutoAdvance();
+    if (!canAdvance || isLastQuestion) return;
+    setActiveIndex(progress.questionIndex + 1);
+  };
+
+  const handlePreviousQuestion = () => {
+    clearAutoAdvance();
+    if (progress.questionIndex <= 0) return;
+    setActiveIndex(progress.questionIndex - 1);
+  };
 
   const handleToggleOption = (question: OrchestrationV2UserInputQuestion, optionValue: string) => {
-    if (!isEditable || !canOperate || submitting) return;
+    if (inputsDisabled) return;
+    clearAutoAdvance();
     setSelectedByQuestionId((existing) => {
       const current = existing[question.id] ?? [];
       if (question.multiSelect) {
@@ -263,10 +284,33 @@ export function UserQuestionDetailDialog({
     });
     if (!question.multiSelect) {
       setCustomTextByQuestionId((existing) => ({ ...existing, [question.id]: "" }));
+      if (isOpenUnanswered && !isLastQuestion) {
+        const nextIndex = progress.questionIndex + 1;
+        autoAdvanceTimerRef.current = window.setTimeout(() => {
+          autoAdvanceTimerRef.current = null;
+          setActiveIndex(nextIndex);
+        }, 200);
+      }
+    }
+  };
+
+  const handleChangeCustomText = (
+    question: OrchestrationV2UserInputQuestion,
+    nextValue: string,
+  ) => {
+    if (inputsDisabled) return;
+    clearAutoAdvance();
+    setCustomTextByQuestionId((existing) => ({
+      ...existing,
+      [question.id]: nextValue,
+    }));
+    if (!question.multiSelect && nextValue.trim().length > 0) {
+      setSelectedByQuestionId((existing) => ({ ...existing, [question.id]: [] }));
     }
   };
 
   const runSubmitting = async (action: () => Promise<void>) => {
+    clearAutoAdvance();
     setSubmitting(true);
     await action().finally(() => {
       setSubmitting(false);
@@ -428,12 +472,49 @@ export function UserQuestionDetailDialog({
 
   const showThreadLink =
     target.kind === "record" && target.showThreadLink !== false && record !== null;
+  const promptDirection = markdownFieldsDirection(
+    questions.flatMap((question) => [
+      question.header,
+      question.question,
+      question.body ?? "",
+      ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
+    ]),
+  );
+  const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
+  const canGoPrevious = questions.length > 1 && progress.questionIndex > 0;
+  const primaryStepsNext =
+    questions.length > 1 && !isLastQuestion && (isOpenUnanswered || submissionAnswers === null);
+  const submitDisabled =
+    submitting ||
+    !canOperate ||
+    submissionAnswers === null ||
+    (status === "answered" && !answersChanged);
+
+  const handleEnterFromOther = () => {
+    if (activeCustomText.trim().length === 0) return;
+    if (primaryStepsNext) {
+      handleAdvanceQuestion();
+    } else if (!submitDisabled) {
+      void handleSubmitAnswer();
+    }
+  };
+
+  const submitLabel =
+    record?.status === "assumed" || status === "accepted" ? (
+      <T>Override & send to thread</T>
+    ) : !isOpenOrAssumed ? (
+      <T>Send updated answer</T>
+    ) : questions.length > 1 ? (
+      gt`Submit answers`
+    ) : (
+      gt`Submit answer`
+    );
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 pe-8">
             <Badge variant={questionStatusBadgeVariant(status)} size="sm">
               {questionStatusLabel(status, gt)}
             </Badge>
@@ -472,39 +553,24 @@ export function UserQuestionDetailDialog({
             ) : null}
           </div>
           {questions.length > 1 ? (
-            <div role="tablist" aria-label={gt`Questions`} className="mt-2 flex flex-wrap gap-1">
-              {questions.map((question, index) => {
-                const isActive = index === boundedIndex;
-                const hasSelection = isQuestionSelectionComplete(
-                  question,
-                  selectedByQuestionId[question.id],
-                  customTextByQuestionId[question.id],
-                  previousAnswersSource?.[question.id],
-                );
-                return (
-                  <button
-                    key={question.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => {
-                      setActiveIndex(index);
-                    }}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
-                      isActive
-                        ? "bg-primary/14 text-foreground ring-1 ring-primary/30"
-                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                    )}
-                    dir={textDirection(question.header)}
-                  >
-                    {hasSelection ? (
-                      <CheckIcon className="size-3 shrink-0 text-primary" aria-hidden />
-                    ) : null}
-                    <span>{question.header}</span>
-                  </button>
-                );
-              })}
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <QuestionTabList
+                items={questions.map((question) => ({
+                  id: question.id,
+                  header: question.header,
+                  answered: isQuestionSelectionComplete(
+                    question,
+                    selectedByQuestionId[question.id],
+                    customTextByQuestionId[question.id],
+                    previousAnswersSource?.[question.id],
+                  ),
+                }))}
+                activeIndex={progress.questionIndex}
+                onSelectIndex={handleSelectQuestionIndex}
+              />
+              <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                {progress.questionIndex + 1}/{questions.length}
+              </span>
             </div>
           ) : null}
           <DialogDescription className="sr-only">
@@ -513,7 +579,7 @@ export function UserQuestionDetailDialog({
         </DialogHeader>
 
         <DialogPanel>
-          <div className="space-y-4">
+          <div className="space-y-4" dir={promptDirection}>
             {record?.status === "awaiting_user" ? (
               <div className="rounded-lg border border-warning/30 bg-warning/8 p-3 text-xs">
                 <div className="flex items-center gap-1.5 font-medium text-foreground">
@@ -551,24 +617,21 @@ export function UserQuestionDetailDialog({
 
             {activeQuestion ? (
               <div>
-                <ChatMarkdown
-                  text={activeQuestion.question}
-                  cwd={undefined}
-                  threadRef={threadRef}
-                  lineBreaks
-                  className="text-sm font-medium text-foreground"
-                />
-                {activeQuestion.body ? (
-                  <ChatMarkdown
-                    text={activeQuestion.body}
+                <div id={questionTextId}>
+                  <QuestionPromptText
+                    question={activeQuestion.question}
+                    body={activeQuestion.body}
                     cwd={undefined}
                     threadRef={threadRef}
-                    lineBreaks
-                    className="mt-1.5 text-xs text-muted-foreground"
+                    textAlignClassName={questionTextAlign}
                   />
-                ) : null}
+                </div>
 
-                <div className="mt-3 space-y-1">
+                <div
+                  role="group"
+                  aria-labelledby={questionTextId}
+                  className="-ms-2 mt-2 sm:-ms-1.5"
+                >
                   {activeQuestion.options.map((option) => {
                     const optionValue = option.value ?? option.label;
                     const isSelected = activeQuestion.multiSelect
@@ -587,111 +650,40 @@ export function UserQuestionDetailDialog({
                       option.label,
                     );
                     return (
-                      <div key={`${activeQuestion.id}:${optionValue}`} className="space-y-1">
-                        <button
-                          type="button"
-                          disabled={!isEditable || !canOperate || submitting}
-                          onClick={() => handleToggleOption(activeQuestion, optionValue)}
-                          className={cn(
-                            "flex w-full items-start gap-2.5 rounded-md border px-2.5 py-2 text-left transition-colors",
-                            isSelected
-                              ? "border-primary/40 bg-primary/8 text-foreground"
-                              : "border-transparent bg-muted/25 text-foreground/80 hover:bg-muted/45",
-                            (!isEditable || !canOperate || submitting) &&
-                              "cursor-default opacity-80 hover:bg-muted/25",
-                            isEditable && canOperate && !submitting && "cursor-pointer",
-                          )}
-                        >
-                          <span className="flex h-5 shrink-0 items-center">
-                            {activeQuestion.multiSelect ? (
-                              <CheckboxMark checked={isSelected} />
-                            ) : (
-                              <OptionRadioMark checked={isSelected} />
-                            )}
-                          </span>
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className="text-sm font-medium"
-                                dir={textDirection(option.label)}
-                              >
-                                {option.label}
-                              </span>
-                              {option.recommended ? (
-                                <Badge variant="info" size="sm">
-                                  {gt`Recommended`}
-                                </Badge>
-                              ) : null}
-                              {wasAssumed ? (
-                                <Badge variant="info" size="sm">
-                                  {gt`Proceeded with`}
-                                </Badge>
-                              ) : null}
-                              {wasAnswered ? (
-                                <Badge variant="success" size="sm">
-                                  {gt`Your answer`}
-                                </Badge>
-                              ) : null}
-                            </div>
-                            {option.description && option.description !== option.label ? (
-                              <RichText
-                                text={option.description}
-                                inline
-                                inert
-                                className="text-xs text-muted-foreground"
-                              />
-                            ) : null}
-                          </div>
-                        </button>
-                        {option.preview?.trim() ? (
-                          <QuestionOptionPreviewDisclosure
-                            optionLabel={option.label}
-                            preview={option.preview}
-                            cwd={undefined}
-                            threadRef={threadRef}
-                            className="ps-9 pe-1 pb-1"
-                          />
-                        ) : null}
-                      </div>
+                      <QuestionOptionRow
+                        key={`${activeQuestion.id}:${optionValue}`}
+                        option={option}
+                        multiSelect={Boolean(activeQuestion.multiSelect)}
+                        selected={isSelected}
+                        disabled={submitting}
+                        readOnly={!isEditable || !canOperate}
+                        textAlignClassName={questionTextAlign}
+                        wasAssumed={wasAssumed}
+                        wasAnswered={wasAnswered}
+                        cwd={undefined}
+                        threadRef={threadRef}
+                        onSelect={() => handleToggleOption(activeQuestion, optionValue)}
+                      />
                     );
                   })}
-                </div>
 
-                {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
-                  <div className="mt-3 space-y-1">
-                    <div className="text-xs font-medium text-muted-foreground">
-                      <T>Other (custom answer)</T>
-                    </div>
-                    <Textarea
-                      rows={2}
-                      disabled={submitting}
+                  {activeQuestion.allowCustomAnswer !== false ? (
+                    <QuestionOtherInlineRow
+                      key={activeQuestion.id}
+                      multiSelect={Boolean(activeQuestion.multiSelect)}
+                      hasOptions={activeQuestion.options.length > 0}
                       value={activeCustomText}
-                      placeholder={
-                        activeQuestion.multiSelect
-                          ? gt`Add a custom answer or extra guidance…`
-                          : gt`Type a custom answer or extra guidance…`
-                      }
-                      onChange={(event) => {
-                        const nextValue = event.target.value;
-                        setCustomTextByQuestionId((existing) => ({
-                          ...existing,
-                          [activeQuestion.id]: nextValue,
-                        }));
+                      editable={isEditable && canOperate}
+                      disabled={submitting}
+                      textAlignClassName={questionTextAlign}
+                      onChange={(nextValue) => handleChangeCustomText(activeQuestion, nextValue)}
+                      onFocusChange={(focused) => {
+                        if (focused) clearAutoAdvance();
                       }}
+                      onEnterSubmit={handleEnterFromOther}
                     />
-                  </div>
-                ) : activeQuestion.allowCustomAnswer !== false &&
-                  activeCustomText.trim().length > 0 ? (
-                  <div className="mt-3 space-y-1">
-                    <div className="text-xs font-medium text-muted-foreground">
-                      <T>Other (custom answer)</T>
-                    </div>
-                    <RichText
-                      text={activeCustomText}
-                      className="rounded-md border border-border/70 bg-muted/25 px-3 py-2 text-sm text-foreground"
-                    />
-                  </div>
-                ) : null}
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </div>
@@ -719,17 +711,52 @@ export function UserQuestionDetailDialog({
                   <T>Accept assumption</T>
                 </Button>
               ) : null}
-              <Button
-                size="sm"
-                disabled={submitting || !canOperate || submissionAnswers === null}
-                onClick={() => void handleSubmitAnswer()}
-              >
-                {record.status === "assumed" ? (
-                  <T>Override & send to thread</T>
+              <div className="flex items-center gap-2 sm:contents">
+                {canGoPrevious ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={submitting}
+                    onClick={handlePreviousQuestion}
+                  >
+                    <ChevronLeftIcon className="size-3.5 sm:hidden" aria-hidden />
+                    <span>{gt({
+                      context: "button that goes to the previous question",
+                    })`Previous`}</span>
+                  </Button>
+                ) : null}
+                {primaryStepsNext ? (
+                  <Button
+                    size="sm"
+                    className="flex-1 sm:flex-none"
+                    disabled={submitting || !canOperate || !canAdvance}
+                    onClick={handleAdvanceQuestion}
+                  >
+                    {gt`Next question`}
+                  </Button>
                 ) : (
-                  <T>Submit answer</T>
+                  <>
+                    {questions.length > 1 && !isLastQuestion ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={submitting || !canAdvance}
+                        onClick={handleAdvanceQuestion}
+                      >
+                        {gt`Next question`}
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      className="flex-1 sm:flex-none"
+                      disabled={submitDisabled}
+                      onClick={() => void handleSubmitAnswer()}
+                    >
+                      {submitLabel}
+                    </Button>
+                  </>
                 )}
-              </Button>
+              </div>
             </>
           ) : (
             <>
@@ -744,22 +771,57 @@ export function UserQuestionDetailDialog({
                   <T>Reopen</T>
                 </Button>
               ) : null}
-              {isEditable && submissionAnswers !== null ? (
-                <Button
-                  size="sm"
-                  disabled={submitting || !canOperate || (status === "answered" && !answersChanged)}
-                  onClick={() => void handleSubmitAnswer()}
-                >
-                  {status === "accepted" ? (
-                    <T>Override & send to thread</T>
-                  ) : (
-                    <T>Send updated answer</T>
-                  )}
-                </Button>
-              ) : null}
               <Button size="sm" variant={isEditable ? "ghost" : "default"} onClick={onClose}>
                 <T>Close</T>
               </Button>
+              {isEditable ? (
+                <div className="flex items-center gap-2 sm:contents">
+                  {canGoPrevious ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={submitting}
+                      onClick={handlePreviousQuestion}
+                    >
+                      <ChevronLeftIcon className="size-3.5 sm:hidden" aria-hidden />
+                      <span>
+                        {gt({ context: "button that goes to the previous question" })`Previous`}
+                      </span>
+                    </Button>
+                  ) : null}
+                  {primaryStepsNext ? (
+                    <Button
+                      size="sm"
+                      className="flex-1 sm:flex-none"
+                      disabled={submitting || !canOperate || !canAdvance}
+                      onClick={handleAdvanceQuestion}
+                    >
+                      {gt`Next question`}
+                    </Button>
+                  ) : submissionAnswers !== null ? (
+                    <>
+                      {questions.length > 1 && !isLastQuestion ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={submitting || !canAdvance}
+                          onClick={handleAdvanceQuestion}
+                        >
+                          {gt`Next question`}
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        className="flex-1 sm:flex-none"
+                        disabled={submitDisabled}
+                        onClick={() => void handleSubmitAnswer()}
+                      >
+                        {submitLabel}
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           )}
         </DialogFooter>

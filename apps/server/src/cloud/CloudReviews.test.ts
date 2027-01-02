@@ -137,6 +137,7 @@ describe("CloudReviews server service", () => {
         expect(threadRes.reviews[0]?.number).toBe(1);
         expect(calls[0]?.headers["x-d7-thread-id"]).toBe("thread-1");
         expect(calls[0]?.headers["x-d7-local-project-id"]).toBe("proj-local-1");
+        expect(calls[0]?.headers["x-d7-review-finding-kinds"]).toBe("code,deviation,shortcut");
 
         const prRes = yield* service.getPullRequestReviews({
           repo: "github.com/semistrict/d7",
@@ -233,4 +234,61 @@ describe("CloudReviews server service", () => {
       });
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "decodes shortcut findings and tolerates unknown future finding kinds without failing list or detail",
+    () => {
+      const reviewWithKinds = {
+        ...sampleReview,
+        counts: {
+          important: 2,
+          preExisting: 0,
+          nits: 1,
+          shortcuts: 1,
+          open: 3,
+          accepted: 0,
+          responses: 0,
+        },
+        findings: [
+          {
+            id: 1,
+            kind: "shortcut",
+            title: "Workaround shim instead of refactoring caller",
+            severity: "important" as const,
+            decision: "open" as const,
+            locations: [],
+          },
+          {
+            id: 2,
+            kind: "future_kind_v99",
+            title: "Future finding kind from newer cloud",
+            severity: "nit" as const,
+            decision: "open" as const,
+            locations: [],
+          },
+        ],
+      };
+      const layer = makeTestLayer((req) =>
+        req.url.includes("/api/dockyard/reviews?")
+          ? { status: 200, body: { reviews: [reviewWithKinds] } }
+          : {
+              status: 200,
+              body: {
+                review: { ...reviewWithKinds, responses: [], events: [], walkthrough: null },
+              },
+            },
+      );
+
+      return Effect.gen(function* () {
+        const service = yield* CloudReviews.CloudReviews;
+        const listed = yield* service.getThreadReviews({ threadId: ThreadId.make("thread-1") });
+        expect(listed.reviews[0]?.findings[0]?.kind).toBe("shortcut");
+        expect(listed.reviews[0]?.findings[1]?.kind).toBeUndefined();
+
+        const detail = yield* service.getDetail({ reviewId: "rev_1" });
+        expect(detail.review.findings[0]?.kind).toBe("shortcut");
+        expect(detail.review.findings[1]?.kind).toBeUndefined();
+      }).pipe(Effect.provide(layer));
+    },
+  );
 });

@@ -1384,6 +1384,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
                 environmentId: info.environmentId,
                 ownerUserId: info.owner,
                 ownerDisplayName: workstreamCaller.displayName,
+                followLaunch: true,
               },
               workstreamCaller.viewer,
               workstreamCaller.watcher,

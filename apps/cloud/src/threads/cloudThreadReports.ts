@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { threadAbout } from "../../../server/src/cloud/threadReport.ts";
 import type { DoWsRpcThreadLifecycleEvent } from "../../../server/src/cloudflare/doWsRpc.ts";
 import * as ProjectionStore from "../../../server/src/orchestration-v2/ProjectionStore.ts";
 import {
@@ -41,21 +42,21 @@ function statusOf(thread: OrchestrationV2ThreadShell | null): WorkstreamThreadSt
 /** What a cloud thread is doing, with the event that changed it if there was one. */
 export function cloudThreadNews(
   thread: OrchestrationV2ThreadShell | null,
-  event?: DoWsRpcThreadLifecycleEvent,
+  change?: DoWsRpcThreadLifecycleEvent | "merged",
 ): WorkstreamThreadNews {
+  const event = change === "merged" ? undefined : change;
   const current = event?.status ?? statusOf(thread);
   // A question can stay open after the turn that asked it.
   const status = thread?.pendingRuntimeRequest && !CLOSED.has(current) ? "needs-user" : current;
   return {
     status,
+    ...(change === "merged" && { mergedPullRequest: true }),
     ...(event?.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX) ? { fromWatch: true } : {}),
     finishedAt:
       status === "idle"
         ? (event?.finishedAt ?? thread?.latestRunCompletedAt?.epochMilliseconds ?? null)
         : null,
-    ...(thread === null
-      ? {}
-      : { about: { title: thread.title, branch: thread.branch, pullRequests: [] } }),
+    ...(thread === null ? {} : { about: threadAbout(thread) }),
   };
 }
 

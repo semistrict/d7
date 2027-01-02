@@ -358,7 +358,8 @@
     "./composer-editor/selection": "./src/composerEditor/selection.ts",
     "./composer-editor/attachment-insertion": "./src/composerEditor/attachmentInsertion.ts",
     "./composer-editor/markdown-math": "./src/composerEditor/markdownMath.ts",
-    "./state/sidePanels": "./src/state/sidePanels.ts"
+    "./state/sidePanels": "./src/state/sidePanels.ts",
+    "./voice-input/browser": "./src/voice-input/browser/index.ts"
   },
   "dependencies": {
     "@lunora/client": "1.0.0-alpha.354",

@@ -165,8 +165,8 @@ export const kinds: Readonly<Record<string, Kind>> = {
       unwatch: {
         action: "workstreams.watch",
         fixed: { action: "remove" },
-        options: [],
-        doc: "",
+        options: ["threadIds"],
+        doc: "Stops your workstream watch. With threadIds, stops only those automatic launch watches.",
         returns: "void",
       },
       catchUp: {

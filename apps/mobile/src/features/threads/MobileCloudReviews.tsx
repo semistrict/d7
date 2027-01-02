@@ -6,6 +6,7 @@ import {
   cloudFindingDecisionLabel,
   cloudFindingFeedbackActionLabel,
   cloudFindingIsDeviation,
+  cloudFindingIsShortcut,
   cloudFindingKindLabel,
   cloudReviewCountsSummary,
   cloudReviewStateLabel,
@@ -287,14 +288,25 @@ function MobileCloudFindingRow({
   };
 
   const isDeviation = cloudFindingIsDeviation(finding);
-  const kindLabel = isDeviation ? cloudFindingKindLabel("deviation", m) : null;
+  const isShortcut = cloudFindingIsShortcut(finding);
+  const kindLabel = isDeviation
+    ? cloudFindingKindLabel("deviation", m)
+    : isShortcut
+      ? cloudFindingKindLabel("shortcut", m)
+      : null;
 
   return (
     <View className="gap-1 border-t border-border/40 pt-1.5">
       <View className="flex-row items-baseline justify-between gap-2">
         <View className="min-w-0 flex-1 flex-row flex-wrap items-baseline gap-1.5">
           {kindLabel ? (
-            <Text className="rounded bg-subtle px-1 py-0.5 font-t3-medium text-3xs text-accent">
+            <Text
+              className={
+                isDeviation
+                  ? "rounded bg-subtle px-1 py-0.5 font-t3-medium text-3xs text-warning-foreground"
+                  : "rounded bg-subtle px-1 py-0.5 font-t3-medium text-3xs text-accent"
+              }
+            >
               {kindLabel}
             </Text>
           ) : null}
@@ -508,7 +520,10 @@ export function MobileCloudReviewExpandableCard({
   const activeReview = detail ?? review;
   const countsSummary = cloudReviewCountsSummary(activeReview, m);
   const triageSummary = cloudReviewTriageSummary(activeReview, m);
-  const { codeFindings, deviationFindings } = partitionCloudFindings(activeReview.findings);
+  const { codeFindings, deviationFindings, shortcutFindings } = partitionCloudFindings(
+    activeReview.findings,
+  );
+  const hasSpecialFindings = deviationFindings.length > 0 || shortcutFindings.length > 0;
   const responses = detail?.responses ?? [];
   const walkthroughSteps = detail?.walkthrough?.steps ?? [];
 
@@ -681,7 +696,7 @@ export function MobileCloudReviewExpandableCard({
 
           {deviationFindings.length > 0 ? (
             <View className="gap-1">
-              <Text className="font-t3-medium text-2xs text-accent">
+              <Text className="font-t3-medium text-2xs text-warning-foreground">
                 {gt`Deviations from user guidance`}
               </Text>
               {deviationFindings.map((finding) => (
@@ -699,9 +714,29 @@ export function MobileCloudReviewExpandableCard({
             </View>
           ) : null}
 
+          {shortcutFindings.length > 0 ? (
+            <View className="gap-1">
+              <Text className="font-t3-medium text-2xs text-accent">
+                {gt`Shortcuts & workarounds`}
+              </Text>
+              {shortcutFindings.map((finding) => (
+                <MobileCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
           {codeFindings.length > 0 ? (
             <View className="gap-1">
-              {deviationFindings.length > 0 ? (
+              {hasSpecialFindings ? (
                 <Text className="font-t3-medium text-2xs text-foreground-muted">
                   {gt`Code findings`}
                 </Text>

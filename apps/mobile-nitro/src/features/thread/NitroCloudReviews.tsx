@@ -6,6 +6,7 @@ import {
   cloudFindingDecisionLabel,
   cloudFindingFeedbackActionLabel,
   cloudFindingIsDeviation,
+  cloudFindingIsShortcut,
   cloudFindingKindLabel,
   cloudReviewCountsSummary,
   cloudReviewStateLabel,
@@ -296,7 +297,12 @@ function NitroCloudFindingRow(props: {
   };
 
   const isDeviation = cloudFindingIsDeviation(props.finding);
-  const kindLabel = isDeviation ? cloudFindingKindLabel("deviation", m) : null;
+  const isShortcut = cloudFindingIsShortcut(props.finding);
+  const kindLabel = isDeviation
+    ? cloudFindingKindLabel("deviation", m)
+    : isShortcut
+      ? cloudFindingKindLabel("shortcut", m)
+      : null;
 
   return (
     <View layout={{ gap: 4, paddingTop: 4 }}>
@@ -322,7 +328,11 @@ function NitroCloudFindingRow(props: {
               layout={{ paddingHorizontal: 5, paddingVertical: 1 }}
               style={{ background: theme.subtle, cornerRadius: 4 }}
             >
-              <Text fontSize={10} fontWeight="medium" color={theme.primary}>
+              <Text
+                fontSize={10}
+                fontWeight="medium"
+                color={isDeviation ? theme.warning : theme.working}
+              >
                 {kindLabel}
               </Text>
             </View>
@@ -561,7 +571,10 @@ export function NitroCloudReviewExpandableCard(props: {
   const activeReview = detail ?? props.review;
   const countsSummary = cloudReviewCountsSummary(activeReview, m);
   const triageSummary = cloudReviewTriageSummary(activeReview, m);
-  const { codeFindings, deviationFindings } = partitionCloudFindings(activeReview.findings);
+  const { codeFindings, deviationFindings, shortcutFindings } = partitionCloudFindings(
+    activeReview.findings,
+  );
+  const hasSpecialFindings = deviationFindings.length > 0 || shortcutFindings.length > 0;
   const responses = detail?.responses ?? [];
   const walkthroughSteps = detail?.walkthrough?.steps ?? [];
 
@@ -787,7 +800,7 @@ export function NitroCloudReviewExpandableCard(props: {
 
           {deviationFindings.length > 0 ? (
             <View layout={{ gap: 4 }}>
-              <Text fontSize={11} fontWeight="medium" color={theme.primary}>
+              <Text fontSize={11} fontWeight="medium" color={theme.warning}>
                 {m(msg("Deviations from user guidance"))}
               </Text>
               {deviationFindings.map((finding) => (
@@ -805,9 +818,29 @@ export function NitroCloudReviewExpandableCard(props: {
             </View>
           ) : null}
 
+          {shortcutFindings.length > 0 ? (
+            <View layout={{ gap: 4 }}>
+              <Text fontSize={11} fontWeight="medium" color={theme.working}>
+                {m(msg("Shortcuts & workarounds"))}
+              </Text>
+              {shortcutFindings.map((finding) => (
+                <NitroCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
           {codeFindings.length > 0 ? (
             <View layout={{ gap: 4 }}>
-              {deviationFindings.length > 0 ? (
+              {hasSpecialFindings ? (
                 <Text fontSize={11} fontWeight="medium" color={theme.muted}>
                   {m(msg("Code findings"))}
                 </Text>

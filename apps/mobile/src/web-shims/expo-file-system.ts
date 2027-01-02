@@ -188,6 +188,10 @@ export class File {
     }
   }
 
+  writeSync(content: string | Uint8Array): void {
+    this.write(content);
+  }
+
   moveSync(destination: File | Directory, _options?: { readonly overwrite?: boolean }): void {
     const destUri =
       destination instanceof Directory ? `${destination.uri}/${this.name}` : destination.uri;

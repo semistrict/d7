@@ -4921,10 +4921,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     filter?: WorkstreamWatchFilter,
   ) {
     if (!watching) {
-      await this.watches.removeSelection(workstream, who);
-      await this.afterCommit.run(() =>
-        this.machine(who.machine).recallWorkstreamNotice(who.owner, who.watcher, workstream, true),
-      );
+      await this.watches.removeSelection(workstream, who, filter?.threadIds);
+      if (!filter?.threadIds) {
+        await this.afterCommit.run(() =>
+          this.machine(who.machine).recallWorkstreamNotice(
+            who.owner,
+            who.watcher,
+            workstream,
+            true,
+          ),
+        );
+      }
       return { workstreamId: workstream, watching };
     }
     const current = this.getWorkstreamRowSync(workstream);
@@ -5220,6 +5227,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         recapChanged: wakeForRecap,
         ...(recapEventSeq !== undefined ? { recapEventSeq } : {}),
         prEventToWatchers: prForWatchers,
+        mergedPullRequest: news.mergedPullRequest,
         ...(startedCoordinatorWatcher ? { excludeWatcher: startedCoordinatorWatcher } : {}),
       });
     }
@@ -13206,7 +13214,9 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         )
         .join(", ");
       const findingKindLabel =
-        finding.kind === "deviation" ? `deviation, ${finding.severity}` : finding.severity;
+        finding.kind && finding.kind !== "code"
+          ? `${finding.kind}, ${finding.severity}`
+          : finding.severity;
       const bodyParts = [
         `Deferred from D7 Review ${review.id} (${review.title}), finding F${finding.id} (${findingKindLabel}).`,
         finding.summary ? `\n${finding.summary}` : "",
