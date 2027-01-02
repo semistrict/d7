@@ -5,10 +5,12 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
+import * as Atom from "effect/reactivity/Atom";
 import { type MouseEvent } from "react";
 import { useMessages, msg } from "gt-react";
 
 import {
+  resolveAnyPullRequestPreviewTarget,
   resolveChangeRequestLinkTarget,
   resolvePullRequestPreviewTarget,
 } from "@t3tools/client-runtime/change-request-links";
@@ -29,27 +31,70 @@ import {
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProject, readProjects, readThreadShell, useProjects } from "../state/entities";
+import { environmentSummaries } from "../state/presentation";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { reviewEnvironment } from "../state/review";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 
+const EMPTY_ENVIRONMENT_IDS_ATOM = Atom.make<ReadonlyArray<EnvironmentId>>([]);
+const NO_PRIMARY_ENVIRONMENT_ATOM = Atom.make<EnvironmentId | null>(null);
+
 export function usePullRequestPreviewTarget(
   environmentId: EnvironmentId | null,
   url: string,
   projectId: ProjectId | undefined,
+  options?: {
+    readonly preferredEnvironmentIds?: ReadonlyArray<EnvironmentId> | undefined;
+    readonly lendHostProject?: boolean | undefined;
+  },
 ) {
   const projects = useProjects();
   const pullRequestsEnabled = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config !== null,
   );
-  return resolvePullRequestPreviewTarget({
-    environmentId,
-    projects,
-    pullRequestsEnabled,
+  const connectedEnvironmentIds = useAtomValue(
+    environmentId === null
+      ? environmentSummaries.connectedEnvironmentIdsAtom
+      : EMPTY_ENVIRONMENT_IDS_ATOM,
+  );
+  const primaryEnvironmentId = useAtomValue(
+    environmentId === null ? primaryEnvironmentIdAtom : NO_PRIMARY_ENVIRONMENT_ATOM,
+  );
+  const lendHostProject = options?.lendHostProject ?? false;
+  if (environmentId !== null) {
+    return resolvePullRequestPreviewTarget({
+      environmentId,
+      projects,
+      pullRequestsEnabled,
+      url,
+      projectId,
+      lendHostProject,
+    });
+  }
+  const connected = new Set(connectedEnvironmentIds);
+  const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+  const connectedMatch =
+    connected.size === 0
+      ? null
+      : resolveAnyPullRequestPreviewTarget({
+          url,
+          projects,
+          configLoaded: (candidate) => connected.has(candidate),
+          preferredEnvironmentIds: options?.preferredEnvironmentIds,
+          primaryEnvironmentId,
+          lendHostProject,
+        });
+  if (connectedMatch !== null) return connectedMatch;
+  return resolveAnyPullRequestPreviewTarget({
     url,
-    projectId,
+    projects,
+    configLoaded: (candidate) => serverConfigs.has(candidate),
+    preferredEnvironmentIds: options?.preferredEnvironmentIds,
+    primaryEnvironmentId,
+    lendHostProject,
   });
 }
 

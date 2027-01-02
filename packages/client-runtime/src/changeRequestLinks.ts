@@ -145,6 +145,71 @@ export function resolvePullRequestPreviewTarget({
   };
 }
 
+/**
+ * Resolves a pull request preview target across one or more candidate environments.
+ * When `environmentId` is set, stays scoped to that environment; otherwise tries
+ * `preferredEnvironmentIds`, then `primaryEnvironmentId`, then any remaining loaded environment,
+ * preferring an environment that owns the exact repository before borrowing a host project.
+ */
+export function resolveAnyPullRequestPreviewTarget({
+  url,
+  projects,
+  configLoaded,
+  environmentId,
+  preferredEnvironmentIds,
+  projectId,
+  primaryEnvironmentId,
+  lendHostProject = false,
+}: {
+  url: string;
+  projects: ReadonlyArray<ChangeRequestProject>;
+  configLoaded: (environmentId: EnvironmentId) => boolean;
+  environmentId?: EnvironmentId | null | undefined;
+  preferredEnvironmentIds?: ReadonlyArray<EnvironmentId> | undefined;
+  projectId?: ProjectId | undefined;
+  primaryEnvironmentId?: EnvironmentId | null | undefined;
+  lendHostProject?: boolean | undefined;
+}): { environmentId: EnvironmentId; input: PullRequestRef } | null {
+  const orderedEnvironments: EnvironmentId[] = [];
+  const seen = new Set<EnvironmentId>();
+  const add = (candidate: EnvironmentId | null | undefined) => {
+    if (candidate && !seen.has(candidate) && configLoaded(candidate)) {
+      seen.add(candidate);
+      orderedEnvironments.push(candidate);
+    }
+  };
+  add(environmentId);
+  for (const candidate of preferredEnvironmentIds ?? []) add(candidate);
+  if (environmentId == null) {
+    add(primaryEnvironmentId);
+    for (const project of projects) add(project.environmentId);
+  }
+  for (const candidate of orderedEnvironments) {
+    const match = resolvePullRequestPreviewTarget({
+      environmentId: candidate,
+      projects,
+      pullRequestsEnabled: true,
+      url,
+      projectId: candidate === environmentId ? projectId : undefined,
+      lendHostProject: false,
+    });
+    if (match !== null) return match;
+  }
+  if (!lendHostProject) return null;
+  for (const candidate of orderedEnvironments) {
+    const match = resolvePullRequestPreviewTarget({
+      environmentId: candidate,
+      projects,
+      pullRequestsEnabled: true,
+      url,
+      projectId: candidate === environmentId ? projectId : undefined,
+      lendHostProject: true,
+    });
+    if (match !== null) return match;
+  }
+  return null;
+}
+
 function trimmedRepositoryPath(path: string): string {
   return canonicalRepositoryPath(path.replace(/^\/+|\/+$/g, ""));
 }

@@ -16,7 +16,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { WorkstreamThreadStatus } from "@t3tools/contracts/workstreams";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowRightLeftIcon, BotIcon, PlayIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 import { useState } from "react";
@@ -36,6 +36,7 @@ import {
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { ProviderModelPicker } from "../../chat/ProviderModelPicker";
+import { ThreadLink } from "../../entityLinks/EntityLink";
 import { TraitsPicker } from "../../chat/TraitsPicker";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../../settings/settingsLayout";
 import { Badge } from "../../ui/badge";
@@ -693,14 +694,15 @@ export function WorkstreamCoordinatorCard({
     >
       <div className="flex flex-col @[46rem]/coordinator:flex-row @[46rem]/coordinator:items-center @[46rem]/coordinator:justify-between @[46rem]/coordinator:gap-2">
         {canOpen && openEnvironmentId && activeThreadId ? (
-          <Link
-            to="/$environmentId/$threadId"
-            params={{ environmentId: openEnvironmentId, threadId: activeThreadId }}
+          <ThreadLink
+            environmentId={openEnvironmentId}
+            threadId={activeThreadId}
+            title={coordinatorThread?.title}
             data-workstream-coordinator-open="true"
             className="group flex min-w-0 flex-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @[46rem]/coordinator:pr-2"
           >
             {coordinatorInfo}
-          </Link>
+          </ThreadLink>
         ) : (
           <div className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 @[46rem]/coordinator:pr-2">
             {coordinatorInfo}

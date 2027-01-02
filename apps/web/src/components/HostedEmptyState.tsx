@@ -57,6 +57,7 @@ import type {
 import { PeerAvatarStack } from "./cloud/multiplayer/PeerAvatarStack";
 import { useBeginWorkstreamTask } from "./cloud/multiplayer/taskExecution";
 import { TaskProvenanceDetails } from "./cloud/multiplayer/TaskProvenanceDetails";
+import { ThreadLink, WorkstreamLink } from "./entityLinks/EntityLink";
 import { RichText } from "./RichText";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -128,13 +129,14 @@ function OrgHubSharedThreadRow({
   }
 
   return (
-    <Link
-      to="/$environmentId/$threadId"
-      params={{ environmentId: thread.environmentId, threadId: thread.threadId }}
+    <ThreadLink
+      environmentId={thread.environmentId}
+      threadId={thread.threadId}
+      title={thread.title}
       className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {content}
-    </Link>
+    </ThreadLink>
   );
 }
 
@@ -153,9 +155,8 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
     new Set(workstream.participantTeamIds ?? []).size;
 
   return (
-    <Link
-      to="/workstreams/$workstreamId"
-      params={{ workstreamId: workstream.id }}
+    <WorkstreamLink
+      workstreamId={workstream.id}
       className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-card p-3.5 text-xs transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <div className="space-y-1">
@@ -242,7 +243,7 @@ function OrgHubWorkstreamCard({ workstream }: { readonly workstream: WorkstreamS
           <PeerAvatarStack peers={peers} size="xs" maxVisible={3} surface="card" />
         ) : null}
       </div>
-    </Link>
+    </WorkstreamLink>
   );
 }
 
@@ -270,14 +271,13 @@ function OrgHubPickupTaskRow({
     >
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Link
-            to="/workstreams/$workstreamId"
-            params={{ workstreamId: task.workstreamId }}
+          <WorkstreamLink
+            workstreamId={task.workstreamId}
             className="inline-flex max-w-44 items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-accent"
           >
             <LayersIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
             <span className="truncate">{task.workstreamTitle}</span>
-          </Link>
+          </WorkstreamLink>
           {task.workstreamTeamSlug ? (
             <Badge variant="secondary" size="sm">
               @{task.workstreamTeamSlug}

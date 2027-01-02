@@ -11,9 +11,9 @@ import { memo, useState } from "react";
 
 import { useCloudFindingFeedback } from "../../hooks/useCloudFindingFeedback";
 import { useThreadCloudReviews } from "../../hooks/useThreadCloudReviews";
-import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useQuietThreadShell } from "../../state/entities";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { PullRequestLink } from "../entityLinks/EntityLink";
 import { CloudReviewDetailsItem } from "./CloudReviewCard";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -45,7 +45,6 @@ export const ThreadCloudReviewsPanel = memo(function ThreadCloudReviewsPanel(
   const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const { reviews, failed, refresh } = useThreadCloudReviews(props.environmentId, props.threadId);
   const candidates = useThreadPullRequestCandidates(props.environmentId, props.threadId);
-  const openPrLink = useOpenPrLink(threadRef);
   const findingFeedback = useCloudFindingFeedback(threadRef, { enabled: reviews.length > 0 });
   const [visibleCount, setVisibleCount] = useState(REVIEWS_PAGE_COUNT);
 
@@ -68,10 +67,10 @@ export const ThreadCloudReviewsPanel = memo(function ThreadCloudReviewsPanel(
           return (
             <div key={pr ? pr.key : "unattached"} className="flex flex-col gap-0.5">
               {pr ? (
-                <button
-                  type="button"
-                  onClick={(event) => openPrLink(event, pr.url)}
-                  className="flex items-center gap-1.5 px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                <PullRequestLink
+                  url={pr.url}
+                  threadRef={threadRef}
+                  className="flex w-fit max-w-full items-center gap-1.5 rounded-sm px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <PullRequestGlyph.pullRequest aria-hidden className="size-3 shrink-0" />
                   <span className="truncate">
@@ -79,7 +78,7 @@ export const ThreadCloudReviewsPanel = memo(function ThreadCloudReviewsPanel(
                       PR #<Var>{pr.number}</Var>
                     </T>
                   </span>
-                </button>
+                </PullRequestLink>
               ) : hasPrGroup || candidates.length > 0 ? (
                 <span className="px-2 py-0.5 text-2xs font-medium text-muted-foreground">
                   <T>Not on a PR</T>

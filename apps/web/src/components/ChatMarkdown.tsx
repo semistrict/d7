@@ -223,8 +223,8 @@ import {
   isBrowserSettingsReadError,
 } from "../browser/openFileInPreview";
 import { resolveLinkTarget } from "../browser/browserLinkTarget";
-import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
-import { IssueLinkPreview, IssueLinkPreviewFallback } from "./issue/IssueLinkPreview";
+import { IssueLink, PullRequestLink } from "./entityLinks/EntityLink";
+import { IssueLinkPreviewFallback } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { MarkdownFindContext } from "./chat/markdownFindContext";
 import {
@@ -2107,10 +2107,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
       }
       if (pullRequestPreviewTarget !== null) {
         return (
-          <PullRequestLinkPreview
-            link={link}
-            originalUrl={href}
+          <PullRequestLink
+            url={href}
             target={pullRequestPreviewTarget}
+            preload={false}
+            render={link}
             confirmBeforeOpen={confirmBeforeOpen}
             startOpen={startDeferredLinkOpen}
             onOpenPullRequest={(targetUrl) =>
@@ -2150,7 +2151,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         );
       }
       if (issuePreviewTarget !== null) {
-        return <IssueLinkPreview link={link} originalUrl={href} target={issuePreviewTarget} />;
+        return <IssueLink url={href} target={issuePreviewTarget} preload={false} render={link} />;
       }
       return <SharedTooltipTrigger render={link} label={href} />;
     }

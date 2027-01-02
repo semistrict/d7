@@ -228,6 +228,7 @@ import { WorkstreamAvatar } from "./WorkstreamAvatar";
 import { WorkstreamBriefSections } from "./WorkstreamBriefSections";
 import { WorkstreamCoordinatorCard } from "./WorkstreamCoordinatorCard";
 import { WorkstreamPanelRefContext } from "./workstreamPanelRef";
+import { ThreadLink } from "../../entityLinks/EntityLink";
 import { WorkstreamPullRequestPanel } from "./WorkstreamPullRequestPanel";
 import {
   hasCustomWorkstreamThreadDefaults,
@@ -1381,17 +1382,14 @@ function WorkstreamTaskRow({
                 </Badge>
               ) : null}
               {claim?.linkedEnvironmentId && claim.linkedThreadId ? (
-                <Link
-                  to="/$environmentId/$threadId"
-                  params={{
-                    environmentId: claim.linkedEnvironmentId,
-                    threadId: claim.linkedThreadId,
-                  }}
+                <ThreadLink
+                  environmentId={claim.linkedEnvironmentId}
+                  threadId={claim.linkedThreadId}
                   className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-3xs font-medium text-primary hover:bg-accent"
                 >
                   <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
                   <T>Open thread</T>
-                </Link>
+                </ThreadLink>
               ) : null}
             </div>
             {item.body ? (

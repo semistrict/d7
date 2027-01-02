@@ -1,8 +1,8 @@
 import type { BriefLine } from "@t3tools/shared/workstreamBrief";
-import { Link } from "@tanstack/react-router";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
+import { WorkstreamItemLink } from "../../entityLinks/EntityLink";
 import { RichText } from "../../RichText";
 
 /** The title of a task or check. A task opens in the Tasks tab. */
@@ -25,16 +25,16 @@ export function WorkstreamItemTitle({
     );
   }
   return (
-    <Link
-      to="/workstreams/$workstreamId"
-      params={{ workstreamId }}
-      search={{ item: source.itemId }}
+    <WorkstreamItemLink
+      workstreamId={workstreamId}
+      itemId={source.itemId}
+      label={title}
       // Like the tabs, this moves within the page, so Back still leaves it.
       replace
       className={cn("text-foreground hover:underline", className)}
       dir={dir}
     >
       <RichText text={title} inline inert />
-    </Link>
+    </WorkstreamItemLink>
   );
 }

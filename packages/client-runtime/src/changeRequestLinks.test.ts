@@ -7,6 +7,7 @@ import {
   findProjectOnChangeRequestHost,
   projectChangeRequestUrl,
   pullRequestReferenceHostTarget,
+  resolveAnyPullRequestPreviewTarget,
   resolveChangeRequestLinkTarget,
   resolvePullRequestPreviewTarget,
 } from "./changeRequestLinks.ts";
@@ -137,6 +138,101 @@ describe("resolvePullRequestPreviewTarget", () => {
       input: { projectId: folder.id, host: "github.com", repository: "acme/other", number: 7 },
     });
     expect(target(undefined)).toBeNull();
+  });
+});
+
+describe("resolveAnyPullRequestPreviewTarget", () => {
+  const local = EnvironmentId.make("local");
+  const remote = EnvironmentId.make("remote");
+  const project = (id: string, environmentId: EnvironmentId, canonicalKey: string) => ({
+    id: ProjectId.make(id),
+    environmentId,
+    repositoryIdentity: {
+      canonicalKey,
+      provider: SourceControlProviderKind.make("github"),
+      displayName: canonicalKey.split("/").slice(1).join("/"),
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: `https://${canonicalKey}.git`,
+      },
+    } satisfies RepositoryIdentity,
+  });
+  const localSibling = project("local-sibling", local, "github.com/acme/tools");
+  const remoteRepo = project("remote-repo", remote, "github.com/acme/app");
+  const projects = [localSibling, remoteRepo];
+  const url = "https://github.com/acme/app/pull/42";
+
+  it("stays scoped to explicit environmentId and borrows a host project when allowed", () => {
+    expect(
+      resolveAnyPullRequestPreviewTarget({
+        url,
+        projects,
+        configLoaded: () => true,
+        environmentId: local,
+        lendHostProject: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveAnyPullRequestPreviewTarget({
+        url,
+        projects,
+        configLoaded: () => true,
+        environmentId: local,
+        lendHostProject: true,
+      }),
+    ).toEqual({
+      environmentId: local,
+      input: {
+        projectId: localSibling.id,
+        host: "github.com",
+        repository: "acme/app",
+        number: 42,
+      },
+    });
+  });
+
+  it("prefers an environment owning the exact repository across connected environments when environmentId is omitted", () => {
+    expect(
+      resolveAnyPullRequestPreviewTarget({
+        url,
+        projects,
+        configLoaded: () => true,
+        preferredEnvironmentIds: [local],
+        primaryEnvironmentId: local,
+        lendHostProject: true,
+      }),
+    ).toEqual({
+      environmentId: remote,
+      input: {
+        projectId: remoteRepo.id,
+        host: "github.com",
+        repository: "acme/app",
+        number: 42,
+      },
+    });
+  });
+
+  it("skips a disconnected preferred machine in favor of a connected machine", () => {
+    const offlinePreferred = project("offline-repo", local, "github.com/acme/app");
+    expect(
+      resolveAnyPullRequestPreviewTarget({
+        url,
+        projects: [offlinePreferred, remoteRepo],
+        configLoaded: (candidate) => candidate === remote,
+        preferredEnvironmentIds: [local],
+        primaryEnvironmentId: local,
+        lendHostProject: true,
+      }),
+    ).toEqual({
+      environmentId: remote,
+      input: {
+        projectId: remoteRepo.id,
+        host: "github.com",
+        repository: "acme/app",
+        number: 42,
+      },
+    });
   });
 });
 

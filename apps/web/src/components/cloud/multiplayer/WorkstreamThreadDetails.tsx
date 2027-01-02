@@ -29,6 +29,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { DiffStatLabel } from "../../chat/DiffStatLabel";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
+import { PullRequestLink, ThreadLink } from "../../entityLinks/EntityLink";
 import { PullRequestReviewDecisionGlyph } from "../../pullRequest/pullRequestPresentation";
 import { RelativeTime } from "../../RelativeTime";
 import { Button } from "../../ui/button";
@@ -121,7 +122,7 @@ function PullRequestLine({
   return (
     <li className="flex min-w-0 items-center gap-1.5">
       <WorkstreamPullRequestGlyph pullRequest={pullRequest} className="size-3.5" />
-      <a
+      <PullRequestLink
         {...linkProps}
         className="flex min-w-0 flex-1 items-baseline gap-1 rounded-sm text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
@@ -129,7 +130,7 @@ function PullRequestLine({
           {title}
         </span>
         <span className="shrink-0 text-muted-foreground tabular-nums">#{number}</span>
-      </a>
+      </PullRequestLink>
       {state === "open" && review !== null ? (
         <PullRequestReviewDecisionGlyph decision={review} />
       ) : null}
@@ -379,19 +380,26 @@ export function WorkstreamThreadDetails({
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         {thread.environmentId ? (
-          <Button
-            size="xs"
-            variant="outline"
+          <ThreadLink
+            environmentId={thread.environmentId}
+            threadId={thread.threadId}
+            title={thread.title}
             render={
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId: thread.environmentId, threadId: thread.threadId }}
+              <Button
+                size="xs"
+                variant="outline"
+                render={
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={{ environmentId: thread.environmentId, threadId: thread.threadId }}
+                  />
+                }
               />
             }
           >
             <MessageSquareIcon />
             <T>Open thread</T>
-          </Button>
+          </ThreadLink>
         ) : null}
         {actions}
       </div>
