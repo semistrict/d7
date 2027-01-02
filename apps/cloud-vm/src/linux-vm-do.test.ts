@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Runs real programs in place of the guest's.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { GuestProgram, WorkerLinuxVmInstance } from "virtual:d7-cloud-vm-guest";
 
@@ -159,9 +159,9 @@ describe("runCommand", () => {
   } as unknown as WorkerLinuxVmInstance;
   const bash = (script: string, opts: Parameters<typeof runCommand>[3]) =>
     runCommand(vm, "/bin/bash", ["-c", script], opts);
-  const groupIsGone = () => {
-    expect(() => process.kill(-started.at(-1)!, 0)).toThrow("ESRCH");
-  };
+  /** Killed children stay in the group until this computer's init has reaped them. */
+  const groupIsGone = () =>
+    vi.waitFor(() => expect(() => process.kill(-started.at(-1)!, 0)).toThrow("ESRCH"));
 
   it("gives a program its input, and returns its output and status", async () => {
     expect(await bash("cat; echo bad >&2; exit 3", { input: "in", timeout: 30_000 })).toEqual({
@@ -179,13 +179,13 @@ describe("runCommand", () => {
       exitCode: 137,
       signal: null,
     });
-    groupIsGone();
+    await groupIsGone();
   });
 
   it("kills a program that prints without end", async () => {
     const result = await bash("yes", {});
     expect(result).toMatchObject({ exitCode: 137, stderr: expect.stringContaining("too much") });
-    groupIsGone();
+    await groupIsGone();
   });
 
   it("kills a cancelled program with its children, and throws", async () => {
@@ -193,7 +193,7 @@ describe("runCommand", () => {
     const run = bash("sleep 60 | cat", { signal: cancel.signal });
     setTimeout(() => cancel.abort(new Error("Cancelled")), 200);
     await expect(run).rejects.toThrow("Cancelled");
-    groupIsGone();
+    await groupIsGone();
   });
 });
 
