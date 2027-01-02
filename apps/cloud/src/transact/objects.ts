@@ -22,8 +22,6 @@ export interface Method {
   readonly args?: ReadonlyArray<Argument>;
   /** Fields to give in one object after the arguments. Unset: all that are left. */
   readonly options?: ReadonlyArray<string>;
-  /** It changes nothing, so its object need not be read again. */
-  readonly reads?: true;
   /** Unset: as the action says. */
   readonly doc?: string;
   readonly returns?: string;
@@ -35,16 +33,10 @@ export interface Kind {
   /** What its ids start with. */
   readonly prefix: string;
   readonly self: Readonly<Record<string, string>>;
-  /** Fields whose name on the wire is that of a method. */
+  /** Reads it again for each method, where what its methods pass on can change. */
+  readonly reread?: { readonly action: string; readonly id: string };
+  /** Fields whose name in the cloud is that of a method. */
   readonly rename?: Readonly<Record<string, string>>;
-  /** How its objects are read again. */
-  readonly read: {
-    readonly action: string;
-    /** The field for its id. */
-    readonly id: string;
-  };
-  /** Fields that only reading one by itself gives. Unset: those a reply has beside the record. */
-  readonly details?: ReadonlyArray<string>;
   readonly methods: Readonly<Record<string, Method>>;
 }
 
@@ -53,8 +45,8 @@ const id = (field: string): Argument => ({ field, name: "id" });
 /** The collections an agent starts from, as `d7.<name>`. */
 export const collections: Readonly<Record<string, Readonly<Record<string, Method>>>> = {
   workstreams: {
-    list: { action: "workstreams.list" },
-    get: { action: "workstreams.get", args: [id("workstreamId")] },
+    list: { action: "workstreams.list", options: ["teamSlug"], returns: "Workstream[]" },
+    get: { action: "workstreams.find", args: [id("workstreamId")] },
     create: { action: "workstreams.create" },
     catchUp: {
       action: "workstreams.catchUp",
@@ -100,8 +92,9 @@ export const kinds: Readonly<Record<string, Kind>> = {
     type: "Item",
     prefix: "wsi_",
     self: { workstreamId: "workstreamId", itemId: "id" },
+    // A move takes it to another workstream.
+    reread: { action: "tasks.get", id: "itemId" },
     rename: { claim: "claimedBy" },
-    read: { action: "tasks.get", id: "itemId" },
     methods: {
       update: { action: "items.update" },
       delete: { action: "items.delete" },
@@ -133,8 +126,9 @@ export const kinds: Readonly<Record<string, Kind>> = {
     type: "Workstream",
     prefix: "ws_",
     self: { workstreamId: "id" },
-    read: { action: "workstreams.peek", id: "workstreamId" },
     methods: {
+      items: { action: "workstreams.items" },
+      threads: { action: "workstreams.threads" },
       addItem: { action: "items.add" },
       suggestTask: { action: "tasks.suggest" },
       update: { action: "workstreams.update" },
@@ -157,14 +151,16 @@ export const kinds: Readonly<Record<string, Kind>> = {
         action: "workstreams.merge",
         self: { intoWorkstreamId: "id" },
         args: [{ field: "workstreamIds", name: "others", type: "(Workstream | string)[]" }],
+        returns: "Workstream",
       },
       updateParticipants: { action: "workstreams.updateParticipants" },
       setCoordinator: { action: "workstreams.setCoordinator" },
-      events: { action: "workstreams.events", reads: true },
+      events: { action: "workstreams.events" },
       watch: {
         action: "workstreams.watch",
         fixed: { action: "add" },
-        returns: "WorkstreamDetail",
+        doc: "Wakes this thread when it changes. Handle what is in it already, then end your turn. Without threadIds and events: on everything. `lifecycle`: threads settled, archived or linked; `status`: runs finished, failed or needing the user.",
+        returns: "Workstream",
       },
       unwatch: {
         action: "workstreams.watch",
@@ -175,7 +171,6 @@ export const kinds: Readonly<Record<string, Kind>> = {
       },
       catchUp: {
         action: "workstreams.catchUp",
-        reads: true,
         options: [],
         doc: "Where it stands, in Markdown.",
       },
@@ -186,14 +181,12 @@ export const kinds: Readonly<Record<string, Kind>> = {
     type: "Project",
     prefix: "prj_",
     self: { projectId: "id" },
-    read: { action: "projects.get", id: "projectId" },
     methods: { update: { action: "projects.update" } },
   },
   memory: {
     type: "Memory",
     prefix: "mem_",
     self: { memoryId: "id" },
-    read: { action: "memories.get", id: "memoryId" },
     methods: {
       update: { action: "memories.update" },
       archive: { action: "memories.archive" },
@@ -204,8 +197,6 @@ export const kinds: Readonly<Record<string, Kind>> = {
     type: "Review",
     prefix: "rev_",
     self: { reviewId: "id" },
-    read: { action: "reviews.show", id: "reviewId" },
-    details: ["responses", "events", "walkthrough", "userGuidance", "userGuidanceTruncated"],
     methods: {
       start: { action: "reviews.start" },
       report: { action: "reviews.findings", args: [{ field: "findings" }] },
@@ -253,143 +244,109 @@ export const kinds: Readonly<Record<string, Kind>> = {
   },
 };
 
+/** Calls an action by its path. */
+export type Call = (path: string, input: unknown) => Promise<unknown>;
+
+type Fields = Readonly<Record<string, unknown>>;
+type Remote = (...given: ReadonlyArray<unknown>) => Promise<unknown>;
+
+const isFields = (value: unknown): value is Fields => value !== null && typeof value === "object";
+
+/** Objects can go wherever an id is asked. Some have several, such as a user in a thread. */
+function idOf(field: string, value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((one) => idOf(field, one));
+  if (!isFields(value)) return value;
+  const whose = /(user|thread|team)Ids?$/i.exec(field)?.[1]!.toLowerCase();
+  const id = whose
+    ? value[`${whose}Id`]
+    : (value.id ?? value.threadId ?? value.userId ?? value.teamId);
+  return id ?? value;
+}
+
+/** What code gave a method: with ids for objects, and without the methods of any that stay. */
+function plain(value: unknown, field = ""): unknown {
+  const given = /Ids?$/.test(field) ? idOf(field, value) : value;
+  if (given instanceof Date) return given.toJSON();
+  if (Array.isArray(given)) return given.map((one) => plain(one));
+  if (!isFields(given)) return given;
+  return Object.fromEntries(
+    Object.entries(given).flatMap(([key, one]) =>
+      one === undefined || typeof one === "function" ? [] : [[key, plain(one, key)]],
+    ),
+  );
+}
+
 /**
- * JavaScript that makes `d7` of a function that calls an action by its path. It is text because it
- * runs beside the agent's code, where nothing can be imported. The tool-use evals run it too, on
- * mocks that cannot be read again.
+ * The collections as agents' code gets them. Their functions, and those of the objects they return,
+ * run here: Workers RPC gives the code a stub of each, and copies the fields beside them.
  */
-export const connectSource = `const connect = (call, constants, readAgain = call) => {
-  const collections = ${JSON.stringify(collections)};
-  const kinds = ${JSON.stringify(kinds)};
-
-  const strict = (name, members) => new Proxy(members, {
-    get: (own, key) => {
-      if (typeof key === "symbol" || key in own) return own[key];
-      throw new Error(name + " has no " + key + ". It has " + Object.keys(own).join(", ") + ".");
-    },
-  });
-
-  /** Objects can go wherever an id is asked. Some have several, such as a user in a thread. */
-  const idOf = (field, value) => {
-    if (Array.isArray(value)) return value.map((one) => idOf(field, one));
-    const whose = /(user|thread|team)Ids?$/i.exec(field)?.[1].toLowerCase();
-    return (whose ? value?.[whose + "Id"] : value?.id ?? value?.threadId ?? value?.userId ?? value?.teamId) ?? value;
-  };
-  const plain = (input) =>
-    JSON.parse(JSON.stringify(input, (key, value) => (/Ids?$/.test(key) ? idOf(key, value) : value)));
-
-  /** A promise whose value's fields and methods can be used before it is there. */
-  const chain = (promise) => new Proxy({}, {
-    get: (_, key) => {
-      if (key === "then" || key === "catch" || key === "finally") return promise[key].bind(promise);
-      if (typeof key === "symbol" || key === "toJSON") throw new Error("A call has to be awaited before its result is used.");
-      const field = () => chain(promise.then((value) => value[key]));
-      return new Proxy(() => {}, {
-        get: (_, next) => field()[next],
-        apply: (_, __, given) => chain(promise.then((value) => {
-          if (typeof value[key] !== "function") throw new Error(key + " is not a method of what was returned.");
-          return value[key](...given);
-        })),
-      });
-    },
-  });
-
-  const kindOf = (value) =>
-    Object.keys(kinds).find((name) => value && Object.getPrototypeOf(value) === prototypes[name]);
-
-  /** Which fields of an object only came with its record, as they do in some replies. */
-  const beside = new WeakMap();
-
-  /**
-   * Makes an object what a newer record of it says, also where that leaves a field out. What came
-   * with the object stays, and what comes with the newer record is only for one from such a reply.
-   */
-  const update = (own, newer) => {
-    const [had, has] = [own, newer].map((object) => beside.get(object) ?? []);
-    const alike = had.some((key) => has.includes(key));
-    for (const key of Object.keys(own)) {
-      if (!(key in newer) && !had.includes(key)) delete own[key];
-    }
-    for (const [key, value] of Object.entries(newer)) {
-      if (!(key in own) && has.includes(key)) {
-        if (!alike) continue;
-        had.push(key);
-      }
-      // What the code already took out of a list stays what is in it.
-      own[key] = Array.isArray(value) && Array.isArray(own[key])
-        ? value.map((next) => {
-            const held = next?.id && own[key].find((one) => one.id === next.id);
-            return held ? update(held, next) : next;
-          })
-        : value;
-    }
-    return own;
-  };
-
-  /** Makes the objects a method was about what the cloud has by now. */
-  const keepUp = (about) => Promise.all(about.filter(kindOf).map(async (object) => {
-    const { action, id } = kinds[kindOf(object)].read;
-    // One that cannot be read is gone, which the call itself did not mind.
-    const newer = objects(await readAgain(action, { [id]: object.id }).catch(() => null));
-    if (newer) update(object, newer);
-  }));
-
-  const invoke = (label, { action, args = [], fixed, reads }, self, own, given) => chain((async () => {
-    try {
-      if (given.length > args.length + 1) throw new Error("too many arguments.");
-      const values = await Promise.all(given);
-      const options = values[args.length] ?? {};
-      if (typeof options !== "object" || Array.isArray(options)) {
-        throw new Error("its options go in one object.");
-      }
-      const input = { ...fixed, ...options };
-      for (const [field, property] of Object.entries(self)) input[field] ??= own[property];
-      args.forEach(({ field }, index) => { input[field] = values[index]; });
-      const result = objects(await call(action, plain(input)));
-      if (own && !reads) await keepUp([own, ...values.flat()]);
-      return result;
-    } catch (error) {
-      throw new Error(label + ": " + error.message);
-    }
-  })());
-
-  const prototypes = Object.fromEntries(Object.entries(kinds).map(([name, kind]) => [
-    name,
-    Object.defineProperties({}, Object.fromEntries(Object.entries(kind.methods).map(([key, method]) => [
-      key,
-      { value(...given) { return invoke(name + "." + key, method, method.self ?? kind.self, this, given); } },
-    ]))),
-  ]));
-
-  /** Gives each record in a reply its methods. A record and what came with it are one object. */
-  const objects = (value) => {
-    if (value === null || typeof value !== "object") return value;
-    for (const [key, field] of Object.entries(value)) value[key] = objects(field);
-    for (const [name, { prefix, rename = {}, details = [] }] of Object.entries(kinds)) {
-      if (String(value.id).startsWith(prefix)) {
-        for (const [from, to] of Object.entries(rename)) {
-          if (from in value) { value[to] = value[from]; delete value[from]; }
+export function remoteApi(call: Call): Readonly<Record<string, Readonly<Record<string, Remote>>>> {
+  const remote =
+    (label: string, method: Method, selfOf: () => Promise<Fields> | Fields = () => ({})): Remote =>
+    async (...given) => {
+      const { action, args = [], fixed } = method;
+      try {
+        if (given.length > args.length + 1) throw new Error("too many arguments.");
+        const options = given[args.length] ?? {};
+        if (!isFields(options) || Array.isArray(options)) {
+          throw new Error("its options go in one object.");
         }
-        beside.set(value, details.filter((key) => key in value));
-        return Object.setPrototypeOf(value, prototypes[name]);
+        const named = Object.fromEntries(args.map(({ field }, index) => [field, given[index]]));
+        const input = plain({ ...options, ...named, ...fixed }) as Fields;
+        return withMethods(await call(action, { ...input, ...(await selfOf()) }));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        // oxlint-disable-next-line eslint/preserve-caught-error -- this goes to the agent's code, which may only see the message
+        throw new Error(`${label}: ${message}`);
       }
-      if (value.id === undefined && value[name]?.id !== undefined) {
-        const { [name]: record, ...rest } = value;
-        beside.set(record, [...(beside.get(record) ?? []), ...Object.keys(rest)]);
-        return Object.assign(record, rest);
-      }
-    }
-    return value;
+    };
+
+  const methodsOf = (name: string, { self, reread, methods }: Kind, record: Fields) =>
+    Object.fromEntries(
+      Object.entries(methods).map(([key, method]) => [
+        key,
+        remote(`${name}.${key}`, method, async () => {
+          const now = reread ? flat(await call(reread.action, { [reread.id]: record.id })) : record;
+          return Object.fromEntries(
+            Object.entries(method.self ?? self).map(([field, property]) => [field, now[property]]),
+          );
+        }),
+      ]),
+    );
+
+  /** Gives each record in a reply its methods. */
+  const withMethods = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(withMethods);
+    if (!isFields(value)) return value;
+    const record = flat(value);
+    const [name, kind] =
+      Object.entries(kinds).find(([, { prefix }]) => String(record.id).startsWith(prefix)) ?? [];
+    return {
+      ...Object.fromEntries(
+        Object.entries(record).map(([key, field]) => [
+          kind?.rename?.[key] ?? key,
+          withMethods(field),
+        ]),
+      ),
+      ...(name && kind ? methodsOf(name, kind, record) : {}),
+    };
   };
 
-  return strict("d7", {
-    ...constants,
-    ...Object.fromEntries(Object.entries(collections).map(([name, methods]) => [
+  return Object.fromEntries(
+    Object.entries(collections).map(([name, methods]) => [
       name,
-      strict("d7." + name, Object.fromEntries(Object.entries(methods).map(([key, method]) => [
-        key,
-        (...given) => invoke("d7." + name + "." + key, method, {}, undefined, given),
-      ]))),
-    ])),
-  });
-};`;
+      Object.fromEntries(
+        Object.entries(methods).map(([key, method]) => [key, remote(`d7.${name}.${key}`, method)]),
+      ),
+    ]),
+  );
+}
+
+/** A record and what a reply has beside it are one object. */
+function flat(reply: unknown): Fields {
+  const value = reply as Fields;
+  const name = Object.keys(kinds).find((key) => isFields(value[key]) && "id" in value[key]);
+  if (value.id !== undefined || name === undefined) return value;
+  const { [name]: record, ...rest } = value;
+  return { ...(record as Fields), ...rest };
+}

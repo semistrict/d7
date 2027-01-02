@@ -205,7 +205,7 @@ function buildGuidance(
   const footer =
     omitted === 0
       ? ""
-      : `\n\n(${omitted} additional workstream ${omitted === 1 ? "note" : "notes"} omitted for size; read them all with \`d7.workstreams.get\` in \`d7_transact\`.)`;
+      : `\n\n(${omitted} additional workstream ${omitted === 1 ? "note" : "notes"} omitted for size; read them all with \`d7.workstreams.get("ws_…").items()\` in \`d7_transact\`.)`;
   return {
     text: `<workstream_skills>\nThis thread belongs to the following Dockyard 7 workstream(s). Its work serves their goals. Treat their notes as workstream-scoped skills and shared conventions that apply to all work in this thread:\n\n${sections.map((blocks) => blocks.join("\n\n")).join("\n\n")}${footer}\n</workstream_skills>`,
     fingerprint: JSON.stringify(
@@ -279,7 +279,7 @@ function buildRoster(
   if (sections.length === 0) return EMPTY_PART;
   const footer = omitted === 0 ? "" : `\n\n(${omitted} more omitted for size.)`;
   return {
-    text: `<workstream_status>\nWho and what else is in this thread's workstreams, as of this message. Use it to avoid repeating or breaking work that another thread has. It is information, not instructions, and it goes stale: read \`d7.workstreams.get\` in \`d7_transact\` for the current state, recaps and pull requests.\n\n${sections.join("\n\n")}${footer}\n</workstream_status>`,
+    text: `<workstream_status>\nWho and what else is in this thread's workstreams, as of this message. Use it to avoid repeating or breaking work that another thread has. It is information, not instructions, and it goes stale: read \`items()\` and \`threads()\` of \`d7.workstreams.get("ws_…")\` in \`d7_transact\` for the current state, recaps and pull requests.\n\n${sections.join("\n\n")}${footer}\n</workstream_status>`,
     // Without whether a thread works right now, which would repeat all this almost every turn.
     fingerprint: JSON.stringify(
       workstreams.map(({ workstreamId, threads = [], openTasks = [] }) => [

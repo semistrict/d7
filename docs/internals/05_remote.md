@@ -45,11 +45,17 @@ implementation here would have to agree with the Worker about every race.
   inside one storage transaction: everything it did is saved, or nothing. A new feature is an action in
   [`transact/`](../../apps/cloud/src/transact/api.ts), where its schema is also the declaration agents
   read, so it needs no desktop release.
-- **Code gets objects, the wire gets actions.** `task.complete()` is one call of an action with the
-  task's ids, over Workers RPC. The objects are made [beside the code](../../apps/cloud/src/transact/objects.ts)
-  rather than sent as RPC stubs, whose fields can only be awaited one by one, so code can filter a list.
-  After a method, its object and those given to it are read again, as replies do not say all that
-  changed. That does not count as seen by the thread's watch.
+- **Code works on remote objects.** What a method returns is a record with its fields and, beside them,
+  its [methods](../../apps/cloud/src/transact/objects.ts), which are functions of the Durable Object.
+  Workers RPC copies the fields, so code can filter a list, and sends a stub of each function. An object
+  that is a stub itself would make code await every field. Nothing keeps the copied fields current:
+  methods return what is new, and a workstream's items and threads are read by a call of their own.
+  Each of those two counts as seen by the thread's watch for its own news only. A merge, or a change
+  of the workstream's own fields, still wakes it: code also calls `get()` only to write, and an extra
+  wake is better than a lost one.
+- **Tests of agents' code need the real runtime.** Node cannot imitate Workers RPC, so
+  [`workersRuntime.ts`](../../apps/cloud/src/testing/workersRuntime.ts) runs the Durable Object in
+  workerd, for the evals too.
 - **The text of code only hints at its organization.** The router reads it to pick one, but code can
   create things in ways no pattern sees. So the router also says what must not be created there, and
   the transaction refuses it.
@@ -59,6 +65,9 @@ implementation here would have to agree with the Worker about every race.
   [`AfterCommit`](../../apps/cloud/src/durable-objects/afterCommit.ts).
 - **Each action is a savepoint.** Code may catch a refusal and go on, so a refused call leaves
   nothing behind. A failure the code did not handle undoes everything, also one it never awaited.
+  Workers RPC reports every call of a chain by itself, and code can only handle the last. So a refusal
+  handled at the end of a chain undoes everything too. Nothing tells it from a call never awaited, and
+  a guess would save half a change.
 - **The old `d7_*` names stay callable.** Machines that have not updated still list them, and voice
   sessions speak them, each as one action.
 - **The waiting thread is the authority on its holds.** A hold carries its own deadline and the words

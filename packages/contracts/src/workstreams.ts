@@ -379,8 +379,8 @@ export function buildWorkstreamCoordinatorResponsibilities(input: {
   const workstream = `d7.workstreams.get(${JSON.stringify(workstreamId)})`;
   const lines: string[] = [
     autoStarted
-      ? `Call \`d7_transact\` right now and read \`${workstream}\` and its \`events()\` to inspect all tasks, checks, notes, pull requests, recent events, and linked threads.`
-      : `Call \`d7_transact\` right now and read \`${workstream}\` to inspect all tasks, checks, notes, pull requests, and linked threads.`,
+      ? `Call \`d7_transact\` right now and read \`items()\`, \`threads()\` and \`events()\` of \`${workstream}\` to inspect all tasks, checks, notes, pull requests, recent events, and linked threads.`
+      : `Call \`d7_transact\` right now and read \`items()\` and \`threads()\` of \`${workstream}\` to inspect all tasks, checks, notes, pull requests, and linked threads.`,
     autoStarted
       ? 'Act on the triggering event and maintain the task list: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7.tasks.get("wsi_…").complete()` once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.'
       : 'Maintain the task list and close out completed work: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7.tasks.get("wsi_…").complete()` once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.',

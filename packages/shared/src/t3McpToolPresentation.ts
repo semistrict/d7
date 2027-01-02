@@ -734,6 +734,8 @@ const D7_METHOD_TOOLS: Readonly<Record<string, T3McpToolId>> = {
   "reviews.request": "d7_review_request",
   "reviews.list": "d7_review_list",
   "reviews.get": "d7_review_show",
+  items: "d7_get_workstream",
+  threads: "d7_get_workstream",
   mergeFrom: "d7_merge_workstreams",
   updateParticipants: "d7_update_workstream_participants",
   setCoordinator: "d7_set_workstream_coordinator",

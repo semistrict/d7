@@ -5,7 +5,7 @@ the one tool `d7_transact` as with the 45 tools it replaced. Run it when the too
 API or what its methods return changes.
 
 Each sample gives an agent one request and one of the two tool sets, in a fresh, made-up company. The
-company is the cloud's real Durable Object on an in-memory database, so the tools really change it.
+company is the cloud's real Durable Object in the real Workers runtime, so the tools really change it.
 The grader compares everything in it before and after: the run passes only if exactly what was asked
 changed, and the reply says what it must.
 
@@ -39,7 +39,7 @@ pnpm cloud-tools --out runs/new-text --tools transact --baseline runs/full/resul
 - Neither set gets T3's own instructions about Dockyard 7, which name only the current tool.
 - The request says that Dockyard 7 is where the team's work is. Whether an agent thinks of looking
   there is for the `workstreams` cases of [mcp-tool-use](../mcp-tool-use/).
-- Code runs in this process, so a run says nothing about the Worker sandbox's own time or limits.
+- Everything runs on this machine, so a run says nothing about the time a call takes over the network.
 
 ## Add a case
 

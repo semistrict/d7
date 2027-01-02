@@ -1,5 +1,4 @@
 import * as NodeSqlite from "node:sqlite";
-import * as NodeWorkerThreads from "node:worker_threads";
 
 /** The server's end of a hibernatable socket: what it sent, and how it was closed. */
 export interface FakeSocket {
@@ -139,104 +138,6 @@ export function createDurableObjectState(
     },
   };
   return state as unknown as ReturnType<typeof createDurableObjectState>;
-}
-
-const moduleUrl = (source: string, name: string) =>
-  `data:text/javascript,${encodeURIComponent(`${source}\n//# sourceURL=${name}`)}`;
-
-/**
- * Makes one call of a dynamic worker's entrypoint, where "callback" stands for the function among
- * the arguments. Node reports rejections on `process`, Workers as events.
- */
-const WORKER_THREAD = `
-const { parentPort, workerData } = require("node:worker_threads");
-const events = new EventTarget();
-globalThis.addEventListener = events.addEventListener.bind(events);
-const report = (type, promise, reason) =>
-  events.dispatchEvent(Object.assign(new Event(type), { promise, reason }));
-process.on("unhandledRejection", (reason, promise) => report("unhandledrejection", promise, reason));
-process.on("rejectionHandled", (promise) => report("rejectionhandled", promise));
-const calls = [];
-const callback = (...args) => new Promise((resolve, reject) => {
-  parentPort.postMessage({ call: calls.push({ resolve, reject }) - 1, args });
-});
-parentPort.on("message", ({ call, value, error }) => {
-  if (error) calls[call].reject(error);
-  else calls[call].resolve(value);
-});
-const args = workerData.args.map((arg) => arg === "callback" ? callback : arg);
-import(workerData.module)
-  .then(({ default: Entrypoint }) => new Entrypoint()[workerData.method](...args))
-  .then((value) => parentPort.postMessage({ value }))
-  .catch((error) => parentPort.postMessage({ error }));`;
-
-type WorkerMessage =
-  | { readonly call: number; readonly args: ReadonlyArray<unknown> }
-  | { readonly call?: undefined; readonly value?: unknown; readonly error?: Error };
-
-/** Runs each call of a dynamic worker in a thread, so without the limits of a real one. */
-export function createWorkerLoader(): WorkerLoader {
-  const run = async (
-    getCode: () => WorkerLoaderWorkerCode | Promise<WorkerLoaderWorkerCode>,
-    method: string,
-    args: ReadonlyArray<unknown>,
-  ) => {
-    const { mainModule, modules } = await getCode();
-    let main = modules[mainModule] as string;
-    for (const [name, source] of Object.entries(modules)) {
-      main = main.replace(`"./${name}"`, () => JSON.stringify(moduleUrl(source as string, name)));
-    }
-    main = main.replace(
-      '"cloudflare:workers"',
-      JSON.stringify(moduleUrl("export class WorkerEntrypoint {}", "workers.js")),
-    );
-    const isCallback = (arg: unknown) => typeof arg === "function";
-    const callback = args.find(isCallback) as (...args: ReadonlyArray<unknown>) => Promise<unknown>;
-    const thread = new NodeWorkerThreads.Worker(WORKER_THREAD, {
-      eval: true,
-      workerData: {
-        module: moduleUrl(main, mainModule),
-        method,
-        args: args.map((arg) => (isCallback(arg) ? "callback" : arg)),
-      },
-    });
-    try {
-      return await new Promise((resolve, reject) => {
-        thread.once("error", reject);
-        thread.on("message", async (message: WorkerMessage) => {
-          if (message.call === undefined) {
-            if (message.error) reject(message.error);
-            else resolve(message.value);
-            return;
-          }
-          const reply = await callback(...message.args).then(
-            (value) => ({ value }),
-            (error: unknown) => ({ error }),
-          );
-          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
-          thread.postMessage({ call: message.call, ...reply });
-        });
-      });
-    } finally {
-      await thread.terminate();
-    }
-  };
-  const get = (_name: string | null, getCode: Parameters<WorkerLoader["get"]>[1]) => ({
-    getEntrypoint: () =>
-      new Proxy(
-        {},
-        {
-          get:
-            (_, method: string) =>
-            (...args: ReadonlyArray<unknown>) =>
-              run(getCode, method, args),
-        },
-      ),
-  });
-  return {
-    get,
-    load: (code: WorkerLoaderWorkerCode) => get(null, () => code),
-  } as unknown as WorkerLoader;
 }
 
 // Without the test runner's `expect`, so evals can use this file too.

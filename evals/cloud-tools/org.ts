@@ -1,42 +1,13 @@
-// An eval, not server code: it stubs a Workers module before it loads the cloud's source.
 /**
- * A made-up company in the cloud's own Durable Object, in memory, and what is in it in a form a
- * case can compare.
+ * A made-up company in the cloud's own Durable Object, and what is in it in a form a case can
+ * compare.
  */
-import * as NodeModule from "node:module";
-
 import type { ThreadToolContext } from "@t3tools/contracts/dockyardProtocol";
 
-import type { AppEnv } from "../../apps/cloud/src/env.ts";
 import { actionCaller } from "../../apps/cloud/src/testing/actionCaller.ts";
-import {
-  createDurableObjectState,
-  createWorkerLoader,
-} from "../../apps/cloud/src/testing/durableObject.ts";
+import { startWorkersRuntime, type TestOrg } from "../../apps/cloud/src/testing/workersRuntime.ts";
 import type { ActionCaller } from "../../apps/cloud/src/transact/action.ts";
 import { callThreadTool } from "../../apps/cloud/src/transact/tools.ts";
-
-const source = (code: string) => `data:text/javascript,${encodeURIComponent(code)}`;
-/** Modules Node cannot load. Under Vitest, which can, `vi.mock` answers for the first. */
-const STAND_INS = [
-  [
-    /^cloudflare:workers$/,
-    source(
-      "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }",
-    ),
-  ],
-  // Sign-in pages in React, which the database's module reaches but never renders.
-  [
-    /\/auth-pages\.tsx$/,
-    source("export let renderLocalBrowserConnectPage, renderLocalBrowserErrorPage;"),
-  ],
-] as const;
-NodeModule.registerHooks({
-  resolve: (specifier, context, next) => {
-    const url = STAND_INS.find(([pattern]) => pattern.test(specifier))?.[1];
-    return url ? { url, shortCircuit: true } : next(specifier, context);
-  },
-});
 
 type ItemSeed = {
   readonly title: string;
@@ -282,11 +253,17 @@ interface Detail {
   readonly threads: ReadonlyArray<{ readonly threadId: string; readonly title: string }>;
 }
 
-export async function createOrg() {
-  const { OrgDO } = await import("../../apps/cloud/src/durable-objects/org-do.ts");
-  const state = createDurableObjectState();
-  const org = new OrgDO(state, { LOADER: createWorkerLoader() } as AppEnv);
-  await state.ready();
+/** The cloud, for any number of companies at once. */
+export async function openCloud() {
+  const workers = await startWorkersRuntime();
+  let companies = 0;
+  return {
+    createOrg: async () => fillOrg(await workers.org(`acme_${++companies}`)),
+    close: workers.stop,
+  };
+}
+
+async function fillOrg(org: TestOrg) {
   await org.ensureOrg({ orgId: "org_acme", slug: "acme", name: "Acme", isPersonal: false });
   for (const login of USERS) {
     const { userId, displayName } = callerOf(login);
@@ -415,4 +392,4 @@ export async function createOrg() {
   return { call, ids, read };
 }
 
-export type Org = Awaited<ReturnType<typeof createOrg>>;
+export type Org = Awaited<ReturnType<typeof fillOrg>>;

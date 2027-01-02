@@ -87,7 +87,6 @@ import { sidePanelsNote } from "../../apps/server/src/sidePanels/threadSidePanel
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { actions as cloudActions } from "../../apps/cloud/src/transact/api.ts";
-import { connectSource } from "../../apps/cloud/src/transact/objects.ts";
 import { transactTool } from "../../apps/cloud/src/transact/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -3424,19 +3423,26 @@ const ID_PREFIXES: Readonly<Record<string, string>> = {
 /** What the cloud answers where a case has no mock: nothing to list, or what the call is about. */
 function cloudStandIn(mocks: Readonly<Record<string, unknown>>, path: string, input: unknown) {
   const [namespace = "", name = ""] = path.split(".");
-  if (name === "list" || name === "catchUp") return [];
+  if (["list", "catchUp", "items", "threads"].includes(name)) return [];
   const prefix = ID_PREFIXES[namespace] ?? "";
   const given = Object.values(input as Readonly<Record<string, unknown>>).find(
     (value) => typeof value === "string" && value.startsWith(prefix),
   );
   const listed = mocks[`d7.${namespace}.list`];
-  const known = Array.isArray(listed) ? listed.find(({ id }) => id === given) : undefined;
-  return {
-    id: given ?? `${prefix}new`,
-    ...(namespace === "workstreams" ? { items: [], threads: [] } : {}),
-    ...known,
-  };
+  const known = Array.isArray(listed)
+    ? listed.map((entry) => entry.item ?? entry).find(({ id }) => id === given)
+    : undefined;
+  return { id: given ?? `${prefix}new`, ...known };
 }
+
+/** The runtime that runs the code of `d7_transact` calls, started by the first. */
+let workers: ReturnType<typeof startWorkers> | undefined;
+const startWorkers = async () =>
+  (await import("../../apps/cloud/src/testing/workersRuntime.ts")).startWorkersRuntime();
+export const stopWorkers = async () => {
+  await (await workers)?.stop();
+  workers = undefined;
+};
 
 /**
  * Runs the code of a `d7_transact` call on the case's mocks. They go by the action a method calls,
@@ -3445,25 +3451,16 @@ function cloudStandIn(mocks: Readonly<Record<string, unknown>>, path: string, in
  */
 const transact = async (sample: Sample, code: string): Promise<Record<string, unknown>> => {
   const mocks = sample.testCase.setup.mocks ?? {};
-  const output = await executeCodex(
-    `${connectSource}
-    const me = { userId: "u_user", login: "user", threadId: "thread-1", environmentId: null };
-    const d7 = connect((path, input) => tools["d7." + path](input), { me, api: {} }, async () => null);
-    try {
-      text({ result: (await (${code.trim().replace(/;$/, "")}\n)(d7)) ?? null });
-    } catch (error) {
-      text({ error: String(error) });
-    }`,
-    [...cloudActions.keys()].map((path) => ({ name: `d7.${path}`, description: "" })),
-    async (name, input) => {
-      sample.cloudCalls.push({ tool: name, input });
-      return (
-        nextMock(sample, name, mocks[name], input) ??
-        cloudStandIn(mocks, name.replace(/^d7\./, ""), input)
-      );
-    },
-  ).catch((error: unknown) => JSON.stringify({ error: String(error) }));
-  return Option.getOrElse(decodeJson(output), () => ({ error: output })) as Record<string, unknown>;
+  workers ??= startWorkers();
+  const { error, result } = await (
+    await workers
+  ).runCode(code, async (path, input) => {
+    const name = `d7.${path}`;
+    sample.cloudCalls.push({ tool: name, input });
+    return nextMock(sample, name, mocks[name], input) ?? cloudStandIn(mocks, path, input);
+  });
+  if (error !== undefined) return { error };
+  return { result: result === undefined ? null : Option.getOrNull(decodeJson(result)) };
 };
 
 const codexCatalog = (base: Base) => [
@@ -4484,6 +4481,7 @@ const main = Effect.gen(function* () {
 
 if (import.meta.main) {
   main.pipe(
+    Effect.ensuring(Effect.promise(stopWorkers)),
     Effect.provide(
       Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer, FetchHttpClient.layer),
     ),

@@ -23,7 +23,8 @@ All of it is saved together, or nothing if the function throws. So do the whole 
 
 async (d7) => {
   const workstream = await d7.workstreams.get("ws_…");
-  const stale = workstream.items.filter((item) => item.kind === "task" && item.status === "review");
+  const items = await workstream.items();
+  const stale = items.filter((item) => item.kind === "task" && item.status === "review");
   for (const task of stale) await task.complete();
   await workstream.addItem({ kind: "note", title: "Closed what was in review" });
   return stale.map(({ id, title }) => ({ id, title }));
@@ -37,7 +38,7 @@ The d7 API is declared in the description of \`code\`. If you cannot see it, rea
       code: {
         type: "string",
         minLength: 1,
-        description: `One function, async (d7) => { … }, in JavaScript. Calls return objects with their fields and with methods, which are async, act on the object and update its fields. A refusal throws. Wherever an id is asked, the object will do. Calls chain: await d7.tasks.get("wsi_…").complete().\n\n${declaration}`,
+        description: `One function, async (d7) => { … }, in JavaScript. Calls return objects: their fields, as they were then, and methods, which are async and return what is new. A refusal throws. Wherever an id is asked, the object will do. Calls chain: await d7.tasks.get("wsi_…").complete().\n\n${declaration}`,
       },
     },
     required: ["code"],

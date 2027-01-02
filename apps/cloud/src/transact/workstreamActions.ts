@@ -133,7 +133,7 @@ export const workstreamActions = {
   get: action({
     doc: "One workstream with all that is in it.",
     input: { workstreamId: Id },
-    returns: "WorkstreamDetail",
+    returns: "{ workstream: Workstream; items: Item[]; threads: Thread[] }",
     run: async ({ workstreamId }, context) =>
       found(
         await context.org.getWorkstream(workstreamId, viewerOf(context), context.source, {
@@ -143,20 +143,31 @@ export const workstreamActions = {
       ),
   }),
 
-  /** For code that did not ask to read: the thread's watch still tells it the news. */
-  peek: action({
-    doc: "The same, without it counting as seen by this thread's watch.",
+  find: action({
+    doc: "One workstream.",
     input: { workstreamId: Id },
-    returns: "WorkstreamDetail",
-    run: async ({ workstreamId }, context) => ({
-      // An object that is read again forgets what its watch was limited to.
-      watchThreadIds: undefined,
-      watchEvents: undefined,
-      ...found(
-        await context.org.getWorkstream(workstreamId, viewerOf(context), context.source),
+    returns: "Workstream",
+    run: ({ workstreamId }, { org }) =>
+      Promise.resolve(found(org.getWorkstreamSummary(workstreamId), "Workstream")),
+  }),
+
+  items: action({
+    doc: "Its tasks, checks and notes, as they are now.",
+    input: { workstreamId: Id },
+    returns: "Item[]",
+    run: async ({ workstreamId }, { org, source }) =>
+      found(await org.listWorkstreamItems(workstreamId, source), "Workstream"),
+  }),
+
+  threads: action({
+    doc: "Its threads, with what each is doing now.",
+    input: { workstreamId: Id },
+    returns: "Thread[]",
+    run: async ({ workstreamId }, context) =>
+      found(
+        await context.org.listWorkstreamThreads(workstreamId, viewerOf(context), context.source),
         "Workstream",
       ),
-    }),
   }),
 
   catchUp: action({
@@ -283,7 +294,7 @@ export const workstreamActions = {
     doc: "Moves everything and everyone from the others into the one that stays and removes the others. Permanent, and everyone in any of them can then open all the threads: only what the user names or confirms.",
     writes: true,
     input: { intoWorkstreamId: Id, workstreamIds: filledList(Id, 20) },
-    returns: "WorkstreamDetail",
+    returns: "{ workstream: Workstream; items: Item[]; threads: Thread[] }",
     run: async ({ intoWorkstreamId, workstreamIds }, context) => {
       if (workstreamIds.includes(intoWorkstreamId)) {
         throw refusal(400, "workstreamIds names the workstreams that go away, not the one kept.");
@@ -435,7 +446,7 @@ export const workstreamActions = {
         ),
       ),
     },
-    returns: "Partial<WorkstreamDetail>",
+    returns: "{ watching: boolean; workstream?: Workstream; items?: Item[]; threads?: Thread[] }",
     run: async ({ workstreamId, action: change, ...filter }, context) => {
       const thread = context.thread();
       const adding = change === "add";

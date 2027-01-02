@@ -158,8 +158,7 @@ const SECTIONS: Readonly<Record<string, Section>> = {
   workstreams: {
     kind: "workstream",
     fields: `id: string; title: string; goal: string; status: WorkstreamStatus; projectRepos?: string[]; participantUserIds: string[]; participantTeamIds: string[]; taskCount: number; doneTaskCount: number; readyTaskCount: number; failingCheckCount: number; threadCount: number; coordinator?: { threadId: string | null; ownerDisplayName: string | null } | null; persistentAgent?: { slug: string; description: string } | null; createdAt: number /* epoch ms, like all times */; updatedAt: number;`,
-    types: `type WorkstreamDetail = Workstream & { items: Item[]; threads: Thread[] };
-type Thread = { threadId: string; title: string; branch: string | null; ownerDisplayName?: string | null; report?: { status: "working" | "needs-user" | "idle" | "failed" | "settled" | "archived" | "moved" | "deleted"; finishedAt: number | null; recap: { done: string | null; next: string | null; blocked: string | null; needsUser: string | null } | null; pullRequests: { url: string; title: string | null; state: "open" | "closed" | "merged" | null; isDraft: boolean; checks: "passing" | "failing" | "pending" | null; review: string | null }[] } | null };`,
+    types: `type Thread = { threadId: string; title: string; branch: string | null; ownerDisplayName?: string | null; report?: { status: "working" | "needs-user" | "idle" | "failed" | "settled" | "archived" | "moved" | "deleted"; finishedAt: number | null; recap: { done: string | null; next: string | null; blocked: string | null; needsUser: string | null } | null; pullRequests: { url: string; title: string | null; state: "open" | "closed" | "merged" | null; isDraft: boolean; checks: "passing" | "failing" | "pending" | null; review: string | null }[] } | null };`,
   },
   tasks: {
     kind: "item",

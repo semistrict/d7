@@ -14,8 +14,8 @@ import {
   type ActionExtras,
 } from "./action.ts";
 import { actions } from "./api.ts";
-import { declarationParts } from "./declaration.ts";
-import { loadScript, type ScriptHost, type ScriptReply } from "./sandbox.ts";
+import type { Call } from "./objects.ts";
+import { loadScript, type ScriptReply } from "./sandbox.ts";
 
 /** What a model can still read in one go. */
 const MAX_RESULT_CHARS = 60_000;
@@ -121,7 +121,7 @@ export async function transact(
     legacyNames: work.legacyNames,
   };
 
-  const call: ScriptHost = async (path, input) => {
+  const call: Call = async (path, input) => {
     const action = actions.get(path);
     if (!action) throw refusal(404, `There is no action ${path}.`);
     checkAllowed(path, action, caller, local.limit);
@@ -156,23 +156,13 @@ async function scriptWork(
   loader: WorkerLoader | undefined,
   code: string,
   caller: ActionCaller,
-  call: ScriptHost,
+  call: Call,
 ): Promise<() => Promise<ScriptReply>> {
   if (!loader) throw refusal(503, "This Dockyard 7 server cannot run code.");
-  const run = await loadScript(loader, code, caller, { api: declarationParts });
+  const run = await loadScript(loader, code, caller);
   return async () => {
-    // Nested transactions are savepoints, so two calls at once would undo each other's work.
-    let previous: Promise<unknown> = Promise.resolve();
-    let ended = false;
     try {
-      const reply = await run((path, input) => {
-        const next = previous.then(() => {
-          if (ended) throw refusal(400, "the code has already ended.");
-          return call(path, input);
-        });
-        previous = next.catch(() => undefined);
-        return next;
-      });
+      const reply = await run(call);
       if (reply.result !== undefined && reply.result.length > MAX_RESULT_CHARS) {
         throw refusal(
           413,
@@ -183,10 +173,6 @@ async function scriptWork(
     } catch (error) {
       const { status, message } = refusalOf(error);
       throw refusal(status, `${message.replace(/\.$/, "")}. Nothing was changed.`);
-    } finally {
-      ended = true;
-      // A call still running would otherwise write after the rollback.
-      await previous;
     }
   };
 }
