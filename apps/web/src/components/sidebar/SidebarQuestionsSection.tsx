@@ -1,6 +1,7 @@
 import {
   filterUserQuestions,
   formatUserQuestionSelectionSummary,
+  isSidebarCatchUpQuestion,
   isUserQuestionAttentionStatus,
 } from "@t3tools/client-runtime/user-question";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -11,7 +12,6 @@ import { useState } from "react";
 import { useAllUserQuestions } from "../../state/userQuestions";
 import { cn } from "../../lib/utils";
 import { textDirection } from "../../textDirection";
-import { QuestionCountdown } from "../chat/QuestionCountdown";
 import { QuestionStatusIcon, UserQuestionDetailDialog } from "../chat/UserQuestionDetailDialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -53,14 +53,14 @@ export function SidebarQuestionsSection({
   const [showResolved, setShowResolved] = useState(false);
   const [selectedQuestionKey, setSelectedQuestionKey] = useState<string | null>(null);
 
-  const allQuestions =
-    scopedThreadIds == null && excludedThreadIds == null
-      ? allUnfilteredQuestions
-      : allUnfilteredQuestions.filter(
-          (entry) =>
-            (scopedThreadIds == null || scopedThreadIds.has(entry.question.threadId)) &&
-            (excludedThreadIds == null || !excludedThreadIds.has(entry.question.threadId)),
-        );
+  // Live pending and ordinarily answered questions stay in their thread;
+  // the sidebar list is only for catching up on timed-out or auto-answered questions.
+  const allQuestions = allUnfilteredQuestions.filter(
+    (entry) =>
+      isSidebarCatchUpQuestion(entry.question) &&
+      (scopedThreadIds == null || scopedThreadIds.has(entry.question.threadId)) &&
+      (excludedThreadIds == null || !excludedThreadIds.has(entry.question.threadId)),
+  );
 
   if (allQuestions.length === 0) return null;
 
@@ -96,7 +96,7 @@ export function SidebarQuestionsSection({
   const selectedEntry =
     selectedQuestionKey === null
       ? null
-      : (allQuestions.find(
+      : (allUnfilteredQuestions.find(
           (entry) => `${entry.environmentId}:${entry.question.id}` === selectedQuestionKey,
         ) ?? null);
 
@@ -169,10 +169,6 @@ export function SidebarQuestionsSection({
                           >
                             {firstQuestion?.header ?? gt`Question`}
                           </span>
-                          <QuestionCountdown
-                            inactiveAt={record.status === "pending" ? record.inactiveAt : null}
-                            className="px-0 py-0 text-3xs"
-                          />
                           {record.questions.length > 1 ? (
                             <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
                               {record.questions.length}

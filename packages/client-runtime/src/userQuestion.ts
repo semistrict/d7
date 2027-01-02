@@ -29,11 +29,22 @@ const STATUS_PRIORITY: Record<UserQuestionStatus, number> = {
 };
 
 export function isUserQuestionAttentionStatus(status: UserQuestionStatus): boolean {
+  return status === "awaiting_user" || status === "unanswered" || status === "assumed";
+}
+
+/**
+ * Whether a question belongs in the sidebar catch-up section: either it currently needs
+ * post-timeout/assumption attention, or it previously timed out / was auto-answered.
+ * Live `pending` questions and ordinarily answered questions stay in their thread.
+ */
+export function isSidebarCatchUpQuestion(
+  question: Pick<UserQuestionRecord, "status" | "assumption" | "waitingReason">,
+): boolean {
+  if (question.status === "pending") return false;
   return (
-    status === "pending" ||
-    status === "awaiting_user" ||
-    status === "unanswered" ||
-    status === "assumed"
+    isUserQuestionAttentionStatus(question.status) ||
+    question.assumption !== null ||
+    question.waitingReason !== null
   );
 }
 
@@ -238,6 +249,58 @@ export function isQuestionSelectionComplete(
   const hasSelected = (selected?.length ?? 0) > 0;
   const hasCustom = question.allowCustomAnswer !== false && (customText?.trim().length ?? 0) > 0;
   return hasSelected || hasCustom || baselineAnswer === "";
+}
+
+export interface UserQuestionStepProgress {
+  readonly questionIndex: number;
+  readonly activeQuestion: OrchestrationV2UserInputQuestion | null;
+  readonly isLastQuestion: boolean;
+  readonly canAdvance: boolean;
+  readonly submissionAnswers: UserQuestionAnswersRecord | null;
+  readonly answersChanged: boolean;
+}
+
+export function deriveUserQuestionStepProgress(input: {
+  readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  readonly selectedByQuestionId: Record<string, ReadonlyArray<string>>;
+  readonly customTextByQuestionId: Record<string, string>;
+  readonly activeIndex: number;
+  readonly baselineAnswers?: UserQuestionAnswersRecord | undefined;
+}): UserQuestionStepProgress {
+  const { questions, selectedByQuestionId, customTextByQuestionId, activeIndex, baselineAnswers } =
+    input;
+  const questionIndex =
+    questions.length === 0 ? 0 : Math.max(0, Math.min(activeIndex, questions.length - 1));
+  const activeQuestion = questions[questionIndex] ?? null;
+  const isLastQuestion = questions.length === 0 ? true : questionIndex >= questions.length - 1;
+  const submissionAnswers = buildQuestionSubmissionAnswers(
+    questions,
+    selectedByQuestionId,
+    customTextByQuestionId,
+    baselineAnswers,
+  );
+  const answersChanged = haveQuestionAnswersChanged(questions, baselineAnswers, submissionAnswers);
+
+  let canAdvance = false;
+  if (activeQuestion !== null) {
+    const activeBuilt = buildQuestionSubmissionAnswers(
+      [activeQuestion],
+      selectedByQuestionId,
+      customTextByQuestionId,
+      baselineAnswers,
+    );
+    canAdvance =
+      activeBuilt !== null || (!activeQuestion.multiSelect && activeQuestion.required === false);
+  }
+
+  return {
+    questionIndex,
+    activeQuestion,
+    isLastQuestion,
+    canAdvance,
+    submissionAnswers,
+    answersChanged,
+  };
 }
 
 function canonicalAnswerList(
