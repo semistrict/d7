@@ -32,6 +32,7 @@ import { base64ToBytes } from "./base64.ts";
 import { dataDiskTemplate } from "./data-disk-template.ts";
 import { DATA_DISK_SIZE_BYTES, openDataDiskTemplate } from "./data-disk.ts";
 import { authorizeGitHub, type GitHubTokenLookup } from "./git-auth.ts";
+import { OutgoingTcp } from "./outgoing-tcp.ts";
 import { createPiCommand } from "./pi-command.ts";
 import { finishProgram, runCommand } from "./run-command.ts";
 
@@ -160,6 +161,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   readonly #piTurns = new Map<number, PiTurn>();
   /** Of the commands that are running. They all belong to the owner of this machine. */
   readonly #githubTokens = new Set<GitHubTokenLookup>();
+  readonly #outgoingTcp = new OutgoingTcp(connect);
 
   #ensureMetaTable(): void {
     this.ctx.storage.sql.exec(`
@@ -300,7 +302,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       git: { authorize: (url) => authorizeGitHub(url, this.#githubTokens) },
       memoryMiB: VM_MEMORY_MIB,
       memoryFallbackMiB: [40, 32],
-      net: { connect },
+      net: { connect: this.#outgoingTcp.connect },
       hotbed: this.env.HOTBED_URL
         ? {
             baseUrl: this.env.HOTBED_URL,
@@ -315,7 +317,6 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       await backing?.close().catch(() => {});
       throw new Error("Linux VM was destroyed during boot.");
     }
-    await vm.exec("mkdir", ["-p", WORKSPACE_BASE_DIR], { timeout: 10_000 }).catch(() => {});
 
     return {
       epoch,
@@ -419,10 +420,12 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     const signals = [signal, piSignal].filter((s) => s !== undefined);
     if (githubToken) this.#githubTokens.add(githubToken);
     try {
-      return await runCommand(handle.vm, cmd, args, {
-        ...options,
-        ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
-      });
+      return await this.#outgoingTcp.explainRefusals(() =>
+        runCommand(handle.vm, cmd, args, {
+          ...options,
+          ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
+        }),
+      );
     } finally {
       if (githubToken) this.#githubTokens.delete(githubToken);
       this.#scheduleBackgroundFlush();
