@@ -358,6 +358,11 @@ export function ProseSelectionToolbar({
       }
     : undefined;
 
+  const menuPortalTarget =
+    viewport?.closest<HTMLElement>('[data-slot="dialog-viewport"]') ??
+    portalContainer ??
+    view.document.body;
+
   return (
     <>
       {selection
@@ -370,7 +375,7 @@ export function ProseSelectionToolbar({
               onAskInSideChat={askInSideChat}
               dismiss={dismissToolbar}
             />,
-            portalContainer ?? view.document.body,
+            menuPortalTarget,
           )
         : null}
       {pendingComment ? (

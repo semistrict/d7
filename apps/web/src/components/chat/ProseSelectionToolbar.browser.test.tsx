@@ -231,6 +231,14 @@ describe("ProseSelectionToolbar", () => {
 
     await using _screen = await render(<DialogScrollHarness />);
     const topPassage = page.getByText("ScrollableDialogPassage at the very top of the review.");
+    await expect.element(topPassage).toBeVisible();
+    await expect
+      .poll(
+        () =>
+          document.querySelector('[data-slot="dialog-popup"]')?.contains(document.activeElement) ??
+          false,
+      )
+      .toBe(true);
     await topPassage.dblClick();
 
     const menu = page.getByRole("toolbar", { name: "Selection actions" });
