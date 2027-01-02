@@ -61,7 +61,7 @@ export function readBrowserClientSettings(): ClientSettings | null {
   return getLocalStorageItem(CLIENT_SETTINGS_STORAGE_KEY, SavedClientSettings);
 }
 
-export function writeBrowserClientSettings(settings: ClientSettings): void {
+function writeBrowserClientSettings(settings: ClientSettings): void {
   if (!hasWindow()) {
     return;
   }
