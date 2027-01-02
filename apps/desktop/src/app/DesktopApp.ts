@@ -27,7 +27,9 @@ import * as PreviewPasskeys from "../preview/Passkeys.ts";
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopHomeOwner from "../backend/DesktopHomeOwner.ts";
+import * as DesktopHostRunnerManager from "../backend/DesktopHostRunnerManager.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
+import { resolveEffectiveCloudShellConfig } from "./DesktopCloudShell.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { offerThreadMove } from "./DesktopThreadMove.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
@@ -227,6 +229,15 @@ const startLocalBackend = Effect.gen(function* () {
   yield* installDesktopIpcHandlers();
   yield* logBootstrapInfo("bootstrap ipc handlers registered");
 
+  const cloudShell = resolveEffectiveCloudShellConfig({ environment, settings });
+  if (cloudShell.enabled) {
+    yield* logBootstrapInfo("bootstrap skipping local backend (cloud shell mode active)", {
+      cloudOrigin: cloudShell.cloudOrigin,
+    });
+    yield* (yield* DesktopHostRunnerManager.DesktopHostRunnerManager).startIfConfigured;
+    return false;
+  }
+
   if (!settings.localEnvironmentEnabled) {
     yield* logBootstrapInfo("bootstrap skipping local environment (disabled in settings)");
     return false;
@@ -329,7 +340,12 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
   const tray = yield* DesktopTray.DesktopTray;
   const appActivation = yield* DesktopAppActivation.DesktopAppActivation;
   const settings = yield* desktopSettings.get;
-  if (settings.localEnvironmentEnabled && (!backendStarted || (yield* Ref.get(state.quitting)))) {
+  const cloudShell = resolveEffectiveCloudShellConfig({ environment, settings });
+  if (
+    settings.localEnvironmentEnabled &&
+    !cloudShell.enabled &&
+    (!backendStarted || (yield* Ref.get(state.quitting)))
+  ) {
     return;
   }
 
@@ -358,7 +374,7 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
     ),
   );
 
-  if (!settings.localEnvironmentEnabled) {
+  if (!settings.localEnvironmentEnabled || cloudShell.enabled) {
     // The backend config refreshes the launcher when the local environment runs; an update may move the app.
     yield* DesktopCliShim.install;
     if (!(yield* Ref.get(state.quitting))) {
@@ -495,10 +511,12 @@ const scopedProgram = Effect.scoped(
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+    const hostRunnerManager = yield* DesktopHostRunnerManager.DesktopHostRunnerManager;
 
     yield* Effect.addFinalizer(() =>
       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
       stopAllPoolInstances().pipe(
+        Effect.andThen(hostRunnerManager.stop),
         Effect.andThen(serverExposure.disableRetiredTailscaleServe),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(shutdown.markComplete),

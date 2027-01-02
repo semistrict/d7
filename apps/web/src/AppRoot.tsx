@@ -1,6 +1,7 @@
 import { RouterProvider } from "@tanstack/react-router";
 import { isElectron } from "./env";
 import { startDesktopUpdateLaunchNotice } from "./components/sidebar/updateEverythingRun";
+import { startThinDesktopHostBootstrap } from "./connection/cloudV2Client";
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
@@ -37,7 +38,10 @@ function AppNotifications({ router }: { readonly router: AppRouter }) {
       startPermissionUpdateNotices(router, m),
       startGuideRunNotifications(appAtomRegistry, router, m),
     ];
-    if (isElectron) stop.push(startDesktopUpdateLaunchNotice(m));
+    if (isElectron) {
+      stop.push(startDesktopUpdateLaunchNotice(m));
+      stop.push(startThinDesktopHostBootstrap());
+    }
     return () => {
       for (const unsubscribe of stop) unsubscribe();
     };

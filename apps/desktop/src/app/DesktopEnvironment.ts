@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import { parseCloudShellOrigin } from "./DesktopCloudShell.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
@@ -67,6 +68,8 @@ export class DesktopEnvironment extends Context.Service<
     readonly compileCachePath: string;
     readonly appUpdateYmlPath: string;
     readonly devServerUrl: Option.Option<URL>;
+    readonly cloudShellEnabled: boolean;
+    readonly cloudShellOrigin: Option.Option<string>;
     readonly devRemoteT3ServerEntryPath: Option.Option<string>;
     readonly configuredBackendPort: Option.Option<number>;
     readonly commitHashOverride: Option.Option<string>;
@@ -234,6 +237,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
       ? path.join(resourcesPath, "app-update.yml")
       : path.join(input.appPath, "dev-app-update.yml"),
     devServerUrl,
+    cloudShellEnabled: config.cloudShellEnabled,
+    cloudShellOrigin: Option.flatMap(config.cloudShellOrigin, (raw) =>
+      Option.fromNullishOr(parseCloudShellOrigin(raw)),
+    ),
     devRemoteT3ServerEntryPath: config.devRemoteT3ServerEntryPath,
     configuredBackendPort: input.isPackaged ? config.dockyardPort : config.configuredBackendPort,
     commitHashOverride: config.commitHashOverride,

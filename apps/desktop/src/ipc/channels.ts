@@ -183,3 +183,10 @@ export const LIVE_VOICE_ORB_DRAG_CHANNEL = "desktop:live-voice-orb-drag";
 export const LIVE_VOICE_ORB_INTERACTIVE_CHANNEL = "desktop:live-voice-orb-interactive";
 export const LIVE_VOICE_ORB_RENDER_STATE_CHANNEL = "desktop:live-voice-orb-render-state";
 export const LIVE_VOICE_ORB_POSITION_CHANNEL = "desktop:live-voice-orb-position";
+
+export const CLOUD_SHELL_GET_ORIGIN_POLICY_CHANNEL = "desktop:cloud-shell-get-origin-policy";
+export const CLOUD_SHELL_GET_STATE_CHANNEL = "desktop:cloud-shell-get-state";
+export const CLOUD_SHELL_SET_ENABLED_CHANNEL = "desktop:cloud-shell-set-enabled";
+export const CLOUD_SHELL_CONFIGURE_HOST_RUNNER_CHANNEL =
+  "desktop:cloud-shell-configure-host-runner";
+export const CLOUD_SHELL_STATE_CHANGE_CHANNEL = "desktop:cloud-shell-state-change";

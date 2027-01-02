@@ -130,8 +130,8 @@
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
     "apps/cloud": {
-      // Cloudflare Worker entrypoint and cf CLI config.
-      "entry": ["src/server.ts!", "cloudflare.config.ts"],
+      // Cloudflare Worker entrypoint, cf CLI config, and spawned subprocess test fixtures.
+      "entry": ["src/server.ts!", "cloudflare.config.ts", "src/durable-objects/__fixtures__/*.mjs"],
       "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
     },
     "apps/cloud-pi": {

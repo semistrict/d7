@@ -5,6 +5,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import {
+  isAllowedDesktopBridgeOrigin,
+  resolveEffectiveCloudShellConfig,
+} from "../app/DesktopCloudShell.ts";
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 
 export interface DesktopIpcInvokeEvent {
@@ -176,19 +182,42 @@ export const make = (
     }),
   });
 
+function readSenderFrameUrl(senderFrame: unknown): string | null {
+  if (typeof senderFrame !== "object" || senderFrame === null || !("url" in senderFrame)) {
+    return null;
+  }
+  const { url } = senderFrame as { readonly url?: unknown };
+  return typeof url === "string" ? url : null;
+}
+
 export const layer = (ipcMain: DesktopIpcMain) =>
   Layer.effect(
     DesktopIpc,
     Effect.gen(function* () {
       const electronWindow = yield* ElectronWindow.ElectronWindow;
+      const environment = yield* DesktopEnvironment.DesktopEnvironment;
+      const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
       return make(ipcMain, (event) =>
-        Effect.map(
-          electronWindow.main,
-          (main) =>
-            Option.isSome(main) &&
-            main.value.webContents.id === event.sender.id &&
-            main.value.webContents.mainFrame === event.senderFrame,
-        ),
+        Effect.gen(function* () {
+          const main = yield* electronWindow.main;
+          if (
+            Option.isNone(main) ||
+            main.value.webContents.id !== event.sender.id ||
+            main.value.webContents.mainFrame !== event.senderFrame
+          ) {
+            return false;
+          }
+          const senderFrameUrl = readSenderFrameUrl(event.senderFrame);
+          if (senderFrameUrl === null) {
+            return false;
+          }
+          const settings = yield* appSettings.get;
+          const cloudShell = resolveEffectiveCloudShellConfig({ environment, settings });
+          return isAllowedDesktopBridgeOrigin(senderFrameUrl, {
+            isDevelopment: environment.isDevelopment,
+            cloudShellOrigin: cloudShell.activeOrigin,
+          });
+        }),
       );
     }),
   );

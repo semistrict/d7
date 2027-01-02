@@ -19,6 +19,10 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopClerk from "../app/DesktopClerk.ts";
+import {
+  isAllowedCloudShellNavigation,
+  resolveEffectiveCloudShellConfig,
+} from "../app/DesktopCloudShell.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopPrimaryPaste from "../app/DesktopPrimaryPaste.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
@@ -64,6 +68,7 @@ import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeade
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { escapeHtml, renderHtml } from "../DesktopHtml.ts";
+import { cloudShellUnavailableHtml } from "./DesktopFrontendPages.ts";
 import connectingTemplate from "./connecting.html?raw";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
@@ -185,6 +190,7 @@ export class DesktopWindow extends Context.Service<
     /** The thread pop-out the user last worked in, unless that was the main window. */
     readonly workingThreadPopout: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
+    readonly reloadForCloudShell: Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopWindow") {}
@@ -639,6 +645,42 @@ export const make = Effect.gen(function* () {
   // The theme as of the last sync, for the title bar of a pop-out opened after it.
   let shouldUseDarkColors = false;
 
+  type ApplicationTarget =
+    | {
+        readonly isCloudShell: true;
+        readonly cloudShellOrigin: string;
+        readonly applicationUrl: string;
+      }
+    | {
+        readonly isCloudShell: false;
+        readonly cloudShellOrigin: null;
+        readonly applicationUrl: string;
+      };
+
+  const resolveApplicationTarget = (
+    settings: DesktopAppSettings.DesktopSettings,
+  ): ApplicationTarget => {
+    const cloudShell = resolveEffectiveCloudShellConfig({ environment, settings });
+    if (cloudShell.enabled) {
+      return {
+        isCloudShell: true,
+        cloudShellOrigin: cloudShell.cloudOrigin,
+        applicationUrl: `${cloudShell.cloudOrigin}/`,
+      };
+    }
+    return {
+      isCloudShell: false,
+      cloudShellOrigin: null,
+      applicationUrl: getDesktopUrl(environment.isDevelopment),
+    };
+  };
+
+  let currentTarget: ApplicationTarget = {
+    isCloudShell: false,
+    cloudShellOrigin: null,
+    applicationUrl: getDesktopUrl(environment.isDevelopment),
+  };
+
   const dismissConnectingSplash = Effect.gen(function* () {
     const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
     if (Option.isSome(splash) && !splash.value.isDestroyed()) {
@@ -681,11 +723,11 @@ export const make = Effect.gen(function* () {
   > {
     if (yield* Ref.get(desktopState.quitting)) return Option.none();
     yield* previewManager.getBrowserSession();
-    const applicationUrl = getDesktopUrl(environment.isDevelopment);
     const iconPaths = yield* assets.iconPaths;
     const iconOption = getIconOption(iconPaths, environment.platform);
     shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
     const persistedSettings = yield* desktopSettings.get;
+    currentTarget = resolveApplicationTarget(persistedSettings);
     const persistedBounds = persistedSettings.mainWindowBounds;
     const displayBoundsResult = yield* Effect.sync(() => {
       try {
@@ -1038,9 +1080,18 @@ export const make = Effect.gen(function* () {
       if (spellCheckerLanguages) session.setSpellCheckerLanguages(spellCheckerLanguages);
     }
     window.webContents.on("will-navigate", (event, url) => {
-      if (
+      if (currentTarget.isCloudShell) {
+        if (
+          isAllowedCloudShellNavigation(url, {
+            isDevelopment: environment.isDevelopment,
+            cloudShellOrigin: currentTarget.cloudShellOrigin,
+          })
+        ) {
+          return;
+        }
+      } else if (
         isSameOriginRendererNavigation({
-          applicationUrl,
+          applicationUrl: currentTarget.applicationUrl,
           navigationUrl: url,
         })
       ) {
@@ -1358,7 +1409,7 @@ export const make = Effect.gen(function* () {
       if (window.isDestroyed()) {
         return;
       }
-      void window.loadURL(applicationUrl).catch(() => undefined);
+      void window.loadURL(currentTarget.applicationUrl).catch(() => undefined);
     };
     const scheduleDevelopmentLoadRetry = () => {
       if (developmentLoadRetryFiber !== undefined || window.isDestroyed()) {
@@ -1388,9 +1439,10 @@ export const make = Effect.gen(function* () {
 
     window.webContents.on("did-finish-load", () => {
       if (
+        !currentTarget.isCloudShell &&
         environment.isDevelopment &&
         !isSameOriginRendererNavigation({
-          applicationUrl,
+          applicationUrl: currentTarget.applicationUrl,
           navigationUrl: window.webContents.getURL(),
         })
       ) {
@@ -1406,10 +1458,38 @@ export const make = Effect.gen(function* () {
         if (!isMainFrame) {
           return;
         }
+        if (
+          currentTarget.isCloudShell &&
+          errorCode !== -3 &&
+          (validatedURL === "" ||
+            isAllowedCloudShellNavigation(validatedURL, {
+              isDevelopment: environment.isDevelopment,
+              cloudShellOrigin: currentTarget.cloudShellOrigin,
+            }))
+        ) {
+          const fallbackHtml = cloudShellUnavailableHtml({
+            cloudOrigin: currentTarget.cloudShellOrigin,
+            errorDescription,
+            errorCode,
+          });
+          const fallbackUrl = `data:text/html;charset=utf-8,${encodeURIComponent(fallbackHtml)}`;
+          if (!window.isDestroyed()) {
+            void window.loadURL(fallbackUrl).catch(() => undefined);
+          }
+          void runPromise(
+            logWindowWarning("cloud shell failed to load; showing offline fallback", {
+              errorCode,
+              errorDescription,
+              url: validatedURL,
+            }),
+          );
+          return;
+        }
         const retryInMs =
+          !currentTarget.isCloudShell &&
           environment.isDevelopment &&
           isRetryableDevelopmentRendererLoadFailure({
-            applicationUrl,
+            applicationUrl: currentTarget.applicationUrl,
             errorCode,
             isMainFrame,
             validatedUrl: validatedURL,
@@ -1570,7 +1650,9 @@ export const make = Effect.gen(function* () {
 
   const waitingForBackend = Effect.gen(function* () {
     if (yield* Ref.get(backendReadyRef)) return false;
-    return (yield* desktopSettings.get).localEnvironmentEnabled;
+    const settings = yield* desktopSettings.get;
+    if (resolveEffectiveCloudShellConfig({ environment, settings }).enabled) return false;
+    return settings.localEnvironmentEnabled;
   });
 
   const createMainIfBackendReady = Effect.gen(function* () {
@@ -1665,7 +1747,9 @@ export const make = Effect.gen(function* () {
       if (targetWindow.isDestroyed()) return;
       if (Option.isNone(existingWindow) && payload === "open-settings") {
         // A new window starts listening only after this load, so its address carries the request.
-        const url = `${getDesktopUrl(environment.isDevelopment)}#/settings`;
+        const url = currentTarget.isCloudShell
+          ? `${currentTarget.cloudShellOrigin}/settings`
+          : `${getDesktopUrl(environment.isDevelopment)}#/settings`;
         void targetWindow.loadURL(url).catch(() => undefined);
         return;
       }
@@ -1801,6 +1885,15 @@ export const make = Effect.gen(function* () {
       else if (command === "forceReload") webContents.reloadIgnoringCache();
       else webContents.toggleDevTools();
     }),
+    reloadForCloudShell: Effect.gen(function* () {
+      const settings = yield* desktopSettings.get;
+      currentTarget = resolveApplicationTarget(settings);
+      const window = yield* electronWindow.main;
+      if (Option.isNone(window) || window.value.isDestroyed()) return;
+      yield* Effect.promise(() =>
+        window.value.loadURL(currentTarget.applicationUrl).catch(() => undefined),
+      );
+    }).pipe(Effect.withSpan("desktop.window.reloadForCloudShell")),
     syncAppearance: Effect.gen(function* () {
       shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
       yield* electronWindow.syncAllAppearance((window, { titleBarOverlay }) =>

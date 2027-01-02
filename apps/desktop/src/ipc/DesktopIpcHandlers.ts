@@ -98,6 +98,7 @@ import {
   setSnapShotShortcutSuppressed,
 } from "./methods/snapShot.ts";
 import * as PreviewIpc from "./methods/preview.ts";
+import * as CloudShellIpc from "./methods/cloudShell.ts";
 import * as AppActivationIpc from "./methods/appActivation.ts";
 import * as WebLinksIpc from "./methods/webLinks.ts";
 import {
@@ -120,6 +121,12 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(ThreadNotificationsIpc.close);
   yield* ipc.handle(ThreadNotificationsIpc.setReady);
   yield* PreviewIpc.installPreviewEventForwarding();
+  yield* CloudShellIpc.installCloudShellEventForwarding();
+
+  yield* ipc.handleSync(CloudShellIpc.getCloudShellOriginPolicy);
+  yield* ipc.handle(CloudShellIpc.getCloudShellState);
+  yield* ipc.handle(CloudShellIpc.setCloudShellEnabled);
+  yield* ipc.handle(CloudShellIpc.configureHostRunner);
 
   yield* ipc.handle(AppActivationIpc.setReady);
   yield* ipc.handle(AppActivationIpc.complete);

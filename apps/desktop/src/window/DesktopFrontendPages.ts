@@ -4,6 +4,7 @@ import type { CustomFrontendSource } from "../app/DesktopCustomFrontend.ts";
 import { m } from "../i18n/messages.ts";
 import { escapeHtml, renderHtml } from "../DesktopHtml.ts";
 import styles from "./frontend.css?raw";
+import cloudShellUnavailableTemplate from "./cloudShellUnavailable.html?raw";
 import pickerTemplate from "./frontendPicker.html?raw";
 import unavailableTemplate from "./frontendUnavailable.html?raw";
 
@@ -60,5 +61,32 @@ export function unavailableHtml(source: CustomFrontendSource) {
     location: escapeHtml(location),
     retry: escapeHtml(m(msg("Try again"))),
     restore: escapeHtml(m(msg("Use bundled frontend"))),
+  });
+}
+
+/** Shown when Dockyard Cloud is unreachable in Thin Cloud Shell mode; zero-privilege retry link. */
+export function cloudShellUnavailableHtml(input: {
+  readonly cloudOrigin: string;
+  readonly errorDescription?: string | undefined;
+  readonly errorCode?: number | undefined;
+}) {
+  const retryUrl = `${input.cloudOrigin.replace(/\/+$/, "")}/`;
+  const errorText =
+    input.errorDescription && input.errorDescription.trim().length > 0
+      ? input.errorCode !== undefined
+        ? `${input.errorDescription.trim()} (${input.errorCode})`
+        : input.errorDescription.trim()
+      : "";
+  const errorDetail =
+    errorText.length > 0 ? `<p class="error-detail">${escapeHtml(errorText)}</p>` : "";
+  return renderHtml(cloudShellUnavailableTemplate, {
+    locale: escapeHtml(getLocale()),
+    styles,
+    title: escapeHtml("Dockyard Cloud unavailable"),
+    detail: escapeHtml("Could not reach Dockyard Cloud. Check your connection and try again."),
+    location: escapeHtml(input.cloudOrigin),
+    errorDetail,
+    retryUrl: escapeHtml(retryUrl),
+    retry: escapeHtml("Try again"),
   });
 }

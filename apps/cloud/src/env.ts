@@ -1,8 +1,11 @@
 import type { CloudMachineDO } from "./durable-objects/cloud-machine-do.ts";
+import type { HostDO } from "./durable-objects/host-do.ts";
 import type { IntegrationDO } from "./durable-objects/integration-do.ts";
 import type { MachineDO } from "./durable-objects/machine-do.ts";
 import type { OrgDO } from "./durable-objects/org-do.ts";
 import type { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
+import type { ShellDO } from "./durable-objects/shell-do.ts";
+import type { ThreadDO } from "./durable-objects/thread-do.ts";
 import type { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import type { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 
@@ -77,6 +80,9 @@ export interface AppEnv {
   INTEGRATION_DO: DurableObjectNamespace<IntegrationDO>;
   MACHINE_DO: DurableObjectNamespace<MachineDO>;
   CLOUD_MACHINE_DO: DurableObjectNamespace<CloudMachineDO>;
+  HOST_DO?: DurableObjectNamespace<HostDO>;
+  SHELL_DO?: DurableObjectNamespace<ShellDO>;
+  THREAD_DO?: DurableObjectNamespace<ThreadDO>;
   LINUX_VM_DO?: LinuxVmDoNamespace;
   ORG_DO: DurableObjectNamespace<OrgDO>;
   WORKSPACE_DISK?: R2Bucket;

@@ -1281,6 +1281,45 @@ export const DesktopThreadNotification = Schema.Struct({
 });
 export type DesktopThreadNotification = typeof DesktopThreadNotification.Type;
 
+const DesktopHostRunnerStatusSchema = Schema.Literals(["stopped", "starting", "running", "error"]);
+
+export const DesktopHostRunnerStateSchema = Schema.Struct({
+  status: DesktopHostRunnerStatusSchema,
+  hostId: Schema.NullOr(Schema.String),
+  loopbackUrl: Schema.NullOr(Schema.String),
+  loopbackToken: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type DesktopHostRunnerState = typeof DesktopHostRunnerStateSchema.Type;
+
+export const DesktopCloudShellLegacyStateDbSchema = Schema.Struct({
+  exists: Schema.Boolean,
+  path: Schema.String,
+  sizeBytes: Schema.NullOr(Schema.Number),
+});
+export type DesktopCloudShellLegacyStateDb = typeof DesktopCloudShellLegacyStateDbSchema.Type;
+
+export const DesktopCloudShellStateSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  cloudOrigin: Schema.String,
+  runner: DesktopHostRunnerStateSchema,
+  legacyStateDb: DesktopCloudShellLegacyStateDbSchema,
+});
+export type DesktopCloudShellState = typeof DesktopCloudShellStateSchema.Type;
+
+export const DesktopCloudShellSetEnabledInputSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  origin: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+export const DesktopCloudShellConfigureHostRunnerInputSchema = Schema.Struct({
+  hostId: TrimmedNonEmptyString,
+  token: TrimmedNonEmptyString,
+  workspaces: Schema.Array(TrimmedNonEmptyString),
+});
+export type DesktopCloudShellConfigureHostRunnerInput =
+  typeof DesktopCloudShellConfigureHostRunnerInputSchema.Type;
+
 export type DesktopThreadNotificationEvent =
   | { type: "activated"; target: DesktopThreadNotificationTarget }
   | { type: "failed"; notification: DesktopThreadNotification }
@@ -1477,6 +1516,15 @@ export interface DesktopBridge {
     supportedLocales: () => Promise<readonly string[]>;
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
+  };
+  /** Thin Cloud Shell mode & embedded Host Runner supervisor; absent in older desktop builds. */
+  cloudShell?: {
+    getState: () => Promise<DesktopCloudShellState>;
+    setEnabled: (enabled: boolean, origin?: string | null) => Promise<DesktopCloudShellState>;
+    configureHostRunner: (
+      input: DesktopCloudShellConfigureHostRunnerInput,
+    ) => Promise<DesktopCloudShellState>;
+    onStateChange: (listener: (state: DesktopCloudShellState) => void) => () => void;
   };
   /** Frameless transparent always-on-top desktop orb & panel windows; desktop-only. */
   liveVoiceOrb?: {

@@ -1,14 +1,18 @@
 import { CloudMachineDO } from "./durable-objects/cloud-machine-entry.ts";
+import { HostDO } from "./durable-objects/host-do.ts";
 import { IntegrationDO } from "./durable-objects/integration-do.ts";
 import { integrationApi } from "./http/integration-api.ts";
 import { MachineDO } from "./durable-objects/machine-do.ts";
 import { OrgDO } from "./durable-objects/org-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
+import { ShellDO } from "./durable-objects/shell-do.ts";
+import { ThreadDO } from "./durable-objects/thread-do.ts";
 import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { orgStub, userProfileStub, type AppEnv } from "./env.ts";
 import { handleAuthRoutes } from "./http/auth-routes.ts";
 import { handleDockyardRoutes } from "./http/dockyard-routes.ts";
+import { handleHostRunnerApiRoutes, handleHostRunnerTransport } from "./http/host-runner-routes.ts";
 import { authenticateMachineSession, machineAccount, machineTransport } from "./http/machines.ts";
 import {
   DOCKYARD_HEAD_INJECTION,
@@ -37,10 +41,13 @@ import {
 
 export {
   CloudMachineDO,
+  HostDO,
   IntegrationDO,
   MachineDO,
   OrgDO,
   OrgRegistryDO,
+  ShellDO,
+  ThreadDO,
   UserProfileDO,
   UserRegistryDO,
 };
@@ -146,6 +153,8 @@ export default {
     try {
       const machine = await machineTransport(request, env, url);
       if (machine) return machine;
+      const hostRunner = await handleHostRunnerTransport(request, env, url);
+      if (hostRunner) return hostRunner;
 
       // 1. Health check
       if (url.pathname === "/health" && request.method === "GET") {
@@ -461,6 +470,8 @@ export default {
         const response = await machineAccount(request, env, session.userId);
         if (response) return finalize(response);
       }
+      const hostRunnerApiRes = await handleHostRunnerApiRoutes(request, env, session);
+      if (hostRunnerApiRes) return finalize(hostRunnerApiRes);
       const dockyardRes = await handleDockyardRoutes(request, env, session, ctx);
       if (dockyardRes) return finalize(dockyardRes);
 

@@ -110,6 +110,7 @@ function layerDesktopWindow(
     isWorkspaceWindow: () => Effect.succeed(false),
     workingThreadPopout: Effect.succeedNone,
     runMainContentsCommand: () => Effect.void,
+    reloadForCloudShell: Effect.void,
     syncAppearance: Effect.void,
   });
 }

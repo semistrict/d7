@@ -1,5 +1,6 @@
 import type {
   DesktopBridge,
+  DesktopCloudShellState,
   DesktopLiveVoiceOrbAction,
   DesktopLiveVoiceOrbDragInput,
   DesktopLiveVoiceOrbExpressionTrack,
@@ -17,10 +18,43 @@ import type {
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
+import { isAllowedDesktopBridgeOrigin } from "./app/cloudShellOrigins.ts";
 import * as IpcChannels from "./ipc/channels.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
 
 const isLiveVoiceOrbOverlay = process.argv.includes("--t3-live-voice-orb");
+
+function isAllowedPreloadOrigin(): boolean {
+  try {
+    const policy: unknown = ipcRenderer.sendSync(IpcChannels.CLOUD_SHELL_GET_ORIGIN_POLICY_CHANNEL);
+    if (
+      typeof policy !== "object" ||
+      policy === null ||
+      !("isDevelopment" in policy) ||
+      !("cloudShellOrigin" in policy)
+    ) {
+      return false;
+    }
+    const { isDevelopment, cloudShellOrigin } = policy as {
+      readonly isDevelopment: unknown;
+      readonly cloudShellOrigin: unknown;
+    };
+    if (
+      typeof isDevelopment !== "boolean" ||
+      (cloudShellOrigin !== null && typeof cloudShellOrigin !== "string")
+    ) {
+      return false;
+    }
+    return isAllowedDesktopBridgeOrigin(window.location.href, {
+      isDevelopment,
+      cloudShellOrigin,
+    });
+  } catch {
+    return false;
+  }
+}
+
+const isAllowedOrigin = !isLiveVoiceOrbOverlay && isAllowedPreloadOrigin();
 
 const liveVoiceOrbBridge: NonNullable<DesktopBridge["liveVoiceOrb"]> = {
   syncState: (state: DesktopLiveVoiceOrbState) =>
@@ -106,7 +140,7 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
   );
 }
 
-if (!isLiveVoiceOrbOverlay) {
+if (isAllowedOrigin) {
   exposeClerkBridge({ passkeys: true });
 
   // Runs before any app script reads localStorage. See DesktopLegacyLocalStorage.
@@ -125,7 +159,7 @@ if (!isLiveVoiceOrbOverlay) {
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Electron exposes the client platform in its sandboxed preload process.
 const clientPlatform = process.platform;
 
-if (!isLiveVoiceOrbOverlay && clientPlatform === "darwin") {
+if (isAllowedOrigin && clientPlatform === "darwin") {
   // Native buttons ignore Chromium zoom; reserve native points even after reload.
   const syncWindowControlInset = () => {
     document.documentElement.style.setProperty(
@@ -137,7 +171,7 @@ if (!isLiveVoiceOrbOverlay && clientPlatform === "darwin") {
   window.addEventListener("resize", syncWindowControlInset);
 }
 
-if (!isLiveVoiceOrbOverlay) {
+if (isAllowedOrigin) {
   const syncHtmlFullscreen = () => {
     const element = document.fullscreenElement;
     // A preview guest's fullscreen surfaces here as its <webview>, which stays inside the window.
@@ -152,14 +186,14 @@ if (!isLiveVoiceOrbOverlay) {
 }
 
 let primaryPasteEnabled = true;
-if (!isLiveVoiceOrbOverlay) {
+if (isAllowedOrigin) {
   try {
     primaryPasteEnabled =
       ipcRenderer.sendSync(IpcChannels.GET_PRIMARY_PASTE_ENABLED_CHANNEL) !== false;
   } catch {}
 }
 
-if (!isLiveVoiceOrbOverlay && !primaryPasteEnabled) {
+if (isAllowedOrigin && !primaryPasteEnabled) {
   // Blink pastes the PRIMARY selection on a middle-click mouseup unless it is default-prevented.
   window.addEventListener(
     "mouseup",
@@ -189,7 +223,7 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 // Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
 let cachedLocalEnvironmentEnabled: boolean | undefined;
 
-if (!isLiveVoiceOrbOverlay) {
+if (isAllowedOrigin) {
   contextBridge.exposeInMainWorld("desktopBridge", {
     liveVoiceOrb: liveVoiceOrbBridge,
     connectConfig: null,
@@ -403,6 +437,26 @@ if (!isLiveVoiceOrbOverlay) {
         ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_PREPARE_CHANNEL, locale),
       transcribe: (input: { locale: string; pcm: Uint8Array }) =>
         ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TRANSCRIBE_CHANNEL, input),
+    },
+    cloudShell: {
+      getState: () => ipcRenderer.invoke(IpcChannels.CLOUD_SHELL_GET_STATE_CHANNEL),
+      setEnabled: (enabled, origin) =>
+        ipcRenderer.invoke(IpcChannels.CLOUD_SHELL_SET_ENABLED_CHANNEL, {
+          enabled,
+          ...(origin === undefined ? {} : { origin }),
+        }),
+      configureHostRunner: (input) =>
+        ipcRenderer.invoke(IpcChannels.CLOUD_SHELL_CONFIGURE_HOST_RUNNER_CHANNEL, input),
+      onStateChange: (listener) => {
+        const wrappedListener = (_event: Electron.IpcRendererEvent, state: unknown) => {
+          if (typeof state !== "object" || state === null) return;
+          listener(state as DesktopCloudShellState);
+        };
+        ipcRenderer.on(IpcChannels.CLOUD_SHELL_STATE_CHANGE_CHANNEL, wrappedListener);
+        return () => {
+          ipcRenderer.removeListener(IpcChannels.CLOUD_SHELL_STATE_CHANGE_CHANNEL, wrappedListener);
+        };
+      },
     },
     openSystemSettings: (pane: string) =>
       ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),

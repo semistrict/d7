@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { parseCloudShellOrigin } from "../app/DesktopCloudShell.ts";
 import {
   DEFAULT_LINUX_PASSWORD_STORE,
   normalizeLinuxPasswordStorePreference,
@@ -34,6 +35,8 @@ const CustomFrontend = Schema.Union([
 export type CustomFrontend = typeof CustomFrontend.Type;
 
 export interface DesktopSettings {
+  readonly cloudShellEnabled: boolean;
+  readonly cloudShellOrigin: string | null;
   readonly customFrontend: CustomFrontend | null;
   readonly localEnvironmentEnabled: boolean;
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
@@ -76,6 +79,8 @@ export const DEFAULT_MAIN_WINDOW_SIZE = {
 } as const;
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
+  cloudShellEnabled: false,
+  cloudShellOrigin: null,
   customFrontend: null,
   localEnvironmentEnabled: true,
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
@@ -104,6 +109,8 @@ const optionalReadableKey = <S extends Schema.Top>(schema: S) =>
   Schema.optionalKey(schema.pipe(Schema.catchDecoding(() => Effect.succeedNone)));
 
 const DesktopSettingsDocument = Schema.Struct({
+  cloudShellEnabled: optionalReadableKey(Schema.Boolean),
+  cloudShellOrigin: optionalReadableKey(Schema.NullOr(Schema.String)),
   customFrontend: optionalReadableKey(CustomFrontend),
   localEnvironmentEnabled: optionalReadableKey(Schema.Boolean),
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
@@ -166,6 +173,10 @@ export class DesktopAppSettings extends Context.Service<
     readonly setCustomFrontend: (
       frontend: CustomFrontend | null,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setCloudShell: (input: {
+      readonly enabled: boolean;
+      readonly origin?: string | null | undefined;
+    }) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setLocalEnvironmentEnabled: (
       enabled: boolean,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
@@ -218,6 +229,11 @@ function normalizeWslDistro(value: unknown): string | null {
   return typeof value === "string" && isValidDistroName(value) ? value : null;
 }
 
+function normalizeCloudShellOriginOverride(value: unknown): string | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  return parseCloudShellOrigin(value);
+}
+
 export function normalizeMainWindowBounds(value: unknown): DesktopWindowBounds | null {
   return Option.getOrNull(decodeDesktopWindowBounds(value));
 }
@@ -239,6 +255,8 @@ function normalizeDesktopSettingsDocument(
     (parsed.wslBackendEnabled === undefined && parsed.wslMode === "wsl");
 
   return {
+    cloudShellEnabled: parsed.cloudShellEnabled === true,
+    cloudShellOrigin: normalizeCloudShellOriginOverride(parsed.cloudShellOrigin),
     customFrontend: parsed.customFrontend ?? null,
     localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
@@ -264,6 +282,12 @@ function toDesktopSettingsDocument(
 ): DesktopSettingsDocument {
   const document: Mutable<DesktopSettingsDocument> = {};
 
+  if (settings.cloudShellEnabled !== defaults.cloudShellEnabled) {
+    document.cloudShellEnabled = settings.cloudShellEnabled;
+  }
+  if (settings.cloudShellOrigin !== defaults.cloudShellOrigin) {
+    document.cloudShellOrigin = settings.cloudShellOrigin;
+  }
   if (settings.customFrontend) document.customFrontend = settings.customFrontend;
   if (settings.localEnvironmentEnabled !== defaults.localEnvironmentEnabled) {
     document.localEnvironmentEnabled = settings.localEnvironmentEnabled;
@@ -398,6 +422,23 @@ function setLocalEnvironmentEnabled(settings: DesktopSettings, enabled: boolean)
   return settings.localEnvironmentEnabled === enabled
     ? settings
     : { ...settings, localEnvironmentEnabled: enabled };
+}
+
+function setCloudShell(
+  settings: DesktopSettings,
+  input: { readonly enabled: boolean; readonly origin?: string | null | undefined },
+): DesktopSettings {
+  const nextOrigin =
+    input.origin === undefined
+      ? settings.cloudShellOrigin
+      : normalizeCloudShellOriginOverride(input.origin);
+  return settings.cloudShellEnabled === input.enabled && settings.cloudShellOrigin === nextOrigin
+    ? settings
+    : {
+        ...settings,
+        cloudShellEnabled: input.enabled,
+        cloudShellOrigin: nextOrigin,
+      };
 }
 
 function applyWslWindowsFallback(settings: DesktopSettings): DesktopSettings {
@@ -623,6 +664,14 @@ export const make = Effect.gen(function* () {
     setCustomFrontend: Effect.fn("desktop.settings.setCustomFrontend")((customFrontend) =>
       persist((settings) => ({ ...settings, customFrontend })),
     ),
+    setCloudShell: Effect.fn("desktop.settings.setCloudShell")(function* (input) {
+      yield* Effect.annotateCurrentSpan({
+        enabled: input.enabled,
+        hasOriginOverride: input.origin !== undefined,
+      });
+
+      return yield* persist((settings) => setCloudShell(settings, input));
+    }),
     setLocalEnvironmentEnabled: Effect.fn("desktop.settings.setLocalEnvironmentEnabled")(
       function* (enabled) {
         yield* Effect.annotateCurrentSpan({ enabled });
@@ -722,6 +771,9 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         setCustomFrontend: Effect.fn("DesktopAppSettings.setCustomFrontend")((customFrontend) =>
           update((settings) => ({ ...settings, customFrontend })),
         ),
+        setCloudShell: Effect.fn("DesktopAppSettings.setCloudShell")(function (input) {
+          return update((settings) => setCloudShell(settings, input));
+        }),
         setLocalEnvironmentEnabled: Effect.fn("DesktopAppSettings.setLocalEnvironmentEnabled")(
           function (enabled) {
             return update((settings) => setLocalEnvironmentEnabled(settings, enabled));

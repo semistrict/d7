@@ -24,6 +24,7 @@ import type { mcpCommand } from "./cli/connect.ts";
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
+import type { hostCommand } from "./cli/host.ts";
 import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
@@ -127,6 +128,7 @@ type LoadedCliSubcommand =
   | typeof pairCommand
   | typeof authCommand
   | typeof environmentCommand
+  | typeof hostCommand
   | typeof mcpCommand
   | typeof browserCommand
   | typeof projectCommand
@@ -212,6 +214,11 @@ function makeSubcommandEntries(
       name: "environment",
       description: "Name this environment, or list other environments on your Dockyard 7 account.",
       load: () => import("./cli/environment.ts").then((m) => m.environmentCommand),
+    },
+    {
+      name: "host",
+      description: "Run the local Host Runner daemon or migrate local state to Cloud.",
+      load: () => import("./cli/host.ts").then((m) => m.hostCommand),
     },
     {
       name: "mcp",
