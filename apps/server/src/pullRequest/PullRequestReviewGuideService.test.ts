@@ -456,9 +456,25 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
                 title: "The feature",
                 summary: "The change.",
                 attention: null,
-                excerpts: [{ path: "feature.txt", side: "new", start: 1, end: 3, caption: "" }],
+                excerpts: [
+                  {
+                    path: "feature.txt",
+                    side: "new",
+                    startMatch: "line 1",
+                    endMatch: "line 3",
+                    caption: "",
+                  },
+                ],
                 files: [],
-                notes: [],
+                notes: [
+                  {
+                    path: "feature.txt",
+                    side: "new",
+                    lineMatch: "line 2",
+                    title: "Middle line",
+                    body: "Anchored by match line.",
+                  },
+                ],
                 questions: [],
               },
             ],
@@ -470,6 +486,104 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
       assert.deepStrictEqual(result.guide?.stops[0]?.excerpts, [
         { path: "feature.txt", side: "new", start: 1, end: 3, caption: "" },
+      ]);
+      assert.deepStrictEqual(result.guide?.stops[0]?.notes, [
+        {
+          path: "feature.txt",
+          side: "new",
+          line: 2,
+          title: "Middle line",
+          body: "Anchored by match line.",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("resolves old-side match lines on renamed files and rejects non-distinct matches", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const fs = yield* FileSystem.FileSystem;
+      yield* git(repositories.remote, ["checkout", "--quiet", "stack-base"]);
+      yield* fs.writeFileString(
+        `${repositories.remote}/legacy.txt`,
+        ["old header", "shared line", "removed body", "shared line", "keep tail", ""].join("\n"),
+      );
+      yield* git(repositories.remote, ["add", "legacy.txt"]);
+      yield* git(repositories.remote, ["commit", "--quiet", "-m", "add legacy"]);
+      yield* git(repositories.remote, ["checkout", "--quiet", "-b", "rename-feature"]);
+      yield* git(repositories.remote, ["mv", "legacy.txt", "renamed.txt"]);
+      yield* fs.writeFileString(
+        `${repositories.remote}/renamed.txt`,
+        ["old header", "shared line", "added body", "shared line", "keep tail", ""].join("\n"),
+      );
+      yield* git(repositories.remote, ["add", "renamed.txt"]);
+      const renameHead = yield* git(repositories.remote, [
+        "commit",
+        "--quiet",
+        "-m",
+        "rename and edit",
+      ]).pipe(Effect.andThen(git(repositories.remote, ["rev-parse", "HEAD"])));
+      const stored = yield* Deferred.make<void>();
+      const service = yield* makeService({
+        ...repositories,
+        headSha: renameHead,
+        detail: { headBranch: "rename-feature", headSha: renameHead },
+        stored,
+        generate: () =>
+          Effect.succeed({
+            stops: [
+              {
+                title: "Renamed file",
+                summary: "Replaces the body.",
+                attention: null,
+                excerpts: [
+                  // Ambiguous match ("shared line" appears twice) is rejected.
+                  {
+                    path: "renamed.txt",
+                    side: "new",
+                    startMatch: "shared line",
+                    endMatch: "added body",
+                    caption: "ambiguous",
+                  },
+                  // Distinct old-side match resolves against baseCommit:legacy.txt.
+                  {
+                    path: "renamed.txt",
+                    side: "old",
+                    startMatch: "removed body",
+                    endMatch: "removed body",
+                    caption: "removed",
+                  },
+                ],
+                files: [],
+                notes: [
+                  {
+                    path: "renamed.txt",
+                    side: "old",
+                    lineMatch: "removed body",
+                    title: "Old implementation",
+                    body: "Matched against the pre-rename file.",
+                  },
+                ],
+                questions: [],
+              },
+            ],
+          }),
+      });
+      const runs = yield* watchRuns;
+      yield* runs.generate(service, reference);
+      const result = yield* runs.settled(service, reference);
+      assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+      assert.deepStrictEqual(result.guide?.stops[0]?.excerpts, [
+        { path: "renamed.txt", side: "old", start: 3, end: 3, caption: "removed" },
+      ]);
+      assert.deepStrictEqual(result.guide?.stops[0]?.notes, [
+        {
+          path: "renamed.txt",
+          side: "old",
+          line: 3,
+          title: "Old implementation",
+          body: "Matched against the pre-rename file.",
+        },
       ]);
     }),
   );

@@ -43,7 +43,12 @@ import { PATCH_RENDER_PREFIX_ARGS } from "../vcs/GitVcsDriverCore.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import { reviewGuideInputFromPullRequest } from "./pullRequestReviewGuideInput.ts";
-import { normalizeReviewGuide, parseReviewGuideChange } from "./pullRequestReviewGuideNormalize.ts";
+import {
+  normalizeReviewGuide,
+  parseReviewGuideChange,
+  type ReviewGuideChange,
+  type ReviewGuideFileContents,
+} from "./pullRequestReviewGuideNormalize.ts";
 
 const COMMIT_HASH_PATTERN = /^[0-9a-f]{7,64}$/;
 
@@ -449,6 +454,68 @@ const make = Effect.gen(function* () {
     return parseReviewGuideChange(nameOnly, patch);
   });
 
+  const readReferencedFiles = Effect.fn("PullRequestReviewGuideService.readReferencedFiles")(
+    function* (
+      cwd: string,
+      baseCommit: string,
+      generated: TextGeneration.ReviewGuideGenerationResult,
+      change: ReviewGuideChange,
+    ) {
+      const changed = new Set(change.files);
+      const needed = new Map<string, Set<"new" | "old">>();
+      for (const stop of generated.stops) {
+        for (const excerpt of stop.excerpts) {
+          if (!changed.has(excerpt.path)) continue;
+          let sides = needed.get(excerpt.path);
+          if (sides === undefined) {
+            sides = new Set();
+            needed.set(excerpt.path, sides);
+          }
+          sides.add(excerpt.side);
+        }
+      }
+      const entries = [...needed.entries()].flatMap(([filePath, sides]) =>
+        [...sides].map((side) => ({ filePath, side })),
+      );
+      const loaded = yield* Effect.forEach(
+        entries,
+        ({ filePath, side }) => {
+          const revision = side === "new" ? "HEAD" : baseCommit;
+          const gitPath = side === "new" ? filePath : (change.oldPaths.get(filePath) ?? filePath);
+          return git
+            .execute({
+              operation: "PullRequestReviewGuideService.readFile",
+              cwd,
+              args: ["cat-file", "blob", `${revision}:${gitPath}`],
+              timeoutMs: 15_000,
+              maxOutputBytes: 16 * 1024 * 1024,
+            })
+            .pipe(
+              Effect.map((result) => ({
+                filePath,
+                side,
+                // A truncated or binary file cannot safely verify whole-file match uniqueness.
+                content:
+                  result.stdoutTruncated || result.stdout.includes("\0")
+                    ? undefined
+                    : result.stdout,
+              })),
+              Effect.orElseSucceed(() => ({ filePath, side, content: undefined })),
+            );
+        },
+        { concurrency: 8 },
+      );
+      const contents = new Map<string, { new?: string | undefined; old?: string | undefined }>();
+      for (const { filePath, side, content } of loaded) {
+        if (content === undefined) continue;
+        const entry = contents.get(filePath) ?? {};
+        entry[side] = content;
+        contents.set(filePath, entry);
+      }
+      return contents as ReadonlyMap<string, ReviewGuideFileContents>;
+    },
+  );
+
   const write = Effect.fn("PullRequestReviewGuideService.write")(function* (
     input: PullRequestRef,
     key: ThreadPullRequestKey,
@@ -474,7 +541,7 @@ const make = Effect.gen(function* () {
       providers,
       input.projectId,
     );
-    const { generated, change } = yield* checkoutHead(
+    const { generated, change, fileContents } = yield* checkoutHead(
       workspaceRoot,
       locator,
       detail,
@@ -498,15 +565,29 @@ const make = Effect.gen(function* () {
             change: readChange(checkout.path, checkout.baseCommit),
           },
           { concurrency: "unbounded" },
+        ).pipe(
+          Effect.flatMap(({ generated, change }) =>
+            readReferencedFiles(checkout.path, checkout.baseCommit, generated, change).pipe(
+              Effect.map((fileContents) => ({ generated, change, fileContents })),
+            ),
+          ),
         ),
       ),
       Effect.scoped,
     );
+    const normalized = normalizeReviewGuide(generated, change, fileContents);
+    if (normalized.rejectedMatches.length > 0) {
+      yield* Effect.logWarning("Review guide dropped invalid or non-distinct match lines", {
+        key: keyString(key),
+        rejectedCount: normalized.rejectedMatches.length,
+        rejected: normalized.rejectedMatches,
+      });
+    }
     const guide: PullRequestReviewGuide = {
       headSha,
       generatedAt: yield* nowIso,
       modelSelection,
-      ...normalizeReviewGuide(generated, change),
+      stops: normalized.stops,
     };
     yield* ownership.withPermits(1)(
       Effect.gen(function* () {

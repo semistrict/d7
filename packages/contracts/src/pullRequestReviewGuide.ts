@@ -22,6 +22,7 @@ export type PullRequestReviewGuideExcerpt = typeof PullRequestReviewGuideExcerpt
 
 export const PullRequestReviewGuideNote = Schema.Struct({
   path: GuidePath,
+  side: Schema.optionalKey(Schema.Literals(["new", "old"])),
   line: PositiveInt,
   title: TrimmedNonEmptyString,
   body: Schema.String,
