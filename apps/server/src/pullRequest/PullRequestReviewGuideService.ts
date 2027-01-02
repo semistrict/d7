@@ -21,9 +21,12 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import type {
   PullRequestReviewGuide,
+  PullRequestReviewGuideAgent,
   PullRequestReviewGuideResult,
   PullRequestReviewGuideRun,
 } from "@t3tools/contracts/pullRequestReviewGuide";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ThreadPullRequestKey } from "@t3tools/contracts/threadPullRequest";
 import type { ReviewGuideStackLayer } from "@t3tools/provider-core/server/textGeneration";
 import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
@@ -31,6 +34,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
+import * as CloudReviewGuides from "../cloud/CloudReviewGuides.ts";
 import * as ServerConfig from "../config.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -87,9 +91,44 @@ const nowIso = Clock.currentTimeMillis.pipe(
   Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))),
 );
 
+const DRIVER_LABELS: Readonly<Record<string, string>> = {
+  codex: "Codex",
+  claudeAgent: "Claude",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  cursor: "Cursor",
+  kiro: "Kiro",
+  muse: "Muse",
+  pi: "Pi",
+};
+
+function resolveGuideAgent(
+  modelSelection: ModelSelection,
+  providers: ReadonlyArray<ServerProvider>,
+): PullRequestReviewGuideAgent {
+  const provider = providers.find(
+    (candidate) => candidate.instanceId === modelSelection.instanceId,
+  );
+  const modelEntry = provider?.models.find((candidate) => candidate.slug === modelSelection.model);
+  const providerKey = provider?.driver ?? modelSelection.instanceId;
+  const providerLabel = provider?.displayName ?? DRIVER_LABELS[providerKey];
+  const primitiveOptions: Record<string, string | number | boolean | null> = {};
+  for (const option of modelSelection.options ?? []) {
+    primitiveOptions[option.id] = option.value;
+  }
+  return {
+    provider: providerKey,
+    ...(providerLabel ? { providerLabel } : {}),
+    model: modelSelection.model,
+    ...(modelEntry?.name ? { modelLabel: modelEntry.name } : {}),
+    ...(Object.keys(primitiveOptions).length > 0 ? { options: primitiveOptions } : {}),
+  };
+}
+
 const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const guides = yield* PullRequestReviewGuides.PullRequestReviewGuideRepository;
+  const cloudGuides = yield* Effect.serviceOption(CloudReviewGuides.CloudReviewGuides);
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -137,7 +176,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const readStored = (key: ThreadPullRequestKey) =>
+  const readLocalStored = (key: ThreadPullRequestKey) =>
     guides.get(key).pipe(
       Effect.mapError(
         (cause) =>
@@ -149,6 +188,25 @@ const make = Effect.gen(function* () {
       ),
       Effect.map(Option.getOrNull),
     );
+
+  const readStored = Effect.fn("PullRequestReviewGuideService.readStored")(function* (
+    key: ThreadPullRequestKey,
+  ) {
+    if (Option.isSome(cloudGuides) && (yield* cloudGuides.value.isLinked)) {
+      const fromCloud = yield* cloudGuides.value.get(key).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not read review guide from D7 Cloud; falling back locally", {
+            key: keyString(key),
+            reason: error.reason,
+          }).pipe(Effect.as(Option.none<PullRequestReviewGuide>())),
+        ),
+      );
+      if (Option.isSome(fromCloud)) {
+        return fromCloud.value;
+      }
+    }
+    return yield* readLocalStored(key);
+  });
 
   const get: PullRequestReviewGuideService["Service"]["get"] = Effect.fn(
     "PullRequestReviewGuideService.get",
@@ -583,15 +641,31 @@ const make = Effect.gen(function* () {
         rejected: normalized.rejectedMatches,
       });
     }
-    const guide: PullRequestReviewGuide = {
+    const draftGuide: PullRequestReviewGuide = {
       headSha,
       generatedAt: yield* nowIso,
       modelSelection,
+      agent: resolveGuideAgent(modelSelection, providers),
       stops: normalized.stops,
     };
     yield* ownership.withPermits(1)(
       Effect.gen(function* () {
-        if (yield* owns) yield* guides.put(key, guide);
+        if (!(yield* owns)) return;
+        const storedGuide =
+          Option.isSome(cloudGuides) && (yield* cloudGuides.value.isLinked)
+            ? yield* cloudGuides.value.put(key, draftGuide).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    "Could not store review guide in D7 Cloud; saving locally instead",
+                    {
+                      key: keyString(key),
+                      reason: error.reason,
+                    },
+                  ).pipe(Effect.as(draftGuide)),
+                ),
+              )
+            : draftGuide;
+        if (yield* owns) yield* guides.put(key, storedGuide);
       }),
     );
   });

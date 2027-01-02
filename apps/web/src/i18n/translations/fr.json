@@ -11757,6 +11757,8 @@
   "dc51df37e4ab575c": "Terminer la revue",
   "ecf7a70f99c95a3a": ["Le diff n’a pas pu être chargé, des extraits manquent donc : ", { "i": 1, "v": "v" }],
   "b30e4bab74bac872": "Cette modification n’a aucun fichier à parcourir.",
+  "d75ffbeddf0d80a6": ["Rédigé par", " ", { "t": "span", "i": 1, "c": { "t": "bdi", "i": 2, "c": { "i": 3, "v": "v" } } }, " ", "avec", " ", { "t": "span", "i": 4, "c": { "t": "bdi", "i": 5, "c": { "i": 6, "v": "v" } } }],
+  "6fe5c007beaa090a": ["Rédigé avec", " ", { "t": "span", "i": 1, "c": { "t": "bdi", "i": 2, "c": { "i": 3, "v": "v" } } }],
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",

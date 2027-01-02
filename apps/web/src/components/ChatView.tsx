@@ -421,6 +421,7 @@ import type {
 } from "./chat/MessagesTimeline";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import type { RightPanelSelectionQuoteActions } from "./chat/ProseSelectionToolbar";
+import { ProseSelectionActionsContext } from "./chat/ProseSelectionScope";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -5468,7 +5469,9 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <ProseSelectionActionsContext value={selectionQuoteActions}>
+        {content}
+      </ProseSelectionActionsContext>
     </FileMetadataThreadProvider>
   );
 }

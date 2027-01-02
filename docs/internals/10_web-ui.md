@@ -72,6 +72,10 @@ second parser or a hand-built link.
 - Raw text stays for code, logs and file contents, for a guest's unapproved message, and where a link
   cannot go: native dialogs, OS notifications and tooltips. Counts ("3 threads"), "this thread" on its own
   page and deleted or private things have nothing to open.
+- Agent- and user-authored prose surfaces (PR descriptions, PR review guides, issues, cloud reviews)
+  mount [CiteableProseRegion](../../apps/web/src/components/chat/ProseSelectionScope.tsx) so
+  non-inline, non-inert `RichText` blocks and `ProseQuoteSource` sections inherit Cite and Ask in side
+  chat from `ProseSelectionActionsContext` (provided by `ChatView`, or a surface's own fallback actions).
 
 Mobile renders such text with `SelectableMarkdownText` in `apps/mobile` and `MessageMarkdown` in
 `apps/mobile-nitro`.

@@ -2,7 +2,10 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
 import { T, Var } from "gt-react";
+import { BotIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+
+import { RelativeTime } from "~/components/RelativeTime";
 
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import { createPullRequestDiffFileContentsLoader } from "~/lib/diffFileContents";
@@ -27,7 +30,11 @@ import {
   useGuideRunStore,
   type GuideProgress,
 } from "./guideRunStore";
-import { stepTourPosition, stopFilePaths } from "@t3tools/client-runtime/review-guide-tour";
+import {
+  formatReviewGuideAgent,
+  stepTourPosition,
+  stopFilePaths,
+} from "@t3tools/client-runtime/review-guide-tour";
 import { useGuideDiffFiles } from "./useGuideDiffFiles";
 
 export function GuideTour({
@@ -139,6 +146,7 @@ export function GuideTour({
         </aside>
         <main className="flex min-w-0 flex-col gap-4">
           {banner}
+          <GuideAttribution guide={guide} />
           {diff.error !== null ? (
             <p className="text-xs text-muted-foreground">
               <T>
@@ -186,6 +194,56 @@ export function GuideTour({
           )}
         </main>
       </div>
+    </div>
+  );
+}
+
+function GuideAttribution({ guide }: { guide: PullRequestReviewGuide }) {
+  const agentLabel = formatReviewGuideAgent(guide);
+  const creator = guide.createdBy;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      {creator?.avatarUrl ? (
+        <img
+          src={creator.avatarUrl}
+          alt=""
+          className="size-4 shrink-0 rounded-full object-cover"
+          referrerPolicy="no-referrer"
+        />
+      ) : (
+        <BotIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/80" />
+      )}
+      <span className="min-w-0">
+        {creator ? (
+          <T>
+            Written by{" "}
+            <span className="font-medium text-foreground">
+              <bdi>
+                <Var>{creator.displayName}</Var>
+              </bdi>
+            </span>{" "}
+            with{" "}
+            <span className="font-medium text-foreground">
+              <bdi>
+                <Var>{agentLabel}</Var>
+              </bdi>
+            </span>
+          </T>
+        ) : (
+          <T>
+            Written with{" "}
+            <span className="font-medium text-foreground">
+              <bdi>
+                <Var>{agentLabel}</Var>
+              </bdi>
+            </span>
+          </T>
+        )}
+      </span>
+      <span aria-hidden>·</span>
+      <span className="tabular-nums">
+        <RelativeTime timestamp={guide.generatedAt} />
+      </span>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import type { PullRequestReviewGuideNote } from "@t3tools/contracts/pullRequestR
 
 import { cn } from "~/lib/utils";
 
+import { ProseQuoteSource } from "../../chat/ProseSelectionScope";
 import { GuideProse } from "./GuideProse";
 
 export function GuideNoteMarker({ marker }: { marker: string }) {
@@ -43,7 +44,7 @@ export function GuideNotes({
         {notes.map(({ marker, note }) => (
           <li key={marker} className="flex min-w-0 gap-2">
             <GuideNoteMarker marker={marker} />
-            <div className="flex min-w-0 flex-col gap-0.5">
+            <ProseQuoteSource label="guide" className="flex min-w-0 flex-col gap-0.5">
               <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
                 <span className="font-medium text-foreground">{note.title}</span>
                 <span className="truncate font-mono text-2xs text-muted-foreground">
@@ -52,10 +53,10 @@ export function GuideNotes({
               </p>
               {note.body.trim() !== "" ? (
                 <div className="text-xs text-muted-foreground">
-                  <GuideProse text={note.body} />
+                  <GuideProse text={note.body} citeable={false} />
                 </div>
               ) : null}
-            </div>
+            </ProseQuoteSource>
           </li>
         ))}
       </ol>

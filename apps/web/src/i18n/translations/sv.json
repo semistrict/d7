@@ -11453,6 +11453,8 @@
   "dc51df37e4ab575c": "Avsluta granskningen",
   "ecf7a70f99c95a3a": ["Diffen kunde inte läsas in, så utdrag saknas: ", { "i": 1, "v": "v" }],
   "b30e4bab74bac872": "Ändringen har inga filer att visa.",
+  "d75ffbeddf0d80a6": ["Skriven av", " ", { "t": "span", "i": 1, "c": { "t": "bdi", "i": 2, "c": { "i": 3, "v": "v" } } }, " ", "med", " ", { "t": "span", "i": 4, "c": { "t": "bdi", "i": 5, "c": { "i": 6, "v": "v" } } }],
+  "6fe5c007beaa090a": ["Skriven med", " ", { "t": "span", "i": 1, "c": { "t": "bdi", "i": 2, "c": { "i": 3, "v": "v" } } }],
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",

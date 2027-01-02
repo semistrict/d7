@@ -101,10 +101,8 @@ import { RelativeTime } from "~/components/RelativeTime";
 import { useUiStateStore } from "~/uiStateStore";
 
 import { BackgroundThreadContext } from "../chat/backgroundThread";
-import {
-  ProseSelectionToolbar,
-  type RightPanelSelectionQuoteActions,
-} from "../chat/ProseSelectionToolbar";
+import type { RightPanelSelectionQuoteActions } from "../chat/ProseSelectionToolbar";
+import { CiteableProseRegion, ProseSelectionActionsContext } from "../chat/ProseSelectionScope";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -515,6 +513,8 @@ export function PullRequestDetailPanel({
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const [openReviewRequest, setOpenReviewRequest] = useState(0);
   const [tabContentElement, setTabContentElement] = useState<HTMLDivElement | null>(null);
+  const inheritedSelectionQuoteActions = use(ProseSelectionActionsContext);
+  const pendingStandaloneQuoteRef = useRef<ReviewCommentContext | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   // The panel's own window: a thread pop-out's panel must not take the main window's keys.
   const view = useOwnerWindow();
@@ -1477,6 +1477,39 @@ export function PullRequestDetailPanel({
       options,
     );
   };
+
+  const openStandaloneQuote = (quote: ReviewCommentContext, request = "") => {
+    if (!detail) return false;
+    addSelectionToAgent({ comment: quote, request }, { keepGuide: tab === "guide" });
+    return true;
+  };
+  const standaloneSelectionQuoteActions: RightPanelSelectionQuoteActions | undefined =
+    detail === null
+      ? undefined
+      : {
+          cite: (quote) => {
+            pendingStandaloneQuoteRef.current = quote;
+            return true;
+          },
+          updateComment: (quote) => {
+            if (pendingStandaloneQuoteRef.current?.id === quote.id) {
+              pendingStandaloneQuoteRef.current = quote;
+            }
+          },
+          onCommitCite: (quote) => {
+            if (pendingStandaloneQuoteRef.current?.id !== quote.id) return;
+            pendingStandaloneQuoteRef.current = null;
+            openStandaloneQuote(quote, quote.text);
+          },
+          remove: (quoteId) => {
+            if (pendingStandaloneQuoteRef.current?.id === quoteId) {
+              pendingStandaloneQuoteRef.current = null;
+            }
+          },
+          askInSideChat: (quote) => openStandaloneQuote(quote),
+        };
+  const effectiveSelectionQuoteActions =
+    selectionQuoteActions ?? inheritedSelectionQuoteActions ?? standaloneSelectionQuoteActions;
 
   /**
    * Brings a remark into the composer beside this panel, with the pull request it belongs to,
@@ -2441,163 +2474,12 @@ export function PullRequestDetailPanel({
               : {})}
           />
         ) : detail ? (
-          <PullRequestMarkdownContext value={markdownContext}>
-            {mountedTabs.has("artifacts") && artifactsUrl && !backgroundThread ? (
-              <Suspense
-                fallback={tab === "artifacts" && <DiffPanelLoadingState label={gt`Loading…`} />}
-              >
-                <PullRequestArtifactsTab
-                  key={`${tabScopeKey}:${shownHeadSha}`}
-                  active={tab === "artifacts"}
-                  refreshRef={refreshArtifacts}
-                  environmentId={environmentId}
-                  reference={reference}
-                  headSha={shownHeadSha}
-                  cwd={detail.workspaceRoot}
-                  host={{ url: artifactsUrl, openLabel: openOnHostText, threadRef }}
-                />
-              </Suspense>
-            ) : null}
-            {mountedTabs.has("summary") ? (
-              <div className={cn("absolute inset-0", tab !== "summary" && "invisible")}>
-                <PullRequestSummaryTab
-                  scrollerRef={scrollerRefs.summary}
-                  revealUrl={tab === "summary" ? revealUrl : undefined}
-                  onRevealSettled={settleRevealStable}
-                  environmentId={environmentId}
-                  threadRef={threadRef}
-                  reference={reference}
-                  detail={detail}
-                  observedAt={observedAt}
-                  activityPending={activityPending}
-                  checksStale={checksStale}
-                  activityError={activityError}
-                  pendingFinding={handoff}
-                  fixFindingLabel={handoffLabels.fixFinding}
-                  fixCheckLabel={handoffLabels.fixCheck}
-                  {...(canFixFindings ? { onFixFinding: startFixFindingStable } : {})}
-                  {...(attachTarget === null ? {} : { onAddToChat: addCommentToChatStable })}
-                  {...(codeTabAvailable ? { onOpenFile: openFileInCodeStable } : {})}
-                  onRefresh={refreshDetail}
-                  onRefreshChecks={refreshFromHostStable}
-                />
-              </div>
-            ) : null}
-            {mountedTabs.has("guide") ? (
-              <div
-                className={cn("absolute inset-0", tab !== "guide" && "invisible")}
-                // Read by the guide run notifier, which stays quiet for a guide on screen.
-                data-guide-shown={tab === "guide" ? guideKey : undefined}
-              >
-                <PullRequestGuideTab
-                  key={guideKey}
-                  environmentId={environmentId}
-                  reference={reference}
-                  active={tab === "guide"}
-                  getShortcutContext={getShortcutContext}
-                  writer={guideWriter}
-                  workspaceRoot={detail.workspaceRoot}
-                  canComment={
-                    detail.capabilities.review.inlineComment && detail.viewerPermissions.comment
-                  }
-                  rangeComments={detail.capabilities.review.rangeComment === true}
-                  completionScope={pullRequestCompletionScope(detail, environmentId, reference)}
-                  onAskAboutLines={(comment, request) =>
-                    addSelectionToAgent({ comment, request }, { keepGuide: true })
-                  }
-                  onAskAboutStop={askAboutGuideStop}
-                  onFinishReview={
-                    detail.capabilities.review.verdicts.some((verdict) =>
-                      detail.viewerPermissions.verdicts.includes(verdict),
-                    )
-                      ? () => setOpenReviewRequest((count) => count + 1)
-                      : null
-                  }
-                  onOpenFile={openFileInCode}
-                  onTourShown={onGuideShown}
-                />
-              </div>
-            ) : null}
-            {mountedTabs.has("timeline") ? (
-              <div className={cn("absolute inset-0", tab !== "timeline" && "invisible")}>
-                {activityPending ? (
-                  <div tabIndex={-1} data-workspace-focus-default className="h-full outline-none">
-                    <PullRequestTimelineGhost />
-                  </div>
-                ) : activityError ? (
-                  <PullRequestActivityUnavailableState
-                    error={activityError}
-                    term={changeRequestTermKind(terminology)}
-                    onRetry={activityQuery.refresh}
-                  />
-                ) : (
-                  <PullRequestTimelineTab
-                    scrollerRef={scrollerRefs.timeline}
-                    revealUrl={tab === "timeline" ? revealUrl : undefined}
-                    onRevealSettled={settleRevealStable}
-                    detail={detail}
-                    environmentId={environmentId}
-                    threadRef={threadRef}
-                    reference={reference}
-                    order={timelineOrder}
-                    onOpenCommit={openCommitStable}
-                    {...(attachTarget === null ? {} : { onAddToChat: addCommentToChatStable })}
-                    onRefresh={refreshDetail}
-                  />
-                )}
-              </div>
-            ) : null}
-            {mountedTabs.has("code") ? (
-              <div className={cn("absolute inset-0", tab !== "code" && "invisible")}>
-                <Suspense
-                  fallback={
-                    // Loading placeholders hold panel focus until the tab's scroller replaces them.
-                    <div tabIndex={-1} data-workspace-focus-default className="h-full outline-none">
-                      <DiffPanelLoadingState
-                        label={gt`Loading ${select(
-                          { term: changeRequestTermKind(terminology) },
-                          {
-                            mr: "merge request",
-                            cr: "change request",
-                            other: "pull request",
-                          },
-                        )} diff...`}
-                      />
-                    </div>
-                  }
-                >
-                  <PullRequestCodeTab
-                    scrollerRef={scrollerRefs.code}
-                    onAddToAgentSelection={addSelectionToAgentStable}
-                    environmentId={environmentId}
-                    threadRef={threadRef}
-                    reference={reference}
-                    detail={detail}
-                    selectedCommitOid={selectedCodeCommitOid}
-                    onSelectedCommitChange={selectCodeCommitStable}
-                    pendingFinding={handoff}
-                    fixFindingLabel={handoffLabels.fixFinding}
-                    {...(canFixFindings ? { onFixFinding: startFixFindingStable } : {})}
-                    {...(attachTarget === null ? {} : { onAddToChat: addCommentToChatStable })}
-                    onRefresh={refreshDetail}
-                    refreshToken={refreshToken}
-                    backgroundRefreshToken={turnRefresh ?? 0}
-                    revealRequest={codeRevealRequest}
-                    revealUrl={tab === "code" ? revealUrl : undefined}
-                    onRevealSettled={settleRevealStable}
-                  />
-                </Suspense>
-              </div>
-            ) : null}
-          </PullRequestMarkdownContext>
-        ) : null}
-        {detail && selectionQuoteActions ? (
-          <ProseSelectionToolbar
+          <CiteableProseRegion
             viewport={tabContentElement}
             environmentId={environmentId}
             projectId={reference.projectId}
             getShortcutContext={getShortcutContext}
-            actions={selectionQuoteActions}
+            actions={effectiveSelectionQuoteActions}
             buildQuote={({ text, sourceLabel }) =>
               reviewCommentFromRecord(
                 pullRequestTextQuoteContext({
@@ -2609,7 +2491,161 @@ export function PullRequestDetailPanel({
                 }),
               )
             }
-          />
+          >
+            <PullRequestMarkdownContext value={markdownContext}>
+              {mountedTabs.has("artifacts") && artifactsUrl && !backgroundThread ? (
+                <Suspense
+                  fallback={tab === "artifacts" && <DiffPanelLoadingState label={gt`Loading…`} />}
+                >
+                  <PullRequestArtifactsTab
+                    key={`${tabScopeKey}:${shownHeadSha}`}
+                    active={tab === "artifacts"}
+                    refreshRef={refreshArtifacts}
+                    environmentId={environmentId}
+                    reference={reference}
+                    headSha={shownHeadSha}
+                    cwd={detail.workspaceRoot}
+                    host={{ url: artifactsUrl, openLabel: openOnHostText, threadRef }}
+                  />
+                </Suspense>
+              ) : null}
+              {mountedTabs.has("summary") ? (
+                <div className={cn("absolute inset-0", tab !== "summary" && "invisible")}>
+                  <PullRequestSummaryTab
+                    scrollerRef={scrollerRefs.summary}
+                    revealUrl={tab === "summary" ? revealUrl : undefined}
+                    onRevealSettled={settleRevealStable}
+                    environmentId={environmentId}
+                    threadRef={threadRef}
+                    reference={reference}
+                    detail={detail}
+                    observedAt={observedAt}
+                    activityPending={activityPending}
+                    checksStale={checksStale}
+                    activityError={activityError}
+                    pendingFinding={handoff}
+                    fixFindingLabel={handoffLabels.fixFinding}
+                    fixCheckLabel={handoffLabels.fixCheck}
+                    {...(canFixFindings ? { onFixFinding: startFixFindingStable } : {})}
+                    {...(attachTarget === null ? {} : { onAddToChat: addCommentToChatStable })}
+                    {...(codeTabAvailable ? { onOpenFile: openFileInCodeStable } : {})}
+                    onRefresh={refreshDetail}
+                    onRefreshChecks={refreshFromHostStable}
+                  />
+                </div>
+              ) : null}
+              {mountedTabs.has("guide") ? (
+                <div
+                  className={cn("absolute inset-0", tab !== "guide" && "invisible")}
+                  // Read by the guide run notifier, which stays quiet for a guide on screen.
+                  data-guide-shown={tab === "guide" ? guideKey : undefined}
+                >
+                  <PullRequestGuideTab
+                    key={guideKey}
+                    environmentId={environmentId}
+                    reference={reference}
+                    active={tab === "guide"}
+                    getShortcutContext={getShortcutContext}
+                    writer={guideWriter}
+                    workspaceRoot={detail.workspaceRoot}
+                    canComment={
+                      detail.capabilities.review.inlineComment && detail.viewerPermissions.comment
+                    }
+                    rangeComments={detail.capabilities.review.rangeComment === true}
+                    completionScope={pullRequestCompletionScope(detail, environmentId, reference)}
+                    onAskAboutLines={(comment, request) =>
+                      addSelectionToAgent({ comment, request }, { keepGuide: true })
+                    }
+                    onAskAboutStop={askAboutGuideStop}
+                    onFinishReview={
+                      detail.capabilities.review.verdicts.some((verdict) =>
+                        detail.viewerPermissions.verdicts.includes(verdict),
+                      )
+                        ? () => setOpenReviewRequest((count) => count + 1)
+                        : null
+                    }
+                    onOpenFile={openFileInCode}
+                    onTourShown={onGuideShown}
+                  />
+                </div>
+              ) : null}
+              {mountedTabs.has("timeline") ? (
+                <div className={cn("absolute inset-0", tab !== "timeline" && "invisible")}>
+                  {activityPending ? (
+                    <div tabIndex={-1} data-workspace-focus-default className="h-full outline-none">
+                      <PullRequestTimelineGhost />
+                    </div>
+                  ) : activityError ? (
+                    <PullRequestActivityUnavailableState
+                      error={activityError}
+                      term={changeRequestTermKind(terminology)}
+                      onRetry={activityQuery.refresh}
+                    />
+                  ) : (
+                    <PullRequestTimelineTab
+                      scrollerRef={scrollerRefs.timeline}
+                      revealUrl={tab === "timeline" ? revealUrl : undefined}
+                      onRevealSettled={settleRevealStable}
+                      detail={detail}
+                      environmentId={environmentId}
+                      threadRef={threadRef}
+                      reference={reference}
+                      order={timelineOrder}
+                      onOpenCommit={openCommitStable}
+                      {...(attachTarget === null ? {} : { onAddToChat: addCommentToChatStable })}
+                      onRefresh={refreshDetail}
+                    />
+                  )}
+                </div>
+              ) : null}
+              {mountedTabs.has("code") ? (
+                <div className={cn("absolute inset-0", tab !== "code" && "invisible")}>
+                  <Suspense
+                    fallback={
+                      // Loading placeholders hold panel focus until the tab's scroller replaces them.
+                      <div
+                        tabIndex={-1}
+                        data-workspace-focus-default
+                        className="h-full outline-none"
+                      >
+                        <DiffPanelLoadingState
+                          label={gt`Loading ${select(
+                            { term: changeRequestTermKind(terminology) },
+                            {
+                              mr: "merge request",
+                              cr: "change request",
+                              other: "pull request",
+                            },
+                          )} diff...`}
+                        />
+                      </div>
+                    }
+                  >
+                    <PullRequestCodeTab
+                      scrollerRef={scrollerRefs.code}
+                      onAddToAgentSelection={addSelectionToAgentStable}
+                      environmentId={environmentId}
+                      threadRef={threadRef}
+                      reference={reference}
+                      detail={detail}
+                      selectedCommitOid={selectedCodeCommitOid}
+                      onSelectedCommitChange={selectCodeCommitStable}
+                      pendingFinding={handoff}
+                      fixFindingLabel={handoffLabels.fixFinding}
+                      {...(canFixFindings ? { onFixFinding: startFixFindingStable } : {})}
+                      {...(attachTarget === null ? {} : { onAddToChat: addCommentToChatStable })}
+                      onRefresh={refreshDetail}
+                      refreshToken={refreshToken}
+                      backgroundRefreshToken={turnRefresh ?? 0}
+                      revealRequest={codeRevealRequest}
+                      revealUrl={tab === "code" ? revealUrl : undefined}
+                      onRevealSettled={settleRevealStable}
+                    />
+                  </Suspense>
+                </div>
+              ) : null}
+            </PullRequestMarkdownContext>
+          </CiteableProseRegion>
         ) : null}
       </div>
 

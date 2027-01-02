@@ -8462,6 +8462,8 @@
   "f747f15315fb3022": "Créer un jeton d’API",
   "f74bda2f439dc17e": ["L’accès de cet appareil à ", ["host"], " a été révoqué. Appairez-le à nouveau avec un nouveau lien d’appairage depuis ", ["host"], "."],
   "f75fe39cf2fda5b5": [["count", "plural", { "one": ["sur ", ["count"], " fichier"], "other": ["sur ", ["count"], " fichiers"] }]],
+  "80364c4babf540dd": ["Rédigé par ", ["author"], " avec ", ["agent"]],
+  "0c64eafb2adc3dad": ["Rédigé avec ", ["agent"]],
   "f77fafdba4d1a4d0": [["label"], " a refusé la lecture"],
   "f7824e97228dad3e": "Réinitialisation imminente",
   "f7847c0b477ec483": ["Voir le diff de ", ["path"], ", ", ["additions", "plural", { "=1": [["additions"], " ajout"], "other": [["additions"], " ajouts"] }], ", ", ["deletions", "plural", { "=1": [["deletions"], " suppression"], "other": [["deletions"], " suppressions"] }], ", consulté"],

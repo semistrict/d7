@@ -13,10 +13,12 @@ export const GuideProseContext = createContext<{
 export function GuideProse({
   text,
   plain = false,
+  citeable = true,
   className,
 }: {
   text: string;
   plain?: boolean;
+  citeable?: boolean;
   className?: string;
 }) {
   const context = useContext(GuideProseContext);
@@ -28,6 +30,7 @@ export function GuideProse({
       environmentId={context.environmentId}
       lineBreaks={false}
       quoteSourceLabel="guide"
+      citeable={citeable}
       className={cn("space-y-0 [&_.chat-markdown]:text-inherit", className)}
     />
   );

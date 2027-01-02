@@ -41,7 +41,9 @@ import {
   useCloudReviewDetail,
   useSupportsServerCloudReviews,
 } from "../../hooks/useThreadCloudReviews";
+import { proseTextQuoteContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { RichText } from "../RichText";
+import { CiteableProseRegion } from "./ProseSelectionScope";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { WorkstreamItemContextChip } from "../cloud/multiplayer/WorkstreamContextChip";
 import {
@@ -50,7 +52,8 @@ import {
   submitCloudReview,
   triageCloudReview,
 } from "../cloud/multiplayer/multiplayerApi";
-import { cn } from "../../lib/utils";
+import { reviewCommentFromRecord } from "../../lib/composerContextRecords";
+import { cn, randomUUID } from "../../lib/utils";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -629,7 +632,23 @@ export function CloudReviewDetailDialog({
         </DialogHeader>
 
         <DialogPanel>
-          <div className="flex flex-col gap-3">
+          <CiteableProseRegion
+            environmentId={environmentId}
+            className="flex flex-col gap-3"
+            buildQuote={({ text, sourceLabel }) =>
+              reviewCommentFromRecord(
+                proseTextQuoteContext({
+                  id: `cloud-review-quote:${activeReview.id}:${randomUUID()}`,
+                  sectionId: `cloud-review:${activeReview.id}`,
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- context record sent to the agent
+                  title: `Review #${activeReview.number}`,
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- context record sent to the agent
+                  sourceLabel: sourceLabel || "Review",
+                  quote: text,
+                }),
+              )
+            }
+          >
             {activeReview.summary ? (
               <RichText
                 text={activeReview.summary}
@@ -894,7 +913,7 @@ export function CloudReviewDetailDialog({
                 ) : null}
               </div>
             ) : null}
-          </div>
+          </CiteableProseRegion>
         </DialogPanel>
 
         <DialogFooter>

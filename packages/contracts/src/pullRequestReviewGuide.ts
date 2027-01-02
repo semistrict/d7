@@ -45,10 +45,36 @@ export const PullRequestReviewGuideStop = Schema.Struct({
 });
 export type PullRequestReviewGuideStop = typeof PullRequestReviewGuideStop.Type;
 
+export const PullRequestReviewGuideCreator = Schema.Struct({
+  userId: Schema.optionalKey(TrimmedNonEmptyString),
+  displayName: TrimmedNonEmptyString,
+  login: Schema.optionalKey(TrimmedNonEmptyString),
+  avatarUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type PullRequestReviewGuideCreator = typeof PullRequestReviewGuideCreator.Type;
+
+export const PullRequestReviewGuideAgentOptionValue = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.Boolean,
+  Schema.Null,
+]);
+
+export const PullRequestReviewGuideAgent = Schema.Struct({
+  provider: Schema.optionalKey(TrimmedNonEmptyString),
+  providerLabel: Schema.optionalKey(TrimmedNonEmptyString),
+  model: TrimmedNonEmptyString,
+  modelLabel: Schema.optionalKey(TrimmedNonEmptyString),
+  options: Schema.optionalKey(Schema.Record(Schema.String, PullRequestReviewGuideAgentOptionValue)),
+});
+export type PullRequestReviewGuideAgent = typeof PullRequestReviewGuideAgent.Type;
+
 export const PullRequestReviewGuide = Schema.Struct({
   headSha: TrimmedNonEmptyString,
   generatedAt: IsoDateTime,
   modelSelection: ModelSelection,
+  createdBy: Schema.optionalKey(PullRequestReviewGuideCreator),
+  agent: Schema.optionalKey(PullRequestReviewGuideAgent),
   stops: Schema.Array(PullRequestReviewGuideStop),
 });
 export type PullRequestReviewGuide = typeof PullRequestReviewGuide.Type;

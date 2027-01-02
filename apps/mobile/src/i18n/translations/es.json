@@ -8433,6 +8433,8 @@
   "f747f15315fb3022": "Crear un token de API",
   "f74bda2f439dc17e": ["El acceso de este dispositivo a ", ["host"], " fue revocado. Emparéjalo de nuevo con un enlace de emparejamiento nuevo de ", ["host"], "."],
   "f75fe39cf2fda5b5": [["count", "plural", { "one": ["por ", ["count"], " archivo"], "other": ["por ", ["count"], " archivos"] }]],
+  "80364c4babf540dd": ["Escrito por ", ["author"], " con ", ["agent"]],
+  "0c64eafb2adc3dad": ["Escrito con ", ["agent"]],
   "f77fafdba4d1a4d0": [["label"], " rechazó la lectura"],
   "f7824e97228dad3e": "Se restablece en un momento",
   "f7847c0b477ec483": ["Ver diff de ", ["path"], ", ", ["additions", "plural", { "one": [["additions"], " adición"], "other": [["additions"], " adiciones"] }], ", ", ["deletions", "plural", { "one": [["deletions"], " eliminación"], "other": [["deletions"], " eliminaciones"] }], ", visto"],

@@ -27,10 +27,16 @@ import type {
   CloudReviewState,
   CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
+import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type { WorkstreamWatchHoldSync } from "@t3tools/contracts/dockyardProtocol";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { foldSearchText } from "@t3tools/shared/path";
+import {
+  CloudReviewGuides,
+  type CloudReviewGuideActor,
+  type CloudReviewGuideKey,
+} from "../guides/cloudReviewGuides.ts";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
 import {
@@ -1087,6 +1093,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   private readonly projects: CloudProjects;
   private readonly memories: CloudMemories;
   private readonly reviews: CloudReviews;
+  private readonly reviewGuides: CloudReviewGuides;
   private readonly threadReports: ThreadReports;
   private readonly liveSockets = new Map<WebSocket, LivePeerSocket>();
   private readonly afterCommit = new AfterCommit();
@@ -1102,6 +1109,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.projects = new CloudProjects(ctx.storage.sql, this.workstreams);
     this.memories = new CloudMemories(ctx.storage.sql, this.workstreams);
     this.reviews = new CloudReviews(ctx.storage.sql, this.workstreams);
+    this.reviewGuides = new CloudReviewGuides(ctx.storage.sql, this.workstreams);
     this.threadReports = new ThreadReports(ctx.storage.sql);
     this.watches = new WorkstreamWatches(ctx.storage.sql, this.workstreams, {
       active: (owner) => {
@@ -13237,6 +13245,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       );
     };
     this.inBackground(deliver);
+  }
+
+  async getCloudReviewGuide(key: CloudReviewGuideKey): Promise<PullRequestReviewGuide | null> {
+    return this.reviewGuides.getSync(key);
+  }
+
+  async putCloudReviewGuide(
+    input: CloudReviewGuideKey & { readonly guide: unknown },
+    actor: CloudReviewGuideActor,
+  ): Promise<PullRequestReviewGuide> {
+    return this.reviewGuides.put(input, actor);
   }
 
   async listCloudReviews(

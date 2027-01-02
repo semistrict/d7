@@ -1,6 +1,6 @@
 import { Button } from "../../../components/ui/Button";
 import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
-import { stopFilePaths } from "@t3tools/client-runtime/review-guide-tour";
+import { formatReviewGuideAgent, stopFilePaths } from "@t3tools/client-runtime/review-guide-tour";
 import { useGT, plural, part } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -22,9 +22,11 @@ export function GuideOutline({
   const gt = useGT();
   const { appearance, setCodeWordBreak } = useAppearancePreferences();
   const files = new Set(guide.stops.flatMap(stopFilePaths));
+  const agentLabel = formatReviewGuideAgent(guide);
+  const creatorName = guide.createdBy?.displayName;
   return (
     <View>
-      <View className="mb-5 flex-row items-center justify-between">
+      <View className="mb-2 flex-row items-center justify-between">
         <View className="flex-row items-baseline gap-2">
           <Text className="text-base font-t3-semibold">
             {gt`${plural(
@@ -73,6 +75,11 @@ export function GuideOutline({
           </Pressable>
         </Menu>
       </View>
+      <Text className="mb-5 text-xs text-foreground-muted">
+        {creatorName
+          ? gt`Written by ${{ author: creatorName }} with ${{ agent: agentLabel }}`
+          : gt`Written with ${{ agent: agentLabel }}`}
+      </Text>
       {guide.stops[0]?.summary ? (
         <View className="mb-6">
           <PullRequestMarkdown lineBreaks={false} markdown={guide.stops[0].summary} />

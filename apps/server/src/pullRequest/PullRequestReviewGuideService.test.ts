@@ -6,6 +6,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
@@ -21,6 +22,7 @@ import type {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 
+import * as CloudReviewGuides from "../cloud/CloudReviewGuides.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
@@ -186,6 +188,7 @@ const makeService = (input: {
   readonly locator?: RepositoryIdentity["locator"];
   readonly worktreesDirectory?: string;
   readonly gitDriver?: GitVcsDriver.GitVcsDriver["Service"];
+  readonly cloudGuides?: CloudReviewGuides.CloudReviewGuides["Service"];
 }) =>
   Effect.gen(function* () {
     const prHarness = yield* makePullRequestServiceHarness({
@@ -254,10 +257,18 @@ const makeService = (input: {
       ),
       Layer.provide(ServerConfig.layerTest(input.root, { prefix: "t3-review-guide-config-" })),
     );
+    const withCloudLayer =
+      input.cloudGuides === undefined
+        ? baseLayer
+        : baseLayer.pipe(
+            Layer.provide(Layer.succeed(CloudReviewGuides.CloudReviewGuides, input.cloudGuides)),
+          );
     const context = yield* Layer.build(
       input.gitDriver === undefined
-        ? baseLayer
-        : baseLayer.pipe(Layer.provide(Layer.succeed(GitVcsDriver.GitVcsDriver, input.gitDriver))),
+        ? withCloudLayer
+        : withCloudLayer.pipe(
+            Layer.provide(Layer.succeed(GitVcsDriver.GitVcsDriver, input.gitDriver)),
+          ),
     );
     return Context.get(context, PullRequestReviewGuideService.PullRequestReviewGuideService);
   });
@@ -613,6 +624,72 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       const result = yield* runs.settled(service, reference);
       assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
       assert.strictEqual(result.guide?.headSha, repositories.headSha);
+    }),
+  );
+
+  it.effect("stores and reads review guides through D7 Cloud with creator and agent metadata", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const stored = yield* Deferred.make<void>();
+      let cloudStored:
+        | import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide
+        | null = null;
+      const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
+        isLinked: Effect.succeed(true),
+        get: () => Effect.succeed(Option.fromNullishOr(cloudStored)),
+        put: (_key, guide) =>
+          Effect.sync(() => {
+            cloudStored = {
+              ...guide,
+              createdBy: {
+                userId: "u_alice",
+                displayName: "Alice",
+                login: "alice",
+                avatarUrl: "https://avatars.example/alice.png",
+              },
+            };
+            return cloudStored;
+          }),
+      };
+      const service = yield* makeService({
+        ...repositories,
+        stored,
+        cloudGuides,
+        generate: () =>
+          Effect.succeed({
+            stops: [
+              {
+                title: "Shared stop",
+                summary: "Stored in cloud.",
+                attention: null,
+                excerpts: [
+                  {
+                    path: "feature.txt",
+                    side: "new",
+                    startMatch: "line 1",
+                    endMatch: "line 2",
+                    caption: "",
+                  },
+                ],
+                files: [],
+                notes: [],
+                questions: [],
+              },
+            ],
+          }),
+      });
+      const runs = yield* watchRuns;
+      yield* runs.generate(service, reference);
+      const result = yield* runs.settled(service, reference);
+      assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+      assert.deepStrictEqual(result.guide?.createdBy, {
+        userId: "u_alice",
+        displayName: "Alice",
+        login: "alice",
+        avatarUrl: "https://avatars.example/alice.png",
+      });
+      assert.isDefined(result.guide?.agent?.model);
+      assert.isNotNull(cloudStored);
     }),
   );
 
