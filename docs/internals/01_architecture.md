@@ -30,3 +30,15 @@ Reject unsupported conversation rollback before touching files. Only the server 
 
 Isolate potentially blocking native calls in workers or children with deadlines.
 Load native modules dynamically in Electron main. Only launch-critical work belongs before the first window.
+
+## Files of cloud threads
+
+A cloud machine has one Linux machine, the root, with every project checked out. A thread with a
+worktree has [a Linux machine of its own](../../apps/cloud/src/lib/cloud-thread-workspaces.ts), whose
+disk is a fork of the root's. Its `worktreePath` tells which machine a path is in, so clients need to
+know nothing of this. Threads without one, such as those of a project without a repository, share the root.
+
+- A fork reads what it did not change from the root's disk. Never destroy the root before its forks.
+- The disk may be forked at any moment, so scripts that run in a fork must expect git's stale locks.
+- Only a checkout at its recorded `head` counts as free of work. Clear it before changing the checkout.
+- A running kernel keeps its Durable Object awake. Machines stop when nobody uses them and nothing runs.
