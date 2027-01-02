@@ -281,8 +281,6 @@ function plain(value: unknown, field = ""): unknown {
  * run here: Workers RPC gives the code a stub of each, and copies the fields beside them.
  */
 export function remoteApi(call: Call): Readonly<Record<string, Readonly<Record<string, Remote>>>> {
-  let lookups = 0;
-
   const remote =
     (label: string, method: Method, selfOf: () => Promise<Fields> | Fields = () => ({})): Remote =>
     async (...given) => {
@@ -298,11 +296,8 @@ export function remoteApi(call: Call): Readonly<Record<string, Readonly<Record<s
         return withMethods(await call(action, { ...input, ...(await selfOf()) }));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        throw Object.assign(
-          new Error(`${label}: ${message}`),
-          // Methods called on what a get() returns fail with its error, so the harness can tell.
-          label.endsWith(".get") ? { lookup: ++lookups } : {},
-        );
+        // oxlint-disable-next-line eslint/preserve-caught-error -- this goes to the agent's code, which may only see the message
+        throw new Error(`${label}: ${message}`);
       }
     };
 

@@ -144,11 +144,13 @@ function changeCategory(change: WatchChange): WorkstreamWatchEventCategory {
   return "items";
 }
 
-/** What can be read of a workstream by itself. */
-type WorkstreamPart = "items" | "threads";
-const WORKSTREAM_PARTS: ReadonlyArray<WorkstreamPart> = ["items", "threads"];
-const partOf = (change: WatchChange): WorkstreamPart =>
-  changeCategory(change) === "items" ? "items" : "threads";
+/** What can be read of a workstream by itself, and what belongs to neither, such as its goal. */
+type WorkstreamPart = "items" | "threads" | "workstream";
+const WORKSTREAM_PARTS: ReadonlyArray<WorkstreamPart> = ["items", "threads", "workstream"];
+function partOf(change: WatchChange): WorkstreamPart {
+  if (change.eventType?.startsWith("workstream.")) return "workstream";
+  return changeCategory(change) === "items" ? "items" : "threads";
+}
 
 function matchesFilter(row: Row, change: WatchChange): boolean {
   const filterThreads = filterThreadsOf(row);
@@ -732,7 +734,7 @@ export class WorkstreamWatches {
     workstream: string,
     who: Watcher,
     upToSeq: number,
-    options?: { readonly includeUnlinksAndLaunches?: boolean; readonly of?: WorkstreamPart },
+    options?: { readonly includeUnlinksAndLaunches?: boolean; readonly of?: "items" | "threads" },
   ): Promise<void> {
     if (!Number.isFinite(upToSeq) || upToSeq <= 0) return;
     const parts = options?.of === undefined ? WORKSTREAM_PARTS : [options.of];

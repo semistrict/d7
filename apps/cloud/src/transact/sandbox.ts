@@ -44,7 +44,10 @@ const show = (value) => {
   try { return json(value) ?? String(value); } catch { return String(value); }
 };
 
-/** Rejections no code has handled, also of a helper that was called but never awaited. */
+/**
+ * Rejections no code has handled, also of a helper that was called but never awaited. Each call of
+ * a chain rejects by itself, and code can handle only the last.
+ */
 const unhandled = new Map();
 addEventListener("unhandledrejection", (event) => {
   event.preventDefault();
@@ -52,13 +55,11 @@ addEventListener("unhandledrejection", (event) => {
 });
 addEventListener("rejectionhandled", (event) => { unhandled.delete(event.promise); });
 
-/**
- * In d7.tasks.get(id).complete() both calls fail when there is no such task, and code can only
- * handle the second. So a get() counts when the call made on its result failed unhandled too.
- */
-const counts = (failure, _, failures) =>
-  failure?.lookup === undefined ||
-  failures.filter((other) => other?.lookup === failure.lookup).length > 1;
+const failed = (error, advice = "") => {
+  const line = /script\\.js:(\\d+)/.exec(error?.stack ?? "")?.[1];
+  const message = show(error).replace(/\\.$/, "") + (line ? " (line " + line + ")" : "");
+  return { ok: false, error: message + "." + advice };
+};
 
 export default class extends WorkerEntrypoint {
   verify() {
@@ -80,15 +81,16 @@ export default class extends WorkerEntrypoint {
         calls = await settled();
         await new Promise((resume) => { setTimeout(resume); });
       } while (calls !== before);
-      const failed = [...unhandled.values()].filter(counts);
-      if (failed.length > 0) throw failed[0];
+      if (unhandled.size > 0) {
+        const [error] = unhandled.values();
+        return failed(error, " The code did not handle this. To go on after a refusal, await the call by itself, not in a chain.");
+      }
       if (value === undefined && calls === 0) {
         throw new Error("The code called nothing and returned nothing. Write one function: async (d7) => { ... }");
       }
       return { ok: true, result: json(value), logs: logs.join("\\n") || undefined };
     } catch (error) {
-      const line = /script\\.js:(\\d+)/.exec(error?.stack ?? "")?.[1];
-      return { ok: false, error: line ? show(error).replace(/\\.$/, "") + " (line " + line + ")" : show(error) };
+      return failed(error);
     }
   }
 }`;

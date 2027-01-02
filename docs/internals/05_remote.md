@@ -50,7 +50,9 @@ implementation here would have to agree with the Worker about every race.
   Workers RPC copies the fields, so code can filter a list, and sends a stub of each function. An object
   that is a stub itself would make code await every field. Nothing keeps the copied fields current:
   methods return what is new, and a workstream's items and threads are read by a call of their own.
-  Each of those two counts as seen by the thread's watch for its own news only.
+  Each of those two counts as seen by the thread's watch for its own news only. A merge, or a change
+  of the workstream's own fields, still wakes it: code also calls `get()` only to write, and an extra
+  wake is better than a lost one.
 - **Tests of agents' code need the real runtime.** Node cannot imitate Workers RPC, so
   [`workersRuntime.ts`](../../apps/cloud/src/testing/workersRuntime.ts) runs the Durable Object in
   workerd, for the evals too.
@@ -63,6 +65,9 @@ implementation here would have to agree with the Worker about every race.
   [`AfterCommit`](../../apps/cloud/src/durable-objects/afterCommit.ts).
 - **Each action is a savepoint.** Code may catch a refusal and go on, so a refused call leaves
   nothing behind. A failure the code did not handle undoes everything, also one it never awaited.
+  Workers RPC reports every call of a chain by itself, and code can only handle the last. So a refusal
+  handled at the end of a chain undoes everything too. Nothing tells it from a call never awaited, and
+  a guess would save half a change.
 - **The old `d7_*` names stay callable.** Machines that have not updated still list them, and voice
   sessions speak them, each as one action.
 - **The waiting thread is the authority on its holds.** A hold carries its own deadline and the words

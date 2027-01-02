@@ -209,6 +209,10 @@ describe("transactional code", () => {
     expect(await news(`await workstream.addItem({ kind: "note", title: "Mine" });`)).toBe(true);
     expect(await news("await workstream.threads();")).toBe(true);
     expect(await news("await workstream.items();")).toBe(false);
+    // Neither shows what changed in the workstream itself, such as its goal or a merge.
+    await org.updateWorkstream(id, { goal: "Ship it" });
+    expect(await news("await workstream.items(); await workstream.threads();")).toBe(true);
+    expect(await news("await workstream.events();")).toBe(false);
   });
 
   it("takes from an object the id that is asked for", async () => {
@@ -319,9 +323,13 @@ describe("transactional code", () => {
       `${gone}; ${add}`,
       `[1].forEach(async () => { await ${gone}; }); ${add}`,
       `[1].forEach(async () => { ${add} ${add} await ${gone}; });`,
+      `[1].forEach(async () => { const task = await d7.tasks.get("wsi_none"); await task.delete(); }); ${add}`,
+      // Code can handle only the last call of a chain.
+      `await ${gone}.catch(() => {}); ${add}`,
     ]) {
       const reply = await run(`async (d7) => { ${floating} return "done"; }`);
       expect(reply.body.error, floating).toContain("d7.tasks.get: Workstream item not found");
+      expect(reply.body.error, floating).toContain("await the call by itself");
     }
     expect(await titles()).toEqual([]);
   });
@@ -335,17 +343,9 @@ describe("transactional code", () => {
       const early = add("");
       await add("Three");
       await early.catch(() => {});
-      // Both calls of this chain are refused, and code can only handle the last.
-      const chained = await d7.workstreams.get("ws_none").addItem({ kind: "task", title: "No" })
-        .catch((error) => error.message);
-      return [...results.map(({ status }) => status), chained];
+      return results.map(({ status }) => status);
     }`);
-    expect(reply.body.result).toEqual([
-      "fulfilled",
-      "rejected",
-      "fulfilled",
-      "d7.workstreams.get: Workstream not found.",
-    ]);
+    expect(reply.body.result).toEqual(["fulfilled", "rejected", "fulfilled"]);
     expect(await titles()).toEqual(["One", "Three", "Two"]);
   });
 
