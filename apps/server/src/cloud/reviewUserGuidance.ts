@@ -15,16 +15,23 @@ import {
 } from "@t3tools/shared/questionAnswers";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 
+import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { turnItemsSinceContextBoundary } from "../orchestration-v2/contextBoundary.ts";
-import { visibleConversationItems } from "../orchestration-v2/ContextHandoffService.ts";
+import {
+  attachedContext,
+  visibleConversationItems,
+} from "../orchestration-v2/ContextHandoffService.ts";
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as UserQuestions from "../questions/UserQuestions.ts";
 
 export const MAX_USER_GUIDANCE_BYTES = 32 * 1024;
 const MIN_ENTRY_BODY_BYTES = 512;
+const ATTACHED_EXCERPT_MAX_CHARS = 4_000;
 const MAX_FORK_DEPTH = 8;
+const APPROVAL_FEEDBACK_PREFIX = "approval-feedback:";
 
 const utf8Encoder = new TextEncoder();
 
@@ -119,6 +126,7 @@ function formatTruncationBanner(input: {
   readonly keptEntries: number;
   readonly omittedEntries: number;
   readonly clippedEntries: number;
+  readonly omittedExternalContent: boolean;
   readonly maxBytes: number;
 }): string {
   const limitLabel =
@@ -135,6 +143,9 @@ function formatTruncationBanner(input: {
     details.push(
       `${input.clippedEntries} included ${input.clippedEntries === 1 ? "entry was" : "entries were"} cut off`,
     );
+  }
+  if (input.omittedExternalContent) {
+    details.push("one or more large pasted text attachments were omitted");
   }
   return `NOTE: This user guidance summary was truncated to fit the ${limitLabel} limit (${details.join("; ")}). Do not assume omitted or cut-off text was unimportant. Use \`t3_thread_read\` on thread \`${input.threadId}\` (e.g. \`t3_thread_read({ threadId: "${input.threadId}", view: "messages" })\` or \`view: "activity"\` with \`itemId\`/\`textOffset\`) to read the full user guidance whenever needed.`;
 }
@@ -160,19 +171,37 @@ export function formatReviewUserGuidance(input: {
   readonly threadId: string;
   readonly entries: ReadonlyArray<ReviewUserGuidanceEntry>;
   readonly maxBytes?: number | undefined;
+  readonly omittedExternalContent?: boolean | undefined;
 }): ReviewUserGuidanceResult | undefined {
   const entries = input.entries.filter((entry) => entry.body.trim().length > 0);
   if (entries.length === 0) return undefined;
 
   const maxBytes = Math.max(256, input.maxBytes ?? MAX_USER_GUIDANCE_BYTES);
+  const omittedExternalContent = input.omittedExternalContent === true;
   const threadLine = `Thread: ${input.threadId}`;
 
   const fullBlocks = entries.map(
     (entry, index) => `${formatEntryHeader(index + 1, entry, input.threadId)}\n${entry.body}`,
   );
-  const fullSummary = `${threadLine}\n\n${fullBlocks.join("\n\n")}`;
-  if (utf8ByteLength(fullSummary) <= maxBytes) {
-    return { summary: fullSummary, truncated: false };
+  if (!omittedExternalContent) {
+    const fullSummary = `${threadLine}\n\n${fullBlocks.join("\n\n")}`;
+    if (utf8ByteLength(fullSummary) <= maxBytes) {
+      return { summary: fullSummary, truncated: false };
+    }
+  } else {
+    const banner = formatTruncationBanner({
+      threadId: input.threadId,
+      totalEntries: entries.length,
+      keptEntries: entries.length,
+      omittedEntries: 0,
+      clippedEntries: 0,
+      omittedExternalContent: true,
+      maxBytes,
+    });
+    const fullWithBanner = `${banner}\n\n${threadLine}\n\n${fullBlocks.join("\n\n")}`;
+    if (utf8ByteLength(fullWithBanner) <= maxBytes) {
+      return { summary: fullWithBanner, truncated: true };
+    }
   }
 
   // Reserve space for the worst-case banner and omission marker before choosing kept entries.
@@ -183,6 +212,7 @@ export function formatReviewUserGuidance(input: {
       keptEntries: entries.length,
       omittedEntries: entries.length,
       clippedEntries: entries.length,
+      omittedExternalContent,
       maxBytes,
     }),
   );
@@ -304,6 +334,7 @@ export function formatReviewUserGuidance(input: {
     keptEntries: kept.length,
     omittedEntries: omittedCount,
     clippedEntries: clippedCount,
+    omittedExternalContent,
     maxBytes,
   });
 
@@ -353,18 +384,17 @@ function isDirectUserGuidanceMessage(
   );
 }
 
-function formatAttachmentsLine(
-  attachments: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>["attachments"],
-): string | null {
-  if (attachments.length === 0) return null;
-  const names = attachments.map((attachment) => {
-    const isPasted =
-      attachment.type === "file" &&
-      "source" in attachment &&
-      attachment.source?._tag === "pasted-text";
-    return isPasted ? `${attachment.name} (pasted text)` : attachment.name;
-  });
-  return `[Attachments: ${names.join(", ")}]`;
+function isPastedTextAttachment(
+  attachment: Extract<
+    OrchestrationV2TurnItem,
+    { readonly type: "user_message" }
+  >["attachments"][number],
+): boolean {
+  return (
+    attachment.type === "file" &&
+    "source" in attachment &&
+    attachment.source?._tag === "pasted-text"
+  );
 }
 
 function formatApprovalFeedbackEntry(
@@ -466,21 +496,25 @@ function formatUserQuestionRecordEntry(record: UserQuestionRecord): ReviewUserGu
 
 interface ThreadGuidanceSegment {
   readonly threadId: ThreadId;
+  readonly boundary: number;
+  readonly postBoundaryRunIds: ReadonlySet<RunId>;
+  readonly forkCutoffMs: number | null;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
 }
 
 /**
  * Collects a length-limited (<= 32 KB) summary of all ways the user guided `threadId`:
- * direct user prompts and steers (including inherited fork history after the latest `/clear`),
- * answered `ask_user_question` / `user_input_request` prompts, accepted/dismissed/unreviewed
- * assumptions, and approval/plan feedback.
+ * direct prompts, steers, attached review comments/preview annotations, pasted text,
+ * answered questions, accepted/dismissed/unreviewed assumptions, and approval feedback.
  */
 export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectReviewUserGuidance")(
   function* (input: {
     readonly threadId: ThreadId;
     readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
     readonly userQuestions?: Option.Option<UserQuestions.UserQuestions["Service"]> | undefined;
+    readonly fileSystem?: Option.Option<FileSystem.FileSystem> | undefined;
+    readonly attachmentsDir?: string | undefined;
     readonly maxBytes?: number | undefined;
   }) {
     const segments: Array<ThreadGuidanceSegment> = [];
@@ -495,43 +529,76 @@ export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectRe
       visited.add(currentThreadId);
       const loaded: Pick<
         OrchestrationV2ThreadProjection,
-        "thread" | "runs" | "attempts" | "turnItems" | "runtimeRequests"
+        "thread" | "runs" | "attempts" | "nodes" | "turnItems" | "runtimeRequests"
       > | null = yield* input.orchestrator
-        .getThreadRecords(currentThreadId, ["runs", "attempts", "turnItems", "runtimeRequests"], {
-          ...(throughRunId === undefined ? {} : { throughRunId }),
-          supersededAttemptsOnly: true,
-          turnItemTypes: ["user_message", "user_input_request"],
-        })
+        .getThreadRecords(
+          currentThreadId,
+          ["runs", "attempts", "nodes", "turnItems", "runtimeRequests"],
+          {
+            ...(throughRunId === undefined ? {} : { throughRunId }),
+            supersededAttemptsOnly: true,
+            turnItemTypes: ["user_message", "user_input_request"],
+          },
+        )
         .pipe(Effect.orElseSucceed(() => null));
       if (loaded === null) break;
 
-      const { boundary, turnItems: boundedItems } = turnItemsSinceContextBoundary({
-        runs: loaded.runs,
-        turnItems: loaded.turnItems,
-      });
-      const visibleItems = visibleConversationItems(
-        { runs: loaded.runs, attempts: loaded.attempts },
-        boundedItems,
-      ).toSorted((left, right) => left.ordinal - right.ordinal);
+      const forkRun =
+        throughRunId === undefined ? undefined : loaded.runs.find((run) => run.id === throughRunId);
+      if (throughRunId !== undefined && forkRun === undefined) break;
 
-      const visibleRunIds = new Set(
-        loaded.runs
-          .filter((run) => run.status !== "rolled_back" && run.ordinal >= boundary)
-          .map((run) => run.id),
+      // Restrict parent segments to runs at or before the fork point so post-fork parent turns never leak in.
+      const eligibleRuns = loaded.runs.filter(
+        (run) =>
+          run.status !== "rolled_back" && (forkRun === undefined || run.ordinal <= forkRun.ordinal),
       );
-      const visibleNodes = new Set(
-        visibleItems.flatMap((item) =>
-          item.nodeId !== null && (item.runId === null || visibleRunIds.has(item.runId))
-            ? [item.nodeId]
-            : [],
-        ),
+      const eligibleRunIds = new Set(eligibleRuns.map((run) => run.id));
+      const eligibleTurnItems = loaded.turnItems.filter((item) =>
+        item.runId === null
+          ? forkRun === undefined ||
+            DateTime.toEpochMillis(item.updatedAt) <=
+              DateTime.toEpochMillis(
+                forkRun.completedAt ?? forkRun.startedAt ?? forkRun.requestedAt,
+              )
+          : eligibleRunIds.has(item.runId),
       );
+
+      const { boundary, turnItems: boundedItems } = turnItemsSinceContextBoundary({
+        runs: eligibleRuns,
+        turnItems: eligibleTurnItems,
+      });
+      const postBoundaryRunIds = new Set(
+        eligibleRuns.filter((run) => run.ordinal >= boundary).map((run) => run.id),
+      );
+      const visibleItems = visibleConversationItems(
+        { runs: eligibleRuns, attempts: loaded.attempts },
+        boundedItems,
+      )
+        .filter((item) =>
+          item.runId === null ? boundary === 0 : postBoundaryRunIds.has(item.runId),
+        )
+        .toSorted((left, right) => left.ordinal - right.ordinal);
+
+      const visibleNodes = new Set([
+        ...(loaded.nodes ?? [])
+          .filter((node) => node.runId !== null && postBoundaryRunIds.has(node.runId))
+          .map((node) => node.id),
+        ...visibleItems.flatMap((item) => (item.nodeId !== null ? [item.nodeId] : [])),
+      ]);
       const relevantRuntimeRequests = loaded.runtimeRequests.filter((request) =>
-        boundary === 0 ? true : visibleNodes.has(request.nodeId),
+        visibleNodes.has(request.nodeId),
       );
 
       segments.unshift({
         threadId: currentThreadId,
+        boundary,
+        postBoundaryRunIds,
+        forkCutoffMs:
+          forkRun === undefined
+            ? null
+            : DateTime.toEpochMillis(
+                forkRun.completedAt ?? forkRun.startedAt ?? forkRun.requestedAt,
+              ),
         items: visibleItems,
         runtimeRequests: relevantRuntimeRequests,
       });
@@ -562,10 +629,62 @@ export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectRe
       messagesByThread.set(segment.threadId, resolved);
     }
 
+    const fs = input.fileSystem && Option.isSome(input.fileSystem) ? input.fileSystem.value : null;
+    const attachmentsDir = input.attachmentsDir;
+    const maxPasteReadBytes = input.maxBytes ?? MAX_USER_GUIDANCE_BYTES;
+
+    const readAttachmentsSummary = Effect.fn("reviewUserGuidance.readAttachmentsSummary")(
+      function* (
+        item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+        threadId: ThreadId,
+      ) {
+        if (item.attachments.length === 0) {
+          return { parts: [] as ReadonlyArray<string>, omittedPasted: false };
+        }
+        const parts: Array<string> = [];
+        const otherNames: Array<string> = [];
+        let omittedPasted = false;
+        for (const attachment of item.attachments) {
+          if (!isPastedTextAttachment(attachment)) {
+            otherNames.push(attachment.name);
+            continue;
+          }
+          let inlined: string | null = null;
+          if (fs !== null && attachmentsDir !== undefined) {
+            const path = resolveAttachmentPath({ attachmentsDir, attachment });
+            if (path !== null) {
+              const info = yield* fs.stat(path).pipe(Effect.orElseSucceed(() => null));
+              if (info !== null && Number(info.size) <= maxPasteReadBytes) {
+                inlined = yield* fs.readFileString(path).pipe(Effect.orElseSucceed(() => null));
+              }
+            }
+          }
+          if (inlined !== null && inlined.trim().length > 0) {
+            parts.push(`[Pasted text: ${attachment.name}]\n${inlined.trim()}`);
+          } else {
+            omittedPasted = true;
+            const sizeNote =
+              "sizeBytes" in attachment && typeof attachment.sizeBytes === "number"
+                ? ` (${attachment.sizeBytes} bytes)`
+                : "";
+            parts.push(
+              `[Pasted text "${attachment.name}"${sizeNote} omitted; read full item with t3_thread_read({ threadId: "${threadId}", view: "activity", itemId: "${item.id}" })]`,
+            );
+          }
+        }
+        if (otherNames.length > 0) {
+          parts.push(`[Attachments: ${otherNames.join(", ")}]`);
+        }
+        return { parts, omittedPasted };
+      },
+    );
+
     const seenQuestionIds = new Set<string>();
     const seenRequestIds = new Set<string>();
+    const seenApprovalRequestIds = new Set<string>();
     const entries: Array<ReviewUserGuidanceEntry> = [];
     let sawFirstUserMessage = false;
+    let omittedExternalContent = false;
 
     for (const segment of segments) {
       const resolvedMessages = messagesByThread.get(segment.threadId);
@@ -579,6 +698,23 @@ export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectRe
       for (const item of segment.items) {
         if (item.type === "user_message") {
           if (!isDirectUserGuidanceMessage(item)) continue;
+
+          const answeredMeta = parseAnsweredQuestionMessageId(item.messageId);
+          if (answeredMeta?.kind === "async-answer") {
+            if (seenRequestIds.has(answeredMeta.requestId)) continue;
+            seenRequestIds.add(answeredMeta.requestId);
+          } else if (
+            answeredMeta?.kind === "user-question-answer" &&
+            answeredMeta.questionId !== undefined
+          ) {
+            seenQuestionIds.add(answeredMeta.questionId);
+          }
+
+          if (item.messageId.startsWith(APPROVAL_FEEDBACK_PREFIX)) {
+            const reqId = item.messageId.slice(APPROVAL_FEEDBACK_PREFIX.length).trim();
+            if (reqId) seenApprovalRequestIds.add(reqId);
+          }
+
           const rawText =
             item.textOmitted === true
               ? (resolvedMessages?.get(item.messageId)?.text ?? item.text)
@@ -586,21 +722,30 @@ export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectRe
           const cleaned = composerContextProviderTextForDisplay(
             expandAssistantCitationsForProvider(rawText),
           ).trim();
-          const attachmentsLine = formatAttachmentsLine(item.attachments);
-          const body = [cleaned, attachmentsLine].filter(Boolean).join("\n\n").trim();
+          const attached = attachedContext(
+            rawText === item.text ? item : { ...item, text: rawText },
+            ATTACHED_EXCERPT_MAX_CHARS,
+          );
+          const attachmentInfo = yield* readAttachmentsSummary(item, segment.threadId);
+          if (attachmentInfo.omittedPasted) omittedExternalContent = true;
+
+          const bodyParts = [
+            cleaned,
+            attached?.attachedComments,
+            attached?.attachedExcerpts,
+            ...attachmentInfo.parts,
+          ].filter((part): part is string => Boolean(part && part.trim().length > 0));
+          const body = bodyParts.join("\n\n").trim();
           if (!body) continue;
 
-          const answeredMeta = parseAnsweredQuestionMessageId(item.messageId);
           let kind: ReviewUserGuidanceEntryKind;
           let label: string;
           if (answeredMeta !== null) {
-            if (answeredMeta.kind === "async-answer") {
-              seenRequestIds.add(answeredMeta.requestId);
-            } else if (answeredMeta.questionId !== undefined) {
-              seenQuestionIds.add(answeredMeta.questionId);
-            }
             kind = "question_answer";
             label = "Question answered";
+          } else if (item.messageId.startsWith(APPROVAL_FEEDBACK_PREFIX)) {
+            kind = "approval_feedback";
+            label = "Approval feedback";
           } else if (
             item.inputIntent === "steer" ||
             item.inputIntent === "promoted_queued_to_steer"
@@ -665,13 +810,46 @@ export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectRe
       }
 
       for (const request of segment.runtimeRequests) {
+        if (seenApprovalRequestIds.has(request.id)) continue;
         const entry = formatApprovalFeedbackEntry(request, segment.threadId);
         if (entry === null) continue;
+        seenApprovalRequestIds.add(request.id);
         segmentEntries.push({
           order: order++,
           timestampMs: entry.timestampMs ?? 0,
           entry,
         });
+      }
+
+      // Include sidebar UserQuestions scoped to this segment's visible history.
+      if (input.userQuestions && Option.isSome(input.userQuestions)) {
+        const listed = yield* input.userQuestions.value
+          .list({ threadId: segment.threadId, includeResolved: true })
+          .pipe(Effect.orElseSucceed(() => ({ questions: [] })));
+        for (const record of listed.questions) {
+          if (seenQuestionIds.has(record.id)) continue;
+          if (record.requestId !== null && seenRequestIds.has(record.requestId)) continue;
+          if (record.runId !== null) {
+            if (!segment.postBoundaryRunIds.has(record.runId)) continue;
+          } else {
+            if (segment.boundary > 0) continue;
+            if (
+              segment.forkCutoffMs !== null &&
+              (Date.parse(record.createdAt) || Number.POSITIVE_INFINITY) > segment.forkCutoffMs
+            ) {
+              continue;
+            }
+          }
+          const entry = formatUserQuestionRecordEntry(record);
+          if (entry === null) continue;
+          seenQuestionIds.add(record.id);
+          if (record.requestId !== null) seenRequestIds.add(record.requestId);
+          segmentEntries.push({
+            order: order++,
+            timestampMs: entry.timestampMs ?? (Date.parse(record.createdAt) || 0),
+            entry,
+          });
+        }
       }
 
       segmentEntries.sort((left, right) =>
@@ -684,43 +862,11 @@ export const collectReviewUserGuidance = Effect.fn("DockyardTaskClient.collectRe
       }
     }
 
-    // Include sidebar UserQuestions records not already captured from timeline items
-    // (e.g. accepted assumptions, dismissed prompts, unreviewed assumptions).
-    if (input.userQuestions && Option.isSome(input.userQuestions)) {
-      const listed = yield* input.userQuestions.value
-        .list({ threadId: input.threadId, includeResolved: true })
-        .pipe(Effect.orElseSucceed(() => ({ questions: [] })));
-      const extra: Array<ReviewUserGuidanceEntry> = [];
-      for (const record of listed.questions) {
-        if (seenQuestionIds.has(record.id)) continue;
-        if (record.requestId !== null && seenRequestIds.has(record.requestId)) continue;
-        const entry = formatUserQuestionRecordEntry(record);
-        if (entry !== null) extra.push(entry);
-      }
-      if (extra.length > 0) {
-        extra.sort((left, right) => (left.timestampMs ?? 0) - (right.timestampMs ?? 0));
-        // Merge chronologically with timeline entries while preserving relative order on ties.
-        const merged = [
-          ...entries.map((entry, idx) => ({ entry, idx })),
-          ...extra.map((entry, idx) => ({ entry, idx: entries.length + idx })),
-        ].toSorted((left, right) => {
-          const lt = left.entry.timestampMs;
-          const rt = right.entry.timestampMs;
-          if (lt !== undefined && rt !== undefined && lt !== rt) return lt - rt;
-          return left.idx - right.idx;
-        });
-        return formatReviewUserGuidance({
-          threadId: input.threadId,
-          entries: merged.map((item) => item.entry),
-          maxBytes: input.maxBytes,
-        });
-      }
-    }
-
     return formatReviewUserGuidance({
       threadId: input.threadId,
       entries,
       maxBytes: input.maxBytes,
+      omittedExternalContent,
     });
   },
 );

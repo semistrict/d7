@@ -94,24 +94,43 @@ describe("cloudReviews", () => {
     );
   });
 
-  it("partitions deviation findings separately and includes them in counts summary", () => {
+  it("partitions deviation findings separately and includes them in counts summary without double-counting", () => {
     const review = makeReview({
       counts: {
-        important: 1,
+        important: 2,
         preExisting: 0,
-        nits: 0,
+        nits: 1,
         deviations: 2,
         open: 3,
         accepted: 0,
         responses: 0,
       },
+      findings: [
+        { id: 1, title: "Code bug", severity: "important", decision: "open", locations: [] },
+        {
+          id: 2,
+          kind: "deviation",
+          title: "Edited unrequested file",
+          severity: "important",
+          decision: "open",
+          locations: [],
+        },
+        {
+          id: 3,
+          kind: "deviation",
+          title: "Added extra option",
+          severity: "nit",
+          decision: "open",
+          locations: [],
+        },
+      ],
     });
     expect(cloudReviewTotalFindings(review)).toBe(3);
     expect(cloudReviewCountsSummary(review)).toBe("1 important · 2 deviations");
 
     const singular = makeReview({
       counts: {
-        important: 0,
+        important: 1,
         preExisting: 0,
         nits: 0,
         deviations: 1,
@@ -119,28 +138,12 @@ describe("cloudReviews", () => {
         accepted: 0,
         responses: 0,
       },
+      findings: [],
     });
+    expect(cloudReviewTotalFindings(singular)).toBe(1);
     expect(cloudReviewCountsSummary(singular)).toBe("1 deviation");
 
-    const { codeFindings, deviationFindings } = partitionCloudFindings([
-      { id: 1, title: "Code bug", severity: "important", decision: "open", locations: [] },
-      {
-        id: 2,
-        kind: "deviation",
-        title: "Edited unrequested file",
-        severity: "important",
-        decision: "open",
-        locations: [],
-      },
-      {
-        id: 3,
-        kind: "deviation",
-        title: "Added extra option",
-        severity: "nit",
-        decision: "fixed",
-        locations: [],
-      },
-    ]);
+    const { codeFindings, deviationFindings } = partitionCloudFindings(review.findings);
     expect(codeFindings.map((f) => f.id)).toEqual([1]);
     expect(deviationFindings.map((f) => f.id)).toEqual([2, 3]);
     expect(cloudFindingIsDeviation(deviationFindings[0]!)).toBe(true);

@@ -12997,7 +12997,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   }
 
   private toCloudReviewSummary(detail: CloudReviewDetail): CloudReview {
-    const { responses: _r, events: _e, walkthrough: _w, reviewers, ...rest } = detail;
+    const {
+      responses: _r,
+      events: _e,
+      walkthrough: _w,
+      userGuidance: _ug,
+      userGuidanceTruncated: _ugt,
+      reviewers,
+      ...rest
+    } = detail;
     return {
       ...rest,
       reviewers: reviewers.map(({ reportMarkdown: _report, ...reviewer }) => reviewer),

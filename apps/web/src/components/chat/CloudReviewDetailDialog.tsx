@@ -396,7 +396,6 @@ export function CloudReviewDetailDialog({
 
   const [tab, setTab] = useState<DetailTab>("findings");
   const [busy, setBusy] = useState(false);
-  const [showUserGuidance, setShowUserGuidance] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [verdict, setVerdict] = useState<CloudReviewSubmissionVerdict>("comment");
   const [submitComment, setSubmitComment] = useState("");
@@ -906,34 +905,6 @@ export function CloudReviewDetailDialog({
                         <T>Submit review</T>
                       </Button>
                     </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
-            {detail?.userGuidance ? (
-              <div className="border-t border-border/50 pt-2">
-                <button
-                  type="button"
-                  aria-expanded={showUserGuidance}
-                  onClick={() => setShowUserGuidance((prev) => !prev)}
-                  className="flex cursor-pointer items-center gap-1.5 text-2xs font-medium text-muted-foreground hover:text-foreground"
-                >
-                  {showUserGuidance ? (
-                    <ChevronDownIcon aria-hidden className="size-3.5" />
-                  ) : (
-                    <ChevronRightIcon aria-hidden className="size-3.5" />
-                  )}
-                  <T>User guidance</T>
-                  {detail.userGuidanceTruncated ? (
-                    <Badge variant="outline" size="sm">
-                      <T>Truncated</T>
-                    </Badge>
-                  ) : null}
-                </button>
-                {showUserGuidance ? (
-                  <div className="mt-1.5 max-h-60 overflow-auto rounded-md border border-border/50 bg-muted/30 p-2.5 text-2xs leading-relaxed text-foreground/85">
-                    <RichText text={detail.userGuidance} />
                   </div>
                 ) : null}
               </div>

@@ -480,7 +480,6 @@ export function MobileCloudReviewExpandableCard({
   const m = useMessages();
   const findingFeedback = useMobileCloudFindingFeedback(environmentId, threadId);
   const [expanded, setExpanded] = useState(false);
-  const [showUserGuidance, setShowUserGuidance] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<CloudReviewSubmissionVerdict>("comment");
@@ -719,34 +718,6 @@ export function MobileCloudReviewExpandableCard({
                   findingFeedback={findingFeedback}
                 />
               ))}
-            </View>
-          ) : null}
-
-          {detail?.userGuidance ? (
-            <View className="gap-1 border-t border-border/40 pt-1.5">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded: showUserGuidance }}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setShowUserGuidance((prev) => !prev);
-                }}
-                className="flex-row items-center gap-1.5 active:opacity-60"
-              >
-                <SymbolView
-                  name={showUserGuidance ? "chevron.down" : "chevron.right"}
-                  size={10}
-                  tintColorClassName="accent-foreground-muted"
-                />
-                <Text className="font-t3-medium text-2xs text-foreground-muted">
-                  {detail.userGuidanceTruncated ? gt`User guidance (truncated)` : gt`User guidance`}
-                </Text>
-              </Pressable>
-              {showUserGuidance ? (
-                <Text className="rounded bg-subtle/60 px-2 py-1.5 text-3xs text-foreground-muted">
-                  {detail.userGuidance}
-                </Text>
-              ) : null}
             </View>
           ) : null}
 

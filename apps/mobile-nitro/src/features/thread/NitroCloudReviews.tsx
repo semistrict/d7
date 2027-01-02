@@ -538,7 +538,6 @@ export function NitroCloudReviewExpandableCard(props: {
   const m = useMessages();
   const findingFeedback = useNitroCloudFindingFeedback(props.environmentId, props.threadId ?? null);
   const [expanded, setExpanded] = useState(false);
-  const [showUserGuidance, setShowUserGuidance] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<CloudReviewSubmissionVerdict>("comment");
@@ -825,36 +824,6 @@ export function NitroCloudReviewExpandableCard(props: {
                   findingFeedback={findingFeedback}
                 />
               ))}
-            </View>
-          ) : null}
-
-          {detail?.userGuidance ? (
-            <View layout={{ gap: 4, paddingTop: 4 }}>
-              <Pressable
-                onPress={() => setShowUserGuidance((prev) => !prev)}
-                layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}
-              >
-                <Icon
-                  name={showUserGuidance ? "chevron.down" : "chevron.right"}
-                  size={10}
-                  color={theme.muted}
-                />
-                <Text fontSize={11} fontWeight="medium" color={theme.muted}>
-                  {detail.userGuidanceTruncated
-                    ? m(msg("User guidance (truncated)"))
-                    : m(msg("User guidance"))}
-                </Text>
-              </Pressable>
-              {showUserGuidance ? (
-                <View
-                  layout={{ paddingHorizontal: 8, paddingVertical: 6 }}
-                  style={{ background: theme.subtle, cornerRadius: 6 }}
-                >
-                  <Text fontSize={11} color={theme.muted}>
-                    {detail.userGuidance}
-                  </Text>
-                </View>
-              ) : null}
             </View>
           ) : null}
 

@@ -31,6 +31,7 @@ import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -38,6 +39,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -78,9 +80,25 @@ const MAX_CHECKOUTS = 16;
 const GIT_INSPECT_TIMEOUT_MS = 5_000;
 const MAX_NAMED_THREADS = 100;
 const QUOTED_ID = /["'`]([^"'`\s]{1,200})["'`]/g;
+const COMMENT_OR_TEXT =
+  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g;
 const MAY_FILE_WORK = /\b(?:create|add|suggest|rollout)/;
-const MAY_REQUEST_REVIEW = /\brequest/;
 const MAY_LINK_THREADS = /\blink/;
+
+function stripCodeCommentsAndStrings(code: string): string {
+  return code.replace(COMMENT_OR_TEXT, (token) => {
+    if (!token.startsWith("`")) return " ";
+    const embedded = token.match(/\$\{[^}]*/g);
+    return embedded ? stripCodeCommentsAndStrings(embedded.join("\n")) : " ";
+  });
+}
+
+function mayRequestCloudReview(name: string, args: Readonly<Record<string, unknown>>): boolean {
+  if (name === "d7_review_request" || name === "reviews.request") return true;
+  if (name !== TRANSACT_TOOL_NAME || typeof args.code !== "string") return false;
+  const code = stripCodeCommentsAndStrings(args.code);
+  return /\breviews\b/.test(code) && /\brequest\b/.test(code);
+}
 
 /** What agents get while the cloud's own definition has never arrived. */
 const TRANSACT_TOOL_STAND_IN: DockyardThreadTool = {
@@ -521,6 +539,8 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const gitDriver = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
   const userQuestions = yield* Effect.serviceOption(UserQuestions.UserQuestions);
+  const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
 
   const isLinked = credentials.pipe(Effect.map((creds) => creds !== null));
 
@@ -928,7 +948,7 @@ const make = Effect.gen(function* () {
             .getThreadShell(ThreadId.make(callerThreadId))
             .pipe(Effect.orElseSucceed(() => null))
         : null;
-    const wantsReviewContext = thread !== null && MAY_REQUEST_REVIEW.test(text);
+    const wantsReviewContext = thread !== null && mayRequestCloudReview(name, args);
     const found = yield* Effect.all(
       {
         provenance: provenance && MAY_FILE_WORK.test(text) ? provenance : Effect.undefined,
@@ -939,6 +959,10 @@ const make = Effect.gen(function* () {
                 threadId: thread.id,
                 orchestrator: orchestrator.value,
                 userQuestions,
+                fileSystem,
+                ...(Option.isSome(serverConfig)
+                  ? { attachmentsDir: serverConfig.value.attachmentsDir }
+                  : {}),
               })
             : Effect.undefined,
         threads: MAY_LINK_THREADS.test(text)

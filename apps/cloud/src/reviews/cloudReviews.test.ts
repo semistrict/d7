@@ -714,9 +714,19 @@ describe("Dockyard 7 Cloud reviews", () => {
     });
   });
 
-  it("stores userGuidance (clamped to 32 KB), surfaces it to reviewers, and tracks deviation findings separately", async () => {
+  it("stores userGuidance (clamped to 32 KB), omits it from live broadcasts, surfaces it to reviewers, and tracks deviation findings separately", async () => {
     const { org, env } = await createHarness();
     const aliceSession = makeSession("gh_org_reviews", "gh:1", "alice");
+    const broadcasted: Array<Record<string, unknown>> = [];
+    const origBroadcast = (
+      org as unknown as { broadcastCloudReviewUpserted: (review: Record<string, unknown>) => void }
+    ).broadcastCloudReviewUpserted.bind(org);
+    (
+      org as unknown as { broadcastCloudReviewUpserted: (review: Record<string, unknown>) => void }
+    ).broadcastCloudReviewUpserted = (review) => {
+      broadcasted.push(review);
+      origBroadcast(review);
+    };
 
     // 1. Machine-collected local.userGuidance overrides caller-supplied input.userGuidance,
     //    is omitted from request/findings/finish replies, and is returned on show/start.
@@ -836,10 +846,10 @@ describe("Dockyard 7 Cloud reviews", () => {
         };
       }
     ).result;
-    // Write reply omits 32 KB userGuidance body
+    // Write reply omits 32 KB userGuidance body; severity counts remain inclusive for legacy clients
     expect(findingsBody.review.userGuidance).toBeUndefined();
     expect(findingsBody.review.counts).toMatchObject({
-      important: 1,
+      important: 2,
       preExisting: 0,
       nits: 0,
       deviations: 1,
@@ -848,6 +858,13 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(findingsBody.review.findings[0]?.kind).toBeUndefined();
     expect(findingsBody.review.findings[1]?.kind).toBe("deviation");
     expect(findingsBody.review.findings[1]?.severity).toBe("important");
+
+    // Live review.upserted summaries never leak userGuidance or userGuidanceTruncated
+    expect(broadcasted.length).toBeGreaterThan(0);
+    for (const summary of broadcasted) {
+      expect(summary).not.toHaveProperty("userGuidance");
+      expect(summary).not.toHaveProperty("userGuidanceTruncated");
+    }
 
     // 2. Oversized HTTP userGuidance is clamped to <= 32 KB and marked truncated
     const oversized = "x".repeat(40 * 1024);

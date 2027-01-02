@@ -377,10 +377,11 @@ function computeCounts(
   let open = 0;
   let accepted = 0;
   for (const finding of findings) {
-    if (finding.kind === "deviation") deviations += 1;
-    else if (finding.severity === "important") important += 1;
+    // Keep severity totals inclusive of deviations so clients that predate `deviations` still see non-zero counts.
+    if (finding.severity === "important") important += 1;
     else if (finding.severity === "pre_existing") preExisting += 1;
     else nits += 1;
+    if (finding.kind === "deviation") deviations += 1;
     if (finding.decision === "open") open += 1;
     else if (finding.decision === "accepted") accepted += 1;
   }

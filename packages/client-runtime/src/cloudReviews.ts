@@ -168,25 +168,41 @@ export function cloudReviewVerdictLabel(
 }
 
 export function cloudReviewTotalFindings(review: Pick<CloudReview, "counts">): number {
-  return (
-    review.counts.important +
-    review.counts.preExisting +
-    review.counts.nits +
-    (review.counts.deviations ?? 0)
-  );
+  return review.counts.important + review.counts.preExisting + review.counts.nits;
 }
 
 export function cloudReviewCountsSummary(
-  review: Pick<CloudReview, "state" | "counts">,
+  review: Pick<CloudReview, "state" | "counts"> & {
+    readonly findings?: ReadonlyArray<Pick<CloudReviewFinding, "kind" | "severity">> | undefined;
+  },
   resolve: M = mSource,
 ): string {
-  const parts: string[] = [];
-  if (review.counts.important > 0) {
-    parts.push(
-      `${review.counts.important} ${resolve(msg({ context: "Cloud finding count" })`important`)}`,
-    );
-  }
   const deviations = review.counts.deviations ?? 0;
+  const total = cloudReviewTotalFindings(review);
+  let important = review.counts.important;
+  let preExisting = review.counts.preExisting;
+  let nits = review.counts.nits;
+
+  if (deviations > 0 && review.findings && review.findings.length > 0) {
+    important = 0;
+    preExisting = 0;
+    nits = 0;
+    for (const finding of review.findings) {
+      if (finding.kind === "deviation") continue;
+      if (finding.severity === "important") important += 1;
+      else if (finding.severity === "pre_existing") preExisting += 1;
+      else nits += 1;
+    }
+  } else if (deviations > 0 && deviations >= total) {
+    important = 0;
+    preExisting = 0;
+    nits = 0;
+  }
+
+  const parts: string[] = [];
+  if (important > 0) {
+    parts.push(`${important} ${resolve(msg({ context: "Cloud finding count" })`important`)}`);
+  }
   if (deviations > 0) {
     parts.push(
       `${deviations} ${
@@ -196,15 +212,13 @@ export function cloudReviewCountsSummary(
       }`,
     );
   }
-  if (review.counts.preExisting > 0) {
-    parts.push(
-      `${review.counts.preExisting} ${resolve(msg({ context: "Cloud finding count" })`pre-existing`)}`,
-    );
+  if (preExisting > 0) {
+    parts.push(`${preExisting} ${resolve(msg({ context: "Cloud finding count" })`pre-existing`)}`);
   }
-  if (review.counts.nits > 0) {
+  if (nits > 0) {
     parts.push(
-      `${review.counts.nits} ${
-        review.counts.nits === 1
+      `${nits} ${
+        nits === 1
           ? resolve(msg({ context: "Cloud finding count" })`nit`)
           : resolve(msg({ context: "Cloud finding count" })`nits`)
       }`,
