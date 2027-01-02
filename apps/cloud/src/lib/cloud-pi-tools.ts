@@ -86,14 +86,14 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
     return vm.exec("/bin/bash", ["-c", command], {
       cwd: cwd ? resolvePath(baseRoot, cwd) : baseRoot,
       ...(Object.keys(extraEnv).length > 0 ? { env: extraEnv } : {}),
-      timeout: Math.min(Math.max(timeoutMs ?? 60_000, 1_000), 180_000),
+      timeout: Math.min(Math.max(timeoutMs ?? 60_000, 1_000), 600_000),
     });
   };
 
   const bashTool = defineTool({
     name: "bash",
     description:
-      "Execute a shell command in the persistent Linux 7.4 (wasm64, CladeFS) guest environment. Supports full GNU bash, pipes, subshells, fork(), coreutils, and hotbed.",
+      "Execute a shell command in the persistent Linux 7.4 (wasm64, CladeFS) guest environment. Supports full GNU bash, pipes, subshells, fork(), coreutils, git, and hotbed.",
     replay: "unsafe",
     parameters: obj({
       command: str({ description: "Bash command to execute." }),
@@ -466,8 +466,8 @@ export function createCloudPiLinuxExtension(host: CloudPiLinuxHost): Extension {
         [
           "You are running in Dockyard 7 Cloud on a Cloudflare Durable Object with a persistent Linux 7.4 (wasm64, --mode separate) environment backed by encrypted CladeFS storage.",
           `Workspace root: ${root()}`,
-          "Use the bash, read, write, edit, ls, find, and grep tools to inspect and modify local files or run commands (including hotbed and curl).",
-          "If the active project is a large GitHub repository that was not materialized in full onto local disk, you can also browse or search its remote GitHub files using github_ls, github_read, github_find, and github_grep.",
+          "Use the bash, read, write, edit, ls, find, and grep tools to inspect and modify local files or run commands (including git, hotbed and curl).",
+          "GitHub projects are cloned with their newest commit only. git can fetch more from them, but cannot push. You can also browse or search files on GitHub using github_ls, github_read, github_find, and github_grep.",
         ].join("\n"),
     ],
     tools: [bashTool, readTool, writeTool, editTool, lsTool, findTool, grepTool],

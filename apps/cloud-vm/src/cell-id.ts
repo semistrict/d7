@@ -62,19 +62,3 @@ export async function deriveCladefsHolderId(doId: string): Promise<string> {
   const holder = rawHolder === 0n ? 1n : rawHolder;
   return holder.toString(10);
 }
-
-/**
- * Encodes a Git branch/tag/commit ref for GitHub's `/tarball/{ref}` path without collapsing
- * hierarchical branch slashes (`release/1.2` stays `release/1.2`).
- */
-export function encodeGitHubRefPath(ref: string): string {
-  const trimmed = ref.trim().replace(/^\/+|\/+$/g, "");
-  if (!trimmed) return "";
-  const segments = trimmed.split("/");
-  for (const segment of segments) {
-    if (!segment || segment === "." || segment === "..") {
-      throw new Error(`Invalid Git ref: ${ref}`);
-    }
-  }
-  return segments.map((segment) => encodeURIComponent(segment)).join("/");
-}

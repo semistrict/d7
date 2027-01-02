@@ -7,7 +7,8 @@ export default defineConfig((ctx) => {
       name: "dockyard7",
       entrypoint: "./src/server.ts",
       compatibilityDate: "2026-11-25",
-      compatibilityFlags: ["nodejs_compat"],
+      // The signal that cancels a command in the Linux guest goes over RPC.
+      compatibilityFlags: ["nodejs_compat", "enable_abortsignal_rpc"],
       domains: ["d7.semistrict.com"],
       triggers: [triggers.fetch({ pattern: "*.d7.semistrict.com/*", zone: "semistrict.com" })],
       assets: {

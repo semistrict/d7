@@ -3,12 +3,11 @@ import { DurableObject } from "cloudflare:workers";
 import {
   BaseDisk,
   CladefsCellStore,
-  DATA_BLOCKS,
-  DATA_DISK_SIZE_BYTES,
   DoSqliteBlockDevice,
   KERNEL_MODULE,
   STATIC_PROGRAMS,
   SparseBase,
+  SqliteSwapDevice,
   TOOLS_KWSPARSE_GZ_B64,
   WorkerLinuxVm,
   cladefsWasm,
@@ -26,12 +25,15 @@ import {
 import {
   cladefsCellPrefix,
   deriveCladefsHolderId,
-  encodeGitHubRefPath,
   generateRandomCladefsCellId,
 } from "./cell-id.ts";
 import type { PiService, PiTurn } from "@t3tools/contracts/cloudPiProcess";
+import { base64ToBytes } from "./base64.ts";
+import { dataDiskTemplate } from "./data-disk-template.ts";
+import { DATA_DISK_SIZE_BYTES, openDataDiskTemplate } from "./data-disk.ts";
+import { authorizeGitHub, type GitHubTokenLookup } from "./git-auth.ts";
 import { createPiCommand } from "./pi-command.ts";
-import { streamExtractTarArchive } from "./tar.ts";
+import { finishProgram, runCommand } from "./run-command.ts";
 
 export interface LinuxVmEnv {
   readonly PI: PiService;
@@ -45,8 +47,13 @@ export interface LinuxVmExecOptions {
   readonly piRunId?: string;
   readonly cwd?: string;
   readonly env?: Record<string, string>;
+  /** In ms. Then the program is killed, with everything it started. */
   readonly timeout?: number;
   readonly input?: string | Uint8Array;
+  /** Kills the program, with everything it started. */
+  readonly signal?: AbortSignal;
+  /** Asked when git contacts github.com while the command runs. The guest does not see the token. */
+  readonly githubToken?: GitHubTokenLookup;
 }
 
 export interface LinuxVmExecResult {
@@ -72,68 +79,14 @@ export interface LinuxVmReadFileResult {
   readonly truncated?: boolean;
 }
 
-export interface MaterializeGitHubRepoInput {
-  readonly owner: string;
-  readonly repo: string;
-  readonly ref?: string;
-  readonly destinationPath: string;
-  readonly token?: string | null;
-  readonly apiBaseUrl?: string;
-  readonly maxFiles?: number;
-  readonly maxTotalBytes?: number;
-  readonly maxCompressedBytes?: number;
-  readonly maxUncompressedTarBytes?: number;
-}
-
-export interface MaterializeGitHubRepoResult {
-  readonly status: "complete" | "partial" | "skipped_too_large";
-  readonly fileCount: number;
-  readonly byteCount: number;
-  readonly skippedFiles: number;
-  readonly detail?: string;
-}
-
 const WORKSPACE_BASE_DIR = "/home/agent/workspace";
 const VM_MEMORY_MIB = 48;
+const SWAP_SIZE_BYTES = 512 * 1024 * 1024;
+/** How much of the disk stays in SQLite, which is far faster than R2. An object may have 10 GB. */
+const DISK_CACHE_BYTES = 4 * 1024 ** 3;
 const CLADEFS_L1_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_WRITE_FILE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
-const DEFAULT_MAX_TAR_COMPRESSED_BYTES = 16 * 1024 * 1024;
-const DEFAULT_MAX_TAR_UNCOMPRESSED_BYTES = 24 * 1024 * 1024;
-const DEFAULT_MAX_TAR_FILES = 1_500;
-const DEFAULT_MAX_TAR_TOTAL_BYTES = 20 * 1024 * 1024;
-const DEFAULT_MAX_TAR_SINGLE_FILE_BYTES = 2 * 1024 * 1024;
-const GITHUB_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
-
-function base64ToBytes(encoded: string): Uint8Array {
-  const clean = encoded.replace(/\s+/g, "");
-  const binary = atob(clean);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
-}
-
-let cachedDataBase: unknown | null = null;
-function getDataBase(): unknown {
-  if (!cachedDataBase) {
-    const blocks = new Map<number, Uint8Array>();
-    for (const [idx, b64] of DATA_BLOCKS) {
-      blocks.set(idx, base64ToBytes(b64));
-    }
-    cachedDataBase = new SparseBase(DATA_DISK_SIZE_BYTES, blocks);
-  }
-  return cachedDataBase;
-}
 
 let cachedToolsKwsparse: unknown | null = null;
 async function createToolsDisk(): Promise<unknown> {
@@ -200,10 +153,13 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   #lifecycleEpoch = 0;
   #bootPromise: Promise<BootedVmHandle> | null = null;
   #booted: BootedVmHandle | null = null;
+  #destroying: Promise<void> | null = null;
   #flushInFlight: Promise<void> | null = null;
   #flushAgain = false;
   readonly #piSignals = new Map<string, AbortSignal>();
   readonly #piTurns = new Map<number, PiTurn>();
+  /** Of the commands that are running. They all belong to the owner of this machine. */
+  readonly #githubTokens = new Set<GitHubTokenLookup>();
 
   #ensureMetaTable(): void {
     this.ctx.storage.sql.exec(`
@@ -250,7 +206,19 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     return { cellId, holderId };
   }
 
+  /** Written before the disk is, for afterwards every disk exists. */
+  #resolveDataDiskTemplate() {
+    const diskExists =
+      this.ctx.storage.sql
+        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rk_blk_meta'")
+        .toArray().length > 0;
+    const template = dataDiskTemplate(this.#readMeta("data_disk_template"), diskExists);
+    this.#writeMeta("data_disk_template", template);
+    return template;
+  }
+
   async #ensureVm(): Promise<BootedVmHandle> {
+    await this.#destroying;
     const epoch = this.#lifecycleEpoch;
     if (this.#booted && this.#booted.epoch === epoch) return this.#booted;
     if (this.#bootPromise) {
@@ -306,6 +274,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       );
     }
 
+    const base = await openDataDiskTemplate(this.#resolveDataDiskTemplate());
+    const toolsDisk = await createToolsDisk();
     if (this.#lifecycleEpoch !== epoch) {
       await backing?.close().catch(() => {});
       throw new Error("Linux VM was destroyed during boot.");
@@ -316,20 +286,18 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       diskId: "cloud-do-root",
       size: DATA_DISK_SIZE_BYTES,
       ...(backing ? { backing } : {}),
-      base: getDataBase(),
+      base,
       deferBackingFlush: true,
+      maxCacheBytes: DISK_CACHE_BYTES,
     });
-    const toolsDisk = await createToolsDisk();
-    if (this.#lifecycleEpoch !== epoch) {
-      await backing?.close().catch(() => {});
-      throw new Error("Linux VM was destroyed during boot.");
-    }
 
     const vm: WorkerLinuxVmInstance = new WorkerLinuxVm({
       commands: { pi: createPiCommand(this.env.PI, () => vm, this.#piTurns) },
       kernel: KERNEL_MODULE,
       staticPrograms: STATIC_PROGRAMS,
       disks: [dataDisk, toolsDisk],
+      swap: new SqliteSwapDevice({ sql: rawSql, size: SWAP_SIZE_BYTES }),
+      git: { authorize: (url) => authorizeGitHub(url, this.#githubTokens) },
       memoryMiB: VM_MEMORY_MIB,
       memoryFallbackMiB: [40, 32],
       net: { connect },
@@ -428,18 +396,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     this.#piSignals.set(turn.runId, controller.signal);
     try {
       if (controller.signal.aborted) kill();
-      const [end, stdout, stderr] = await Promise.all([
-        child.ended,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.stdin.close(),
-      ]);
-      return {
-        stdout,
-        stderr,
-        exitCode: end.type === "exit" ? end.code : null,
-        signal: end.type === "signal" ? end.signal : null,
-      };
+      return await finishProgram(child);
     } finally {
       controller.signal.removeEventListener("abort", kill);
       controller.abort();
@@ -456,22 +413,20 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     opts?: LinuxVmExecOptions,
   ): Promise<LinuxVmExecResult> {
     const handle = await this.#ensureVm();
-    const signal = opts?.piRunId ? this.#piSignals.get(opts.piRunId) : undefined;
-    if (opts?.piRunId && !signal) throw new Error("Pi process exited");
-    const res = await handle.vm.exec(cmd, args, {
-      ...(signal ? { signal } : {}),
-      ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
-      ...(opts?.env !== undefined ? { env: opts.env } : {}),
-      ...(opts?.timeout !== undefined ? { timeout: opts.timeout } : {}),
-      ...(opts?.input !== undefined ? { input: opts.input } : {}),
-    });
-    this.#scheduleBackgroundFlush();
-    return {
-      stdout: res.stdout,
-      stderr: res.stderr,
-      exitCode: res.exitCode,
-      signal: res.signal,
-    };
+    const { piRunId, githubToken, signal, ...options } = opts ?? {};
+    const piSignal = piRunId ? this.#piSignals.get(piRunId) : undefined;
+    if (piRunId && !piSignal) throw new Error("Pi process exited");
+    const signals = [signal, piSignal].filter((s) => s !== undefined);
+    if (githubToken) this.#githubTokens.add(githubToken);
+    try {
+      return await runCommand(handle.vm, cmd, args, {
+        ...options,
+        ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
+      });
+    } finally {
+      if (githubToken) this.#githubTokens.delete(githubToken);
+      this.#scheduleBackgroundFlush();
+    }
   }
 
   async writeFile(path: string, contentBase64: string): Promise<void> {
@@ -544,200 +499,6 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     };
   }
 
-  async materializeGitHubRepo(
-    input: MaterializeGitHubRepoInput,
-  ): Promise<MaterializeGitHubRepoResult> {
-    if (!GITHUB_SEGMENT_RE.test(input.owner) || !GITHUB_SEGMENT_RE.test(input.repo)) {
-      throw new Error("Invalid GitHub repository owner or name.");
-    }
-    const destinationPath = normalizeWorkspacePath(input.destinationPath);
-    const handle = await this.#ensureVm();
-    const epoch = handle.epoch;
-
-    const mkDest = await handle.vm.exec("mkdir", ["-p", destinationPath], { timeout: 10_000 });
-    if ((mkDest.exitCode ?? 1) !== 0) {
-      throw new Error(mkDest.stderr.trim() || `Failed to create ${destinationPath}`);
-    }
-
-    const apiBase = (input.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
-    const encodedRef = input.ref?.trim() ? encodeGitHubRefPath(input.ref) : "";
-    const refPart = encodedRef ? `/${encodedRef}` : "";
-    const url = `${apiBase}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}/tarball${refPart}`;
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      "User-Agent": "Dockyard7-Cloud-VM",
-    };
-    if (input.token?.trim()) {
-      headers.Authorization = `Bearer ${input.token.trim()}`;
-    }
-
-    const response = await fetch(url, { headers, redirect: "follow" });
-    if (!response.ok) {
-      throw new Error(
-        `GitHub archive download failed (${response.status} ${response.statusText}).`,
-      );
-    }
-
-    const maxCompressed = input.maxCompressedBytes ?? DEFAULT_MAX_TAR_COMPRESSED_BYTES;
-    const contentLengthHeader = response.headers.get("content-length");
-    if (contentLengthHeader) {
-      const contentLength = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(contentLength) && contentLength > maxCompressed) {
-        await response.body?.cancel().catch(() => {});
-        await handle.vm.sync(3_000).catch(() => {});
-        this.#scheduleBackgroundFlush(true);
-        return {
-          status: "skipped_too_large",
-          fileCount: 0,
-          byteCount: 0,
-          skippedFiles: 0,
-          detail: `Repository archive (${Math.round(contentLength / (1024 * 1024))} MiB compressed) exceeds the in-DO workspace materialization limit.`,
-        };
-      }
-    }
-
-    if (!response.body) {
-      throw new Error("GitHub archive response had no body.");
-    }
-
-    const maxUncompressed = input.maxUncompressedTarBytes ?? DEFAULT_MAX_TAR_UNCOMPRESSED_BYTES;
-    const decompressedStream = response.body.pipeThrough(new DecompressionStream("gzip"));
-
-    // Stream entries directly into bounded batches to keep DO isolate peak RAM well under 128 MiB.
-    const SMALL_FILE_THRESHOLD = 48 * 1024;
-    const BATCH_MAX_CHARS = 128 * 1024;
-    const DIR_BATCH_LIMIT = 80;
-    let pendingDirs: Array<string> = [];
-    let batchLines: Array<string> = [];
-    let batchChars = 0;
-
-    const flushDirs = async () => {
-      if (pendingDirs.length === 0) return;
-      const dirs = pendingDirs;
-      pendingDirs = [];
-      const res = await handle.vm.exec("mkdir", ["-p", "--", ...dirs], {
-        cwd: destinationPath,
-        timeout: 15_000,
-      });
-      if ((res.exitCode ?? 1) !== 0) {
-        throw new Error(res.stderr.trim() || "Failed to create repository directories in VM.");
-      }
-    };
-
-    const flushFiles = async () => {
-      if (batchLines.length === 0) return;
-      await flushDirs();
-      const payload = `${batchLines.join("\n")}\n`;
-      batchLines = [];
-      batchChars = 0;
-      const res = await handle.vm.exec(
-        "/bin/bash",
-        [
-          "-c",
-          'set -e; cd "$1"; while IFS= read -r rel && IFS= read -r mode && IFS= read -r b64; do printf "%s" "$b64" | base64 -d > "$rel"; if [ "$mode" = "x" ]; then chmod +x "$rel"; fi; done',
-          "--",
-          destinationPath,
-        ],
-        {
-          input: payload,
-          timeout: 60_000,
-        },
-      );
-      if ((res.exitCode ?? 1) !== 0) {
-        throw new Error(res.stderr.trim() || "Failed to materialize files into Linux VM.");
-      }
-    };
-
-    const streamed = await streamExtractTarArchive(
-      decompressedStream,
-      {
-        maxFiles: input.maxFiles ?? DEFAULT_MAX_TAR_FILES,
-        maxTotalBytes: input.maxTotalBytes ?? DEFAULT_MAX_TAR_TOTAL_BYTES,
-        maxSingleFileBytes: DEFAULT_MAX_TAR_SINGLE_FILE_BYTES,
-        maxArchiveBytes: maxUncompressed,
-        stripLeadingComponents: 1,
-      },
-      {
-        onDirectory: async (dir) => {
-          pendingDirs.push(dir);
-          if (pendingDirs.length >= DIR_BATCH_LIMIT) {
-            await flushDirs();
-          }
-        },
-        onFile: async (file) => {
-          if (this.#lifecycleEpoch !== epoch) {
-            throw new Error("Linux VM was destroyed during repository materialization.");
-          }
-          if (file.bytes.byteLength > SMALL_FILE_THRESHOLD) {
-            await flushFiles();
-            await flushDirs();
-            const res = await handle.vm.exec(
-              "/bin/bash",
-              [
-                "-c",
-                'set -e; cd "$1"; cat > "$2"; if [ "$3" = "x" ]; then chmod +x "$2"; fi',
-                "--",
-                destinationPath,
-                file.path,
-                file.executable ? "x" : "f",
-              ],
-              {
-                input: file.bytes,
-                timeout: 30_000,
-              },
-            );
-            if ((res.exitCode ?? 1) !== 0) {
-              throw new Error(res.stderr.trim() || `Failed to write ${file.path} in Linux VM.`);
-            }
-            return;
-          }
-          const b64 = bytesToBase64(file.bytes);
-          const modeTag = file.executable ? "x" : "f";
-          const entryLen = file.path.length + b64.length + 4;
-          if (batchChars + entryLen > BATCH_MAX_CHARS && batchLines.length > 0) {
-            await flushFiles();
-          }
-          batchLines.push(file.path, modeTag, b64);
-          batchChars += entryLen;
-        },
-      },
-    );
-
-    if (streamed.exceededArchiveLimit && streamed.fileCount === 0) {
-      await handle.vm.sync(3_000).catch(() => {});
-      this.#scheduleBackgroundFlush(true);
-      return {
-        status: "skipped_too_large",
-        fileCount: 0,
-        byteCount: 0,
-        skippedFiles: streamed.skippedFiles,
-        detail: `Repository archive exceeds the ${Math.round(maxUncompressed / (1024 * 1024))} MiB in-DO workspace materialization limit.`,
-      };
-    }
-
-    await flushDirs();
-    await flushFiles();
-    await this.#flushNow(epoch).catch(() => {});
-
-    if (streamed.exceededArchiveLimit || streamed.truncated || streamed.skippedFiles > 0) {
-      return {
-        status: streamed.exceededArchiveLimit ? "skipped_too_large" : "partial",
-        fileCount: streamed.fileCount,
-        byteCount: streamed.totalBytes,
-        skippedFiles: streamed.skippedFiles,
-        detail: `Materialized ${streamed.fileCount} files from GitHub archive (working tree only, no .git; ${streamed.skippedFiles} skipped due to workspace size limits).`,
-      };
-    }
-
-    return {
-      status: "complete",
-      fileCount: streamed.fileCount,
-      byteCount: streamed.totalBytes,
-      skippedFiles: 0,
-      detail: `Materialized ${streamed.fileCount} files from GitHub archive (working tree only, no .git).`,
-    };
-  }
-
   async flush(): Promise<void> {
     await this.#flushNow(this.#lifecycleEpoch);
   }
@@ -754,6 +515,13 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   }
 
   async destroy(): Promise<void> {
+    this.#destroying ??= this.#destroy().finally(() => {
+      this.#destroying = null;
+    });
+    await this.#destroying;
+  }
+
+  async #destroy(): Promise<void> {
     // Fence any concurrent boot or background flush before tearing down storage or R2 state.
     this.#lifecycleEpoch += 1;
     this.#flushAgain = false;
@@ -795,13 +563,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       );
     }
 
-    const tables = ["block_cache", "block_meta", "cladefs_part_cache", "d7_linux_vm_meta"];
-    for (const table of tables) {
-      try {
-        this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
-      } catch {
-        // Ignore missing tables.
-      }
-    }
+    // With the disk, its swap and its identity. The next machine here starts with a blank disk.
+    await this.ctx.storage.deleteAll();
   }
 }
