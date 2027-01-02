@@ -1136,7 +1136,16 @@ export async function handleDockyardMultiplayerRoutes(
         eventOrigin,
         autoFile ? { autoFile: true } : undefined,
       );
-      if (!res.ok) return json({ error: res.error }, res.status);
+      if (!res.ok) {
+        return json(
+          {
+            error: res.error,
+            ...(res.autoFileAt !== undefined ? { autoFileAt: res.autoFileAt } : {}),
+            ...(res.serverNow !== undefined ? { serverNow: res.serverNow } : {}),
+          },
+          res.status,
+        );
+      }
       const mentionText = [res.item.title, res.item.body].filter(Boolean).join("\n");
       if (mentionText.length > 0 && typeof orgDo.recordMentions === "function") {
         await orgDo
