@@ -469,6 +469,7 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
                 notes: [
                   {
                     path: "feature.txt",
+                    side: "new",
                     lineMatch: "line 2",
                     title: "Middle line",
                     body: "Anchored by match line.",
@@ -489,6 +490,7 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       assert.deepStrictEqual(result.guide?.stops[0]?.notes, [
         {
           path: "feature.txt",
+          side: "new",
           line: 2,
           title: "Middle line",
           body: "Anchored by match line.",
@@ -556,6 +558,7 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
                 notes: [
                   {
                     path: "renamed.txt",
+                    side: "old",
                     lineMatch: "removed body",
                     title: "Old implementation",
                     body: "Matched against the pre-rename file.",
@@ -576,6 +579,7 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       assert.deepStrictEqual(result.guide?.stops[0]?.notes, [
         {
           path: "renamed.txt",
+          side: "old",
           line: 3,
           title: "Old implementation",
           body: "Matched against the pre-rename file.",

@@ -139,6 +139,7 @@ export interface ReviewGuideGeneratedExcerpt {
 
 export interface ReviewGuideGeneratedNote {
   readonly path: string;
+  readonly side: "new" | "old";
   readonly lineMatch: string;
   readonly title: string;
   readonly body: string;

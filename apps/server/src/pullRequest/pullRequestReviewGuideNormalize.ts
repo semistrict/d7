@@ -111,13 +111,14 @@ export function parseReviewGuideChange(nameOnly: string, patch: string): ReviewG
 
 export function splitFileLines(content: string): ReadonlyArray<string> {
   if (content === "") return [];
-  const normalized = content.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  // Git counts LF delimiters only; preserve standalone CR inside lines so line numbers match hunks.
+  const normalized = content.replaceAll("\r\n", "\n");
   const withoutTrailingNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
   return withoutTrailingNewline.split("\n");
 }
 
 function splitMatchLines(match: string): ReadonlyArray<string> {
-  const normalized = match.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const normalized = match.replaceAll("\r\n", "\n");
   const withoutTrailingNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
   if (withoutTrailingNewline === "") return [];
   const lines = withoutTrailingNewline.split("\n");
@@ -307,58 +308,61 @@ export function normalizeReviewGuide(
     excerpts: ReadonlyArray<PullRequestReviewGuideExcerpt>,
   ): PullRequestReviewGuideNote | null => {
     if (!nonEmpty(note.title)) return null;
-    const pathExcerpts = excerpts.filter((excerpt) => excerpt.path === note.path);
-    if (pathExcerpts.length === 0) return null;
-    const sides = [...new Set(pathExcerpts.map((excerpt) => excerpt.side))];
-    let recordedAmbiguous = false;
-    for (const side of sides) {
-      const fileLines = getFileLines(note.path, side);
-      if (fileLines === null) continue;
-      const matched = matchDistinctLines(fileLines, note.lineMatch);
-      if (matched.kind === "ambiguous") {
-        recordedAmbiguous = true;
-        rejectedMatches.push({
-          path: note.path,
-          side,
-          field: "lineMatch",
-          reason: "ambiguous",
-          matchCount: matched.matchCount,
-        });
-        continue;
-      }
-      if (matched.kind !== "matched") continue;
-      const sideExcerpts = pathExcerpts.filter((excerpt) => excerpt.side === side);
-      const exactAnchor = sideExcerpts.find(
-        (excerpt) => excerpt.start <= matched.startLine && matched.startLine <= excerpt.end,
-      );
-      if (exactAnchor !== undefined) {
-        return {
-          path: note.path,
-          line: matched.startLine,
-          title: note.title,
-          body: note.body,
-        };
-      }
-      const overlappingAnchor = sideExcerpts.find(
-        (excerpt) => excerpt.start <= matched.endLine && matched.startLine <= excerpt.end,
-      );
-      if (overlappingAnchor !== undefined) {
-        return {
-          path: note.path,
-          line: Math.max(matched.startLine, overlappingAnchor.start),
-          title: note.title,
-          body: note.body,
-        };
-      }
-    }
-    if (!recordedAmbiguous) {
+    const sideExcerpts = excerpts.filter(
+      (excerpt) => excerpt.path === note.path && excerpt.side === note.side,
+    );
+    if (sideExcerpts.length === 0) return null;
+    const fileLines = getFileLines(note.path, note.side);
+    if (fileLines === null) {
       rejectedMatches.push({
         path: note.path,
-        ...(sides.length === 1 ? { side: sides[0] } : {}),
+        side: note.side,
         field: "lineMatch",
         reason: "not-found",
       });
+      return null;
     }
+    const matched = matchDistinctLines(fileLines, note.lineMatch);
+    if (matched.kind !== "matched") {
+      rejectedMatches.push({
+        path: note.path,
+        side: note.side,
+        field: "lineMatch",
+        reason: matched.kind,
+        ...(matched.kind === "ambiguous" ? { matchCount: matched.matchCount } : {}),
+      });
+      return null;
+    }
+    const exactAnchor = sideExcerpts.find(
+      (excerpt) => excerpt.start <= matched.startLine && matched.startLine <= excerpt.end,
+    );
+    if (exactAnchor !== undefined) {
+      return {
+        path: note.path,
+        side: note.side,
+        line: matched.startLine,
+        title: note.title,
+        body: note.body,
+      };
+    }
+    const overlappingAnchor = sideExcerpts.find(
+      (excerpt) => excerpt.start <= matched.endLine && matched.startLine <= excerpt.end,
+    );
+    if (overlappingAnchor !== undefined) {
+      return {
+        path: note.path,
+        side: note.side,
+        line: Math.max(matched.startLine, overlappingAnchor.start),
+        title: note.title,
+        body: note.body,
+      };
+    }
+    rejectedMatches.push({
+      path: note.path,
+      side: note.side,
+      field: "lineMatch",
+      reason: "not-found",
+    });
     return null;
   };
 

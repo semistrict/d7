@@ -8,6 +8,7 @@ import {
   matchDistinctLines,
   normalizeReviewGuide,
   parseReviewGuideChange,
+  splitFileLines,
   type ReviewGuideFileContents,
 } from "./pullRequestReviewGuideNormalize.ts";
 
@@ -174,6 +175,16 @@ describe("matchDistinctLines", () => {
     expect(matchDistinctLines(fileLines, "   \n  ")).toEqual({ kind: "not-found" });
     expect(matchDistinctLines(fileLines, "does not exist")).toEqual({ kind: "not-found" });
   });
+
+  it("preserves bare carriage returns so line numbers stay aligned with Git", () => {
+    const lines = splitFileLines("one\rpart\ntwo\nthree\n");
+    expect(lines).toEqual(["one\rpart", "two", "three"]);
+    expect(matchDistinctLines(lines, "two")).toEqual({
+      kind: "matched",
+      startLine: 2,
+      endLine: 2,
+    });
+  });
 });
 
 describe("normalizeReviewGuide", () => {
@@ -258,18 +269,21 @@ describe("normalizeReviewGuide", () => {
             notes: [
               {
                 path: "src/dup.ts",
+                side: "new",
                 lineMatch: "  const shared = 1;",
                 title: "Ambiguous note",
                 body: "Should be dropped because the line occurs twice.",
               },
               {
                 path: "src/dup.ts",
+                side: "new",
                 lineMatch: "  const shared = 1;\n  return shared + 1;",
                 title: "Disambiguated note",
                 body: "Anchored to line 6 via the following line.",
               },
               {
                 path: "src/dup.ts",
+                side: "new",
                 lineMatch: "export function alpha() {",
                 title: "Outside excerpt",
                 body: "Line 1 is not inside the surviving excerpt.",
@@ -288,6 +302,7 @@ describe("normalizeReviewGuide", () => {
     expect(result.stops[0]?.notes).toEqual([
       {
         path: "src/dup.ts",
+        side: "new",
         line: 6,
         title: "Disambiguated note",
         body: "Anchored to line 6 via the following line.",
@@ -373,6 +388,7 @@ describe("normalizeReviewGuide", () => {
             notes: [
               {
                 path: "src/narrow.ts",
+                side: "new",
                 lineMatch: "  const tag = 'a';\n  return newVal;",
                 title: "Clamped context anchor",
                 body: "Line 2 is clamped out; line 3 is inside the excerpt.",
@@ -392,9 +408,62 @@ describe("normalizeReviewGuide", () => {
     expect(result.stops[0]?.notes).toEqual([
       {
         path: "src/narrow.ts",
+        side: "new",
         line: 3,
         title: "Clamped context anchor",
         body: "Line 2 is clamped out; line 3 is inside the excerpt.",
+      },
+    ]);
+  });
+
+  it("anchors notes strictly on their declared side when both sides are excerpted", () => {
+    const dualPatch = [
+      "diff --git a/src/dual.ts b/src/dual.ts",
+      "--- a/src/dual.ts",
+      "+++ b/src/dual.ts",
+      "@@ -1,1 +1,2 @@",
+      "-  work();",
+      "+init();",
+      "+work();",
+      "",
+    ].join("\n");
+    const dualChange = parseReviewGuideChange("src/dual.ts\0", dualPatch);
+    const dualContents: ReadonlyMap<string, ReviewGuideFileContents> = new Map([
+      ["src/dual.ts", { old: "  work();\n", new: "init();\nwork();\n" }],
+    ]);
+
+    const result = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              excerpt("src/dual.ts", "  work();", "  work();", "old"),
+              excerpt("src/dual.ts", "init();", "work();", "new"),
+            ],
+            notes: [
+              {
+                path: "src/dual.ts",
+                side: "new",
+                lineMatch: "work();",
+                title: "New side call",
+                body: "Resolves on new line 2 rather than trimmed old line 1.",
+              },
+            ],
+          }),
+        ],
+      }),
+      dualChange,
+      dualContents,
+    );
+
+    expect(result.rejectedMatches).toEqual([]);
+    expect(result.stops[0]?.notes).toEqual([
+      {
+        path: "src/dual.ts",
+        side: "new",
+        line: 2,
+        title: "New side call",
+        body: "Resolves on new line 2 rather than trimmed old line 1.",
       },
     ]);
   });

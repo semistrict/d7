@@ -300,7 +300,12 @@ export function letterStopNotes(stop: PullRequestReviewGuideStop) {
   const byExcerpt = stop.excerpts.map((excerpt) => {
     const lines = new Map<number, Array<{ marker: string; title: string }>>();
     for (const { marker, note } of lettered) {
-      if (note.path !== excerpt.path || note.line < excerpt.start || note.line > excerpt.end) {
+      if (
+        note.path !== excerpt.path ||
+        (note.side !== undefined && note.side !== excerpt.side) ||
+        note.line < excerpt.start ||
+        note.line > excerpt.end
+      ) {
         continue;
       }
       const entry = { marker, title: note.title };

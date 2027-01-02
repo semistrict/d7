@@ -6,6 +6,7 @@ import {
   excerptRows,
   fileDiffRows,
   guideDiffFiles,
+  letterStopNotes,
   rowsToPatch,
 } from "./reviewGuideTour.js";
 
@@ -187,5 +188,29 @@ rename to new.ts
     expect([...after.keys()]).toEqual(["src/tray.ts", "new.ts", "old.ts"]);
     expect(after.get("old.ts")).toBe(after.get("new.ts"));
     expect(after.get("src/tray.ts")).toBe(before.get("src/tray.ts"));
+  });
+});
+
+describe("letterStopNotes", () => {
+  it("attaches a note with a side only to matching-side excerpts", () => {
+    const { byExcerpt } = letterStopNotes({
+      title: "Dual side",
+      summary: "",
+      attention: null,
+      excerpts: [
+        { path: "src/a.ts", side: "old", start: 1, end: 5, caption: "" },
+        { path: "src/a.ts", side: "new", start: 1, end: 5, caption: "" },
+      ],
+      files: [],
+      notes: [
+        { path: "src/a.ts", side: "new", line: 2, title: "New only", body: "" },
+        { path: "src/a.ts", side: "old", line: 2, title: "Old only", body: "" },
+      ],
+      questions: [],
+    });
+    expect(byExcerpt).toEqual([
+      [{ line: 2, markers: [{ marker: "B", title: "Old only" }] }],
+      [{ line: 2, markers: [{ marker: "A", title: "New only" }] }],
+    ]);
   });
 });
