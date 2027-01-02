@@ -15,7 +15,7 @@ export type CloudReviewState = typeof CloudReviewState.Type;
 export const CloudFindingSeverity = Schema.Literals(["important", "pre_existing", "nit"]);
 export type CloudFindingSeverity = typeof CloudFindingSeverity.Type;
 
-export const CloudFindingKind = Schema.Literals(["code", "deviation"]);
+export const CloudFindingKind = Schema.Literals(["code", "deviation", "shortcut"]);
 export type CloudFindingKind = typeof CloudFindingKind.Type;
 
 export const CloudFindingVerdict = Schema.Literals(["confirmed", "plausible"]);
@@ -108,6 +108,7 @@ export const CloudReviewCounts = Schema.Struct({
   preExisting: Schema.Number,
   nits: Schema.Number,
   deviations: Schema.optionalKey(Schema.Number),
+  shortcuts: Schema.optionalKey(Schema.Number),
   open: Schema.Number,
   accepted: Schema.Number,
   responses: Schema.Number,

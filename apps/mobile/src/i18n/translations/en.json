@@ -3818,6 +3818,8 @@
   "786049ff32ad6d3f": "important",
   "5893ea7ed495ef26": "deviation",
   "5abee8f635bd58e6": "deviations",
+  "ce95c5273b61a10a": "shortcut",
+  "03124b49d89a5024": "shortcuts",
   "7862e9408c2e2094": "Relay rejected the environment connection request.",
   "7869c8cfc8bfe524": ["The ", ["product"], " session is unavailable."],
   "786ba7fdc0d8c3cb": "Double tap to open. Touch and hold for quick actions.",
@@ -4470,10 +4472,12 @@
   "8cd74f9ea1fb9909": "This morning",
   "8cdd3205cb66be11": "Could not update review state.",
   "f7f4e450f08c3d3d": "Deviations from user guidance",
+  "b3ed5fbc74ce4cf4": "Shortcuts & workarounds",
   "5026e2f54e1f7a88": "Code findings",
   "8cdd7f00d12998d9": "Expires in a moment",
   "8ce1e5e9400aac65": "Nit",
   "6cc8761ff1c56ae6": "Deviation",
+  "8250217ff4f6016f": "Shortcut",
   "702837a99c7757f5": "Code",
   "8cf08120081a2455": [
     [

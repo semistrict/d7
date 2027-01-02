@@ -75,7 +75,7 @@ function buildReviewerGuidance(review: {
 }): string {
   const threadId = review.implementerThreadId ?? review.requestedThreadId;
   const parts = [
-    'Review both code correctness (kind: "code") and fidelity to the user\'s instructions. Flag any way the implementation deviated from, "creatively interpreted", or went outside what the user asked for as a separate finding with kind: "deviation".',
+    'Review code correctness (kind: "code"), fidelity to the user\'s instructions (kind: "deviation"), and codebase ownership/craft (kind: "shortcut"). Flag any way the implementation deviated from, "creatively interpreted", or went outside what the user asked for as a separate finding with kind: "deviation". Also flag any place where the agent did not treat the codebase as its own (such as workarounds, inelegant or bolted-on implementations, avoiding deeper refactoring that the codebase needed, or patching around symptoms instead of fixing the root design) as a separate finding with kind: "shortcut".',
   ];
   if (review.userGuidance) {
     if (review.userGuidanceTruncated) {
@@ -120,7 +120,7 @@ const Finding = Schema.Struct({
   kind: opt(
     note(
       CloudFindingKind,
-      '"deviation" when the model deviated from, creatively interpreted, or went outside user requirements; default "code"',
+      '"deviation" for deviations/creative interpretations/unrequested changes vs user requirements; "shortcut" when the agent did not treat the codebase as its own (workarounds, inelegant implementations, avoiding deeper refactoring); default "code"',
     ),
   ),
   title: opt(text(120)),
@@ -233,7 +233,7 @@ export const reviewActions = {
       return {
         ...result,
         review: withoutUserGuidance(withoutNumber(result.review)),
-        guidance: `Delegate review ${id} via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(target)}). Instruct the reviewer to inspect read-only, compare the changes against the review's userGuidance and flag any deviations, creative interpretations of user requirements, or unrequested changes as separate findings with kind: "deviation", and ${calls}.${truncationNote} Refer to this review by its id (${id}), never a #number. Limit to at most 4 review rounds.`,
+        guidance: `Delegate review ${id} via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(target)}). Instruct the reviewer to inspect read-only, compare the changes against the review's userGuidance and flag any deviations, creative interpretations of user requirements, or unrequested changes as separate findings with kind: "deviation", flag any instances where the agent did not treat the codebase as its own (workarounds, inelegant implementations, or avoiding deeper refactoring) as separate findings with kind: "shortcut", and ${calls}.${truncationNote} Refer to this review by its id (${id}), never a #number. Limit to at most 4 review rounds.`,
       };
     },
   }),

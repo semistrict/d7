@@ -758,6 +758,7 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(reqBody.review.userGuidance).toBeUndefined();
     expect(reqBody.review.userGuidanceTruncated).toBe(true);
     expect(reqBody.guidance).toContain('kind: "deviation"');
+    expect(reqBody.guidance).toContain('kind: "shortcut"');
     expect(reqBody.guidance).toContain("t3_thread_read");
     expect(reqBody.guidance).toContain("thr_impl_1");
 
@@ -802,10 +803,11 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(startBody.review.userGuidance).toContain("Only update foo.ts, never touch bar.ts.");
     expect(startBody.review.userGuidanceTruncated).toBe(true);
     expect(startBody.reviewerGuidance).toContain('kind: "deviation"');
+    expect(startBody.reviewerGuidance).toContain('kind: "shortcut"');
     expect(startBody.reviewerGuidance).toContain("t3_thread_read");
     expect(startBody.reviewerGuidance).toContain("thr_impl_1");
 
-    // Reviewer reports one ordinary code finding and one deviation finding (without explicit severity)
+    // Reviewer reports one ordinary code finding, one deviation finding, and one shortcut finding
     const findingsRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
       name: "reviews.findings",
       arguments: {
@@ -825,6 +827,13 @@ describe("Dockyard 7 Cloud reviews", () => {
             file: "bar.ts",
             line: 1,
           },
+          {
+            kind: "shortcut",
+            title: "Bolted on special-case flag instead of refactoring parser",
+            summary: "Avoided refactoring the shared parser and duplicated condition handling.",
+            file: "foo.ts",
+            line: 40,
+          },
         ],
       },
     });
@@ -839,6 +848,7 @@ describe("Dockyard 7 Cloud reviews", () => {
               preExisting: number;
               nits: number;
               deviations?: number;
+              shortcuts?: number;
               open: number;
             };
             findings: Array<{ id: number; kind?: string; severity: string }>;
@@ -849,15 +859,44 @@ describe("Dockyard 7 Cloud reviews", () => {
     // Write reply omits 32 KB userGuidance body; severity counts remain inclusive for legacy clients
     expect(findingsBody.review.userGuidance).toBeUndefined();
     expect(findingsBody.review.counts).toMatchObject({
-      important: 2,
+      important: 3,
       preExisting: 0,
       nits: 0,
       deviations: 1,
-      open: 2,
+      shortcuts: 1,
+      open: 3,
     });
     expect(findingsBody.review.findings[0]?.kind).toBeUndefined();
     expect(findingsBody.review.findings[1]?.kind).toBe("deviation");
     expect(findingsBody.review.findings[1]?.severity).toBe("important");
+    expect(findingsBody.review.findings[2]?.kind).toBe("shortcut");
+    expect(findingsBody.review.findings[2]?.severity).toBe("important");
+
+    // Alias normalization maps workaround/craft labels to "shortcut" on direct DO calls
+    const aliasReport = await org.reportCloudReviewFindings(
+      reviewId,
+      {
+        findings: [
+          {
+            kind: "workaround",
+            title: "Temporary shim instead of fixing caller contract",
+            severity: "nit",
+          },
+        ],
+      },
+      { kind: "agent", userId: "u_alice", displayName: "Alice", threadId: "thr_rev_1" },
+      { userId: "u_alice", canWrite: true },
+    );
+    expect(aliasReport?.addedFindings[0]?.kind).toBe("shortcut");
+    expect(aliasReport?.addedFindings[0]?.severity).toBe("nit");
+    expect(aliasReport?.review.counts).toMatchObject({
+      important: 3,
+      preExisting: 0,
+      nits: 1,
+      deviations: 1,
+      shortcuts: 2,
+      open: 4,
+    });
 
     // Live review.upserted summaries never leak userGuidance or userGuidanceTruncated
     expect(broadcasted.length).toBeGreaterThan(0);
