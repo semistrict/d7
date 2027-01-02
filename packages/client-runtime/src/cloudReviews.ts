@@ -108,10 +108,18 @@ export function cloudFindingIsDeviation(finding: Pick<CloudReviewFinding, "kind"
   return finding.kind === "deviation";
 }
 
+export function cloudFindingIsShortcut(finding: Pick<CloudReviewFinding, "kind">): boolean {
+  return finding.kind === "shortcut";
+}
+
 export function cloudFindingKindLabel(kind: CloudFindingKind, resolve: M = mSource): string {
   switch (kind) {
     case "deviation":
       return resolve(msg({ context: "Cloud finding kind" })`Deviation`);
+    case "shortcut":
+      return resolve(
+        msg({ context: "Cloud finding kind, codebase workaround or shortcut" })`Shortcut`,
+      );
     case "code":
       return resolve(msg({ context: "Cloud finding kind" })`Code`);
   }
@@ -178,22 +186,24 @@ export function cloudReviewCountsSummary(
   resolve: M = mSource,
 ): string {
   const deviations = review.counts.deviations ?? 0;
+  const shortcuts = review.counts.shortcuts ?? 0;
+  const specialKindsTotal = deviations + shortcuts;
   const total = cloudReviewTotalFindings(review);
   let important = review.counts.important;
   let preExisting = review.counts.preExisting;
   let nits = review.counts.nits;
 
-  if (deviations > 0 && review.findings && review.findings.length > 0) {
+  if (specialKindsTotal > 0 && review.findings && review.findings.length > 0) {
     important = 0;
     preExisting = 0;
     nits = 0;
     for (const finding of review.findings) {
-      if (finding.kind === "deviation") continue;
+      if (finding.kind === "deviation" || finding.kind === "shortcut") continue;
       if (finding.severity === "important") important += 1;
       else if (finding.severity === "pre_existing") preExisting += 1;
       else nits += 1;
     }
-  } else if (deviations > 0 && deviations >= total) {
+  } else if (specialKindsTotal > 0 && specialKindsTotal >= total) {
     important = 0;
     preExisting = 0;
     nits = 0;
@@ -209,6 +219,19 @@ export function cloudReviewCountsSummary(
         deviations === 1
           ? resolve(msg({ context: "Cloud finding count" })`deviation`)
           : resolve(msg({ context: "Cloud finding count" })`deviations`)
+      }`,
+    );
+  }
+  if (shortcuts > 0) {
+    parts.push(
+      `${shortcuts} ${
+        shortcuts === 1
+          ? resolve(
+              msg({ context: "Cloud finding count, codebase workaround or shortcut" })`shortcut`,
+            )
+          : resolve(
+              msg({ context: "Cloud finding count, codebase workaround or shortcut" })`shortcuts`,
+            )
       }`,
     );
   }
@@ -288,12 +311,16 @@ export function sortCloudFindings(
 export function partitionCloudFindings(findings: ReadonlyArray<CloudReviewFinding>): {
   readonly codeFindings: ReadonlyArray<CloudReviewFinding>;
   readonly deviationFindings: ReadonlyArray<CloudReviewFinding>;
+  readonly shortcutFindings: ReadonlyArray<CloudReviewFinding>;
 } {
   const code: CloudReviewFinding[] = [];
   const deviations: CloudReviewFinding[] = [];
+  const shortcuts: CloudReviewFinding[] = [];
   for (const finding of findings) {
     if (cloudFindingIsDeviation(finding)) {
       deviations.push(finding);
+    } else if (cloudFindingIsShortcut(finding)) {
+      shortcuts.push(finding);
     } else {
       code.push(finding);
     }
@@ -301,6 +328,7 @@ export function partitionCloudFindings(findings: ReadonlyArray<CloudReviewFindin
   return {
     codeFindings: sortCloudFindings(code),
     deviationFindings: sortCloudFindings(deviations),
+    shortcutFindings: sortCloudFindings(shortcuts),
   };
 }
 

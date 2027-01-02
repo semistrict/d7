@@ -9,6 +9,7 @@ import {
   cloudFindingAvailableActions,
   cloudFindingFeedbackActionLabel,
   cloudFindingIsDeviation,
+  cloudFindingIsShortcut,
   cloudFindingKindLabel,
   cloudReviewCommitRange,
   cloudReviewCountsSummary,
@@ -94,14 +95,15 @@ describe("cloudReviews", () => {
     );
   });
 
-  it("partitions deviation findings separately and includes them in counts summary without double-counting", () => {
+  it("partitions deviation and shortcut findings separately and includes them in counts summary without double-counting", () => {
     const review = makeReview({
       counts: {
-        important: 2,
+        important: 3,
         preExisting: 0,
-        nits: 1,
+        nits: 2,
         deviations: 2,
-        open: 3,
+        shortcuts: 2,
+        open: 5,
         accepted: 0,
         responses: 0,
       },
@@ -123,32 +125,55 @@ describe("cloudReviews", () => {
           decision: "open",
           locations: [],
         },
+        {
+          id: 4,
+          kind: "shortcut",
+          title: "Patched around parser instead of refactoring shared helper",
+          severity: "important",
+          decision: "open",
+          locations: [],
+        },
+        {
+          id: 5,
+          kind: "shortcut",
+          title: "Duplicated retry loop",
+          severity: "nit",
+          decision: "open",
+          locations: [],
+        },
       ],
     });
-    expect(cloudReviewTotalFindings(review)).toBe(3);
-    expect(cloudReviewCountsSummary(review)).toBe("1 important · 2 deviations");
+    expect(cloudReviewTotalFindings(review)).toBe(5);
+    expect(cloudReviewCountsSummary(review)).toBe("1 important · 2 deviations · 2 shortcuts");
 
     const singular = makeReview({
       counts: {
-        important: 1,
+        important: 2,
         preExisting: 0,
         nits: 0,
         deviations: 1,
-        open: 1,
+        shortcuts: 1,
+        open: 2,
         accepted: 0,
         responses: 0,
       },
       findings: [],
     });
-    expect(cloudReviewTotalFindings(singular)).toBe(1);
-    expect(cloudReviewCountsSummary(singular)).toBe("1 deviation");
+    expect(cloudReviewTotalFindings(singular)).toBe(2);
+    expect(cloudReviewCountsSummary(singular)).toBe("1 deviation · 1 shortcut");
 
-    const { codeFindings, deviationFindings } = partitionCloudFindings(review.findings);
+    const { codeFindings, deviationFindings, shortcutFindings } = partitionCloudFindings(
+      review.findings,
+    );
     expect(codeFindings.map((f) => f.id)).toEqual([1]);
     expect(deviationFindings.map((f) => f.id)).toEqual([2, 3]);
+    expect(shortcutFindings.map((f) => f.id)).toEqual([4, 5]);
     expect(cloudFindingIsDeviation(deviationFindings[0]!)).toBe(true);
     expect(cloudFindingIsDeviation(codeFindings[0]!)).toBe(false);
+    expect(cloudFindingIsShortcut(shortcutFindings[0]!)).toBe(true);
+    expect(cloudFindingIsShortcut(codeFindings[0]!)).toBe(false);
     expect(cloudFindingKindLabel("deviation")).toBe("Deviation");
+    expect(cloudFindingKindLabel("shortcut")).toBe("Shortcut");
     expect(cloudFindingKindLabel("code")).toBe("Code");
   });
 

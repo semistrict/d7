@@ -1,4 +1,6 @@
 import {
+  CLOUD_FINDING_KINDS,
+  CLOUD_REVIEW_FINDING_KINDS_HEADER,
   CloudReviewDetailResult,
   CloudReviewError,
   CloudReviewSettingsResult,
@@ -25,6 +27,9 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { CallingLocalProject, CallingThread, makeDockyardApi } from "./dockyardApi.ts";
 
 const EMPTY_REVIEWS_RESULT: CloudReviewsResult = { reviews: [] };
+const REVIEW_CAPABILITY_HEADERS = {
+  [CLOUD_REVIEW_FINDING_KINDS_HEADER]: CLOUD_FINDING_KINDS.join(","),
+} as const;
 
 function withOrgQuery(pathname: string, orgId?: string): string {
   const clean = orgId?.trim();
@@ -120,7 +125,12 @@ const make = Effect.gen(function* () {
     const creds = yield* credentials;
     if (creds === null) return EMPTY_REVIEWS_RESULT;
     const query = params.toString();
-    const reply = yield* request("GET", `/api/dockyard/reviews${query ? `?${query}` : ""}`).pipe(
+    const reply = yield* request(
+      "GET",
+      `/api/dockyard/reviews${query ? `?${query}` : ""}`,
+      undefined,
+      REVIEW_CAPABILITY_HEADERS,
+    ).pipe(
       Effect.mapError((err) =>
         err.code === "capability_denied"
           ? new CloudReviewError({ reason: "unauthorized" })
@@ -147,7 +157,7 @@ const make = Effect.gen(function* () {
     if (creds === null) {
       return yield* new CloudReviewError({ reason: "unavailable" });
     }
-    const reply = yield* request(method, pathname, body).pipe(
+    const reply = yield* request(method, pathname, body, REVIEW_CAPABILITY_HEADERS).pipe(
       Effect.mapError((err) =>
         err.code === "capability_denied"
           ? new CloudReviewError({ reason: "unauthorized" })
@@ -276,7 +286,7 @@ const make = Effect.gen(function* () {
     if (creds === null) {
       return yield* new CloudReviewError({ reason: "unavailable" });
     }
-    const reply = yield* request(method, pathname, body).pipe(
+    const reply = yield* request(method, pathname, body, REVIEW_CAPABILITY_HEADERS).pipe(
       Effect.mapError((err) =>
         err.code === "capability_denied"
           ? new CloudReviewError({ reason: "unauthorized" })
