@@ -1,18 +1,250 @@
-import {
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
   PullRequestReviewGuide,
-  type PullRequestReviewGuideAgent,
-  type PullRequestReviewGuideCreator,
+  PullRequestReviewGuideAgent,
+  PullRequestReviewGuideAttention,
+  PullRequestReviewGuideCreator,
+  PullRequestReviewGuideExcerpt,
+  PullRequestReviewGuideNote,
+  PullRequestReviewGuideStop,
 } from "@t3tools/contracts/pullRequestReviewGuide";
-import * as Schema from "effect/Schema";
 import type { WorkstreamShard } from "../workstreams/lunora.ts";
 
 const MAX_GUIDE_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_HOST_CHARS = 255;
 const MAX_REPOSITORY_CHARS = 512;
 
-const decodeGuide = Schema.decodeUnknownSync(PullRequestReviewGuide);
-const decodeGuideJson = Schema.decodeUnknownSync(Schema.fromJsonString(PullRequestReviewGuide));
-const encodeGuideJson = Schema.encodeSync(Schema.fromJsonString(PullRequestReviewGuide));
+const ATTENTION_KINDS = new Set<PullRequestReviewGuideAttention["kind"]>([
+  "tradeoff",
+  "contract",
+  "product",
+  "risk",
+  "accessibility",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asTrimmedNonEmpty(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asPositiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+function asSide(value: unknown): "new" | "old" | null {
+  return value === "new" || value === "old" ? value : null;
+}
+
+function parseModelSelection(raw: unknown): ModelSelection | null {
+  if (!isRecord(raw)) return null;
+  const instanceId = asTrimmedNonEmpty(raw.instanceId);
+  const model = asTrimmedNonEmpty(raw.model);
+  if (!instanceId || !model) return null;
+  let options: Array<{ readonly id: string; readonly value: string | boolean }> | undefined;
+  if (raw.options !== undefined) {
+    if (!Array.isArray(raw.options)) return null;
+    options = [];
+    for (const item of raw.options) {
+      if (!isRecord(item)) return null;
+      const id = asTrimmedNonEmpty(item.id);
+      const value = item.value;
+      if (!id || (typeof value !== "string" && typeof value !== "boolean")) return null;
+      options.push({ id, value });
+    }
+  }
+  return {
+    instanceId: instanceId as ProviderInstanceId,
+    model,
+    ...(options !== undefined ? { options } : {}),
+  };
+}
+
+function parseCreator(raw: unknown): PullRequestReviewGuideCreator | null {
+  if (!isRecord(raw)) return null;
+  const displayName = asTrimmedNonEmpty(raw.displayName);
+  if (!displayName) return null;
+  const userId = raw.userId === undefined ? undefined : asTrimmedNonEmpty(raw.userId);
+  if (raw.userId !== undefined && !userId) return null;
+  const login = raw.login === undefined ? undefined : asTrimmedNonEmpty(raw.login);
+  if (raw.login !== undefined && !login) return null;
+  if (raw.avatarUrl !== undefined && raw.avatarUrl !== null && typeof raw.avatarUrl !== "string") {
+    return null;
+  }
+  return {
+    ...(userId ? { userId } : {}),
+    displayName,
+    ...(login ? { login } : {}),
+    ...(raw.avatarUrl !== undefined ? { avatarUrl: raw.avatarUrl as string | null } : {}),
+  };
+}
+
+function parseAgent(raw: unknown): PullRequestReviewGuideAgent | null {
+  if (!isRecord(raw)) return null;
+  const model = asTrimmedNonEmpty(raw.model);
+  if (!model) return null;
+  const provider = raw.provider === undefined ? undefined : asTrimmedNonEmpty(raw.provider);
+  if (raw.provider !== undefined && !provider) return null;
+  const providerLabel =
+    raw.providerLabel === undefined ? undefined : asTrimmedNonEmpty(raw.providerLabel);
+  if (raw.providerLabel !== undefined && !providerLabel) return null;
+  const modelLabel = raw.modelLabel === undefined ? undefined : asTrimmedNonEmpty(raw.modelLabel);
+  if (raw.modelLabel !== undefined && !modelLabel) return null;
+  let options: Record<string, string | number | boolean | null> | undefined;
+  if (raw.options !== undefined) {
+    if (!isRecord(raw.options)) return null;
+    options = {};
+    for (const [k, v] of Object.entries(raw.options)) {
+      if (v !== null && typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") {
+        return null;
+      }
+      options[k] = v;
+    }
+  }
+  return {
+    ...(provider ? { provider } : {}),
+    ...(providerLabel ? { providerLabel } : {}),
+    model,
+    ...(modelLabel ? { modelLabel } : {}),
+    ...(options !== undefined ? { options } : {}),
+  };
+}
+
+function parseStop(raw: unknown): PullRequestReviewGuideStop | null {
+  if (!isRecord(raw)) return null;
+  const title = asTrimmedNonEmpty(raw.title);
+  if (!title || typeof raw.summary !== "string") return null;
+  let attention: PullRequestReviewGuideAttention | null = null;
+  if (raw.attention !== null) {
+    if (!isRecord(raw.attention)) return null;
+    const kind = raw.attention.kind;
+    const note = asTrimmedNonEmpty(raw.attention.note);
+    if (
+      typeof kind !== "string" ||
+      !ATTENTION_KINDS.has(kind as PullRequestReviewGuideAttention["kind"]) ||
+      !note
+    ) {
+      return null;
+    }
+    attention = { kind: kind as PullRequestReviewGuideAttention["kind"], note };
+  }
+  if (!Array.isArray(raw.excerpts)) return null;
+  const excerpts: Array<PullRequestReviewGuideExcerpt> = [];
+  for (const item of raw.excerpts) {
+    if (!isRecord(item)) return null;
+    const side = asSide(item.side);
+    const start = asPositiveInt(item.start);
+    const end = asPositiveInt(item.end);
+    if (
+      typeof item.path !== "string" ||
+      item.path.length === 0 ||
+      !side ||
+      start === null ||
+      end === null ||
+      typeof item.caption !== "string"
+    ) {
+      return null;
+    }
+    excerpts.push({ path: item.path, side, start, end, caption: item.caption });
+  }
+  if (!Array.isArray(raw.files)) return null;
+  const files: Array<{ readonly path: string; readonly note?: string }> = [];
+  for (const item of raw.files) {
+    if (!isRecord(item) || typeof item.path !== "string" || item.path.length === 0) return null;
+    if (item.note !== undefined && typeof item.note !== "string") return null;
+    files.push(
+      item.note !== undefined ? { path: item.path, note: item.note } : { path: item.path },
+    );
+  }
+  if (!Array.isArray(raw.notes)) return null;
+  const notes: Array<PullRequestReviewGuideNote> = [];
+  for (const item of raw.notes) {
+    if (!isRecord(item)) return null;
+    const line = asPositiveInt(item.line);
+    const noteTitle = asTrimmedNonEmpty(item.title);
+    const side = item.side === undefined ? undefined : asSide(item.side);
+    if (
+      typeof item.path !== "string" ||
+      item.path.length === 0 ||
+      (item.side !== undefined && !side) ||
+      line === null ||
+      !noteTitle ||
+      typeof item.body !== "string"
+    ) {
+      return null;
+    }
+    notes.push({
+      path: item.path,
+      ...(side ? { side } : {}),
+      line,
+      title: noteTitle,
+      body: item.body,
+    });
+  }
+  if (!Array.isArray(raw.questions)) return null;
+  const questions: Array<string> = [];
+  for (const q of raw.questions) {
+    const trimmed = asTrimmedNonEmpty(q);
+    if (!trimmed) return null;
+    questions.push(trimmed);
+  }
+  return {
+    title,
+    summary: raw.summary,
+    attention,
+    excerpts,
+    files,
+    notes,
+    questions,
+  };
+}
+
+function parsePullRequestReviewGuide(raw: unknown): PullRequestReviewGuide | null {
+  if (!isRecord(raw)) return null;
+  const headSha = asTrimmedNonEmpty(raw.headSha);
+  const generatedAt = asTrimmedNonEmpty(raw.generatedAt);
+  const modelSelection = parseModelSelection(raw.modelSelection);
+  if (!headSha || !generatedAt || !modelSelection || !Array.isArray(raw.stops)) return null;
+  const createdBy = raw.createdBy === undefined ? undefined : parseCreator(raw.createdBy);
+  if (raw.createdBy !== undefined && !createdBy) return null;
+  const agent = raw.agent === undefined ? undefined : parseAgent(raw.agent);
+  if (raw.agent !== undefined && !agent) return null;
+  const stops: Array<PullRequestReviewGuideStop> = [];
+  for (const item of raw.stops) {
+    const parsedStop = parseStop(item);
+    if (!parsedStop) return null;
+    stops.push(parsedStop);
+  }
+  return {
+    headSha,
+    generatedAt,
+    modelSelection,
+    ...(createdBy ? { createdBy } : {}),
+    ...(agent ? { agent } : {}),
+    stops,
+  };
+}
+
+function decodeGuide(raw: unknown): PullRequestReviewGuide {
+  const parsed = parsePullRequestReviewGuide(raw);
+  if (!parsed) {
+    throw new Error("Invalid pull request review guide payload.");
+  }
+  return parsed;
+}
+
+function decodeGuideJson(json: string): PullRequestReviewGuide {
+  return decodeGuide(JSON.parse(json));
+}
+
+function encodeGuideJson(guide: PullRequestReviewGuide): string {
+  return JSON.stringify(guide);
+}
 
 export interface CloudReviewGuideActor {
   readonly userId: string;
