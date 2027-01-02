@@ -980,21 +980,19 @@ export class WorkstreamWatches {
         }
       }
 
-      if (prEventToWatchers.length > 0) {
-        for (const prChange of prEventToWatchers) {
-          const merged =
-            launched &&
-            prChange.prState === "merged" &&
-            (prChange.eventType === "pr.state_changed" || prChange.eventType === "pr.opened");
-          const scopedPrChange: WatchChange = {
-            ...prChange,
-            threadId,
-            ...(merged && { forLaunch: true, topic: "merged" }),
-          };
-          if (!merged && (!row.ongoing || !matchesFilter(row, scopedPrChange))) continue;
-          const refreshed = this.lookup(workstream, row, "watch") ?? row;
-          await this.queue(refreshed, scopedPrChange);
-        }
+      for (const prChange of prEventToWatchers) {
+        const merged =
+          launched &&
+          prChange.prState === "merged" &&
+          (prChange.eventType === "pr.state_changed" || prChange.eventType === "pr.opened");
+        const scopedPrChange: WatchChange = {
+          ...prChange,
+          threadId,
+          ...(merged && { forLaunch: true, topic: "merged" }),
+        };
+        if (!merged && (!row.ongoing || !matchesFilter(row, scopedPrChange))) continue;
+        const refreshed = this.lookup(workstream, row, "watch") ?? row;
+        await this.queue(refreshed, scopedPrChange);
       }
     }
   }
