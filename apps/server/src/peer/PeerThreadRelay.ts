@@ -169,26 +169,39 @@ const make = Effect.gen(function* () {
       });
     }
     const { label } = link.value;
-    const resolved = yield* links
+    let resolved = yield* links
       .resolve(input.environmentId)
       .pipe(Effect.mapError((error) => fromLinkError(error, label)));
     if (resolved.capabilities.linkThreadStream !== true) {
       return yield* fromStatus(404, undefined, label);
     }
-    const timeout = PeerLinks.probeTimeout(resolved.url);
     const query = new URLSearchParams({ thread: input.threadId, ...params });
-    const response = yield* HttpClient.withScope(httpClient)
-      .execute(
-        HttpClientRequest.get(`${resolved.url}${route}?${query}`).pipe(
-          HttpClientRequest.setHeaders(resolved.headers),
-        ),
-      )
-      .pipe(
-        // Bounds the headers only: an open stream stays quiet for as long as the thread does.
-        Effect.timeout(timeout),
-        // Not recorded: listing checks again whether the peer answers.
-        Effect.mapError((error) => unreachable(label, error)),
-      );
+    const executeOpen = Effect.fn("PeerThreadRelay.executeOpen")(function* (
+      target: PeerLinks.ResolvedPeerLink,
+    ) {
+      const timeout = PeerLinks.probeTimeout(target.url);
+      const targetUrl = `${target.url}${route}?${query}`;
+      const authHeaders = yield* target
+        .authorize("GET", targetUrl)
+        .pipe(Effect.mapError((error) => fromLinkError(error, label)));
+      const response = yield* HttpClient.withScope(httpClient)
+        .execute(HttpClientRequest.get(targetUrl).pipe(HttpClientRequest.setHeaders(authHeaders)))
+        .pipe(
+          // Bounds the headers only: an open stream stays quiet for as long as the thread does.
+          Effect.timeout(timeout),
+          // Not recorded: listing checks again whether the peer answers.
+          Effect.mapError((error) => unreachable(label, error)),
+        );
+      return { response, timeout };
+    });
+    let { response, timeout } = yield* executeOpen(resolved);
+    if (response.status === 401 && resolved.invalidateAuth !== undefined) {
+      yield* resolved.invalidateAuth();
+      resolved = yield* links
+        .resolve(input.environmentId)
+        .pipe(Effect.mapError((error) => fromLinkError(error, label)));
+      ({ response, timeout } = yield* executeOpen(resolved));
+    }
     if (response.status !== 200) {
       // A refusal whose body never arrives is still the refusal its status names.
       const refusal = yield* response.json.pipe(

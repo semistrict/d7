@@ -53,7 +53,7 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/provide
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
-import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import { parseBearerToken, parseDpopToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -105,7 +105,7 @@ import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import * as DockyardLink from "../cloud/DockyardLink.ts";
-import * as DockyardPeerAuth from "../peer/DockyardPeerAuth.ts";
+import { DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
 import * as FlamingoClient from "../cloud/FlamingoClient.ts";
 import * as ThreadFlamingo from "../sidePanels/ThreadFlamingo.ts";
 import { CallingThread } from "../cloud/dockyardApi.ts";
@@ -402,7 +402,6 @@ const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
-  const dockyardPeerAuth = yield* Effect.serviceOption(DockyardPeerAuth.DockyardPeerAuth);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
@@ -416,11 +415,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback: settings.agentFeedback.mode,
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
+      cloudPeerAccess: settings.cloudPeerAccess,
     })),
     Effect.orElseSucceed(() => ({
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
+      cloudPeerAccess: DEFAULT_CLOUD_PEER_ACCESS,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -552,67 +553,31 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
-    let invocation: McpInvocationContext.McpInvocationScope | undefined;
-    if (Option.isSome(dockyardPeerAuth) && dockyardPeerAuth.value.isPeerRequest(request)) {
-      const peerAuth = yield* dockyardPeerAuth.value.authenticate(request);
-      if (peerAuth.kind === "disabled") {
-        return HttpServerResponse.jsonUnsafe(
-          { error: "linked_environments_off", message: peerAuth.message },
-          { status: 403, headers: { "cache-control": "no-store" } },
-        );
-      }
-      if (peerAuth.kind === "authenticated" && Option.isSome(environment)) {
-        const selfEnvId = yield* environment.value.getEnvironmentId;
-        const issuedAt = yield* Clock.currentTimeMillis;
-        invocation = {
-          environmentId: selfEnvId,
-          requestNamespace: `client:${peerAuth.sessionId}`,
-          thread: undefined,
-          client: {
-            sessionId: peerAuth.sessionId,
-            label: peerAuth.label,
-            access: peerAuth.access,
-            linked: true,
-          },
-          capabilities: new Set<McpInvocationContext.McpCapability>([
-            "orchestration",
-            "worktree",
-            "pull-requests",
-          ]),
-          issuedAt,
-        };
-      } else {
-        return unauthorized({
-          request,
-          presentedToken: true,
-          offerOAuth: false,
-        });
-      }
-    } else {
-      const authorization = request.headers.authorization;
-      const token = parseBearerToken(request) ?? "";
-      invocation =
-        (yield* registry.resolve(token)) ??
-        (Option.isSome(clients) && token.length > 0
-          ? yield* clients.value.authenticate(request)
-          : undefined);
-      if (!invocation) {
-        yield* Effect.logWarning("rejected MCP request with an unusable credential", {
-          reason:
-            authorization === undefined
-              ? "missing_authorization_header"
-              : authorization.split(" ", 1)[0]?.toLowerCase() !== "bearer"
-                ? "unsupported_scheme"
-                : token.length === 0
-                  ? "missing_bearer_token"
-                  : "unknown_or_expired_token",
-        });
-        return unauthorized({
-          request,
-          presentedToken: token.length > 0,
-          offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
-        });
-      }
+    const authorization = request.headers.authorization;
+    const token = parseBearerToken(request) ?? "";
+    const hasDpop = parseDpopToken(request) !== null;
+    const invocation =
+      (token.length > 0 ? yield* registry.resolve(token) : undefined) ??
+      (Option.isSome(clients) && (token.length > 0 || hasDpop)
+        ? yield* clients.value.authenticate(request)
+        : undefined);
+    if (!invocation) {
+      const scheme = authorization?.split(" ", 1)[0]?.toLowerCase();
+      yield* Effect.logWarning("rejected MCP request with an unusable credential", {
+        reason:
+          authorization === undefined
+            ? "missing_authorization_header"
+            : scheme !== "bearer" && scheme !== "dpop"
+              ? "unsupported_scheme"
+              : token.length === 0 && !hasDpop
+                ? "missing_bearer_token"
+                : "unknown_or_expired_token",
+      });
+      return unauthorized({
+        request,
+        presentedToken: token.length > 0 || hasDpop,
+        offerOAuth: Option.isSome(clients) && !hasDpop && !looksLikeProviderToken(token),
+      });
     }
     const asked = withModeLimit(
       withLinkLabel(yield* withReceiverLabel(withSenderThread(invocation, request)), request),
@@ -620,9 +585,21 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
-    if (limited.client?.linked === true && linksDisabled !== undefined) {
-      return linkedEnvironmentsOff;
+    const { agentFeedback, workflows, threadGroups, cloudPeerAccess } = yield* settingsFlags;
+    if (limited.client?.linked === true) {
+      if (linksDisabled !== undefined) {
+        return linkedEnvironmentsOff;
+      }
+      if (cloudPeerAccess === "off") {
+        return HttpServerResponse.jsonUnsafe(
+          {
+            error: "linked_environments_off",
+            message:
+              "Access from other Dockyard 7 machines is turned off on this machine (Settings → Environments).",
+          },
+          { status: 403, headers: { "cache-control": "no-store" } },
+        );
+      }
     }
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =

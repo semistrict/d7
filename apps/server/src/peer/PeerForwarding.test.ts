@@ -647,7 +647,11 @@ const setupLinked = (access: AuthMcpClientAccess = "auto") =>
     const b = yield* serveBox(seen, linkSession);
     const a = yield* makeLaptop;
     yield* linkTo(a.links, b, access);
-    yield* Ref.set(linkSession, `d7-peer:${laptop.environmentId}`);
+    yield* a.links.resolve(box.environmentId);
+    const [device] = yield* b.auth.listConnectDevices();
+    yield* Ref.set(linkSession, `dpop:${device!.proofKeyThumbprint}`);
+    yield* Ref.set(b.probes, 0);
+    yield* Ref.set(b.bearers, []);
     return { a, b, seen };
   });
 
@@ -786,8 +790,13 @@ it.effect(
         const linkSession = yield* Ref.make("");
         const b = yield* serveBox(seen, linkSession);
         const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
-        yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
-        yield* Ref.set(linkSession, `d7-peer:${laptop.environmentId}`);
+        const peerLinks = Context.get(linking, PeerLinks.PeerLinks);
+        yield* linkTo(peerLinks, b);
+        yield* peerLinks.resolve(box.environmentId);
+        const [device] = yield* b.auth.listConnectDevices();
+        yield* Ref.set(linkSession, `dpop:${device!.proofKeyThumbprint}`);
+        yield* Ref.set(b.probes, 0);
+        yield* Ref.set(b.bearers, []);
 
         const readThread = Effect.gen(function* () {
           const forwarding = yield* PeerForwarding.PeerForwarding;

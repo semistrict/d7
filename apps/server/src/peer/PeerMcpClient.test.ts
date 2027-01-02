@@ -71,7 +71,7 @@ const layerFixedPeerLink = (
             lastError: null,
           },
           url: "https://peer.example",
-          headers: {},
+          authorize: () => Effect.succeed({}),
           capabilities: box.capabilities,
         }),
       recordOutcome: () => Effect.void,
@@ -345,4 +345,65 @@ it.effect.each([
     // A lost transport says nothing lasting about the link, so the listing stays clean.
     expect(outcomes).toEqual([]);
   }),
+);
+
+it.effect(
+  "refreshes a revoked T3 Connect DPoP session on 401 and keeps a stable linkOriginId",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const originIds: Array<string | undefined> = [];
+        const probe = McpInvocationContext.McpInvocationContext.pipe(
+          Effect.map((scope) => {
+            originIds.push(scope.client?.linkOriginId ?? scope.client?.sessionId);
+            const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
+            return { modes: `${ceiling.runtimeMode}/${ceiling.interactionMode}` };
+          }),
+        );
+        const handlers = McpToolAccess.toLayer(toolkit, {
+          probe: McpToolAccess.reads(() => probe),
+          hold: McpToolAccess.reads(() => probe),
+        });
+        const box = descriptorOf("environment-box", "Box");
+        const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
+        const context = yield* Layer.build(
+          layerLinkingEnvironment(descriptorOf("environment-a", "A")),
+        );
+        const links = Context.get(context, PeerLinks.PeerLinks);
+        const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+        yield* linkTo(links, b);
+
+        expect(
+          yield* client.call({
+            environmentId: box.environmentId,
+            tool: "probe",
+            arguments: {},
+            limits: { runtimeMode: "auto", interactionMode: "default" },
+            success: Result,
+          }),
+        ).toEqual({ modes: "auto/default" });
+
+        // Revoking the active DPoP session on the target forces a 401 on the next call;
+        // PeerMcpClient re-authenticates via T3 Connect and keeps the same DPoP linkOriginId.
+        const activeSessions = yield* b.auth.listSessions();
+        expect(activeSessions.length).toBeGreaterThan(0);
+        for (const session of activeSessions) {
+          yield* b.auth.revokeSession(session.sessionId);
+        }
+
+        expect(
+          yield* client.call({
+            environmentId: box.environmentId,
+            tool: "probe",
+            arguments: {},
+            limits: { runtimeMode: "auto", interactionMode: "default" },
+            success: Result,
+          }),
+        ).toEqual({ modes: "auto/default" });
+
+        expect(originIds).toHaveLength(2);
+        expect(originIds[0]).toMatch(/^dpop:/);
+        expect(originIds[1]).toBe(originIds[0]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

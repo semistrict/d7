@@ -8,7 +8,6 @@ import {
 import {
   CloudCall,
   DOCKYARD_CALL_PATH,
-  DOCKYARD_PEERS_PATH,
   DOCKYARD_THREADS_PATH,
   DOCKYARD_THREAD_TOOLS_PATH,
 } from "@t3tools/contracts/dockyardProtocol";
@@ -325,11 +324,17 @@ async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
   const portSuffix = isLocalHttp && requestUrl?.port ? `:${requestUrl.port}` : "";
   return Promise.all(
     rows.map(async (row) => {
-      const stub = isCloudMachineId(row.id)
+      const isCloud = isCloudMachineId(row.id);
+      const stub = isCloud
         ? env.CLOUD_MACHINE_DO.getByName(row.id)
         : env.MACHINE_DO.getByName(row.id);
       const machine = await stub.describe(owner);
       const host = `m-${row.id}.${baseDomain}${portSuffix}`;
+      const peerAccess = isCloud
+        ? undefined
+        : machine && "peerAccess" in machine && machine.peerAccess
+          ? machine.peerAccess
+          : DEFAULT_CLOUD_PEER_ACCESS;
       return {
         id: row.id,
         online: machine?.online ?? false,
@@ -337,6 +342,7 @@ async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
         label: machine?.label,
         linkedAt: row.linked_at,
         lastSeenAt: machine?.lastSeenAt ?? null,
+        ...(peerAccess === undefined ? {} : { peerAccess }),
         endpoint: {
           httpBaseUrl: `${httpScheme}://${host}`,
           wsBaseUrl: `${wsScheme}://${host}`,
@@ -1582,10 +1588,13 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     if (
       url.pathname !== "/.well-known/t3/environment" &&
       url.pathname !== "/oauth/token" &&
+      url.pathname !== "/mcp" &&
       url.pathname !== "/ws" &&
       !url.pathname.startsWith("/api/")
     )
       return missing();
+    if (url.pathname === "/mcp" && request.method !== "POST" && request.method !== "OPTIONS")
+      return denied();
     // Asset downloads and attachment uploads authenticate via HMAC-signed URL tokens because
     // browser media elements and upload XHRs cannot attach DPoP headers.
     const isSignedAsset =
@@ -1611,14 +1620,16 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       return denied();
     if (
       !isSignedUrlRoute &&
-      (url.pathname.startsWith("/api/") || url.pathname === "/oauth/token") &&
+      (url.pathname.startsWith("/api/") ||
+        url.pathname === "/oauth/token" ||
+        url.pathname === "/mcp") &&
       !request.headers.has("DPoP")
     )
       return denied();
     if (!isSignedAsset && request.headers.get("Sec-Fetch-Mode") === "navigate") return denied();
     if (
       !isSignedUrlRoute &&
-      url.pathname.startsWith("/api/") &&
+      (url.pathname.startsWith("/api/") || url.pathname === "/mcp") &&
       !request.headers.get("Authorization")?.startsWith("DPoP ")
     )
       return denied();
@@ -1640,6 +1651,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       "referrer-policy",
       "vary",
       "www-authenticate",
+      "mcp-session-id",
     ]) {
       const value = response.headers.get(key);
       if (value) headers.set(key, value);
@@ -1729,116 +1741,6 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
         ...(profile?.profileUrl ? { profileUrl: profile.profileUrl } : {}),
       },
     });
-  }
-  if (
-    (url.pathname === DOCKYARD_PEERS_PATH || url.pathname.startsWith(`${DOCKYARD_PEERS_PATH}/`)) &&
-    url.hostname === base
-  ) {
-    const callerMachineId = await requestingMachineId(request);
-    const callerEnvironmentId = request.headers.get("X-D7-Environment-Id")?.trim();
-    if (!callerMachineId || !callerEnvironmentId) return denied();
-    const callerStub = env.MACHINE_DO.getByName(callerMachineId);
-    const owner = await callerStub.linkedOwner(callerEnvironmentId);
-    if (!owner) return denied();
-
-    const rows = await userProfileStub(env, owner).machineList();
-    if (url.pathname === DOCKYARD_PEERS_PATH) {
-      if (request.method !== "GET") return new Response(null, { status: 405 });
-      const described = await Promise.all(
-        rows
-          .filter((row) => !isCloudMachineId(row.id))
-          .map(async (row) => {
-            const desc = await env.MACHINE_DO.getByName(row.id).describe(owner);
-            return desc && desc.environmentId ? { row, desc } : null;
-          }),
-      );
-      const byEnvironmentId = new Map<
-        string,
-        {
-          readonly environmentId: string;
-          readonly label: string;
-          readonly online: boolean;
-          readonly access: string;
-          readonly linkedAt: string;
-          readonly lastSeenAt: string | null;
-        }
-      >();
-      for (const item of described) {
-        if (!item) continue;
-        const envId = item.desc.environmentId!;
-        if (envId === callerEnvironmentId) continue;
-        const candidate = {
-          environmentId: envId,
-          label: item.desc.label ?? envId,
-          online: item.desc.online,
-          access: item.desc.peerAccess ?? DEFAULT_CLOUD_PEER_ACCESS,
-          linkedAt: item.row.linked_at,
-          lastSeenAt: item.desc.lastSeenAt ?? null,
-        };
-        const existing = byEnvironmentId.get(envId);
-        if (!existing || (!existing.online && candidate.online)) {
-          byEnvironmentId.set(envId, candidate);
-        }
-      }
-      const peers = [...byEnvironmentId.values()].toSorted(
-        (left, right) =>
-          left.label.localeCompare(right.label) ||
-          left.environmentId.localeCompare(right.environmentId),
-      );
-      return json({ peers });
-    }
-
-    const match = /^\/_d7\/peers\/([^/]+)(\/.*)$/.exec(url.pathname);
-    if (!match) return missing();
-    const targetEnvironmentId = safeDecodePathSegment(match[1]!);
-    const subpath = match[2]!;
-    if (!targetEnvironmentId) return missing();
-    if (targetEnvironmentId === callerEnvironmentId) {
-      return Response.json({ error: "cannot_call_self" }, { status: 400 });
-    }
-
-    const [callerDesc, targetCandidates] = await Promise.all([
-      callerStub.describe(owner),
-      Promise.all(
-        rows
-          .filter((row) => !isCloudMachineId(row.id))
-          .map(async (row) => {
-            const desc = await env.MACHINE_DO.getByName(row.id).describe(owner);
-            return desc && desc.environmentId === targetEnvironmentId
-              ? { id: row.id, online: desc.online }
-              : null;
-          }),
-      ),
-    ]);
-    const matchingTargets = targetCandidates.filter(
-      (candidate): candidate is { readonly id: string; readonly online: boolean } =>
-        candidate !== null,
-    );
-    const target = matchingTargets.find((candidate) => candidate.online) ?? matchingTargets[0];
-    if (!target) {
-      return Response.json({ error: "peer_not_found" }, { status: 404 });
-    }
-    if (!target.online) {
-      return Response.json({ error: "peer_offline" }, { status: 503 });
-    }
-
-    const callerLabel = callerDesc?.label ?? callerEnvironmentId;
-    const forwardedHeaders = new Headers(request.headers);
-    forwardedHeaders.delete("Authorization");
-    forwardedHeaders.delete("Cookie");
-    forwardedHeaders.delete("Origin");
-    forwardedHeaders.set("X-D7-Owner-User-Id", owner);
-    forwardedHeaders.set("X-D7-Peer-Environment-Id", callerEnvironmentId);
-    forwardedHeaders.set("X-D7-Peer-Label", encodeURIComponent(callerLabel));
-    const forwardedInit: RequestInit & { duplex?: "half" } = {
-      method: request.method,
-      headers: forwardedHeaders,
-      ...(request.method !== "GET" && request.method !== "HEAD" && request.body !== null
-        ? { body: request.body, duplex: "half" as const }
-        : {}),
-    };
-    const forwarded = new Request(`https://peer.internal${subpath}${url.search}`, forwardedInit);
-    return env.MACHINE_DO.getByName(target.id).fetch(forwarded);
   }
   if (
     (url.pathname === DOCKYARD_THREADS_PATH || url.pathname === DOCKYARD_CALL_PATH) &&

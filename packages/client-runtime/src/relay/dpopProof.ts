@@ -2,15 +2,17 @@
 // non-extractable WebCrypto key, mobile signs with the platform's P-256 through a native module.
 import { msg } from "gt-i18n";
 import { MarkedText, translatableMessage } from "../errors/translatable.ts";
-import { normalizeDpopHtu, type DpopPublicJwk } from "@t3tools/shared/dpopCommon";
+import {
+  createDpopProof,
+  dpopJwkThumbprint,
+  type DpopProofKey as SharedDpopProofKey,
+} from "@t3tools/shared/dpopCommon";
 import * as Cache from "effect/Cache";
-import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 
@@ -27,22 +29,10 @@ export class DpopProofError extends Schema.TaggedError<DpopProofError>()("DpopPr
 }) {}
 
 /** A P-256 proof key. `sign` returns the raw `r‖s` ES256 signature over the JWS signing input. */
-export interface DpopProofKey {
-  readonly publicJwk: DpopPublicJwk;
-  readonly sign: (signingInput: Uint8Array) => Effect.Effect<Uint8Array, DpopProofError>;
-}
-
-const utf8 = (value: string) => new TextEncoder().encode(value);
-const encodeSegment = (value: unknown) => Base64Url.encode(utf8(JSON.stringify(value)));
-
-const sha256Base64Url = (data: Uint8Array) =>
-  Effect.flatMap(Digest.Digest, (digest) => digest.digest(Digest.sha256, data)).pipe(
-    Effect.map(Base64Url.encode),
-  );
+export type DpopProofKey = SharedDpopProofKey<DpopProofError>;
 
 /** RFC 7638 thumbprint: SHA-256 over the required members in lexicographic order. */
-export const thumbprint = (jwk: DpopPublicJwk) =>
-  sha256Base64Url(utf8(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })));
+export const thumbprint = dpopJwkThumbprint;
 
 export const createProof = Effect.fn("DpopProof.createProof")(function* (input: {
   readonly method: string;
@@ -50,20 +40,12 @@ export const createProof = Effect.fn("DpopProof.createProof")(function* (input: 
   readonly accessToken?: string | undefined;
   readonly key: DpopProofKey;
 }) {
-  const htu = normalizeDpopHtu(input.url);
-  if (htu === null)
-    return yield* new DpopProofError(translatableMessage(msg("DPoP URL is invalid.")));
-  const random = yield* SecureRandom.SecureRandom;
-  const header = encodeSegment({ typ: "dpop+jwt", alg: "ES256", jwk: input.key.publicJwk });
-  const payload = encodeSegment({
-    htm: input.method.toUpperCase(),
-    htu,
-    jti: yield* random.uuidV4(),
-    iat: Math.floor((yield* Clock.currentTimeMillis) / 1_000),
-    ...(input.accessToken ? { ath: yield* sha256Base64Url(utf8(input.accessToken)) } : {}),
-  });
-  const signature = yield* input.key.sign(utf8(`${header}.${payload}`));
-  return `${header}.${payload}.${Base64Url.encode(signature)}`;
+  return yield* createDpopProof(input).pipe(
+    Effect.catchTags({
+      DpopInvalidUrlError: () =>
+        Effect.fail(new DpopProofError(translatableMessage(msg("DPoP URL is invalid.")))),
+    }),
+  );
 });
 
 /** A relay DPoP signer that loads its key once and keeps it; a failed load is retried. */

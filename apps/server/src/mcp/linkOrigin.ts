@@ -22,7 +22,7 @@ export const callerLinkOrigin = (
   caller.caller?.linkOrigin ??
   (caller.scope.client?.linked === true
     ? {
-        sessionId: caller.scope.client.sessionId,
+        sessionId: caller.scope.client.linkOriginId ?? caller.scope.client.sessionId,
         label: caller.scope.client.label,
         access: caller.scope.client.access,
       }

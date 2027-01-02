@@ -139,7 +139,6 @@ import * as TerminalLayoutBroker from "./terminal/TerminalLayoutBroker.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as LaunchNotices from "./mcp/LaunchNotices.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
-import * as DockyardPeerAuth from "./peer/DockyardPeerAuth.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
@@ -1204,7 +1203,7 @@ const layerMakeRoutes = Layer.mergeAll(
       HandoffImport.layer,
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
-  // Share a single DockyardMachine, DockyardPeerAuth, and PeerLinks instance across
+  // Share a single DockyardMachine and PeerLinks instance across
   // CloudHttp, DockyardProxy, CloudReviews, McpHttpServer, LinkThreadHttp, ThreadHandoff, and WS.
   Layer.provide(
     Layer.mergeAll(
@@ -1217,7 +1216,6 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(PeerMcpClient.layer),
       Layer.provideMerge(PeerLinks.layer),
       Layer.provideMerge(DockyardMachine.layer),
-      Layer.provideMerge(DockyardPeerAuth.layer),
       Layer.provideMerge(
         DockyardThreads.layer.pipe(
           Layer.provide(ThreadRecaps.layer.pipe(Layer.provide(ProjectStore.layer))),

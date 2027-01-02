@@ -41,6 +41,8 @@ export interface McpThreadCaller {
 
 export interface McpClientCaller {
   readonly sessionId: string;
+  /** Stable link-origin identity across short-lived DPoP token refreshes; defaults to `sessionId`. */
+  readonly linkOriginId?: string | undefined;
   readonly label: string;
   readonly access: AuthMcpClientAccess;
   /**
