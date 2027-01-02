@@ -636,7 +636,7 @@ find .git -name '*.lock' -type f -mmin +60 -delete
 [ -z "$(git status --porcelain)" ] && [ "$(git symbolic-ref HEAD)" = "refs/heads/$2" ] &&
   [ "$(git rev-parse HEAD)" = "$(git rev-parse "refs/remotes/origin/$2")" ] ||
   { echo "$1 has work in it that is not on GitHub." >&2; exit 1; }
-git fetch --quiet --depth=1 origin "$2"
+git fetch --quiet origin "$2"
 git reset --quiet --hard "refs/remotes/origin/$2"
 git rev-parse HEAD`;
 
@@ -703,6 +703,9 @@ const MOVE_TO_WORKTREE = `set -e
 mkdir -p -- "$(dirname -- "$2")"
 mv -- "$1" "$2"`;
 
+// With a depth, git reads the whole repository again, whatever is new. Without one, it gets the commits
+// since those it has. That is every one if it has none of the branch.
+//
 // Nothing else runs in a new fork, and what it has in the checkout is not the thread's work. $4 is
 // the branch that is checked out as GitHub has it, if so: a new branch from there changes no files,
 // and `git checkout` would still look at each of them, which takes a minute in a large repository.
@@ -717,7 +720,9 @@ if [ "$from" = "$4" ]; then
   exit
 fi
 git remote set-branches --add origin "$from"
-git fetch --quiet --depth=1 origin "$from"
+depth=--depth=1
+! git rev-parse --quiet --verify "refs/remotes/origin/$from" >/dev/null || depth=
+git fetch --quiet $depth origin "$from"
 track=--track
 [ "$from" = "$3" ] || track=--no-track
 git checkout --quiet --force $track -B "$3" "refs/remotes/origin/$from"
