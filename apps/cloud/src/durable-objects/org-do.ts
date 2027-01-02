@@ -5227,6 +5227,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
         recapChanged: wakeForRecap,
         ...(recapEventSeq !== undefined ? { recapEventSeq } : {}),
         prEventToWatchers: prForWatchers,
+        mergedPullRequest: news.mergedPullRequest,
         ...(startedCoordinatorWatcher ? { excludeWatcher: startedCoordinatorWatcher } : {}),
       });
     }

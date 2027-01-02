@@ -907,6 +907,7 @@ export class WorkstreamWatches {
       readonly statusEventSeq?: number | undefined;
       readonly recapChanged?: boolean | undefined;
       readonly recapEventSeq?: number | undefined;
+      readonly mergedPullRequest?: boolean | undefined;
       readonly prEventToWatchers?: ReadonlyArray<WatchChange> | undefined;
     },
   ) {
@@ -917,7 +918,12 @@ export class WorkstreamWatches {
     const transition = threadStatusTransition(report, previous, options?.fromWatch === true);
     const recapChanged = options?.recapChanged === true;
     const prEventToWatchers = options?.prEventToWatchers ?? [];
-    if (transition === null && !recapChanged && prEventToWatchers.length === 0) return;
+    // A first snapshot (including a fast launch replay) has no PR events.
+    const alreadyMerged =
+      options?.mergedPullRequest ||
+      (previous === null && report.pullRequests.some((pr) => pr.state === "merged"));
+    if (transition === null && !recapChanged && prEventToWatchers.length === 0 && !alreadyMerged)
+      return;
 
     for (const row of this.watchRows(workstream)) {
       if (row.watcher === threadId) continue;
@@ -946,7 +952,9 @@ export class WorkstreamWatches {
           ...(transition.failed ? { failed: true } : {}),
           ...(launched ? { forLaunch: true } : {}),
         };
-        const ended = launched && CLOSED_STATUSES.has(transition.topic);
+        const ended =
+          launched &&
+          (report.status === "settled" || report.status === "deleted" || report.status === "moved");
         const suppressedForActor =
           statusSourceThreadId !== null && row.watcher === statusSourceThreadId;
         if (suppressedForActor) {
@@ -980,6 +988,14 @@ export class WorkstreamWatches {
         }
       }
 
+      if (launched && alreadyMerged) {
+        await this.queue(row, {
+          topic: "merged",
+          eventType: "pr.state_changed",
+          threadId,
+          forLaunch: true,
+        });
+      }
       for (const prChange of prEventToWatchers) {
         const merged =
           launched &&
@@ -1026,6 +1042,8 @@ export class WorkstreamWatches {
 
       let replacedLaunch = false;
       const changes = changesOf(current).filter((entry) => {
+        if ((change.forLaunch || entry.forLaunch) && entry.threadId !== change.threadId)
+          return true;
         if (change.prUrl && entry.prUrl === change.prUrl && entry.eventType === change.eventType) {
           if (entry.forLaunch === true) replacedLaunch = true;
           return false;

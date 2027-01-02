@@ -3521,15 +3521,19 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
       review: null,
     };
     for (const state of ["open", "merged"] as const) {
-      await orgDo.recordWorkstreamThread(alice.userId, "ui", {
-        ...done,
-        about: { title: "UI", branch: null, pullRequests: [{ ...pr, state }] },
-      });
+      for (const threadId of ["ui", "mobile"]) {
+        await orgDo.recordWorkstreamThread(alice.userId, threadId, {
+          ...done,
+          about: { title: threadId, branch: null, pullRequests: [{ ...pr, state }] },
+        });
+      }
     }
     await flush();
     const merged = await connect();
     expect(merged.deliveries).toMatchObject([{ threadId: "coordinator" }]);
-    expect(merged.deliveries[0]?.text).toContain("merged");
+    expect(merged.deliveries[0]?.text).toContain('"topic":"merged"');
+    expect(merged.deliveries[0]?.text).toContain('"threadId":"ui"');
+    expect(merged.deliveries[0]?.text).toContain('"threadId":"mobile"');
     expect(merged.deliveries[0]?.text).toContain("Outstanding launches here: 3");
     acknowledge(merged, 3);
 
@@ -3553,12 +3557,32 @@ describe("Wave F: thread titles, linked thread privacy, access requests, and tar
     const settled = { status: "settled" as const, finishedAt: 300 };
     await orgDo.recordWorkstreamThread(alice.userId, "mobile", settled);
     expect(getScheduledAlarm()).toBeNull();
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", { status: "archived", finishedAt: 300 });
+    await orgDo.recordWorkstreamThread(alice.userId, "ui", done);
     await orgDo.recordWorkstreamThread(alice.userId, "ui", settled);
     await flush();
     const final = await connect();
     expect(final.deliveries[0]?.text).toContain('"topic":"settled"');
     expect(final.deliveries[0]?.text).toContain("Outstanding launches here: 1");
+    acknowledge(final, 4);
     await orgDo.recordWorkstreamThread(alice.userId, "ui", { ...done, finishedAt: 400 });
+    expect(getScheduledAlarm()).toBeNull();
+
+    await link("offline", true);
+    const reconnected = {
+      status: "working" as const,
+      finishedAt: null,
+      about: {
+        title: "Offline",
+        branch: null,
+        pullRequests: [{ ...pr, state: "merged" as const }],
+      },
+    };
+    await orgDo.recordWorkstreamThread(alice.userId, "offline", reconnected);
+    await flush();
+    const caughtUp = await connect();
+    expect(caughtUp.deliveries[0]?.text).toContain('"topic":"merged"');
+    await orgDo.recordWorkstreamThread(alice.userId, "offline", reconnected);
     expect(getScheduledAlarm()).toBeNull();
   });
 

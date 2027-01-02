@@ -6,6 +6,7 @@ export interface CloudPiForgeHost {
   readonly env: AppEnv;
   readonly getOwner: () => string | null;
   readonly fetch?: typeof globalThis.fetch;
+  readonly onPullRequestMerged?: () => void;
   readonly canMutate?: (conversationId?: string) => boolean;
   readonly onToolStart?: (call: {
     readonly conversationId?: string;
@@ -575,6 +576,7 @@ export function createCloudPiForgeExtension(host: CloudPiForgeHost): Extension {
               },
             },
           );
+          if (merged.merged) host.onPullRequestMerged?.();
           return merged;
         },
         { conversationId: api?.conversationId, mutating: true },

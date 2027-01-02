@@ -199,7 +199,7 @@ export const selectWatches = Effect.fn("ThreadSelect.update")(function* (params:
             "workstreams.watch",
             adding
               ? { ...args, action: "add" }
-              : { workstreamId: input.workstreamId, threadIds: input.threadIds, action: "remove" },
+              : { workstreamId: input.workstreamId, action: "remove" },
           )
           .pipe(
             Effect.provideService(CallingThread, threadId),

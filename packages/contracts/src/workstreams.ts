@@ -598,8 +598,11 @@ export function workstreamSelection(hold: ThreadHold) {
       source: "workstream" as const,
       workstreamId: watch.workstreamId,
       summary: hold.summary,
-      ...(hold.launchOnly &&
-        hold.threads?.length && { threadIds: hold.threads.map(({ threadId }) => threadId) }),
+      ...(hold.launchOnly && {
+        launchOnly: true,
+        threadIds: hold.threads?.map(({ threadId }) => threadId),
+        stop: "Use workstream.unwatch({ threadIds }) in d7_transact.",
+      }),
     },
   ];
 }
