@@ -22,11 +22,13 @@ import * as DateTime from "effect/DateTime";
 
 import {
   buildQuestionSubmissionAnswers,
+  deriveUserQuestionStepProgress,
   filterUserQuestions,
   haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
   isQuestionSelectionComplete,
+  isUserQuestionAttentionStatus,
   resolveAnsweredQuestionMessage,
 } from "./userQuestion.ts";
 
@@ -309,5 +311,116 @@ describe("answered question message resolution", () => {
         projectTitleByKey,
       }).map((e) => e.question.id),
     ).toEqual(["q-rekernel"]);
+  });
+
+  it("treats only timed-out and assumed questions as sidebar attention statuses", () => {
+    expect(isUserQuestionAttentionStatus("pending")).toBe(false);
+    expect(isUserQuestionAttentionStatus("awaiting_user")).toBe(true);
+    expect(isUserQuestionAttentionStatus("unanswered")).toBe(true);
+    expect(isUserQuestionAttentionStatus("assumed")).toBe(true);
+    expect(isUserQuestionAttentionStatus("answered")).toBe(false);
+    expect(isUserQuestionAttentionStatus("accepted")).toBe(false);
+    expect(isUserQuestionAttentionStatus("dismissed")).toBe(false);
+  });
+
+  it("derives per-step advance readiness independently from full submission completeness", () => {
+    const secondQuestion: OrchestrationV2UserInputQuestion = {
+      id: "destinations",
+      header: "Destinations",
+      question: "Where should voice transcripts go?",
+      options: [
+        { label: "Composer", description: "Insert into composer" },
+        { label: "Auto-send", description: "Send immediately" },
+      ],
+      multiSelect: false,
+    };
+    const questions = [runtimeQuestion, secondQuestion];
+
+    // Step 0 unanswered: cannot advance or submit yet.
+    expect(
+      deriveUserQuestionStepProgress({
+        questions,
+        selectedByQuestionId: {},
+        customTextByQuestionId: {},
+        activeIndex: 0,
+      }),
+    ).toMatchObject({
+      questionIndex: 0,
+      isLastQuestion: false,
+      canAdvance: false,
+      submissionAnswers: null,
+    });
+
+    // Step 0 answered while step 1 is still unanswered: can advance to next, cannot submit yet.
+    expect(
+      deriveUserQuestionStepProgress({
+        questions,
+        selectedByQuestionId: { runtime: ["PiDurable"] },
+        customTextByQuestionId: {},
+        activeIndex: 0,
+      }),
+    ).toMatchObject({
+      questionIndex: 0,
+      isLastQuestion: false,
+      canAdvance: true,
+      submissionAnswers: null,
+    });
+
+    // Custom "Other" text on step 0 also enables advancing.
+    expect(
+      deriveUserQuestionStepProgress({
+        questions,
+        selectedByQuestionId: {},
+        customTextByQuestionId: { runtime: "Custom runtime" },
+        activeIndex: 0,
+      }),
+    ).toMatchObject({
+      questionIndex: 0,
+      isLastQuestion: false,
+      canAdvance: true,
+      submissionAnswers: null,
+    });
+
+    // On last question with all answered: ready to submit.
+    expect(
+      deriveUserQuestionStepProgress({
+        questions,
+        selectedByQuestionId: { runtime: ["PiDurable"], destinations: ["Composer"] },
+        customTextByQuestionId: {},
+        activeIndex: 1,
+      }),
+    ).toMatchObject({
+      questionIndex: 1,
+      isLastQuestion: true,
+      canAdvance: true,
+      submissionAnswers: { runtime: "PiDurable", destinations: "Composer" },
+    });
+
+    // Optional single-select can advance while untouched; optional multi-select enforces minSelections when partially checked.
+    const optionalSingle: OrchestrationV2UserInputQuestion = {
+      ...runtimeQuestion,
+      required: false,
+    };
+    const optionalMultiWithMin: OrchestrationV2UserInputQuestion = {
+      ...multiQuestion,
+      required: false,
+      minSelections: 2,
+    };
+    expect(
+      deriveUserQuestionStepProgress({
+        questions: [optionalSingle, secondQuestion],
+        selectedByQuestionId: {},
+        customTextByQuestionId: {},
+        activeIndex: 0,
+      }).canAdvance,
+    ).toBe(true);
+    expect(
+      deriveUserQuestionStepProgress({
+        questions: [optionalMultiWithMin, secondQuestion],
+        selectedByQuestionId: { targets: ["web"] },
+        customTextByQuestionId: {},
+        activeIndex: 0,
+      }).canAdvance,
+    ).toBe(false);
   });
 });
