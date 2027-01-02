@@ -236,7 +236,8 @@
     "./workstreamTaskMentions": "./src/workstreamTaskMentions.ts",
     "./workstreamBrief": "./src/workstreamBrief.ts",
     "./workstreamThreadOverview": "./src/workstreamThreadOverview.ts",
-    "./orbOpenAi": "./src/orbOpenAi.ts"
+    "./orbOpenAi": "./src/orbOpenAi.ts",
+    "./dockyardVoice": "./src/dockyardVoice.ts"
   },
   "dependencies": {
     "@lezer/markdown": "1.8.3",

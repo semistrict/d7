@@ -1,0 +1,162 @@
+import {
+  DOCKYARD_VOICE_MAX_AUDIO_BYTES,
+  DOCKYARD_VOICE_OPENAI_MODEL,
+  DOCKYARD_VOICE_OPENAI_URL,
+  DOCKYARD_VOICE_STATUS_PATH,
+  DOCKYARD_VOICE_TRANSCRIBE_PATH,
+} from "@t3tools/shared/dockyardVoice";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
+import type { AppEnv } from "../env.ts";
+import type { CloudSession } from "../lib/session.ts";
+import { handleVoiceRoutes } from "./voice-routes.ts";
+
+const KEY = "sk-shared-voice-key";
+
+function openAiAnswers(response: () => Response) {
+  const openAi = vi.fn<typeof fetch>(async () => response());
+  vi.stubGlobal("fetch", openAi);
+  return openAi;
+}
+
+function wavFormData(
+  bytes: Uint8Array = new Uint8Array([1, 2, 3, 4]),
+  extra?: {
+    language?: string;
+    keywords?: string[];
+  },
+) {
+  const form = new FormData();
+  form.set("file", new File([new Uint8Array(bytes)], "dictation.wav", { type: "audio/wav" }));
+  if (extra?.language) form.set("language", extra.language);
+  for (const keyword of extra?.keywords ?? []) form.append("keywords", keyword);
+  return form;
+}
+
+async function callVoice(input: {
+  path?: string;
+  method?: string;
+  body?: BodyInit | null;
+  headers?: HeadersInit;
+  by?: CloudSession["sessionMethod"];
+  key?: string;
+}) {
+  const response = await handleVoiceRoutes(
+    new Request(`https://d7.semistrict.com${input.path ?? DOCKYARD_VOICE_TRANSCRIBE_PATH}`, {
+      method: input.method ?? "POST",
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(input.headers !== undefined ? { headers: input.headers } : {}),
+    }),
+    { SESSION_SECRET: "test-secret", OPENAI_API_KEY: input.key ?? KEY } as AppEnv,
+    {
+      userId: "gh:123",
+      orgId: "gh_org_42",
+      sessionMethod: input.by ?? "browser-session-cookie",
+    } as CloudSession,
+  );
+  return { status: response!.status, text: await response!.text() };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("reports status availability for browser pages and linked machines", async () => {
+  const readyBrowser = await callVoice({
+    path: DOCKYARD_VOICE_STATUS_PATH,
+    method: "GET",
+    by: "browser-session-cookie",
+  });
+  expect({ status: readyBrowser.status, body: JSON.parse(readyBrowser.text) }).toEqual({
+    status: 200,
+    body: { available: true },
+  });
+
+  const readyMachine = await callVoice({
+    path: DOCKYARD_VOICE_STATUS_PATH,
+    method: "GET",
+    by: "machine-proxy",
+  });
+  expect({ status: readyMachine.status, body: JSON.parse(readyMachine.text) }).toEqual({
+    status: 200,
+    body: { available: true },
+  });
+
+  const missingKey = await callVoice({
+    path: DOCKYARD_VOICE_STATUS_PATH,
+    method: "GET",
+    key: "",
+  });
+  expect({ status: missingKey.status, body: JSON.parse(missingKey.text) }).toEqual({
+    status: 200,
+    body: { available: false },
+  });
+});
+
+it("transcribes audio using the shared OpenAI key for browser and machine callers", async () => {
+  const openAi = openAiAnswers(() => Response.json({ text: "  hello mobile web  " }));
+
+  const browserRes = await callVoice({
+    body: wavFormData(new Uint8Array([82, 73, 70, 70]), {
+      language: "en",
+      keywords: ["Dockyard", "T3 Code", "bad<tag>"],
+    }),
+    by: "browser-session-cookie",
+  });
+  expect({ status: browserRes.status, body: JSON.parse(browserRes.text) }).toEqual({
+    status: 200,
+    body: { text: "hello mobile web" },
+  });
+
+  const [url, init] = openAi.mock.calls[0]!;
+  expect(url).toBe(DOCKYARD_VOICE_OPENAI_URL);
+  expect(new Headers(init!.headers).get("Authorization")).toBe(`Bearer ${KEY}`);
+  const sentForm = init!.body as FormData;
+  expect(sentForm.get("model")).toBe(DOCKYARD_VOICE_OPENAI_MODEL);
+  expect(sentForm.get("languages[]")).toBe("en");
+  expect(sentForm.getAll("keywords[]")).toEqual(["Dockyard", "T3 Code"]);
+  expect(sentForm.get("file")).toBeInstanceOf(Blob);
+
+  const machineRes = await callVoice({
+    body: wavFormData(),
+    by: "machine-proxy",
+  });
+  expect({ status: machineRes.status, body: JSON.parse(machineRes.text) }).toEqual({
+    status: 200,
+    body: { text: "hello mobile web" },
+  });
+});
+
+it("rejects empty or oversized audio without calling OpenAI", async () => {
+  const openAi = openAiAnswers(() => Response.json({ text: "nope" }));
+
+  const emptyRes = await callVoice({
+    body: wavFormData(new Uint8Array(0)),
+  });
+  expect({ status: emptyRes.status, reason: JSON.parse(emptyRes.text).reason }).toEqual({
+    status: 400,
+    reason: "invalid-audio",
+  });
+
+  const hugeRes = await callVoice({
+    body: wavFormData(new Uint8Array(DOCKYARD_VOICE_MAX_AUDIO_BYTES + 1)),
+  });
+  expect({ status: hugeRes.status, reason: JSON.parse(hugeRes.text).reason }).toEqual({
+    status: 413,
+    reason: "too-large",
+  });
+
+  expect(openAi).not.toHaveBeenCalled();
+});
+
+it("never leaks the OpenAI key on upstream failure and reports missing-key cleanly", async () => {
+  openAiAnswers(() => new Response(`Incorrect API key provided: ${KEY}`, { status: 401 }));
+  const refused = await callVoice({ body: wavFormData() });
+  expect(refused.status).toBe(502);
+  expect(JSON.parse(refused.text).reason).toBe("rejected-key");
+  expect(refused.text).not.toContain(KEY);
+
+  const absent = await callVoice({ body: wavFormData(), key: "" });
+  expect({ status: absent.status, reason: JSON.parse(absent.text).reason }).toEqual({
+    status: 503,
+    reason: "missing-key",
+  });
+});
