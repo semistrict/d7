@@ -41,9 +41,10 @@ export const createProof = Effect.fn("DpopProof.createProof")(function* (input: 
   readonly key: DpopProofKey;
 }) {
   return yield* createDpopProof(input).pipe(
-    Effect.catchTag("DpopInvalidUrlError", () =>
-      Effect.fail(new DpopProofError(translatableMessage(msg("DPoP URL is invalid.")))),
-    ),
+    Effect.catchTags({
+      DpopInvalidUrlError: () =>
+        Effect.fail(new DpopProofError(translatableMessage(msg("DPoP URL is invalid.")))),
+    }),
   );
 });
 

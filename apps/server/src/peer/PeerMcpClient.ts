@@ -9,7 +9,6 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
@@ -222,25 +221,24 @@ const make = Effect.gen(function* () {
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
-  const post = (
+  const post = Effect.fn("PeerMcpClient.post")(function* (
     resolved: PeerLinks.ResolvedPeerLink,
     body: unknown,
     headers: Record<string, string>,
-  ) =>
-    Effect.gen(function* () {
-      const targetUrl = `${resolved.url}/mcp`;
-      const authHeaders = yield* resolved.authorize("POST", targetUrl);
-      return yield* httpClient.execute(
-        HttpClientRequest.post(targetUrl).pipe(
-          HttpClientRequest.setHeaders({
-            accept: "application/json, text/event-stream",
-            ...authHeaders,
-            ...headers,
-          }),
-          HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
-        ),
-      );
-    });
+  ) {
+    const targetUrl = `${resolved.url}/mcp`;
+    const authHeaders = yield* resolved.authorize("POST", targetUrl);
+    return yield* httpClient.execute(
+      HttpClientRequest.post(targetUrl).pipe(
+        HttpClientRequest.setHeaders({
+          accept: "application/json, text/event-stream",
+          ...authHeaders,
+          ...headers,
+        }),
+        HttpClientRequest.bodyJsonUnsafe(body),
+      ),
+    );
+  });
 
   const openSession = Effect.fn("PeerMcpClient.openSession")(
     function* (resolved: PeerLinks.ResolvedPeerLink, limitHeader: Record<string, string>) {

@@ -48,7 +48,6 @@ import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import type { webcrypto } from "node:crypto";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as DockyardLink from "../cloud/DockyardLink.ts";
@@ -66,7 +65,17 @@ const PEER_DPOP_KEY_SECRET = "d7-peer-dpop-key";
 const decodeDescriptor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ExecutionEnvironmentDescriptor),
 );
-const decodeDpopPublicJwk = Schema.decodeUnknownEffect(DpopPublicJwk);
+const PeerDpopPrivateJwk = Schema.Struct({
+  ...DpopPublicJwk.fields,
+  d: Schema.String.check(Schema.isNonEmpty()),
+  ext: Schema.optionalKey(Schema.Boolean),
+  key_ops: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+type PeerDpopPrivateJwk = typeof PeerDpopPrivateJwk.Type;
+const PeerDpopPrivateJwkJson = Schema.fromJsonString(PeerDpopPrivateJwk);
+const decodePeerDpopPrivateJwk = Schema.decodeUnknownEffect(PeerDpopPrivateJwk);
+const decodePeerDpopPrivateJwkJson = Schema.decodeUnknownEffect(PeerDpopPrivateJwkJson);
+const encodePeerDpopPrivateJwkJson = Schema.encodeEffect(PeerDpopPrivateJwkJson);
 
 const DesktopRelaySessionPayload = Schema.Struct({
   relayUrl: Schema.String,
@@ -211,28 +220,31 @@ interface PeerDpopKey extends DpopProofKey<PeerLinkError> {
 const dpopProofCryptoLayer = Layer.mergeAll(Digest.layerWebCrypto, SecureRandom.layerWebCrypto);
 
 const importPeerDpopKey = Effect.fn("PeerLinks.importPeerDpopKey")(function* (
-  rawJwk: webcrypto.JsonWebKey,
+  rawJwk: PeerDpopPrivateJwk,
 ): Effect.fn.Return<PeerDpopKey, PeerLinkError> {
-  const publicJwk = yield* decodeDpopPublicJwk({
+  const publicJwk: DpopPublicJwk = {
     kty: rawJwk.kty,
     crv: rawJwk.crv,
     x: rawJwk.x,
     y: rawJwk.y,
-  }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new PeerLinkError({
-          reason: "storage",
-          message: "Could not decode the Dockyard 7 peer DPoP key.",
-          cause,
-        }),
-    ),
-  );
+  };
   const privateKey = yield* Effect.tryPromise({
     try: () =>
-      crypto.subtle.importKey("jwk", rawJwk, { name: "ECDSA", namedCurve: "P-256" }, false, [
-        "sign",
-      ]),
+      crypto.subtle.importKey(
+        "jwk",
+        {
+          kty: rawJwk.kty,
+          crv: rawJwk.crv,
+          x: rawJwk.x,
+          y: rawJwk.y,
+          d: rawJwk.d,
+          ...(rawJwk.ext === undefined ? {} : { ext: rawJwk.ext }),
+          ...(rawJwk.key_ops === undefined ? {} : { key_ops: [...rawJwk.key_ops] }),
+        },
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["sign"],
+      ),
     catch: (cause) =>
       new PeerLinkError({
         reason: "storage",
@@ -250,7 +262,7 @@ const importPeerDpopKey = Effect.fn("PeerLinks.importPeerDpopKey")(function* (
             await crypto.subtle.sign(
               { name: "ECDSA", hash: "SHA-256" },
               privateKey,
-              signingInput as webcrypto.BufferSource,
+              signingInput as Parameters<typeof crypto.subtle.sign>[2],
             ),
           ),
         catch: (cause) =>
@@ -265,11 +277,11 @@ const importPeerDpopKey = Effect.fn("PeerLinks.importPeerDpopKey")(function* (
 
 const generatePeerDpopKey = Effect.fn("PeerLinks.generatePeerDpopKey")(function* () {
   const pair = yield* Effect.tryPromise({
-    try: () =>
-      crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+    try: async () =>
+      (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
         "sign",
         "verify",
-      ]) as Promise<webcrypto.CryptoKeyPair>,
+      ])) as { readonly privateKey: Parameters<typeof crypto.subtle.exportKey>[1] },
     catch: (cause) =>
       new PeerLinkError({
         reason: "storage",
@@ -277,7 +289,7 @@ const generatePeerDpopKey = Effect.fn("PeerLinks.generatePeerDpopKey")(function*
         cause,
       }),
   });
-  const exported = yield* Effect.tryPromise({
+  const exportedRaw = yield* Effect.tryPromise({
     try: () => crypto.subtle.exportKey("jwk", pair.privateKey),
     catch: (cause) =>
       new PeerLinkError({
@@ -286,8 +298,28 @@ const generatePeerDpopKey = Effect.fn("PeerLinks.generatePeerDpopKey")(function*
         cause,
       }),
   });
+  const exported = yield* decodePeerDpopPrivateJwk(exportedRaw).pipe(
+    Effect.mapError(
+      (cause) =>
+        new PeerLinkError({
+          reason: "storage",
+          message: "Could not decode the generated Dockyard 7 peer DPoP key.",
+          cause,
+        }),
+    ),
+  );
+  const serializedText = yield* encodePeerDpopPrivateJwkJson(exported).pipe(
+    Effect.mapError(
+      (cause) =>
+        new PeerLinkError({
+          reason: "storage",
+          message: "Could not encode the generated Dockyard 7 peer DPoP key.",
+          cause,
+        }),
+    ),
+  );
   const key = yield* importPeerDpopKey(exported);
-  return { key, serialized: new TextEncoder().encode(JSON.stringify(exported)) };
+  return { key, serialized: new TextEncoder().encode(serializedText) };
 });
 
 const signDpopProof = Effect.fn("PeerLinks.signDpopProof")(function* (input: {
@@ -298,14 +330,15 @@ const signDpopProof = Effect.fn("PeerLinks.signDpopProof")(function* (input: {
 }) {
   return yield* createDpopProof(input).pipe(
     Effect.provide(dpopProofCryptoLayer),
-    Effect.catchTag("DpopInvalidUrlError", () =>
-      Effect.fail(
-        new PeerLinkError({
-          reason: "unreachable",
-          message: "Invalid Dockyard 7 target URL.",
-        }),
-      ),
-    ),
+    Effect.catchTags({
+      DpopInvalidUrlError: () =>
+        Effect.fail(
+          new PeerLinkError({
+            reason: "unreachable",
+            message: "Invalid Dockyard 7 target URL.",
+          }),
+        ),
+    }),
   );
 });
 
@@ -381,15 +414,18 @@ const make = Effect.gen(function* () {
           ),
         );
         if (Option.isSome(stored)) {
-          const parsed = yield* Effect.try({
-            try: () => JSON.parse(new TextDecoder().decode(stored.value)) as webcrypto.JsonWebKey,
-            catch: (cause) =>
-              new PeerLinkError({
-                reason: "storage",
-                message: "Could not decode the stored Dockyard 7 peer DPoP key.",
-                cause,
-              }),
-          });
+          const parsed = yield* decodePeerDpopPrivateJwkJson(
+            new TextDecoder().decode(stored.value),
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new PeerLinkError({
+                  reason: "storage",
+                  message: "Could not decode the stored Dockyard 7 peer DPoP key.",
+                  cause,
+                }),
+            ),
+          );
           const imported = yield* importPeerDpopKey(parsed);
           yield* Ref.set(cachedDpopKey, imported);
           return imported;
@@ -885,46 +921,42 @@ const make = Effect.gen(function* () {
           return existing;
         }
 
-        const executeConnect = (relay: {
+        const executeConnect = Effect.fn("PeerLinks.executeConnect")(function* (relay: {
           readonly relayUrl: string;
           readonly accessToken: string;
-        }) =>
-          Effect.gen(function* () {
-            const connectUrl = `${relay.relayUrl}${RELAY_ENVIRONMENTS_PATH}/${encodeURIComponent(input.environmentId)}/connect`;
-            const proof = yield* signDpopProof({
-              key: input.dpopKey,
-              method: "POST",
-              url: connectUrl,
-              accessToken: relay.accessToken,
-            });
-            return yield* httpClient
-              .execute(
-                HttpClientRequest.post(connectUrl).pipe(
-                  HttpClientRequest.setHeaders({
-                    authorization: `DPoP ${relay.accessToken}`,
-                    dpop: proof,
-                    accept: "application/json",
-                  }),
-                  HttpClientRequest.setBody(
-                    HttpBody.text(
-                      JSON.stringify({ clientProofKeyThumbprint: input.dpopKey.thumbprint }),
-                      "application/json",
-                    ),
-                  ),
-                ),
-              )
-              .pipe(
-                Effect.timeout(PEER_PROBE_TIMEOUT),
-                Effect.mapError((error) =>
-                  LinkedPeerSilent.at({
-                    label: input.label,
-                    ...(input.expectedEndpointBaseUrl === undefined
-                      ? {}
-                      : { urls: [input.expectedEndpointBaseUrl] }),
-                  }),
-                ),
-              );
+        }) {
+          const connectUrl = `${relay.relayUrl}${RELAY_ENVIRONMENTS_PATH}/${encodeURIComponent(input.environmentId)}/connect`;
+          const proof = yield* signDpopProof({
+            key: input.dpopKey,
+            method: "POST",
+            url: connectUrl,
+            accessToken: relay.accessToken,
           });
+          return yield* httpClient
+            .execute(
+              HttpClientRequest.post(connectUrl).pipe(
+                HttpClientRequest.setHeaders({
+                  authorization: `DPoP ${relay.accessToken}`,
+                  dpop: proof,
+                  accept: "application/json",
+                }),
+                HttpClientRequest.bodyJsonUnsafe({
+                  clientProofKeyThumbprint: input.dpopKey.thumbprint,
+                }),
+              ),
+            )
+            .pipe(
+              Effect.timeout(PEER_PROBE_TIMEOUT),
+              Effect.mapError(() =>
+                LinkedPeerSilent.at({
+                  label: input.label,
+                  ...(input.expectedEndpointBaseUrl === undefined
+                    ? {}
+                    : { urls: [input.expectedEndpointBaseUrl] }),
+                }),
+              ),
+            );
+        });
 
         let relay = yield* getRelayDpopToken(input.creds, input.dpopKey);
         let connectResponse = yield* executeConnect(relay);

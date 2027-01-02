@@ -247,6 +247,10 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
       return result;
     });
 
+    const tokenSeq = yield* Ref.make(0);
+    const nextToken = (prefix: string) =>
+      Ref.updateAndGet(tokenSeq, (n) => n + 1).pipe(Effect.map((n) => `${prefix}-${n}`));
+
     const hubHandler = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const hubOrigin = yield* Ref.get(originRef);
@@ -259,7 +263,7 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
 
       if (parsed.pathname === "/api/dockyard/desktop-relay-session" && request.method === "POST") {
         if (!isMachineAuthorized) return HttpServerResponse.empty({ status: 403 });
-        const token = `relay-session-${crypto.randomUUID()}`;
+        const token = yield* nextToken("relay-session");
         yield* Ref.update(relayTokens, (current) => new Set(current).add(token));
         return HttpServerResponse.jsonUnsafe({
           relayUrl: hubOrigin,
@@ -319,7 +323,7 @@ const makeTestCloudPeerHub = (selfDescriptor: ExecutionEnvironmentDescriptor) =>
         }
         const proof = yield* verifyDpop(request, fullUrl);
         if (proof === null) return HttpServerResponse.empty({ status: 403 });
-        const accessToken = `relay-dpop-${crypto.randomUUID()}`;
+        const accessToken = yield* nextToken("relay-dpop");
         yield* Ref.update(dpopTokens, (current) =>
           new Map(current).set(accessToken, proof.thumbprint),
         );

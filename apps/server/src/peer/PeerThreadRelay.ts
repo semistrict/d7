@@ -176,23 +176,24 @@ const make = Effect.gen(function* () {
       return yield* fromStatus(404, undefined, label);
     }
     const query = new URLSearchParams({ thread: input.threadId, ...params });
-    const executeOpen = (target: PeerLinks.ResolvedPeerLink) =>
-      Effect.gen(function* () {
-        const timeout = PeerLinks.probeTimeout(target.url);
-        const targetUrl = `${target.url}${route}?${query}`;
-        const authHeaders = yield* target
-          .authorize("GET", targetUrl)
-          .pipe(Effect.mapError((error) => fromLinkError(error, label)));
-        const response = yield* HttpClient.withScope(httpClient)
-          .execute(HttpClientRequest.get(targetUrl).pipe(HttpClientRequest.setHeaders(authHeaders)))
-          .pipe(
-            // Bounds the headers only: an open stream stays quiet for as long as the thread does.
-            Effect.timeout(timeout),
-            // Not recorded: listing checks again whether the peer answers.
-            Effect.mapError((error) => unreachable(label, error)),
-          );
-        return { response, timeout };
-      });
+    const executeOpen = Effect.fn("PeerThreadRelay.executeOpen")(function* (
+      target: PeerLinks.ResolvedPeerLink,
+    ) {
+      const timeout = PeerLinks.probeTimeout(target.url);
+      const targetUrl = `${target.url}${route}?${query}`;
+      const authHeaders = yield* target
+        .authorize("GET", targetUrl)
+        .pipe(Effect.mapError((error) => fromLinkError(error, label)));
+      const response = yield* HttpClient.withScope(httpClient)
+        .execute(HttpClientRequest.get(targetUrl).pipe(HttpClientRequest.setHeaders(authHeaders)))
+        .pipe(
+          // Bounds the headers only: an open stream stays quiet for as long as the thread does.
+          Effect.timeout(timeout),
+          // Not recorded: listing checks again whether the peer answers.
+          Effect.mapError((error) => unreachable(label, error)),
+        );
+      return { response, timeout };
+    });
     let { response, timeout } = yield* executeOpen(resolved);
     if (response.status === 401 && resolved.invalidateAuth !== undefined) {
       yield* resolved.invalidateAuth();
