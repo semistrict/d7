@@ -292,6 +292,10 @@ it("offers a way back when the environment filter hides every thread", async () 
 });
 
 function setupWorkstreamScopeTest(stack: DisposableStack) {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
   const ui = useUiStateStore.getState();
   stack.defer(() => useUiStateStore.setState(ui, true));
   stack.defer(() => resetMultiplayerLiveStoreForTests());
@@ -388,8 +392,18 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
   const coordinator = screen.getByText("Thread 0").first().element().closest("[data-thread-item]");
   expect(coordinator?.querySelector('[aria-label="Alpha launch"]')).toBeTruthy();
 
-  await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
-  await expect.element(page.getByPlaceholder("Search workstreams and projects...")).toBeVisible();
+  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
+  await expect.element(page.getByPlaceholder("Search projects...")).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "All projects" })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "All workstreams", exact: true }))
+    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(page.getByRole("option", { name: "Alpha launch" })).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "All workstreams", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "All workstreams", exact: true }))
+    .toHaveAttribute("aria-expanded", "true");
   await page.getByRole("option", { name: "Alpha launch" }).click();
 
   await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
@@ -397,11 +411,26 @@ it("filters and clears threads by workstream from the sidebar scope menu", async
   await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe("ws_alpha");
 
+  // Reopening while a workstream filter is active starts the workstream section expanded.
   await screen.getByRole("combobox", { name: "Workstream: Alpha launch", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Alpha launch", exact: true }))
+    .toHaveAttribute("aria-expanded", "true");
   await page.getByRole("option", { name: "Alpha launch" }).click();
 
   await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+
+  // Picking All projects while a workstream filter is active clears the workstream filter.
+  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "All workstreams", exact: true }).click();
+  await page.getByRole("option", { name: "Alpha launch" }).click();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe("ws_alpha");
+
+  await screen.getByRole("combobox", { name: "Workstream: Alpha launch", exact: true }).click();
+  await page.getByRole("option", { name: "All projects" }).click();
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
 });
 
@@ -630,7 +659,12 @@ it("filters to threads without a workstream from the sidebar scope menu", async 
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
   await expect.element(screen.getByText("Thread 2").first()).toBeInTheDocument();
 
-  await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
+  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "All workstreams", exact: true }))
+    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(page.getByRole("option", { name: "No workstream" })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "All workstreams", exact: true }).click();
   await expect.element(page.getByRole("option", { name: "No workstream" })).toBeVisible();
   await page.getByRole("option", { name: "No workstream" }).click();
 
@@ -642,8 +676,11 @@ it("filters to threads without a workstream from the sidebar scope menu", async 
   await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBe(NO_WORKSTREAM_SCOPE_ID);
 
-  // Re-clicking "No workstream" in the menu clears the filter.
+  // Re-clicking "No workstream" in the expanded workstream section clears the filter.
   await screen.getByRole("combobox", { name: "No workstream", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "No workstream", exact: true }))
+    .toHaveAttribute("aria-expanded", "true");
   await page.getByRole("option", { name: "No workstream" }).click();
 
   await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
@@ -651,10 +688,18 @@ it("filters to threads without a workstream from the sidebar scope menu", async 
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
 
-  // Searching in the scope menu finds "No workstream" and clicking the pill clears it.
-  await screen.getByRole("combobox", { name: "Workstreams & projects", exact: true }).click();
-  await page.getByPlaceholder("Search workstreams and projects...").fill("no work");
-  await expect.element(page.getByRole("option", { name: "No workstream" })).toBeVisible();
+  // Selecting "All workstreams" or clicking the pill clears the filter.
+  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "All workstreams", exact: true }).click();
+  await page.getByRole("option", { name: "No workstream" }).click();
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
+  await screen.getByRole("combobox", { name: "No workstream", exact: true }).click();
+  await page.getByRole("option", { name: "All workstreams" }).click();
+  await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarWorkstreamScopeId).toBeNull();
+
+  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "All workstreams", exact: true }).click();
   await page.getByRole("option", { name: "No workstream" }).click();
   await expect.element(screen.getByTestId("sidebar-workstream-scope-pill")).toBeVisible();
   await screen.getByTestId("sidebar-workstream-scope-pill").click();
