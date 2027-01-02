@@ -56,7 +56,6 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as DockyardPeerAuth from "./DockyardPeerAuth.ts";
 import * as LinkThreadHttp from "./linkThreadHttp.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -251,11 +250,8 @@ it.effect("serves a thread only to authenticated D7 Cloud peers", () =>
       const b = yield* serveBox();
       const a = yield* makeLaptop;
       yield* linkTo(a.links, b);
-      const peerHeaders = {
-        [DockyardPeerAuth.DOCKYARD_PEER_SECRET_HEADER]: b.peerAuth.secret,
-        [DockyardPeerAuth.DOCKYARD_PEER_ENV_ID_HEADER]: laptop.environmentId,
-        [DockyardPeerAuth.DOCKYARD_PEER_LABEL_HEADER]: encodeURIComponent(laptop.label),
-      };
+      const resolved = yield* a.links.resolve(box.environmentId);
+      const streamUrl = `${b.url}${PEER_LINK_THREAD_STREAM_ROUTE}?thread=${encodeURIComponent(boxThread)}`;
       const agent = yield* b.auth.issueMcpClientSession({
         label: "ChatGPT",
         access: "full-access",
@@ -265,20 +261,18 @@ it.effect("serves a thread only to authenticated D7 Cloud peers", () =>
       const http = yield* HttpClient.HttpClient;
       const statusOf = (headers: Record<string, string>) =>
         http
-          .execute(
-            HttpClientRequest.get(
-              `${b.url}${PEER_LINK_THREAD_STREAM_ROUTE}?thread=${encodeURIComponent(boxThread)}`,
-            ).pipe(HttpClientRequest.setHeaders(headers)),
-          )
+          .execute(HttpClientRequest.get(streamUrl).pipe(HttpClientRequest.setHeaders(headers)))
           .pipe(Effect.map((response) => response.status));
 
       expect(yield* statusOf({})).toBe(401);
       // An outside agent's session reads through `/mcp`, never here.
-      expect(yield* statusOf({ authorization: `Bearer ${agent.token}` })).toBe(401);
-      // A browser page never holds a D7 peer secret, and browser origins are rejected.
-      expect(yield* statusOf({ ...peerHeaders, origin: "https://app.t3.codes" })).toBe(403);
+      expect(yield* statusOf({ authorization: `Bearer ${agent.token}` })).toBe(403);
+      // Browser origins are rejected even with a valid T3 Connect DPoP token.
+      const originHeaders = yield* resolved.authorize("GET", streamUrl);
+      expect(yield* statusOf({ ...originHeaders, origin: "https://app.t3.codes" })).toBe(403);
       // Turning off inbound peer access rejects D7 peer requests with 403.
       yield* b.setAccess("off");
+      const peerHeaders = yield* resolved.authorize("GET", streamUrl);
       expect(yield* statusOf(peerHeaders)).toBe(403);
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, FetchHttpClient.layer))),

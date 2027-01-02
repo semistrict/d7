@@ -16,7 +16,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as DockyardPeerAuth from "./DockyardPeerAuth.ts";
+import { effectiveCloudPeerAccess } from "./cloudPeerAccess.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import {
   descriptorOf,
@@ -64,9 +64,10 @@ it.effect("discovers same-account D7 Cloud peers automatically and resolves thro
       const resolved = yield* links.resolve(box.environmentId);
       expect(resolved.link.environmentId).toBe(box.environmentId);
       expect(resolved.link.label).toBe("Build Box");
-      expect(resolved.url).toContain(`/_d7/peers/${box.environmentId}`);
-      expect(resolved.headers.authorization).toMatch(/^D7-Machine /);
-      expect(resolved.headers["x-d7-environment-id"]).toBe(here.environmentId);
+      expect(resolved.url).toBe(peerBox.url);
+      const authHeaders = yield* resolved.authorize("POST", `${resolved.url}/mcp`);
+      expect(authHeaders.authorization).toMatch(/^DPoP /);
+      expect(authHeaders.dpop).toMatch(/^[^.]+\.[^.]+\.[^.]+$/);
 
       // Marking a peer offline surfaces unreachable status and rejects resolve.
       yield* Ref.set(peerMac.online, false);
@@ -149,21 +150,21 @@ it.effect("returns empty list and refuses resolve when not signed into D7 Cloud"
 
 it.effect("effectiveCloudPeerAccess caps setting by managed policy ceiling and disabled flag", () =>
   Effect.sync(() => {
-    expect(DockyardPeerAuth.effectiveCloudPeerAccess("full-access", undefined)).toBe("full-access");
+    expect(effectiveCloudPeerAccess("full-access", undefined)).toBe("full-access");
     expect(
-      DockyardPeerAuth.effectiveCloudPeerAccess("full-access", {
+      effectiveCloudPeerAccess("full-access", {
         managed: true,
         limits: { linkedEnvironments: false },
       } as never),
     ).toBe("off");
     expect(
-      DockyardPeerAuth.effectiveCloudPeerAccess("full-access", {
+      effectiveCloudPeerAccess("full-access", {
         managed: true,
         limits: { maxRuntimeMode: "auto" },
       } as never),
     ).toBe("auto");
     expect(
-      DockyardPeerAuth.effectiveCloudPeerAccess("read-only", {
+      effectiveCloudPeerAccess("read-only", {
         managed: true,
         limits: { maxRuntimeMode: "auto" },
       } as never),

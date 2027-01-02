@@ -9,6 +9,7 @@ import {
   PEER_LINK_THREAD_ITEM_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
 } from "@t3tools/contracts/peerLink";
+import { DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,13 +21,16 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
-import * as DockyardPeerAuth from "./DockyardPeerAuth.ts";
+import { effectiveCloudPeerAccess } from "./cloudPeerAccess.ts";
 import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 
-/** How soon an open stream ends after its link is revoked here. */
+/** How soon an open stream ends after its access is switched off here. */
 const ACCESS_RECHECK_INTERVAL = Duration.seconds(30);
 const NO_STORE = { "cache-control": "no-store" };
 
@@ -41,17 +45,65 @@ const refusal = (status: number, error: string) =>
   HttpServerResponse.jsonUnsafe({ error }, { status, headers: NO_STORE });
 
 /**
- * Admits a peer request forwarded through Dockyard 7 Cloud: no browser origin, verified
- * process-local loopback secret, and inbound peer access enabled.
+ * Admits a peer environment's T3 Connect DPoP session (or legacy MCP peer link bearer), as `/mcp`
+ * does: no browser origin, verified session, and inbound peer access enabled.
  */
 const admitLink = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.origin !== undefined) return refusal(403, "origin_not_allowed");
-  const peerAuth = yield* Effect.serviceOption(DockyardPeerAuth.DockyardPeerAuth);
-  if (Option.isNone(peerAuth)) return refusal(401, "unauthorized");
-  const result = yield* peerAuth.value.authenticate(request);
-  if (result.kind === "invalid") return refusal(401, "unauthorized");
-  if (result.kind === "disabled") return refusal(403, "linked_environments_off");
+  const auth = yield* EnvironmentAuth.EnvironmentAuth;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const readPeerAccess = settings.getSettings.pipe(
+    Effect.map((current) =>
+      effectiveCloudPeerAccess(current.cloudPeerAccess, settings.managedPolicy),
+    ),
+    Effect.orElseSucceed(() =>
+      effectiveCloudPeerAccess(DEFAULT_CLOUD_PEER_ACCESS, settings.managedPolicy),
+    ),
+  );
+
+  let revoked: Effect.Effect<unknown>;
+  if (EnvironmentAuth.parseDpopToken(request) !== null) {
+    const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
+    if (
+      session._tag === "None" ||
+      session.value.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT ||
+      session.value.method !== "dpop-access-token"
+    ) {
+      return refusal(401, "unauthorized");
+    }
+    if ((yield* readPeerAccess) === "off") {
+      return refusal(403, "linked_environments_off");
+    }
+    const accessTurnedOff = readPeerAccess.pipe(
+      Effect.repeat({
+        schedule: Schedule.spaced(ACCESS_RECHECK_INTERVAL),
+        until: (access) => access === "off",
+      }),
+    );
+    revoked = Option.isSome(sessions)
+      ? Effect.raceFirst(
+          sessions.value.awaitInvalidation(session.value.sessionId).pipe(Effect.ignore),
+          accessTurnedOff,
+        )
+      : accessTurnedOff;
+  } else {
+    const verify = auth.authenticateMcpClient(request).pipe(Effect.option);
+    const client = yield* verify;
+    if (client._tag === "None") return refusal(401, "unauthorized");
+    if (!client.value.peerLink) return refusal(403, "not_a_link_session");
+    if ((yield* readPeerAccess) === "off") {
+      return refusal(403, "linked_environments_off");
+    }
+    revoked = verify.pipe(
+      Effect.repeat({
+        schedule: Schedule.spaced(ACCESS_RECHECK_INTERVAL),
+        until: (current) => current._tag === "None",
+      }),
+    );
+  }
+
   const params = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
   const threadId = params.get("thread");
   if (!threadId) return refusal(400, "invalid_request");
@@ -64,13 +116,7 @@ const admitLink = Effect.gen(function* () {
   return {
     threadId: shell.value.id,
     params,
-    /** Completes if inbound peer access is switched off while the stream is open. */
-    revoked: peerAuth.value.effectiveAccess.pipe(
-      Effect.repeat({
-        schedule: Schedule.spaced(ACCESS_RECHECK_INTERVAL),
-        until: (access) => access === "off",
-      }),
-    ),
+    revoked,
   };
 });
 

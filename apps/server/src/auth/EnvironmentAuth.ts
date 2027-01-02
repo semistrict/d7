@@ -829,7 +829,7 @@ export function parseBearerToken(request: HttpServerRequest.HttpServerRequest): 
   return token.length > 0 ? token : null;
 }
 
-function parseDpopToken(request: HttpServerRequest.HttpServerRequest): string | null {
+export function parseDpopToken(request: HttpServerRequest.HttpServerRequest): string | null {
   const header = request.headers["authorization"];
   if (typeof header !== "string" || !/^DPoP /i.test(header)) {
     return null;

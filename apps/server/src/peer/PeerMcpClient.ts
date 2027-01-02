@@ -223,30 +223,29 @@ const make = Effect.gen(function* () {
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
   const post = (
-    url: string,
-    authHeaders: Readonly<Record<string, string>>,
+    resolved: PeerLinks.ResolvedPeerLink,
     body: unknown,
     headers: Record<string, string>,
   ) =>
-    httpClient.execute(
-      HttpClientRequest.post(`${url}/mcp`).pipe(
-        HttpClientRequest.setHeaders({
-          accept: "application/json, text/event-stream",
-          ...authHeaders,
-          ...headers,
-        }),
-        HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
-      ),
-    );
+    Effect.gen(function* () {
+      const targetUrl = `${resolved.url}/mcp`;
+      const authHeaders = yield* resolved.authorize("POST", targetUrl);
+      return yield* httpClient.execute(
+        HttpClientRequest.post(targetUrl).pipe(
+          HttpClientRequest.setHeaders({
+            accept: "application/json, text/event-stream",
+            ...authHeaders,
+            ...headers,
+          }),
+          HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
+        ),
+      );
+    });
 
   const openSession = Effect.fn("PeerMcpClient.openSession")(
-    function* (
-      { url, headers: authHeaders }: PeerLinks.ResolvedPeerLink,
-      limitHeader: Record<string, string>,
-    ) {
+    function* (resolved: PeerLinks.ResolvedPeerLink, limitHeader: Record<string, string>) {
       const initialized = yield* post(
-        url,
-        authHeaders,
+        resolved,
         {
           jsonrpc: "2.0",
           id: 0,
@@ -277,8 +276,7 @@ const make = Effect.gen(function* () {
         );
       }
       const notified = yield* post(
-        url,
-        authHeaders,
+        resolved,
         { jsonrpc: "2.0", method: "notifications/initialized" },
         { ...limitHeader, "mcp-session-id": sessionId, "mcp-protocol-version": PROTOCOL_VERSION },
       );
@@ -300,7 +298,7 @@ const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
-      const resolved = yield* links.resolve(input.environmentId);
+      let resolved = yield* links.resolve(input.environmentId);
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -324,11 +322,11 @@ const make = Effect.gen(function* () {
           `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
         ),
       };
-      const sessionKey = `${input.environmentId} ${resolved.url}`;
-      const callOnce = (sessionId: string) =>
+      const sessionKeyFor = (target: PeerLinks.ResolvedPeerLink) =>
+        `${input.environmentId} ${target.url}`;
+      const callOnce = (target: PeerLinks.ResolvedPeerLink, sessionId: string) =>
         post(
-          resolved.url,
-          resolved.headers,
+          target,
           {
             jsonrpc: "2.0",
             id: 1,
@@ -346,17 +344,42 @@ const make = Effect.gen(function* () {
             "mcp-protocol-version": PROTOCOL_VERSION,
           },
         );
+      let sessionKey = sessionKeyFor(resolved);
       const existing = (yield* Ref.get(sessions)).get(sessionKey);
-      const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
+      let sessionId =
+        existing ??
+        (yield* openSession(resolved, limitHeader).pipe(
+          Effect.catchIf(
+            (error) =>
+              error._tag === "OrchestratorMcpFailure" &&
+              error.code === "capability_denied" &&
+              resolved.invalidateAuth !== undefined,
+            () =>
+              Effect.gen(function* () {
+                yield* resolved.invalidateAuth!();
+                resolved = yield* links.resolve(input.environmentId);
+                sessionKey = sessionKeyFor(resolved);
+                return yield* openSession(resolved, limitHeader);
+              }),
+          ),
+        ));
       // The initialized session outlives a tool request, including a long wait or cancellation.
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
-      let response = yield* callOnce(sessionId);
+      let response = yield* callOnce(resolved, sessionId);
+      if (response.status === 401 && resolved.invalidateAuth !== undefined) {
+        yield* resolved.invalidateAuth();
+        resolved = yield* links.resolve(input.environmentId);
+        sessionKey = sessionKeyFor(resolved);
+        sessionId = yield* openSession(resolved, limitHeader);
+        yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
+        response = yield* callOnce(resolved, sessionId);
+      }
       if (response.status === 404) {
         const renewed = yield* openSession(resolved, limitHeader);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
+        response = yield* callOnce(resolved, renewed);
       }
       if (response.status === 401) {
         return yield* new OrchestratorMcpFailure({

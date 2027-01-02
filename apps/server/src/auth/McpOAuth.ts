@@ -33,7 +33,9 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
+import { DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
+import { effectiveCloudPeerAccess, LINK_CLIENT_NAME_PREFIX } from "../peer/cloudPeerAccess.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
@@ -628,6 +630,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
   Effect.gen(function* () {
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const environment = yield* ServerEnvironment.ServerEnvironment;
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const environmentId = yield* environment.getEnvironmentId;
     const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
       Effect.catch((cause) =>
@@ -636,14 +639,69 @@ export const layerMcpClientAuthenticator = Layer.effect(
         ),
       ),
     );
-    const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
+    const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const connectAllowed = ManagedLimits.allowsConnect(managedPolicy);
     // Without T3 Connect the hosted app cannot reach this server; link to the origin the client used.
     const threadLinkOrigin = (request: HttpServerRequest.HttpServerRequest) =>
       connectAllowed ? hostedAppUrl : requestUrls(request).issuer;
+    const readPeerAccess = Option.isSome(serverSettings)
+      ? serverSettings.value.getSettings.pipe(
+          Effect.map((settings) =>
+            effectiveCloudPeerAccess(settings.cloudPeerAccess, serverSettings.value.managedPolicy),
+          ),
+          Effect.orElseSucceed(() =>
+            effectiveCloudPeerAccess(DEFAULT_CLOUD_PEER_ACCESS, serverSettings.value.managedPolicy),
+          ),
+        )
+      : Effect.succeed(effectiveCloudPeerAccess(DEFAULT_CLOUD_PEER_ACCESS, managedPolicy.summary));
     return McpHttpServer.McpClientAuthenticator.of({
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
-        function (request) {
-          return environmentAuth.authenticateMcpClient(request).pipe(
+        function* (request) {
+          if (EnvironmentAuth.parseDpopToken(request) !== null) {
+            if (request.headers.origin !== undefined) return undefined;
+            const session = yield* environmentAuth
+              .authenticateHttpRequest(request)
+              .pipe(
+                Effect.catch((error) =>
+                  (EnvironmentAuth.isServerAuthCredentialError(error)
+                    ? Effect.void
+                    : Effect.logWarning("MCP peer DPoP authentication failed.", { cause: error })
+                  ).pipe(Effect.as(undefined)),
+                ),
+              );
+            if (
+              session === undefined ||
+              session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT ||
+              session.method !== "dpop-access-token"
+            ) {
+              return undefined;
+            }
+            const peerAccess = yield* readPeerAccess;
+            const issuedAt = yield* Clock.currentTimeMillis;
+            return {
+              environmentId,
+              requestNamespace: session.proofKeyThumbprint
+                ? `client:dpop:${session.proofKeyThumbprint}`
+                : `client:${session.sessionId}`,
+              thread: undefined,
+              client: {
+                sessionId: session.sessionId,
+                ...(session.proofKeyThumbprint
+                  ? { linkOriginId: `dpop:${session.proofKeyThumbprint}` }
+                  : {}),
+                label: `${LINK_CLIENT_NAME_PREFIX}D7`,
+                access: peerAccess === "off" ? "read-only" : peerAccess,
+                linked: true,
+              },
+              capabilities: new Set<McpInvocationContext.McpCapability>([
+                "orchestration",
+                "worktree",
+                "pull-requests",
+              ]),
+              issuedAt,
+            } satisfies McpInvocationContext.McpInvocationScope;
+          }
+          return yield* environmentAuth.authenticateMcpClient(request).pipe(
             Effect.zipWith(
               Clock.currentTimeMillis,
               (client, issuedAt): McpInvocationContext.McpInvocationScope => ({

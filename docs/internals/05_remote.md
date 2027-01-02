@@ -7,13 +7,15 @@ across competing initializers.
 
 ## Peer links
 
-- Environments signed into the same Dockyard 7 account discover and reach each other automatically
-  through D7 Cloud (`/_d7/peers` and `/_d7/peers/:environmentId/*`), without direct peer URLs,
-  Tailscale, or pairing codes.
-- `MachineDO` verifies both machines belong to the same owner before forwarding `peer-http` or
-  `peer-stream-open` over the target's authenticated `host` WebSocket. `DockyardMachine` injects a
-  process-local loopback secret (`DockyardPeerAuth`), and the target enforces its local
-  `cloudPeerAccess` setting (`full-access` by default, or `off`) capped by `ManagedPolicy`.
+- Environments signed into the same Dockyard 7 account discover and connect to each other
+  automatically through D7 Cloud using the same T3 Connect relay and DPoP flow as clients
+  (`/api/dockyard/desktop-relay-session`, `/v1/environments`, `/v1/client/dpop-token`,
+  `/v1/environments/:environmentId/connect`, and `https://m-<id>.<baseDomain>`), without direct
+  peer URLs, Tailscale, or pairing codes.
+- `MachineDO` and `DockyardMachine` tunnel `/mcp`, `/api/links/thread/*`, and
+  `/api/attachments/upload/*` over the same `m-<id>` HTTP tunnel used by T3 Connect clients.
+  The target verifies the peer's DPoP-bound T3 Connect session via `EnvironmentAuth` and enforces
+  its local `cloudPeerAccess` setting (`full-access` by default, or `off`) capped by `ManagedPolicy`.
 - [Peer calls](../../apps/server/src/peer/PeerLinks.ts) intersect `T3-Mode-Limit` with the target's
   `cloudPeerAccess` ceiling. Namespace retry keys by caller because callers share one target session.
 - Below Full access, preserve [linkOrigin](../../apps/server/src/mcp/linkOrigin.ts) through forks,
