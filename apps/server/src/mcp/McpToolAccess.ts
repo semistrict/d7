@@ -180,6 +180,22 @@ export const checkCloudThreadTool = orchestratingCaller.pipe(
   Effect.flatMap((caller) => assertNotLinked(caller, "use D7 thread tools")),
 );
 
+/** A call to the cloud can both read and change things, so the cloud holds it to this. */
+export const cloudToolLimit = Effect.gen(function* () {
+  const refusal = yield* checkCloudThreadTool.pipe(
+    Effect.as(undefined),
+    Effect.catch(({ message }) => Effect.succeed(message)),
+  );
+  if (refusal !== undefined) return { to: "reads", reason: refusal } as const;
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  return thread?.subagent === true
+    ? ({
+        to: "delegated",
+        reason: "A delegated task cannot do this. Leave it to the thread that started it.",
+      } as const)
+    : undefined;
+});
+
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );

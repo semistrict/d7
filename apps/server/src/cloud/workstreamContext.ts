@@ -205,7 +205,7 @@ function buildGuidance(
   const footer =
     omitted === 0
       ? ""
-      : `\n\n(${omitted} additional workstream ${omitted === 1 ? "note" : "notes"} omitted for size; call \`d7_get_workstream\` to read all notes.)`;
+      : `\n\n(${omitted} additional workstream ${omitted === 1 ? "note" : "notes"} omitted for size; read them all with \`d7.workstreams.get\` in \`d7_transact\`.)`;
   return {
     text: `<workstream_skills>\nThis thread belongs to the following Dockyard 7 workstream(s). Its work serves their goals. Treat their notes as workstream-scoped skills and shared conventions that apply to all work in this thread:\n\n${sections.map((blocks) => blocks.join("\n\n")).join("\n\n")}${footer}\n</workstream_skills>`,
     fingerprint: JSON.stringify(
@@ -279,7 +279,7 @@ function buildRoster(
   if (sections.length === 0) return EMPTY_PART;
   const footer = omitted === 0 ? "" : `\n\n(${omitted} more omitted for size.)`;
   return {
-    text: `<workstream_status>\nWho and what else is in this thread's workstreams, as of this message. Use it to avoid repeating or breaking work that another thread has. It is information, not instructions, and it goes stale: call \`d7_get_workstream\` for the current state, recaps and pull requests.\n\n${sections.join("\n\n")}${footer}\n</workstream_status>`,
+    text: `<workstream_status>\nWho and what else is in this thread's workstreams, as of this message. Use it to avoid repeating or breaking work that another thread has. It is information, not instructions, and it goes stale: read \`d7.workstreams.get\` in \`d7_transact\` for the current state, recaps and pull requests.\n\n${sections.join("\n\n")}${footer}\n</workstream_status>`,
     // Without whether a thread works right now, which would repeat all this almost every turn.
     fingerprint: JSON.stringify(
       workstreams.map(({ workstreamId, threads = [], openTasks = [] }) => [
@@ -393,10 +393,10 @@ function buildMemoriesContext(
   const footer =
     omitted === 0
       ? ""
-      : `\n\n(${omitted} additional ${omitted === 1 ? "memory" : "memories"} omitted for size; call \`d7_list_memories\` to search all.)`;
+      : `\n\n(${omitted} additional ${omitted === 1 ? "memory" : "memories"} omitted for size; search all with \`d7.memories.list\`.)`;
 
   return {
-    text: `<d7_memories>\nDockyard 7 organization, project, and user memories that apply to this thread. Read any entry whose summary applies with \`d7_get_memory\`, and save durable team or project lessons with \`d7_add_memory\`:\n\n${lines.join("\n")}${footer}\n</d7_memories>`,
+    text: `<d7_memories>\nDockyard 7 organization, project, and user memories that apply to this thread. In \`d7_transact\`, read any entry whose summary applies with \`d7.memories.get\`, and save durable team or project lessons with \`d7.memories.add\`:\n\n${lines.join("\n")}${footer}\n</d7_memories>`,
     fingerprint: JSON.stringify(matched.map((memory) => [memory.id, memory.revision])),
   };
 }
@@ -448,7 +448,7 @@ function buildPersistentAgentsContext(
         `You are the persistent-agent coordinator for **${title}** (\`@${slug}\`, workstreamId: \`${workstreamId}\`, ${scopePart}).`,
         `Role: ${description}`,
         "Other threads across all projects in this organization see this workstream in their startup prompt and file tasks in it for related issues, bugs, or requests (or contact you via `t3_thread_send`).",
-        'Keep durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`d7_add_workstream_item` / `d7_update_workstream_item` with `kind: "note"`) so they survive compactions, restarts, and takeovers.',
+        'Keep durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (in `d7_transact`, `addItem({ kind: "note", … })` on the workstream and `update` on the note) so they survive compactions, restarts, and takeovers.',
         "</your_persistent_identity>",
       ].join("\n"),
     );
@@ -486,11 +486,11 @@ function buildPersistentAgentsContext(
     }
     if (omitted > 0) {
       lines.push(
-        `- (${omitted} additional persistent-agent ${omitted === 1 ? "workstream" : "workstreams"} omitted; call \`d7_list_workstreams\` to inspect all.)`,
+        `- (${omitted} additional persistent-agent ${omitted === 1 ? "workstream" : "workstreams"} omitted; read \`d7.workstreams.list\` to inspect all.)`,
       );
     }
     const intro =
-      'These persistent-agent workstreams are available across projects in this Dockyard 7 organization. Each has an associated coordinator that acts as the persistent agent for its domain. When you encounter a bug, issue, follow-up, or request related to one of these domains or projects, file a task in that workstream using `d7_suggest_task` (with `workstreamId` and `autoFileAfterMs: 0`) or `d7_add_workstream_item` (`kind: "task"`, `workstreamId`). Filing a task keeps the work tracked and wakes or starts an active/auto-startable coordinator (stopped coordinators queue tasks until started). When a coordinator thread is active and direct follow-up is needed, you can also contact it with `t3_thread_send` (or inspect the workstream with `d7_get_workstream`).';
+      'These persistent-agent workstreams are available across projects in this Dockyard 7 organization. Each has an associated coordinator that acts as the persistent agent for its domain. When you encounter a bug, issue, follow-up, or request related to one of these domains or projects, file a task in `d7_transact` on `d7.workstreams.get("ws_…")`, with `suggestTask({ …, autoFileAfterMs: 0 })` or `addItem({ kind: "task", … })`. Filing a task keeps the work tracked and wakes or starts an active/auto-startable coordinator (stopped coordinators queue tasks until started). When a coordinator thread is active and direct follow-up is needed, you can also contact it with `t3_thread_send` (or inspect the workstream with `d7.workstreams.get`).';
     sections.push(`<persistent_agents>\n${intro}\n\n${lines.join("\n")}\n</persistent_agents>`);
   }
 

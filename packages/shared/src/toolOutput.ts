@@ -20,7 +20,11 @@ import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 const HOME_WIDGET_SET_TOOL_NAME = "t3_widget_set";
-const WORKSTREAM_CLOSE_SUGGESTION_TOOL_NAME = "d7_suggest_close_workstream";
+/** The second is the tool older threads called for it. */
+const WORKSTREAM_CLOSE_SUGGESTION_TOOLS: ReadonlySet<string | null> = new Set([
+  "d7_transact",
+  "d7_suggest_close_workstream",
+]);
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
 const WORKSTREAM_CLOSE_SUMMARY_MAX_LENGTH = 2_000;
@@ -544,14 +548,14 @@ function readWorkstreamCloseSuggestion(value: unknown): WorkstreamCloseSuggestio
   };
 }
 
-/** The close-workstream suggestion returned by `d7_suggest_close_workstream`, shown as a clickable card. */
+/** The suggestion to close a workstream that a tool call made, shown as a clickable card. */
 export function workstreamCloseSuggestionFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): WorkstreamCloseSuggestion | undefined {
   if (
     item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
-    resolveT3McpToolId(item.toolName) !== WORKSTREAM_CLOSE_SUGGESTION_TOOL_NAME
+    !WORKSTREAM_CLOSE_SUGGESTION_TOOLS.has(resolveT3McpToolId(item.toolName))
   ) {
     return undefined;
   }

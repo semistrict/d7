@@ -30,6 +30,12 @@ import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
 import { MACHINE_HISTORY_MAX_THREAD_BYTES } from "../lib/machine-history.ts";
 import {
+  ADD_UNPLACED_ACTIONS,
+  CREATE_WORKSTREAM_ACTIONS,
+  toolCallScope,
+  type ToolCallScope,
+} from "../transact/scope.ts";
+import {
   resolveThreadTargetOrgDecision,
   syncedShellThreadOrProjectBinding,
   syncedThreadRepository,
@@ -532,6 +538,7 @@ interface MachineThreadScopeHints {
   readonly isCreateWorkstream: boolean;
   readonly isImplicitTaskSuggest: boolean;
   readonly isImplicitWrite: boolean;
+  readonly toolCall: ToolCallScope | null;
 }
 
 async function extractMachineThreadScopeHints(
@@ -563,11 +570,12 @@ async function extractMachineThreadScopeHints(
   let localProjectId = url.searchParams.get("projectId")?.trim() || null;
   let fallbackRepoHint = url.searchParams.get("repo")?.trim() || null;
   const method = request.method.toUpperCase();
-  const isCreateWorkstream = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+  const isCreateRoute = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+  let toolCall: ToolCallScope | null = null;
 
   if (
     method === "POST" &&
-    (isCreateWorkstream ||
+    (isCreateRoute ||
       url.pathname === "/api/dockyard/tasks/suggest" ||
       url.pathname === "/api/dockyard/reviews" ||
       url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
@@ -607,36 +615,11 @@ async function extractMachineThreadScopeHints(
           localProjectId = body.localProjectId.trim();
         }
       } else if (url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
-        const args = body.arguments;
-        if (args && typeof args === "object") {
-          const record = args as {
-            workstreamId?: unknown;
-            sourceWorkstreamId?: unknown;
-            intoWorkstreamId?: unknown;
-            repo?: unknown;
-            localProjectId?: unknown;
-          };
-          const wsId =
-            typeof record.workstreamId === "string" && record.workstreamId.trim()
-              ? record.workstreamId.trim()
-              : typeof record.sourceWorkstreamId === "string" && record.sourceWorkstreamId.trim()
-                ? record.sourceWorkstreamId.trim()
-                : typeof record.intoWorkstreamId === "string" && record.intoWorkstreamId.trim()
-                  ? record.intoWorkstreamId.trim()
-                  : "";
-          if (!requestedWorkstreamId && wsId) {
-            requestedWorkstreamId = wsId;
-          }
-          const repoArg = record.repo;
-          if (!fallbackRepoHint && typeof repoArg === "string" && repoArg.trim()) {
-            fallbackRepoHint = repoArg.trim();
-          }
-          const localProjectArg = record.localProjectId;
-          if (!localProjectId && typeof localProjectArg === "string" && localProjectArg.trim()) {
-            localProjectId = localProjectArg.trim();
-          }
-        }
-      } else if (!fallbackRepoHint && isCreateWorkstream && Array.isArray(body.projectRepos)) {
+        toolCall = toolCallScope(body);
+        requestedWorkstreamId ??= toolCall.workstreamId;
+        fallbackRepoHint ??= toolCall.repo;
+        localProjectId ??= toolCall.localProjectId;
+      } else if (!fallbackRepoHint && isCreateRoute && Array.isArray(body.projectRepos)) {
         const firstRepo = body.projectRepos.find(
           (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
         );
@@ -648,11 +631,13 @@ async function extractMachineThreadScopeHints(
     localProjectId = headerLocalProjectId;
   }
 
+  const isCreateWorkstream = isCreateRoute || toolCall?.createsWorkstream === true;
   const isImplicitTaskSuggest =
     method === "POST" && url.pathname === "/api/dockyard/tasks/suggest" && !requestedWorkstreamId;
   const isImplicitWrite =
     isCreateWorkstream ||
     isImplicitTaskSuggest ||
+    toolCall?.addsUnplaced === true ||
     (method !== "GET" &&
       method !== "HEAD" &&
       !requestedWorkstreamId &&
@@ -681,6 +666,7 @@ async function extractMachineThreadScopeHints(
     isCreateWorkstream,
     isImplicitTaskSuggest,
     isImplicitWrite,
+    toolCall,
   };
 }
 
@@ -728,6 +714,7 @@ export async function authenticateMachineSession(
 
   let chosen: ForgeOrg | null = null;
   let chosenAccess: ActiveMemberAccess | null = null;
+  let misplaced: ReadonlyArray<string> = [];
 
   const isReviewsRoute =
     url.pathname === "/api/dockyard/reviews" ||
@@ -1118,90 +1105,93 @@ export async function authenticateMachineSession(
       return match;
     };
 
-    let chosenEntry: ActiveRoutingEntry | null = null;
-    if (threadScope.isCreateWorkstream) {
-      if (hadFailedScopeProbe || bindingLookupFailed || projectDecision.kind === "ambiguous") {
-        chosenEntry = null;
-      } else if (projectMatch) {
-        chosenEntry = projectMatch;
-      } else if (hadFailedThreadLinkProbe) {
-        chosenEntry = null;
-      } else {
+    const explicitWorkstreamMatch =
+      pickPreferred(workstreamMatches) ??
+      (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
+        ? pickPreferred(unknownWorkstreamEntries)
+        : null);
+
+    const choose = ({
+      isCreateWorkstream,
+      isImplicitTaskSuggest,
+      isImplicitWrite,
+    }: {
+      readonly isCreateWorkstream: boolean;
+      readonly isImplicitTaskSuggest: boolean;
+      readonly isImplicitWrite: boolean;
+    }): ActiveRoutingEntry | null => {
+      if (isCreateWorkstream) {
+        if (hadFailedScopeProbe || bindingLookupFailed || projectDecision.kind === "ambiguous") {
+          return null;
+        }
+        // Ahead of a workstream the same code names, which then is not found and nothing is saved.
+        if (projectMatch) return projectMatch;
+        if (explicitWorkstreamMatch) return explicitWorkstreamMatch;
+        if (hadFailedThreadLinkProbe) return null;
         const activeMatch = pickUniquePreferred(activeThreadWorkstreamMatches);
-        if (activeMatch.kind === "matched") {
-          chosenEntry = activeMatch.entry;
-        } else if (activeMatch.kind === "ambiguous") {
-          chosenEntry = null;
-        } else {
-          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
-          chosenEntry =
-            nonArchivedMatch.kind === "matched"
-              ? nonArchivedMatch.entry
-              : nonArchivedMatch.kind === "ambiguous"
-                ? null
-                : (activeEntries[0] ?? null);
-        }
+        if (activeMatch.kind === "matched") return activeMatch.entry;
+        if (activeMatch.kind === "ambiguous") return null;
+        const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
+        if (nonArchivedMatch.kind === "matched") return nonArchivedMatch.entry;
+        if (nonArchivedMatch.kind === "ambiguous") return null;
+        return activeEntries[0] ?? null;
       }
-    } else if (threadScope.isImplicitTaskSuggest) {
-      const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
-      if (activeMatch.kind === "matched") {
-        chosenEntry = activeMatch.entry;
-      } else if (
-        activeMatch.kind === "ambiguous" ||
-        hadFailedScopeProbe ||
-        hadFailedThreadLinkProbe ||
-        bindingLookupFailed ||
-        projectDecision.kind === "ambiguous"
-      ) {
-        chosenEntry = null;
-      } else {
-        chosenEntry = projectMatch ?? activeEntries[0] ?? null;
-      }
-    } else {
-      const explicitWorkstreamMatch =
-        pickPreferred(workstreamMatches) ??
-        (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
-          ? (pickPreferred(unknownWorkstreamEntries) ?? null)
-          : null);
-      if (explicitWorkstreamMatch) {
-        chosenEntry = explicitWorkstreamMatch;
-      } else if (threadScope.isImplicitWrite) {
+      if (isImplicitTaskSuggest) {
         const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
-        if (activeMatch.kind === "matched") {
-          chosenEntry = activeMatch.entry;
-        } else if (activeMatch.kind === "ambiguous" || hadFailedThreadLinkProbe) {
-          // If another org's active-link probe failed, that org could hold the sole active link,
-          // which takes precedence over completed/paused links and project fallback.
-          chosenEntry = null;
-        } else {
-          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
-          if (nonArchivedMatch.kind === "matched") {
-            chosenEntry = nonArchivedMatch.entry;
-          } else if (
-            nonArchivedMatch.kind === "ambiguous" ||
-            hadFailedScopeProbe ||
-            bindingLookupFailed ||
-            projectDecision.kind === "ambiguous"
-          ) {
-            chosenEntry = null;
-          } else {
-            chosenEntry = projectMatch ?? activeEntries[0] ?? null;
-          }
+        if (activeMatch.kind === "matched") return activeMatch.entry;
+        if (
+          activeMatch.kind === "ambiguous" ||
+          hadFailedScopeProbe ||
+          hadFailedThreadLinkProbe ||
+          bindingLookupFailed ||
+          projectDecision.kind === "ambiguous"
+        ) {
+          return null;
         }
-      } else {
-        const threadWorkstreamMatch =
-          pickPreferred(activeThreadWorkstreamMatches) ??
-          pickPreferred(nonArchivedThreadWorkstreamMatches);
-        chosenEntry =
-          threadWorkstreamMatch ??
-          projectMatch ??
-          (projectDecision.kind === "ambiguous" ? ambiguousFallback : (activeEntries[0] ?? null));
+        return projectMatch ?? activeEntries[0] ?? null;
       }
-    }
+      if (isImplicitWrite) {
+        const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
+        if (activeMatch.kind === "matched") return activeMatch.entry;
+        // If another org's active-link probe failed, that org could hold the sole active link,
+        // which takes precedence over completed/paused links and project fallback.
+        if (activeMatch.kind === "ambiguous" || hadFailedThreadLinkProbe) return null;
+        const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
+        if (nonArchivedMatch.kind === "matched") return nonArchivedMatch.entry;
+        if (
+          nonArchivedMatch.kind === "ambiguous" ||
+          hadFailedScopeProbe ||
+          bindingLookupFailed ||
+          projectDecision.kind === "ambiguous"
+        ) {
+          return null;
+        }
+        return projectMatch ?? explicitWorkstreamMatch ?? activeEntries[0] ?? null;
+      }
+      if (explicitWorkstreamMatch) return explicitWorkstreamMatch;
+      return (
+        pickPreferred(activeThreadWorkstreamMatches) ??
+        pickPreferred(nonArchivedThreadWorkstreamMatches) ??
+        projectMatch ??
+        (projectDecision.kind === "ambiguous" ? ambiguousFallback : (activeEntries[0] ?? null))
+      );
+    };
+    const chosenEntry = choose(threadScope);
 
     if (chosenEntry) {
       chosen = chosenEntry.org;
       chosenAccess = chosenEntry.access;
+      // Code can create things its text does not show, or several that by themselves would go to
+      // different organizations. What would not have come here for sure is refused when called.
+      const strays = (isCreateWorkstream: boolean) =>
+        choose({ isCreateWorkstream, isImplicitTaskSuggest: false, isImplicitWrite: true }) !==
+        chosenEntry;
+      if (threadScope.toolCall?.isCode) {
+        misplaced = [
+          ...(strays(true) ? CREATE_WORKSTREAM_ACTIONS : []),
+          ...(strays(false) ? ADD_UNPLACED_ACTIONS : []),
+        ];
+      }
     }
   } else {
     for (const candidate of orderedCandidates) {
@@ -1240,6 +1230,7 @@ export async function authenticateMachineSession(
     issuedAt: now,
     expiresAt: now + 3_600_000,
     sessionMethod: "machine-proxy",
+    ...(misplaced.length > 0 ? { misplacedActions: misplaced } : {}),
   };
 }
 

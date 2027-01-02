@@ -4,6 +4,7 @@ import {
   T3_MCP_TOOL_NAMES,
   isT3McpServerName,
   resolveT3McpSummaryAction,
+  resolveT3McpToolDefinition,
   resolveT3McpToolPresentation,
 } from "./t3McpToolPresentation.ts";
 
@@ -56,6 +57,20 @@ describe("resolveT3McpSummaryAction", () => {
       "thread-transfers",
     );
     expect(resolveT3McpSummaryAction("t3_thread_configure", {})).toBe("thread-configuration");
+    const ran = (code: string) => resolveT3McpToolDefinition("d7_transact", { code })?.displayName;
+    expect(ran("async (d7) => d7.workstreams.list()")).toBe("List workstreams");
+    expect(
+      ran(`async (d7) => {
+        const { items } = await d7.workstreams.get("ws_1");
+        for (const item of items.filter((i) => i.status === "review")) await item.complete();
+      }`),
+    ).toBe("Update a workstream task");
+    for (const code of [
+      'async (d7) => { const w = await d7.workstreams.get("ws_1"); await w.addItem({}); await w.linkThreads(); }',
+      'async (d7) => d7.tasks.get("wsi_1").update({ title: "T" })',
+    ]) {
+      expect(ran(code), code).toBe("Use Dockyard 7");
+    }
     expect(
       resolveT3McpSummaryAction("t3_thread_configure", {
         toolName: "t3_thread_configure",

@@ -80,7 +80,7 @@ export function buildTaskHandoffPrompt(
   const contextLines: string[] = [
     `- Workstream: ${task.workstreamTitle} (${task.workstreamId})`,
     `- Task ID: ${item.id}`,
-    `- Manage task status: use \`d7_task_action\` with \`workstreamId: "${task.workstreamId}"\` and \`itemId: "${item.id}"\` to mark it complete when done or release it if you are not continuing.`,
+    `- Manage task status: in \`d7_transact\`, call \`d7.tasks.get("${item.id}").complete()\` when done, or \`release()\` if you are not continuing.`,
   ];
   if (item.priority) {
     contextLines.push(`- Priority: ${item.priority}`);

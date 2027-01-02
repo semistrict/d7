@@ -194,9 +194,9 @@ export const selectWatches = Effect.fn("ThreadSelect.update")(function* (params:
         const client = yield* Effect.serviceOption(DockyardTaskClient);
         if (Option.isNone(client) || !scope.dockyardLinked) return yield* unavailable();
         const { source: _, ...args } = input;
-        return yield* client.value
+        const { reply } = yield* client.value
           .callThreadTool(
-            "d7_select",
+            "workstreams.watch",
             adding
               ? { ...args, action: "add" }
               : { workstreamId: input.workstreamId, action: "remove" },
@@ -205,6 +205,7 @@ export const selectWatches = Effect.fn("ThreadSelect.update")(function* (params:
             Effect.provideService(CallingThread, threadId),
             Effect.mapError((error) => invalid(error.message)),
           );
+        return reply.result;
       }
       case "mcp": {
         if (!adding && !input.id) return yield* invalid("Remove an MCP subscription by id.");
