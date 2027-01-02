@@ -129,6 +129,58 @@ export class CloudV2Client {
   }
 
   /**
+   * Zero-touch desktop onboarding: when running inside the thin Electron shell and no Host Runner
+   * has been enrolled yet, automatically enrolls this machine using the signed-in D7 session
+   * cookie and hands the credentials to Electron so the Host Runner + automatic `statev2.sqlite`
+   * background migration start with zero user CLI steps.
+   */
+  async ensureDesktopHostReady(options?: {
+    readonly bridge?: Pick<DesktopBridge, "cloudShell"> | undefined;
+    readonly label?: string;
+    readonly defaultWorkspaces?: ReadonlyArray<string>;
+  }): Promise<{
+    readonly status: "not_desktop" | "already_configured" | "enrolled";
+    readonly hostId: string | null;
+  }> {
+    const cloudShell =
+      options?.bridge?.cloudShell ??
+      (typeof window !== "undefined" ? window.desktopBridge?.cloudShell : undefined);
+    if (!cloudShell) {
+      return { status: "not_desktop", hostId: null };
+    }
+    const state = await cloudShell.getState();
+    if (state.runner.hostId && state.runner.status !== "stopped") {
+      return { status: "already_configured", hostId: state.runner.hostId };
+    }
+    const enrollUrl = new URL("/api/dockyard/v2/hosts/enroll", this.#cloudOrigin);
+    const res = await this.#fetch(enrollUrl.toString(), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(state.runner.hostId ? { hostId: state.runner.hostId } : {}),
+        ...(options?.label ? { label: options.label } : {}),
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Automatic host enrollment failed (${res.status})`);
+    }
+    const enrolled = (await res.json()) as {
+      readonly hostId: string;
+      readonly token: string;
+    };
+    const nextState = await cloudShell.configureHostRunner({
+      hostId: enrolled.hostId,
+      token: enrolled.token,
+      workspaces: [...(options?.defaultWorkspaces ?? [])],
+    });
+    return {
+      status: "enrolled",
+      hostId: nextState.runner.hostId ?? enrolled.hostId,
+    };
+  }
+
+  /**
    * Calls a local Host RPC (`fs.*`, `git.*`, `host.discoverProviders`), taking the zero-latency
    * `127.0.0.1` loopback fast-path when targeting the local machine inside the thin Electron shell,
    * and transparently routing through Cloud `HostDO` otherwise.
@@ -189,4 +241,31 @@ export class CloudV2Client {
     }
     return { via: "cloud", result: payload.result };
   }
+}
+
+/**
+ * Automatically enrolls and starts the local Host Runner (and its automatic background
+ * `statev2.sqlite` migration) when the hosted Dockyard Cloud UI boots inside the thin Electron
+ * desktop shell. Safe no-op in regular browsers or legacy desktop mode.
+ */
+export function startThinDesktopHostBootstrap(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const isDockyardCloud =
+    (window as { readonly __DOCKYARD_CLOUD__?: boolean }).__DOCKYARD_CLOUD__ === true;
+  const cloudShell = window.desktopBridge?.cloudShell;
+  if (!isDockyardCloud || !cloudShell) return () => {};
+
+  let cancelled = false;
+  void cloudShell
+    .getState()
+    .then(async (state) => {
+      if (cancelled || !state.enabled) return;
+      const client = CloudV2Client.fromDesktopBridge({ cloudOrigin: window.location.origin });
+      await client.ensureDesktopHostReady();
+    })
+    .catch(() => undefined);
+
+  return () => {
+    cancelled = true;
+  };
 }

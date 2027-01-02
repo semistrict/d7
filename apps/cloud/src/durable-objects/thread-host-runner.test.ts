@@ -962,4 +962,300 @@ describe("ThreadDO + ShellDO + HostDO + local HostRunner", () => {
       migratedThreads: 1,
     });
   });
+
+  it("auto-migrates on HostRunner connect with zero CLI, transparently jump-migrates clicked pending threads, and skips on subsequent launches", async () => {
+    const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "d7-auto-migrate-"));
+    tempDirs.push(tmpDir);
+    const dbPath = NodePath.join(tmpDir, "statev2.sqlite");
+
+    const db = new NodeSqlite.DatabaseSync(dbPath);
+    const recentIso = "2027-01-01T11:00:00.000Z";
+    const oldIso = "2026-06-01T11:00:00.000Z";
+    db.exec(`
+      CREATE TABLE projection_projects (
+        project_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        scripts_json TEXT NOT NULL,
+        default_model_selection_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT,
+        deleted_at TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        default_provider TEXT NOT NULL,
+        runtime_mode TEXT NOT NULL,
+        interaction_mode TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT,
+        deleted_at TEXT,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_runs (
+        run_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        status TEXT NOT NULL,
+        requested_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_nodes (
+        node_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        started_at TEXT,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_messages (
+        message_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        role TEXT NOT NULL,
+        streaming INTEGER NOT NULL,
+        text TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_turn_items (
+        turn_item_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        ordinal INTEGER NOT NULL DEFAULT 0,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_checkpoints (
+        checkpoint_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        captured_at TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_plans (
+        plan_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        run_id TEXT,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE orchestration_v2_projection_provider_sessions (
+        provider_session_id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        payload_json TEXT NOT NULL
+      );
+    `);
+    db.prepare(
+      `INSERT INTO projection_projects VALUES (?, ?, ?, '[]', NULL, ?, ?, NULL, NULL)`,
+    ).run("proj_auto", "Dockyard 7", tmpDir, recentIso, recentIso);
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, 'claudeAgent', 'full-access', 'default', ?, ?, NULL, NULL, ?)`,
+    ).run(
+      "thr_auto_recent",
+      "proj_auto",
+      "Recent Auto Thread",
+      recentIso,
+      recentIso,
+      JSON.stringify({ id: "thr_auto_recent", title: "Recent Auto Thread" }),
+    );
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, 'claudeAgent', 'full-access', 'default', ?, ?, NULL, NULL, ?)`,
+    ).run(
+      "thr_auto_clicked",
+      "proj_auto",
+      "Clicked On-Demand Thread",
+      oldIso,
+      oldIso,
+      JSON.stringify({ id: "thr_auto_clicked", title: "Clicked On-Demand Thread" }),
+    );
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, 'user', 0, ?, ?, ?, ?)`,
+    ).run(
+      "msg_clicked",
+      "thr_auto_clicked",
+      "Opened seamlessly without CLI!",
+      oldIso,
+      oldIso,
+      JSON.stringify({ id: "msg_clicked", text: "Opened seamlessly without CLI!" }),
+    );
+    db.close();
+
+    const hostInstances = new Map<string, InstanceType<typeof HostDO>>();
+    const shellInstances = new Map<string, InstanceType<typeof ShellDO>>();
+    const threadInstances = new Map<string, InstanceType<typeof ThreadDO>>();
+    const env = {
+      SESSION_SECRET: "test-session-secret-0123456789abcdef",
+      HOST_DO: {
+        getByName(name: string) {
+          let instance = hostInstances.get(name);
+          if (!instance) {
+            instance = new HostDO(createDurableObjectState(), env);
+            hostInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      SHELL_DO: {
+        getByName(name: string) {
+          let instance = shellInstances.get(name);
+          if (!instance) {
+            instance = new ShellDO(createDurableObjectState(), env);
+            shellInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+      THREAD_DO: {
+        getByName(name: string) {
+          let instance = threadInstances.get(name);
+          if (!instance) {
+            instance = new ThreadDO(createDurableObjectState(), env);
+            threadInstances.set(name, instance);
+          }
+          return instance;
+        },
+      },
+    } as unknown as AppEnv;
+
+    const session = makeFakeSession("gh:ramon");
+    const hostId = "macbook-zero-cli" as HostId;
+
+    const enrollRes = await handleHostRunnerApiRoutes(
+      new Request("https://semistrict.d7.example/api/dockyard/v2/hosts/enroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostId, label: "Zero-CLI MacBook" }),
+      }),
+      env,
+      session,
+    );
+    const enrolled = (await enrollRes!.json()) as {
+      readonly token: string;
+      readonly wsPath: string;
+    };
+
+    // Gate background thread uploads behind a deferred promise so we can click `thr_auto_clicked`
+    // while it is still `pending` in ShellDO and prove transparent on-demand jump-migration works!
+    let releaseBackgroundThreads: (() => void) | null = null;
+    const backgroundGate = new Promise<void>((resolve) => {
+      releaseBackgroundThreads = resolve;
+    });
+    const uploadedPaths: Array<string> = [];
+    const cloudFetch: typeof globalThis.fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const path = new URL(req.url).pathname;
+      if (path.endsWith("/migrate/thread/thr_auto_recent")) {
+        await backgroundGate;
+      }
+      uploadedPaths.push(path);
+      const res = await handleHostRunnerApiRoutes(req, env, null);
+      return res ?? new Response("Not Found", { status: 404 });
+    };
+
+    // Start HostRunner with `autoMigration` configured — zero CLI calls!
+    const runner = new HostRunner({
+      hostId,
+      label: "Zero-CLI MacBook",
+      workspaces: [{ id: "ws-auto", label: "Auto", path: tmpDir }],
+      autoMigration: {
+        dbPath,
+        cloudOrigin: "https://semistrict.d7.example",
+        token: enrolled.token,
+        concurrency: 1,
+        fetchImpl: cloudFetch,
+      },
+    });
+    runners.push(runner);
+    await runner.start();
+
+    const hostWsUrl = new URL(`https://semistrict.d7.example${enrolled.wsPath}`);
+    const hostSocket = await upgradeSocket(async () => {
+      const res = await handleHostRunnerTransport(
+        new Request(hostWsUrl, {
+          headers: { Upgrade: "websocket", Authorization: `D7-Host ${enrolled.token}` },
+        }),
+        env,
+        hostWsUrl,
+      );
+      if (!res) throw new Error("Expected WS upgrade");
+      return res;
+    });
+    const hostDo = env.HOST_DO!.getByName(hostId) as unknown as InstanceType<typeof HostDO>;
+    const link = bridgeRunnerToHostSocket(runner, hostDo, hostSocket);
+
+    // Wait for Phase A sidebar upload to populate ShellDO automatically.
+    const shellDo = env.SHELL_DO!.getByName("gh:ramon") as unknown as InstanceType<typeof ShellDO>;
+    await waitForCondition(() => shellDo.getMigrationCounts().totalThreads === 2);
+    expect(shellDo.getThreadHeader("thr_auto_clicked" as ThreadId)?.migrationState).toBe("pending");
+
+    // User clicks `thr_auto_clicked` while background migration is still busy on `thr_auto_recent`!
+    // Cloud transparently calls `HostDO.prioritizeMigration` -> returns 200 with full messages!
+    const openRes = await handleHostRunnerApiRoutes(
+      new Request(
+        "https://semistrict.d7.example/api/dockyard/v2/threads/thr_auto_clicked/messages",
+        {
+          method: "GET",
+        },
+      ),
+      env,
+      session,
+    );
+    expect(openRes?.status).toBe(200);
+    const openBody = (await openRes!.json()) as {
+      readonly messages: ReadonlyArray<{ readonly payload_json?: string }>;
+    };
+    expect(openBody.messages).toHaveLength(1);
+    expect(openBody.messages[0]?.payload_json).toContain("Opened seamlessly without CLI!");
+    expect(shellDo.getThreadHeader("thr_auto_clicked" as ThreadId)?.migrationState).toBe(
+      "migrated",
+    );
+
+    // Unblock background migration and verify it finishes cleanly + writes completion marker.
+    releaseBackgroundThreads!();
+    await waitForCondition(() => runner.capabilities().migration?.phase === "done");
+    expect(shellDo.getMigrationCounts()).toEqual({
+      projects: 1,
+      totalThreads: 2,
+      nativeThreads: 0,
+      pendingThreads: 0,
+      migratedThreads: 2,
+    });
+    link.disconnect();
+
+    // Restarting HostRunner on a subsequent launch detects the completion marker and does 0 uploads.
+    const uploadsBeforeRestart = uploadedPaths.length;
+    const runner2 = new HostRunner({
+      hostId,
+      label: "Zero-CLI MacBook",
+      workspaces: [{ id: "ws-auto", label: "Auto", path: tmpDir }],
+      autoMigration: {
+        dbPath,
+        cloudOrigin: "https://semistrict.d7.example",
+        token: enrolled.token,
+        fetchImpl: cloudFetch,
+      },
+    });
+    runners.push(runner2);
+    await runner2.start();
+    const hostSocket2 = await upgradeSocket(async () => {
+      const res = await handleHostRunnerTransport(
+        new Request(hostWsUrl, {
+          headers: { Upgrade: "websocket", Authorization: `D7-Host ${enrolled.token}` },
+        }),
+        env,
+        hostWsUrl,
+      );
+      if (!res) throw new Error("Expected WS upgrade");
+      return res;
+    });
+    const link2 = bridgeRunnerToHostSocket(runner2, hostDo, hostSocket2);
+    await waitForCondition(() => runner2.capabilities().migration?.phase === "done");
+    expect(uploadedPaths.length).toBe(uploadsBeforeRestart);
+    link2.disconnect();
+  });
 });

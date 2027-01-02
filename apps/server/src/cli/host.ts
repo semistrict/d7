@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Host Runner CLI starts the standalone local daemon and runs SQLite migrations.
+// oxlint-disable effecttsgo/node-builtin-import -- Host Runner CLI starts the standalone local daemon and auto-migrates local SQLite state.
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -67,7 +68,23 @@ const HostStartEnvConfig = Config.all({
   token: Config.Redacted("D7_HOST_TOKEN").pipe(Config.option),
   loopbackUrl: Config.String("D7_HOST_LOOPBACK_URL").pipe(Config.option),
   loopbackToken: Config.Redacted("D7_HOST_LOOPBACK_TOKEN").pipe(Config.option),
+  legacyStateDb: Config.String("D7_LEGACY_STATE_DB").pipe(Config.option),
 });
+
+function resolveLegacyStateDbPath(explicitPath: string | undefined): string | undefined {
+  const candidates = [
+    explicitPath?.trim(),
+    NodePath.join(NodeOS.homedir(), ".d7", "userdata", "statev2.sqlite"),
+  ].filter((value): value is string => Boolean(value && value.length > 0));
+  for (const candidate of candidates) {
+    try {
+      if (NodeFS.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Ignore missing candidates.
+    }
+  }
+  return undefined;
+}
 
 const hostStartCommand = Command.make("start", {
   cloud: Flag.String("cloud").pipe(
@@ -81,8 +98,10 @@ const hostStartCommand = Command.make("start", {
     Flag.optional,
   ),
   workspace: Flag.String("workspace").pipe(
-    Flag.withDescription("Local workspace root directory to expose (repeatable)."),
-    Flag.atLeast(1),
+    Flag.withDescription(
+      "Local workspace root directory to expose (repeatable; defaults to home directory).",
+    ),
+    Flag.atLeast(0),
   ),
   label: Flag.String("label").pipe(
     Flag.withDescription("Optional display label for this host (defaults to hostname)."),
@@ -100,6 +119,7 @@ const hostStartCommand = Command.make("start", {
         token: Option.none<Redacted.Redacted<string>>(),
         loopbackUrl: Option.none<string>(),
         loopbackToken: Option.none<Redacted.Redacted<string>>(),
+        legacyStateDb: Option.none<string>(),
       }));
       const token = Option.getOrElse(
         Option.orElse(flags.token, () => Option.map(envConfig.token, Redacted.value)),
@@ -110,13 +130,18 @@ const hostStartCommand = Command.make("start", {
           detail: "Missing --token flag or D7_HOST_TOKEN env variable.",
         });
       }
-      const workspaces = buildWorkspaceRoots(flags.workspace);
+      const workspaces = buildWorkspaceRoots(
+        flags.workspace.length > 0 ? flags.workspace : [NodeOS.homedir()],
+      );
       const defaultLabel = NodeOS.hostname() || flags.hostId;
       const label = Option.getOrElse(flags.label, () => defaultLabel);
       const loopbackPort = parseLoopbackPort(Option.getOrUndefined(envConfig.loopbackUrl));
       const loopbackToken =
         Option.getOrUndefined(Option.map(envConfig.loopbackToken, Redacted.value))?.trim() ||
         undefined;
+      const legacyStateDbPath = resolveLegacyStateDbPath(
+        Option.getOrUndefined(envConfig.legacyStateDb),
+      );
       const runner = new HostRunner({
         hostId: flags.hostId as HostId,
         label,
@@ -124,6 +149,16 @@ const hostStartCommand = Command.make("start", {
         enableLoopback: flags.loopback,
         ...(loopbackPort !== undefined ? { loopbackPort } : {}),
         ...(loopbackToken !== undefined ? { loopbackToken } : {}),
+        ...(legacyStateDbPath
+          ? {
+              autoMigration: {
+                dbPath: legacyStateDbPath,
+                cloudOrigin: flags.cloud,
+                token,
+                compactOldSteps: true,
+              },
+            }
+          : {}),
       });
 
       yield* Effect.promise(() => runner.start());

@@ -64,6 +64,21 @@ export const DiscoveredHostProvider = Schema.Struct({
 });
 export type DiscoveredHostProvider = typeof DiscoveredHostProvider.Type;
 
+export const HostMigrationPhase = Schema.Literals(["idle", "shell", "threads", "done", "error"]);
+export type HostMigrationPhase = typeof HostMigrationPhase.Type;
+
+export const HostMigrationProgress = Schema.Struct({
+  phase: HostMigrationPhase,
+  dbPath: Schema.NullOr(Schema.String),
+  totalThreads: NonNegativeInt,
+  uploadedThreads: NonNegativeInt,
+  skippedThreads: NonNegativeInt,
+  failedThreads: NonNegativeInt,
+  activeThreadId: Schema.NullOr(ThreadId),
+  lastError: Schema.NullOr(Schema.String),
+});
+export type HostMigrationProgress = typeof HostMigrationProgress.Type;
+
 export const HostCapabilities = Schema.Struct({
   protocolVersion: Schema.Int,
   hostId: HostId,
@@ -75,6 +90,7 @@ export const HostCapabilities = Schema.Struct({
   activeHarnesses: Schema.Array(ActiveHarnessSummary),
   activePtys: Schema.optional(Schema.Array(ActivePtySummary)),
   loopbackUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  migration: Schema.optional(Schema.NullOr(HostMigrationProgress)),
 });
 export type HostCapabilities = typeof HostCapabilities.Type;
 
@@ -103,8 +119,22 @@ export const HostRpcMethod = Schema.Literals([
   "git.checkpointCapture",
   "git.checkpointRestore",
   "host.discoverProviders",
+  "migrate.prioritize",
+  "migrate.status",
 ]);
 export type HostRpcMethod = typeof HostRpcMethod.Type;
+
+export const MigratePrioritizeParams = Schema.Struct({
+  threadId: ThreadId,
+});
+export type MigratePrioritizeParams = typeof MigratePrioritizeParams.Type;
+
+export const MigratePrioritizeResult = Schema.Struct({
+  threadId: ThreadId,
+  status: Schema.Literals(["migrated", "already_migrated", "not_found", "failed"]),
+  error: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type MigratePrioritizeResult = typeof MigratePrioritizeResult.Type;
 
 export const HarnessSpawnParams = Schema.Struct({
   harnessId: HarnessId,

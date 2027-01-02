@@ -55,6 +55,7 @@ export interface HostRunnerLaunchSpec {
   readonly cloudOrigin: string;
   readonly loopbackUrl: string;
   readonly loopbackToken: string;
+  readonly legacyStateDbPath?: string | null;
 }
 
 export interface HostRunnerProcessExit {
@@ -161,6 +162,7 @@ function makeDefaultHostRunnerSpawner(input: {
           D7_HOST_TOKEN: spec.token,
           D7_HOST_LOOPBACK_URL: spec.loopbackUrl,
           D7_HOST_LOOPBACK_TOKEN: spec.loopbackToken,
+          ...(spec.legacyStateDbPath ? { D7_LEGACY_STATE_DB: spec.legacyStateDbPath } : {}),
         },
         extendEnv: true,
         stdin: "ignore",
@@ -348,6 +350,10 @@ export const make = Effect.fn("DesktopHostRunnerManager.make")(function* (
 
     const loopbackUrl = `http://${LOOPBACK_HOST}:${loopbackPortResult.success}`;
     const loopbackToken = yield* generateLoopbackToken(random);
+    const legacyStateDb = yield* detectLegacyStateDatabase(environment.stateDir).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
 
     const spawnResult = yield* spawnProcess({
       hostId: config.hostId,
@@ -356,6 +362,7 @@ export const make = Effect.fn("DesktopHostRunnerManager.make")(function* (
       cloudOrigin: cloudShell.cloudOrigin,
       loopbackUrl,
       loopbackToken,
+      legacyStateDbPath: legacyStateDb.exists ? legacyStateDb.path : null,
     }).pipe(Effect.result);
 
     if (spawnResult._tag === "Failure") {

@@ -135,4 +135,75 @@ describe("CloudV2Client", () => {
       result: { viaUrl: "http://127.0.0.1:49001/rpc" },
     });
   });
+
+  it("auto-enrolls and configures the local Host Runner on thin desktop startup with zero manual CLI", async () => {
+    let configuredWith: unknown = null;
+    const fetchImpl: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      expect(url).toBe("https://semistrict.d7.semistrict.com/api/dockyard/v2/hosts/enroll");
+      return Response.json({ hostId: "host_auto_1", token: "tok_auto_1" });
+    };
+
+    const bridge = {
+      cloudShell: {
+        getState: async () => ({
+          enabled: true,
+          cloudOrigin: "https://d7.semistrict.com",
+          runner: {
+            status: "stopped" as const,
+            hostId: null,
+            loopbackUrl: null,
+            loopbackToken: null,
+            error: null,
+          },
+          legacyStateDb: {
+            exists: true,
+            path: "/Users/ramon/.d7/userdata/statev2.sqlite",
+            sizeBytes: 16_000_000_000,
+          },
+        }),
+        setEnabled: async () => {
+          throw new Error("unused");
+        },
+        configureHostRunner: async (input: {
+          readonly hostId: string;
+          readonly token: string;
+          readonly workspaces: ReadonlyArray<string>;
+        }) => {
+          configuredWith = input;
+          return {
+            enabled: true,
+            cloudOrigin: "https://d7.semistrict.com",
+            runner: {
+              status: "running" as const,
+              hostId: input.hostId,
+              loopbackUrl: "http://127.0.0.1:49100",
+              loopbackToken: "loop-auto",
+              error: null,
+            },
+            legacyStateDb: {
+              exists: true,
+              path: "/Users/ramon/.d7/userdata/statev2.sqlite",
+              sizeBytes: 16_000_000_000,
+            },
+          };
+        },
+        onStateChange: () => () => {},
+      },
+    };
+
+    const client = CloudV2Client.fromDesktopBridge({
+      cloudOrigin: "https://semistrict.d7.semistrict.com",
+      fetchImpl,
+      bridge,
+    });
+
+    const outcome = await client.ensureDesktopHostReady({ bridge });
+    expect(outcome).toEqual({ status: "enrolled", hostId: "host_auto_1" });
+    expect(configuredWith).toEqual({
+      hostId: "host_auto_1",
+      token: "tok_auto_1",
+      workspaces: [],
+    });
+  });
 });

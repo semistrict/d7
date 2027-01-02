@@ -1,4 +1,5 @@
 /** Stateless execution-host gateway DO: routes RPCs, harness streams, PTYs, and MCP calls with zero thread history. */
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   CloudToHostFrameJson,
   HostCapabilities,
@@ -27,8 +28,10 @@ import {
   type HarnessSendParams,
   type HarnessSpawnParams,
   type HarnessSpawnResult,
+  type HostMigrationProgress,
   type HostRpcMethod,
   type HostToCloudFrame,
+  type MigratePrioritizeResult,
   type PtyAckParams,
   type PtyKillParams,
   type PtyResizeParams,
@@ -518,5 +521,13 @@ export class HostDO extends DurableObject<AppEnv> {
 
   discoverProviders(): Promise<{ readonly providers: ReadonlyArray<DiscoveredHostProvider> }> {
     return this.call("host.discoverProviders", {});
+  }
+
+  prioritizeMigration(threadId: ThreadId): Promise<MigratePrioritizeResult> {
+    return this.call<MigratePrioritizeResult>("migrate.prioritize", { threadId });
+  }
+
+  getMigrationStatus(): Promise<HostMigrationProgress | null> {
+    return this.call<HostMigrationProgress | null>("migrate.status", {});
   }
 }

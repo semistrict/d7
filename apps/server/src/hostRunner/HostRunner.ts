@@ -20,6 +20,7 @@ import {
   HarnessSendParams,
   HarnessSpawnParams,
   HostToCloudFrameJson,
+  MigratePrioritizeParams,
   PtyAckParams,
   PtyKillParams,
   PtyResizeParams,
@@ -36,6 +37,7 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { AutoMigrationController, type AutoMigrationConfig } from "./AutoMigrationController.ts";
 import { HarnessSupervisor } from "./HarnessSupervisor.ts";
 import { LocalMcpProxy, type TunneledMcpCall } from "./LocalMcpProxy.ts";
 import { LoopbackServer } from "./LoopbackServer.ts";
@@ -67,6 +69,7 @@ const decodeGitWorktreeCreate = Schema.decodeUnknownSync(GitWorktreeCreateParams
 const decodeGitWorktreeRemove = Schema.decodeUnknownSync(GitWorktreeRemoveParams);
 const decodeGitCheckpointCapture = Schema.decodeUnknownSync(GitCheckpointCaptureParams);
 const decodeGitCheckpointRestore = Schema.decodeUnknownSync(GitCheckpointRestoreParams);
+const decodeMigratePrioritize = Schema.decodeUnknownSync(MigratePrioritizeParams);
 
 export interface HostRunnerTransport {
   send(encodedFrame: string): void;
@@ -86,6 +89,7 @@ export interface HostRunnerConfig {
   readonly loopbackPort?: number;
   readonly loopbackToken?: string;
   readonly loadNodePty?: NodePtyLoader;
+  readonly autoMigration?: Omit<AutoMigrationConfig, "hostId" | "onProgressChange">;
 }
 
 interface PendingMcpCall {
@@ -115,6 +119,7 @@ export class HostRunner {
   readonly #supervisor: HarnessSupervisor;
   readonly #ptySupervisor: PtySupervisor;
   readonly #loopbackServer: LoopbackServer | null;
+  readonly #autoMigration: AutoMigrationController | null;
   readonly #pendingMcp = new Map<string, PendingMcpCall>();
   readonly #mcpTimeoutMs: number;
   #transport: HostRunnerTransport | null = null;
@@ -144,6 +149,12 @@ export class HostRunner {
           ...(config.loopbackToken !== undefined ? { token: config.loopbackToken } : {}),
         })
       : null;
+    this.#autoMigration = config.autoMigration
+      ? new AutoMigrationController({
+          ...config.autoMigration,
+          hostId: config.hostId,
+        })
+      : null;
   }
 
   async start(): Promise<void> {
@@ -155,6 +166,9 @@ export class HostRunner {
 
   async stop(): Promise<void> {
     this.detachTransport("Host Runner stopping");
+    if (this.#autoMigration) {
+      await this.#autoMigration.stop();
+    }
     await this.#supervisor.shutdown();
     await this.#ptySupervisor.shutdown();
     await this.#mcpProxy.stop();
@@ -185,6 +199,7 @@ export class HostRunner {
       activeHarnesses: [...this.#supervisor.listActive()],
       activePtys: [...this.#ptySupervisor.listActive()],
       loopbackUrl: this.#loopbackServer?.url ?? null,
+      migration: this.#autoMigration?.status() ?? null,
     };
   }
 
@@ -194,6 +209,9 @@ export class HostRunner {
       type: "host.hello",
       capabilities: this.capabilities(),
     });
+    if (this.#autoMigration) {
+      void this.#autoMigration.startIfNeeded();
+    }
   }
 
   detachTransport(reason = "Cloud tunnel disconnected"): void {
@@ -340,6 +358,15 @@ export class HostRunner {
         );
       case "host.discoverProviders":
         return await this.#workspaceAbilities.discoverProviders();
+      case "migrate.prioritize": {
+        const { threadId } = decodeMigratePrioritize(params);
+        if (!this.#autoMigration) {
+          return { threadId, status: "not_found" as const };
+        }
+        return await this.#autoMigration.prioritizeAndWait(threadId);
+      }
+      case "migrate.status":
+        return this.#autoMigration?.status() ?? null;
     }
   }
 }

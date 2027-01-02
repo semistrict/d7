@@ -337,6 +337,21 @@ export class ShellDO extends DurableObject<AppEnv> {
     };
   }
 
+  getThreadHeader(threadId: ThreadId): ShellThreadHeader | null {
+    const rows = this.ctx.storage.sql
+      .exec<ShellThreadRow>(
+        `SELECT thread_id, project_id, host_id, workspace_path, title, status,
+                unread_count, last_message_preview, created_at, updated_at, archived_at, deleted_at,
+                migration_state
+         FROM d7_shell_threads
+         WHERE thread_id = ? AND deleted_at IS NULL
+         LIMIT 1`,
+        threadId,
+      )
+      .toArray();
+    return rows[0] ? rowToHeader(rows[0]) : null;
+  }
+
   deleteThreadHeader(threadId: ThreadId): boolean {
     let existed = false;
     this.ctx.storage.transactionSync(() => {

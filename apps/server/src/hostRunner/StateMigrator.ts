@@ -1258,4 +1258,107 @@ export class StateMigrator {
       db.close();
     }
   }
+
+  /**
+   * Immediately builds and uploads one specific thread bundle from read-only `statev2.sqlite`
+   * (used for on-demand jump-to-front migration when the user clicks an unmigrated thread).
+   */
+  async migrateSingleThread(options: {
+    readonly dbPath: string;
+    readonly threadId: ThreadId;
+    readonly cloudOrigin: string;
+    readonly hostId: HostId;
+    readonly token: string;
+    readonly progressFilePath?: string;
+    readonly compactOldSteps?: boolean;
+    readonly compactOlderThanDays?: number;
+    readonly nowMs?: number;
+    readonly fetchImpl?: typeof fetch;
+  }): Promise<{
+    readonly threadId: ThreadId;
+    readonly status: "migrated" | "already_migrated" | "not_found";
+    readonly digest: string | null;
+  }> {
+    const fetchFn = options.fetchImpl ?? fetch;
+    const nowMs = options.nowMs ?? nowEpochMs();
+    const progress = await readProgressFile(
+      options.progressFilePath,
+      options.hostId,
+      options.dbPath,
+    );
+
+    const db = openReadOnlyDb(options.dbPath);
+    try {
+      const exists = queryRows(
+        db,
+        "orchestration_v2_projection_threads",
+        "SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ? LIMIT 1",
+        options.threadId,
+      );
+      if (exists.length === 0) {
+        return { threadId: options.threadId, status: "not_found", digest: null };
+      }
+
+      const projectWorkspaceRoots = loadProjectWorkspaceRootMap(db);
+      const bundle = this.buildThreadBundle(db, options.threadId, options.hostId, {
+        ...(options.compactOldSteps !== undefined
+          ? { compactOldSteps: options.compactOldSteps }
+          : {}),
+        ...(options.compactOlderThanDays !== undefined
+          ? { compactOlderThanDays: options.compactOlderThanDays }
+          : {}),
+        nowMs,
+        projectWorkspaceRoots,
+      });
+
+      const recorded = progress.completedThreads[options.threadId];
+      if (recorded && recorded.digest === bundle.digest) {
+        return {
+          threadId: options.threadId,
+          status: "already_migrated",
+          digest: bundle.digest,
+        };
+      }
+
+      const rawBuf = Buffer.from(JSON.stringify(bundle), "utf8");
+      const gzipped = NodeZlib.gzipSync(rawBuf);
+      const endpoint = buildMigrateUrl(
+        options.cloudOrigin,
+        `/api/dockyard/v2/migrate/thread/${encodeURIComponent(options.threadId)}`,
+      );
+      const res = await fetchFn(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `D7-Host ${options.token}`,
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+          "X-D7-Bundle-Digest": bundle.digest,
+          "X-D7-Host-Id": options.hostId,
+        },
+        body: gzipped,
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error(`HTTP ${res.status}${text ? `: ${text}` : ""}`);
+      }
+
+      if (options.progressFilePath) {
+        progress.completedThreads[options.threadId] = {
+          digest: bundle.digest,
+          uploadedAt: formatEpochIso(nowEpochMs()),
+          bytesCompressed: gzipped.byteLength,
+          compactedOldSteps: bundle.compactedOldSteps,
+        };
+        await writeProgressFileAtomic(options.progressFilePath, progress);
+      }
+
+      return {
+        threadId: options.threadId,
+        status: "migrated",
+        digest: bundle.digest,
+      };
+    } finally {
+      db.close();
+    }
+  }
 }

@@ -366,10 +366,22 @@ export async function handleHostRunnerApiRoutes(
   // /api/dockyard/v2/threads/:threadId[/ws|/turns|/messages]
   const threadMatch = /^threads\/([^/]+)(?:\/(ws|turns|messages))?$/.exec(subPath);
   if (threadMatch) {
-    const threadId = decodeURIComponent(threadMatch[1]!);
+    const threadId = decodeURIComponent(threadMatch[1]!) as ThreadId;
     const action = threadMatch[2];
     const threadStub = env.THREAD_DO.getByName(threadId);
-    if (!(await threadStub.isOwnedBy(session.userId))) {
+    let owned = await threadStub.isOwnedBy(session.userId);
+    if (!owned) {
+      // Transparent on-demand migration: if this thread is still `pending` in ShellDO, ask its
+      // local Host Runner to jump-migrate it right now before opening.
+      const shellHeader = await Promise.resolve(shellStub.getThreadHeader(threadId));
+      if (shellHeader && shellHeader.migrationState === "pending") {
+        await env.HOST_DO.getByName(shellHeader.hostId)
+          .prioritizeMigration(threadId)
+          .catch(() => undefined);
+        owned = await threadStub.isOwnedBy(session.userId);
+      }
+    }
+    if (!owned) {
       return json({ error: "Thread not found" }, 404);
     }
 
