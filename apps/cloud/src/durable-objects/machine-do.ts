@@ -24,7 +24,7 @@ const decodeCloudPeerAccess = Schema.decodeUnknownOption(CloudPeerAccess);
 import { machineStub } from "../http/machines.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { DurableObject } from "cloudflare:workers";
-import { orgStub, userProfileStub, type AppEnv } from "../env.ts";
+import { orgStub, threadStub, userProfileStub, type AppEnv } from "../env.ts";
 import { runSqlMigrations } from "../db/migrate.ts";
 import {
   ALARM_HISTORY_PRUNE_MAX_CHUNKS,
@@ -71,6 +71,7 @@ import {
   WorkstreamOverviews,
   workstreamThreadFactsMigration,
 } from "../threads/WorkstreamOverviews.ts";
+import type { SnapshotFacts } from "../threads/threadFacts.ts";
 import {
   WorkstreamThreads,
   workstreamThreadsMigration,
@@ -678,6 +679,11 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (this.machine?.owner !== owner) return;
     await this.questions.close();
     if (this.machine?.owner !== owner) return;
+    const machineId = this.selfMachineId();
+    const removedThreadIds = this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM revisions WHERE name LIKE 'thread:%'")
+      .toArray()
+      .map((row) => row.name.slice("thread:".length));
     // Publish the removal tombstone synchronously with deleting the machine so no host
     // reconnect/disconnect during question cleanup can allocate a higher statusSeq after it.
     this.notifyOrgsConnectivity(false, { kind: "both", removed: true });
@@ -693,6 +699,17 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.overviews.forget();
       this.link.forget();
     });
+    if (machineId && this.env.THREAD_DO && removedThreadIds.length > 0) {
+      this.ctx.waitUntil(
+        Promise.all(
+          removedThreadIds.map((threadId) =>
+            Promise.resolve(threadStub(this.env, machineId, threadId)?.deleteThread(owner)).catch(
+              () => undefined,
+            ),
+          ),
+        ),
+      );
+    }
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
     this.lastSeenWriteMs = 0;
     this.historyPruneAt = null;
@@ -1057,6 +1074,52 @@ export class MachineDO extends DurableObject<AppEnv> {
     this.questions.receiveNews(questionId, news);
   }
 
+  authorizeThreadUpload(
+    machineId: string,
+    environmentId: string,
+    threadId: string,
+  ): { readonly owner: string; readonly needsOverviewFacts: boolean } | null {
+    this.rememberMachineId(machineId);
+    const machine = this.machine;
+    if (!machine || machine.environmentId !== environmentId) return null;
+    this.touchLastSeen();
+    return {
+      owner: machine.owner,
+      needsOverviewFacts: this.overviews.hasTrackedThread(threadId),
+    };
+  }
+
+  recordThreadUpload(
+    machineId: string,
+    environmentId: string,
+    name: string,
+    revision: string,
+    snapshotFacts?: SnapshotFacts | null,
+  ): boolean {
+    this.rememberMachineId(machineId);
+    if (this.machine?.environmentId !== environmentId) return false;
+    this.touchLastSeen();
+    const sql = this.ctx.storage.sql;
+    // Drain any legacy blob chunks stored in MachineDO before ThreadDO sharding rolled out.
+    deleteHistoryEntryInChunks(sql, name);
+    try {
+      sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+    } catch (error) {
+      if (!isSqliteStorageFullError(error)) throw error;
+      pruneThreadHistory(sql, {
+        targetChunks: Math.floor(MACHINE_HISTORY_MAX_THREAD_CHUNKS / 2),
+        maxDeleteChunks: ALARM_HISTORY_PRUNE_MAX_CHUNKS,
+        excludeName: name,
+      });
+      this.scheduleHistoryPrune();
+      sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
+    }
+    if (name.startsWith("thread:") && snapshotFacts !== undefined) {
+      this.overviews.uploadedThreadFacts(name.slice("thread:".length), snapshotFacts);
+    }
+    return true;
+  }
+
   save(environmentId: string, name: string, revision: string, body: ArrayBuffer, keep?: string[]) {
     if (this.machine?.environmentId !== environmentId) return false;
     this.touchLastSeen();
@@ -1205,6 +1268,7 @@ export class MachineDO extends DurableObject<AppEnv> {
 
     if (keep) {
       const keys = new Set(keep);
+      const removedThreadIds: string[] = [];
       for (const row of sql
         .exec<{ name: string }>(
           "SELECT name FROM revisions WHERE name <> 'shell' AND name <> '__projects_fingerprint' AND name <> '__known_threads_v1' AND name <> '__thread_projects_fingerprint_v1'",
@@ -1213,6 +1277,22 @@ export class MachineDO extends DurableObject<AppEnv> {
         if (keys.has(row.name)) continue;
         deleteHistoryEntryInChunks(sql, row.name);
         sql.exec("DELETE FROM revisions WHERE name=?", row.name);
+        if (row.name.startsWith("thread:")) {
+          removedThreadIds.push(row.name.slice("thread:".length));
+        }
+      }
+      const machineId = this.selfMachineId();
+      const owner = this.machine?.owner;
+      if (machineId && owner && this.env.THREAD_DO && removedThreadIds.length > 0) {
+        this.ctx.waitUntil(
+          Promise.all(
+            removedThreadIds.map((threadId) =>
+              Promise.resolve(threadStub(this.env, machineId, threadId)?.deleteThread(owner)).catch(
+                () => undefined,
+              ),
+            ),
+          ),
+        );
       }
     }
     if (totalThreadHistoryChunks(sql) > MACHINE_HISTORY_MAX_THREAD_CHUNKS) {
@@ -1535,8 +1615,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         .map((r) => [r.name, r.revision]),
     );
   }
-  history(owner: string, name: string) {
-    if (this.machine?.owner !== owner) return null;
+  private readLegacyHistory(name: string): Promise<ArrayBuffer> | null {
     const rows = this.ctx.storage.sql
       .exec<{ part: number; content: ArrayBuffer }>(
         "SELECT part, content FROM history WHERE name=? ORDER BY part",
@@ -1546,6 +1625,24 @@ export class MachineDO extends DurableObject<AppEnv> {
     return rows.length && rows[0]!.part === 0
       ? new Blob(rows.map((row) => row.content)).arrayBuffer()
       : null;
+  }
+
+  history(owner: string, name: string): Promise<ArrayBuffer | null> | null {
+    if (this.machine?.owner !== owner) return null;
+    if (this.env.THREAD_DO && name.startsWith("thread:")) {
+      const machineId = this.selfMachineId();
+      if (machineId) {
+        const stub = threadStub(this.env, machineId, name.slice("thread:".length));
+        if (stub) {
+          return (async () => {
+            const sharded = await stub.getSnapshot(owner);
+            if (sharded) return sharded;
+            return this.readLegacyHistory(name);
+          })();
+        }
+      }
+    }
+    return this.readLegacyHistory(name);
   }
   private call(op: string, payload: unknown, timeoutMs = 30000): Promise<Reply> {
     const ws = this.host;

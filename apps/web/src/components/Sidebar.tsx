@@ -211,7 +211,11 @@ import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
-import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import {
+  openThreadHandoffDialog,
+  readCanMoveOfflineThreads,
+  readCanMoveThreads,
+} from "../state/threadHandoff";
 import {
   buildThreadRouteParams,
   resolveActiveThreadRouteRef,
@@ -3902,6 +3906,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canContinueElsewhere:
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreads(threadRef.environmentId),
+                canContinueElsewhereOffline:
+                  threadCanStartHandoff(thread.handoff) &&
+                  readCanMoveOfflineThreads(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
                 canRestartPersistentAgent:
                   thread.persistentIdentity != null &&
@@ -3938,6 +3945,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (
           (threadActionRequiresOperate(clicked.value) || clicked.value === "share-guest") &&
+          !(
+            clicked.value === "continue-elsewhere" &&
+            threadCanStartHandoff(thread.handoff) &&
+            readCanMoveOfflineThreads(threadRef.environmentId)
+          ) &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value), messages)
         )
           return;

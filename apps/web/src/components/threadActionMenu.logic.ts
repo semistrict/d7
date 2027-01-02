@@ -145,6 +145,8 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
+  /** The source machine is offline, so moving runs via Dockyard 7 Cloud on a connected destination. */
+  readonly canContinueElsewhereOffline?: boolean;
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
@@ -359,10 +361,13 @@ function submenuOrSingle(
 function lockForReadOnly(
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
   canTriage: boolean,
+  allowOfflineHandoff = false,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   return items.map((item) => {
     const locked =
-      threadActionRequiresOperate(item.id) && !(canTriage && isThreadTriageAction(item.id));
+      threadActionRequiresOperate(item.id) &&
+      !(canTriage && isThreadTriageAction(item.id)) &&
+      !(allowOfflineHandoff && item.id === "continue-elsewhere");
     if (locked) {
       return {
         ...item,
@@ -373,7 +378,7 @@ function lockForReadOnly(
       };
     }
     if (!item.children) return item;
-    const children = lockForReadOnly(item.children, canTriage);
+    const children = lockForReadOnly(item.children, canTriage, allowOfflineHandoff);
     return children.every((child) => child.disabled)
       ? { ...item, disabled: true, children }
       : { ...item, children };
@@ -476,8 +481,8 @@ export function buildSidebarThreadMenuItems(
           {
             id: "continue-elsewhere" as const,
             label: resolve(msg("Continue on another machine…")),
-            // A move waits for nothing: the server refuses one while a turn runs.
-            disabled: state.isRunning,
+            // Online moves wait for nothing; offline moves warn if a turn was running at last sync.
+            disabled: state.isRunning && state.canContinueElsewhereOffline !== true,
           },
         ]
       : []),
@@ -576,7 +581,13 @@ export function buildSidebarThreadMenuItems(
     state.shortcutLabel,
     state.canToggleUnread !== false,
   );
-  return effectiveCanOperate ? items : lockForReadOnly(items, effectiveCanTriage);
+  return effectiveCanOperate
+    ? items
+    : lockForReadOnly(
+        items,
+        effectiveCanTriage,
+        isOwner && state.canContinueElsewhereOffline === true,
+      );
 }
 
 export function buildThreadActionMenuItems(
@@ -697,8 +708,8 @@ export function buildThreadActionMenuItems(
             id: "continue-elsewhere" as const,
             label: resolve(msg("Continue on another machine…")),
             icon: "monitor-up",
-            // A move waits for nothing: the server refuses one while a turn runs.
-            disabled: state.isRunning,
+            // Online moves wait for nothing; offline moves warn if a turn was running at last sync.
+            disabled: state.isRunning && state.canContinueElsewhereOffline !== true,
           },
         ]
       : []),
@@ -765,5 +776,11 @@ export function buildThreadActionMenuItems(
     state.shortcutLabel,
     state.canToggleUnread !== false,
   );
-  return effectiveCanOperate ? items : lockForReadOnly(items, effectiveCanTriage);
+  return effectiveCanOperate
+    ? items
+    : lockForReadOnly(
+        items,
+        effectiveCanTriage,
+        isOwner && state.canContinueElsewhereOffline === true,
+      );
 }

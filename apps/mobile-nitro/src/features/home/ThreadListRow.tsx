@@ -77,7 +77,7 @@ import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { selectSplitDetail, useSplitRole } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { beginNewChat, updateNewChat } from "../../state/newChat.ts";
-import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
+import { canMoveOfflineThreadsAtom, threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -1499,9 +1499,11 @@ function ThreadListRowView(props: ThreadRowData) {
       config?.environment.capabilities.threadWorkspaceMoves === true &&
       threadCanChangeProject(thread) &&
       thread.archivedAt === null;
+    const offlineMoveAvailable = appAtomRegistry.get(
+      canMoveOfflineThreadsAtom(thread.environmentId),
+    );
     const canContinueElsewhere =
-      handoffPermitted &&
-      offersLinkedEnvironments(config) &&
+      ((handoffPermitted && offersLinkedEnvironments(config)) || offlineMoveAvailable) &&
       thread.handoff?.state !== "departed" &&
       thread.handoff?.state !== "departing";
     const canGroupThreads = canOperate && config?.settings.threadGroupsEnabled === true;

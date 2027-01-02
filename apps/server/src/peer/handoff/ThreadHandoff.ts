@@ -25,7 +25,14 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { ThreadHandoffOption, ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
+import type {
+  ThreadHandoffOfflineInspectResult,
+  ThreadHandoffOfflineStartResult,
+  ThreadHandoffOfflineWarning,
+  ThreadHandoffOption,
+  ThreadHandoffProjectChoice,
+} from "@t3tools/contracts/rpc";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -44,6 +51,8 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 import { trimToCodeUnits } from "@t3tools/shared/String";
 
+import * as DockyardTaskClient from "../../cloud/DockyardTaskClient.ts";
+import * as ServerConfig from "../../config.ts";
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
@@ -51,6 +60,7 @@ import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import { importableContext } from "../../orchestration-v2/importedHistory.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -58,9 +68,11 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { flamingoSidePanels } from "../../sidePanels/threadSidePanels.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
+import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import { isPeerTransportFailure } from "../PeerMcpClient.ts";
@@ -134,6 +146,26 @@ export class ThreadHandoff extends Context.Service<
      * cannot tell that a person accepted the move there.
      */
     readonly adopt: (threadId: ThreadId) => Effect.Effect<void, ThreadHandoffError>;
+    /**
+     * Inspects an offline thread stored in Dockyard 7 Cloud to report its fidelity gaps and
+     * matching project on this environment before the user confirms an offline handoff.
+     */
+    readonly inspectOffline: (input: {
+      readonly sourceEnvironmentId: EnvironmentId;
+      readonly sourceThreadId: ThreadId;
+      readonly projectId?: ProjectId | undefined;
+    }) => Effect.Effect<ThreadHandoffOfflineInspectResult, ThreadHandoffError>;
+    /**
+     * Imports an offline thread from Dockyard 7 Cloud onto this environment. Refuses reduced-
+     * fidelity moves unless `acceptReducedFidelity` is explicitly true.
+     */
+    readonly importOffline: (input: {
+      readonly sourceEnvironmentId: EnvironmentId;
+      readonly sourceThreadId: ThreadId;
+      readonly projectId?: ProjectId | undefined;
+      readonly acceptReducedFidelity: boolean;
+      readonly continuationPrompt?: string | undefined;
+    }) => Effect.Effect<ThreadHandoffOfflineStartResult, ThreadHandoffError>;
     /** Runs moves whose turn ended, and settles any a restart cut short. */
     readonly start_: () => Effect.Effect<void, never, Scope.Scope>;
     /** Settles one thread's move now: what the follower does when its turn ends. */
@@ -268,9 +300,13 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
-  const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
-    Effect.flatMap((environment) => environment.getEnvironmentId),
-  );
+  const dockyardClient = yield* Effect.serviceOption(DockyardTaskClient.DockyardTaskClient);
+  const threadImporter = yield* Effect.serviceOption(ThreadImportService.ThreadImportService);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const homeDirectory = yield* Effect.serviceOption(HostProcess.HomeDirectory);
+  const serverEnv = yield* ServerEnvironment.ServerEnvironment;
+  const hereId = yield* serverEnv.getEnvironmentId;
 
   /** The thread's agent, acting on its own behalf there through the link. */
   const scopeFor = (thread: {
@@ -1739,7 +1775,628 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return ThreadHandoff.of({ options, propose, start, cancel, adopt, start_, settle });
+  const extractSavedMessages = (
+    projection: DockyardTaskClient.SavedThread["projection"],
+    sourceEnvironmentId: EnvironmentId,
+    targetLabel: string,
+  ): ReadonlyArray<OrchestratorMcpImportedMessage> => {
+    const messagesById = new Map(projection.messages.map((message) => [message.id, message]));
+    const newestFirst: Array<OrchestratorMcpImportedMessage> = [];
+    const pushMessage = (input: {
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly createdAt: string;
+      readonly context?: OrchestrationV2TurnItem extends never
+        ? never
+        : Parameters<typeof importableContext>[0];
+      readonly createdBy?: "user" | "agent" | "system";
+      readonly creationSource?: OrchestratorMcpImportedSender["creationSource"];
+      readonly scheduledTaskId?: OrchestratorMcpImportedSender["scheduledTaskId"];
+      readonly senderThreadId?: ThreadId;
+      readonly linkedSender?: {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly title: string;
+      };
+    }) => {
+      if (input.text.trim() === "") return;
+      const context = input.role === "user" ? importableContext(input.context) : undefined;
+      let sender: OrchestratorMcpImportedSender | undefined;
+      if (
+        input.role === "user" &&
+        input.createdBy !== undefined &&
+        input.creationSource !== undefined &&
+        (input.createdBy !== "user" || input.scheduledTaskId !== undefined)
+      ) {
+        const from =
+          input.linkedSender ??
+          (input.senderThreadId !== undefined
+            ? { environmentId: sourceEnvironmentId, threadId: input.senderThreadId, title: "" }
+            : undefined);
+        sender = {
+          createdBy: input.createdBy,
+          creationSource: input.creationSource,
+          ...(input.scheduledTaskId === undefined
+            ? {}
+            : { scheduledTaskId: input.scheduledTaskId }),
+          ...(from === undefined
+            ? {}
+            : from.environmentId === hereId
+              ? { senderThreadId: from.threadId }
+              : { linkedSender: { ...from, receiverLabel: targetLabel } }),
+        };
+      }
+      newestFirst.push({
+        role: input.role,
+        text: input.text.slice(0, 200_000),
+        createdAt: input.createdAt,
+        ...(context ? { context } : {}),
+        ...(sender ? { sender } : {}),
+      });
+    };
+
+    const timelineItems = projection.visibleTurnItems;
+    if (timelineItems.length > 0) {
+      for (const { item } of timelineItems.toReversed()) {
+        if (
+          (item.type !== "user_message" && item.type !== "assistant_message") ||
+          (item.type === "assistant_message" && item.streaming)
+        ) {
+          continue;
+        }
+        const raw = messagesById.get(item.messageId);
+        pushMessage({
+          role: item.type === "user_message" ? "user" : "assistant",
+          text: item.text,
+          createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+          ...(item.type === "user_message"
+            ? {
+                context: raw?.context ?? item.context,
+                createdBy: item.createdBy,
+                creationSource: item.creationSource,
+                ...(item.scheduledTaskId === undefined
+                  ? {}
+                  : { scheduledTaskId: item.scheduledTaskId }),
+                ...(item.senderThreadId === undefined
+                  ? {}
+                  : { senderThreadId: item.senderThreadId }),
+                ...(item.linkedSender === undefined ? {} : { linkedSender: item.linkedSender }),
+              }
+            : {}),
+        });
+      }
+    } else {
+      for (const message of projection.messages.toReversed()) {
+        if ((message.role !== "user" && message.role !== "assistant") || message.streaming) {
+          continue;
+        }
+        pushMessage({
+          role: message.role,
+          text: message.text,
+          createdAt: DateTime.formatIso(message.createdAt),
+          ...(message.role === "user"
+            ? {
+                context: message.context,
+                createdBy: message.createdBy,
+                creationSource: message.creationSource,
+                ...(message.scheduledTaskId === undefined
+                  ? {}
+                  : { scheduledTaskId: message.scheduledTaskId }),
+                ...(message.senderThreadId === undefined
+                  ? {}
+                  : { senderThreadId: message.senderThreadId }),
+                ...(message.linkedSender === undefined
+                  ? {}
+                  : { linkedSender: message.linkedSender }),
+              }
+            : {}),
+        });
+      }
+    }
+
+    const sizeOf = (message: OrchestratorMcpImportedMessage) =>
+      Buffer.byteLength(JSON.stringify(message)) + 1;
+    let room = 4 * 1024 * 1024;
+    const held = new Set<OrchestratorMcpImportedMessage>();
+    if (newestFirst.some((item) => item.sender !== undefined)) {
+      const typed = (item: OrchestratorMcpImportedMessage) =>
+        item.role === "user" && item.sender === undefined && !isCompactionCommandMessage(item);
+      for (const item of [newestFirst.find(typed), newestFirst.findLast(typed)]) {
+        if (item === undefined || held.has(item)) continue;
+        held.add(item);
+        const { context: _context, ...textOnly } = item;
+        room -= sizeOf(textOnly);
+      }
+    }
+    let slots = 2_000 - held.size;
+    let full = false;
+    let contextRoom = 2 * 1024 * 1024;
+    const selected: Array<OrchestratorMcpImportedMessage> = [];
+    for (const item of newestFirst) {
+      if (full && !held.has(item)) continue;
+      const { context, ...textOnly } = item;
+      const textBytes = sizeOf(textOnly);
+      if (!held.has(item)) {
+        full = slots === 0 || textBytes > room;
+        if (full) continue;
+        slots -= 1;
+        room -= textBytes;
+      }
+      const contextBytes = context === undefined ? 0 : sizeOf(item) - textBytes;
+      if (contextBytes > Math.min(room, contextRoom)) {
+        selected.push(textOnly);
+        continue;
+      }
+      room -= contextBytes;
+      contextRoom -= contextBytes;
+      selected.push(item);
+    }
+    return selected.reverse();
+  };
+
+  const resolveOfflineLocalProject = Effect.fn("ThreadHandoff.resolveOfflineLocalProject")(
+    function* (
+      source: DockyardTaskClient.OfflineHandoffSource,
+      requestedProjectId: ProjectId | undefined,
+    ) {
+      if (source.scratch === true) {
+        return {
+          projectId: null,
+          workspaceRoot: null,
+          reason: null,
+          projectSelectionRequired: false,
+          projectChoices: undefined,
+        } as const;
+      }
+      if (requestedProjectId !== undefined) {
+        const picked = yield* projects.getById(requestedProjectId).pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (picked !== undefined) {
+          return {
+            projectId: picked.id,
+            workspaceRoot: picked.workspaceRoot,
+            reason: null,
+            projectSelectionRequired: false,
+            projectChoices: undefined,
+          } as const;
+        }
+        return {
+          projectId: null,
+          workspaceRoot: null,
+          reason: "The chosen destination project was not found on this machine.",
+          projectSelectionRequired: true,
+          projectChoices: undefined,
+        } as const;
+      }
+      const identity =
+        source.repositoryIdentity ??
+        (source.repository !== null ? { canonicalKey: source.repository } : null);
+      if (identity === null) {
+        return {
+          projectId: null,
+          workspaceRoot: null,
+          reason: "Choose the destination project on this machine for this thread.",
+          projectSelectionRequired: true,
+          projectChoices: undefined,
+        } as const;
+      }
+      const localShells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
+      const enriched = yield* Effect.forEach(
+        localShells,
+        (project) =>
+          repositoryIdentities.resolve(project.workspaceRoot).pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity })),
+          ),
+        { concurrency: 6 },
+      );
+      const matches = projectsWithRepository(enriched, identity);
+      if (matches.length === 1) {
+        return {
+          projectId: matches[0]!.id,
+          workspaceRoot: matches[0]!.workspaceRoot,
+          reason: null,
+          projectSelectionRequired: false,
+          projectChoices: undefined,
+        } as const;
+      }
+      const choices: ReadonlyArray<ThreadHandoffProjectChoice> = matches.map(
+        ({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot }),
+      );
+      return {
+        projectId: null,
+        workspaceRoot: null,
+        reason:
+          matches.length === 0
+            ? `No project on this machine has this repository (${repositoryGroupingKeyOf(identity)}). Choose a project or clone it first.`
+            : `Several projects on this machine have this repository; pick one: ${choices.map((p) => p.title).join(", ")}.`,
+        projectSelectionRequired: true,
+        projectChoices: choices.length > 1 ? choices : undefined,
+      } as const;
+    },
+  );
+
+  const inspectOfflineSource = Effect.fn("ThreadHandoff.inspectOfflineSource")(function* (input: {
+    readonly sourceEnvironmentId: EnvironmentId;
+    readonly sourceThreadId: ThreadId;
+    readonly projectId?: ProjectId | undefined;
+  }) {
+    if (input.sourceEnvironmentId === hereId) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: "This thread already lives on this environment.",
+      });
+    }
+    if (Option.isNone(dockyardClient)) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: "Sign this machine into Dockyard 7 to move threads from an offline environment.",
+      });
+    }
+    const source = yield* dockyardClient.value
+      .getOfflineHandoffSource(input.sourceThreadId, input.sourceEnvironmentId)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ThreadHandoffError({
+              reason: "failed",
+              message: cause.message,
+              cause,
+            }),
+        ),
+      );
+    if (source === null) {
+      return yield* new ThreadHandoffError({
+        reason: "not_found",
+        message:
+          "Dockyard 7 does not have a synced copy of this thread yet. Wait for the source machine to come online and sync.",
+      });
+    }
+    const { projection, hasMoreHistory } = source.snapshot;
+    const thread = projection.thread;
+    const sourceLabel = source.sourceLabel?.trim() || input.sourceEnvironmentId;
+    const scratch = source.scratch === true;
+    const sourceBranch = thread.branch ?? null;
+    const hadActiveRun = projection.runs.some((run) =>
+      ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
+    );
+    const descriptor = yield* serverEnv.getDescriptor;
+    const extractedMessages = extractSavedMessages(
+      projection,
+      input.sourceEnvironmentId,
+      descriptor.label,
+    );
+    const matched = yield* resolveOfflineLocalProject(source, input.projectId);
+    const branchAvailableOnRemote =
+      !scratch &&
+      sourceBranch !== null &&
+      matched.workspaceRoot !== null &&
+      git.hasBranch !== undefined
+        ? yield* git.hasBranch(matched.workspaceRoot, sourceBranch)
+        : null;
+
+    const warnings: Array<ThreadHandoffOfflineWarning> = [];
+    if (scratch) {
+      warnings.push({
+        code: "source_offline_scratch_files",
+        severity: "warning",
+        title: "Local files cannot be moved",
+        detail: `${sourceLabel} is offline, so files in its No project folder cannot be copied. Only the synced conversation will move.`,
+      });
+    } else {
+      warnings.push({
+        code: "source_offline_uncommitted_code",
+        severity: "warning",
+        title: "Uncommitted and unpushed code cannot be moved",
+        detail: `${sourceLabel} is offline, so uncommitted changes, untracked files, unpushed commits, and subagent worktrees stay on that machine.`,
+      });
+    }
+    if (!scratch && sourceBranch !== null && branchAvailableOnRemote === false) {
+      warnings.push({
+        code: "branch_missing_on_remote",
+        severity: "warning",
+        title: `Branch ${sourceBranch} was not found on the remote`,
+        detail:
+          "That branch may never have been pushed. The moved thread will start on this project's default checkout instead.",
+      });
+    }
+    if (hasMoreHistory === true) {
+      warnings.push({
+        code: "history_truncated",
+        severity: "warning",
+        title: "Older conversation history is missing",
+        detail:
+          "Only the most recent turns were synced to Dockyard 7 before the source machine went offline; earlier messages will be omitted.",
+      });
+    }
+    if (hadActiveRun) {
+      warnings.push({
+        code: "active_run_at_last_sync",
+        severity: "warning",
+        title: "A turn was running at last sync",
+        detail:
+          "This thread was still running when last synced to Dockyard 7, so its latest progress may be incomplete.",
+      });
+    }
+    if (source.offlineHandoff != null) {
+      warnings.push({
+        code: "already_moved",
+        severity: "info",
+        title: `Already moved to ${source.offlineHandoff.label}`,
+        detail:
+          "This offline thread was already moved earlier. Continuing will create another imported copy here.",
+      });
+    }
+
+    const fidelity: ThreadHandoffOfflineInspectResult["fidelity"] = warnings.some(
+      (warning) => warning.severity === "warning",
+    )
+      ? "partial"
+      : "full";
+
+    const result: ThreadHandoffOfflineInspectResult = {
+      sourceEnvironmentId: input.sourceEnvironmentId,
+      sourceLabel,
+      sourceThreadId: input.sourceThreadId,
+      title: importTitle(thread.title),
+      snapshotUpdatedAt: DateTime.formatIso(projection.updatedAt),
+      messageCount: extractedMessages.length,
+      hasMoreHistory: hasMoreHistory === true,
+      sourceBranch,
+      branchAvailableOnRemote,
+      hadActiveRun,
+      scratch,
+      fidelity,
+      warnings,
+      projectId: matched.projectId,
+      reason: matched.reason,
+      ...(matched.projectSelectionRequired ? { projectSelectionRequired: true } : {}),
+      ...(matched.projectChoices ? { projectChoices: matched.projectChoices } : {}),
+      ...(source.offlineHandoff ? { alreadyMovedTo: source.offlineHandoff } : {}),
+    };
+    return { source, result, extractedMessages, workspaceRoot: matched.workspaceRoot };
+  });
+
+  const inspectOffline: ThreadHandoff["Service"]["inspectOffline"] = Effect.fn(
+    "ThreadHandoff.inspectOffline",
+  )(function* (input) {
+    const inspected = yield* inspectOfflineSource(input);
+    return inspected.result;
+  });
+
+  const importOffline: ThreadHandoff["Service"]["importOffline"] = Effect.fn(
+    "ThreadHandoff.importOffline",
+  )(function* (input) {
+    if (Option.isNone(threadImporter)) {
+      return yield* new ThreadHandoffError({
+        reason: "failed",
+        message: "Thread import is unavailable on this environment.",
+      });
+    }
+    const {
+      source,
+      result: inspected,
+      extractedMessages,
+      workspaceRoot,
+    } = yield* inspectOfflineSource({
+      sourceEnvironmentId: input.sourceEnvironmentId,
+      sourceThreadId: input.sourceThreadId,
+      projectId: input.projectId,
+    });
+    if (inspected.fidelity !== "full" && !input.acceptReducedFidelity) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message:
+          "This offline handoff has reduced fidelity. Review the warnings and confirm to continue anyway.",
+      });
+    }
+
+    let destinationProjectId: ProjectId;
+    if (inspected.scratch) {
+      const ensured = yield* managedFolders.ensureScratchProject.pipe(
+        Effect.mapError(
+          (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
+        ),
+      );
+      destinationProjectId = ensured.projectId;
+    } else {
+      const resolvedId = inspected.projectId ?? input.projectId;
+      if (resolvedId === undefined || resolvedId === null) {
+        return yield* new ThreadHandoffError({
+          reason: "project_required",
+          message: inspected.reason ?? "Choose a destination project on this machine.",
+        });
+      }
+      destinationProjectId = resolvedId;
+    }
+
+    const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
+    let preparedWorkspace: ThreadImportService.ImportedWorkspace | undefined;
+    let branchNote: string | null = null;
+
+    if (
+      !inspected.scratch &&
+      inspected.sourceBranch !== null &&
+      inspected.branchAvailableOnRemote === true &&
+      workspaceRoot !== null &&
+      git.checkoutBranchWorktree !== undefined &&
+      Option.isSome(serverConfig) &&
+      Option.isSome(serverSettings) &&
+      Option.isSome(homeDirectory)
+    ) {
+      const currentSettings = yield* serverSettings.value.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const worktreesParent =
+        currentSettings === undefined
+          ? null
+          : resolveWorktreesDirectory(
+              currentSettings.worktreesDirectory,
+              serverConfig.value.worktreesDir,
+              path,
+              homeDirectory.value,
+            );
+      if (worktreesParent !== null) {
+        const trimmed = inspected.sourceBranch.replace(/\//g, "-").trim();
+        const folderName = trimmed === "" || trimmed === "." ? `handoff-${handoffId}` : trimmed;
+        const checkedOut = yield* git
+          .checkoutBranchWorktree({
+            repoRoot: workspaceRoot,
+            worktreePath: path.join(worktreesParent, path.basename(workspaceRoot), folderName),
+            handoffId,
+            branch: inspected.sourceBranch,
+          })
+          .pipe(Effect.result);
+        if (checkedOut._tag === "Success") {
+          preparedWorkspace = {
+            worktreePath: checkedOut.success.worktreePath,
+            branch: checkedOut.success.branch,
+            undo: checkedOut.success.undo,
+          };
+          branchNote = `Checked out branch ${checkedOut.success.branch} from the remote (as last pushed).`;
+        } else {
+          branchNote = `Could not check out branch ${inspected.sourceBranch} from the remote (${checkedOut.failure.message}), so this thread starts in the project's default checkout.`;
+        }
+      }
+    } else if (!inspected.scratch && inspected.sourceBranch !== null) {
+      branchNote = `Branch ${inspected.sourceBranch} was not found on the remote, so this thread starts in the project's default checkout.`;
+    }
+
+    const thread = source.snapshot.projection.thread;
+    const defaultNotes: Array<string> = [
+      `This thread was moved here from ${inspected.sourceLabel} while that machine was offline (last synced ${inspected.snapshotUpdatedAt}).`,
+      inspected.scratch
+        ? "Files from its No project folder on the offline machine could not be copied; only the synced conversation arrived."
+        : "Uncommitted changes, untracked files, unpushed commits, and subagent worktrees stayed on the offline machine.",
+      ...(branchNote === null ? [] : [branchNote]),
+      ...(inspected.hasMoreHistory
+        ? ["Only the most recent turns were synced; older conversation history was omitted."]
+        : []),
+      ...(inspected.hadActiveRun
+        ? ["A turn was still running at last sync, so its latest progress may be incomplete."]
+        : []),
+      "Check the current workspace state before continuing where it left off.",
+    ];
+    const continuationPrompt = (input.continuationPrompt ?? defaultNotes.join(" ")).slice(
+      0,
+      120_000,
+    );
+
+    const workspaceCallback =
+      preparedWorkspace !== undefined
+        ? () => Effect.succeed(preparedWorkspace!)
+        : inspected.scratch
+          ? (threadId: ThreadId) =>
+              managedFolders
+                .folderForThread({
+                  projectId: destinationProjectId,
+                  threadId,
+                  text: inspected.title,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (error) =>
+                      new OrchestratorMcpFailure({
+                        code: "invalid_request",
+                        message: error.message,
+                      }),
+                  ),
+                  Effect.flatMap(
+                    Option.match({
+                      onNone: () =>
+                        Effect.fail(
+                          new OrchestratorMcpFailure({
+                            code: "invalid_request",
+                            message: "Could not create a No project folder.",
+                          }),
+                        ),
+                      onSome: (folder) =>
+                        Effect.succeed({
+                          worktreePath: folder,
+                          branch: null,
+                          undo: fileSystem.remove(folder, { recursive: true }).pipe(Effect.ignore),
+                        } satisfies ThreadImportService.ImportedWorkspace),
+                    }),
+                  ),
+                )
+          : undefined;
+
+    const pages = flamingoSidePanels(thread.sidePanels ?? []);
+    const imported = yield* threadImporter.value
+      .importThread({
+        source: {
+          environmentId: input.sourceEnvironmentId,
+          threadId: input.sourceThreadId,
+          handoffId,
+        },
+        projectId: destinationProjectId,
+        title: inspected.title,
+        modelSelection: thread.modelSelection,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        linkOrigin: undefined,
+        messages: extractedMessages,
+        continuationPrompt,
+        ...(thread.group ? { group: thread.group } : {}),
+        ...(thread.pinnedAt
+          ? { pin: { pinnedAt: thread.pinnedAt, orderKey: thread.pinOrderKey ?? null } }
+          : {}),
+        ...(pages.length > 0 ? { sidePanels: pages } : {}),
+        ...(workspaceCallback === undefined ? {} : { workspace: workspaceCallback }),
+      })
+      .pipe(
+        Effect.tapError(() => preparedWorkspace?.undo ?? Effect.void),
+        Effect.mapError(
+          (cause) =>
+            new ThreadHandoffError({
+              reason: "failed",
+              message: cause.message,
+              cause,
+            }),
+        ),
+      );
+
+    if (Option.isSome(dockyardClient)) {
+      const descriptor = yield* serverEnv.getDescriptor;
+      const movedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* dockyardClient.value
+        .recordOfflineHandoff({
+          sourceEnvironmentId: input.sourceEnvironmentId,
+          sourceThreadId: input.sourceThreadId,
+          handoffId,
+          targetEnvironmentId: hereId,
+          targetLabel: descriptor.label,
+          targetThreadId: imported.threadId,
+          movedAt,
+          fidelity: inspected.fidelity,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    }
+
+    return {
+      environmentId: hereId,
+      threadId: imported.threadId,
+      projectId: imported.projectId,
+      created: imported.created,
+      runId: imported.runId,
+      fidelity: inspected.fidelity,
+      warnings: inspected.warnings,
+    };
+  });
+
+  return ThreadHandoff.of({
+    options,
+    propose,
+    start,
+    cancel,
+    adopt,
+    inspectOffline,
+    importOffline,
+    start_,
+    settle,
+  });
 });
 
 export const layer = Layer.effect(ThreadHandoff, make);

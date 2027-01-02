@@ -4595,6 +4595,14 @@ const layerWsRpc = (
               Effect.andThen(threadHandoff.cancel(input)),
               Effect.as({}),
             ),
+          [WS_METHODS.threadHandoffOfflineInspect]: (input) =>
+            Effect.annotateCurrentSpan({
+              "orchestration_v2.thread_id": input.sourceThreadId,
+            }).pipe(Effect.andThen(threadHandoff.inspectOffline(input))),
+          [WS_METHODS.threadHandoffOfflineStart]: (input) =>
+            Effect.annotateCurrentSpan({
+              "orchestration_v2.thread_id": input.sourceThreadId,
+            }).pipe(Effect.andThen(threadHandoff.importOffline(input))),
           [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>

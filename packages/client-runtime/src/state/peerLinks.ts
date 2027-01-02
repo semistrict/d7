@@ -189,6 +189,27 @@ export function createThreadHandoffEnvironmentAtoms<R, E>(
       tag: WS_METHODS.threadHandoffCancel,
       concurrency: sameThread,
     }),
+    offlineInspect: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:thread-handoff:offline-inspect",
+      tag: WS_METHODS.threadHandoffOfflineInspect,
+      staleTimeMs: 10_000,
+    }),
+    offlineStart: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:thread-handoff:offline-start",
+      tag: WS_METHODS.threadHandoffOfflineStart,
+      concurrency: {
+        mode: "singleFlight" as const,
+        key: (target: {
+          readonly environmentId: EnvironmentId;
+          readonly input: { sourceEnvironmentId: string; sourceThreadId: string };
+        }) =>
+          JSON.stringify([
+            target.environmentId,
+            target.input.sourceEnvironmentId,
+            target.input.sourceThreadId,
+          ]),
+      },
+    }),
   };
 }
 
@@ -263,6 +284,30 @@ export const threadCanChangeProject = (
 export const hostReportsMoveBlockers = (
   config: Pick<ServerConfig, "environment"> | null | undefined,
 ): boolean => config?.environment.capabilities.threadHandoffBlocked === true;
+
+/** Whether an online host can import an offline thread from Dockyard 7 Cloud. */
+export const environmentSupportsOfflineHandoffImport = (
+  config: Pick<ServerConfig, "environment"> | null | undefined,
+): boolean => config?.environment.capabilities.threadHandoffOfflineImport === true;
+
+/**
+ * Online destinations that can accept an offline handoff for a thread from `sourceEnvironmentId`.
+ */
+export function offlineHandoffTargetIds(input: {
+  readonly sourceEnvironmentId: EnvironmentId;
+  readonly connectedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "environment">>;
+  readonly canImportTo: (environmentId: EnvironmentId) => boolean;
+}): ReadonlyArray<EnvironmentId> {
+  const targets: Array<EnvironmentId> = [];
+  for (const environmentId of input.connectedEnvironmentIds) {
+    if (environmentId === input.sourceEnvironmentId) continue;
+    if (!environmentSupportsOfflineHandoffImport(input.serverConfigs.get(environmentId))) continue;
+    if (!input.canImportTo(environmentId)) continue;
+    targets.push(environmentId);
+  }
+  return targets;
+}
 
 /** Whether ThreadHandoff.start would accept a move the user starts now; mirror its refusals. */
 export const threadCanMoveNow = (

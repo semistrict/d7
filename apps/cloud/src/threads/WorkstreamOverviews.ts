@@ -63,10 +63,12 @@ function attempt<A>(read: () => A): A | null {
   }
 }
 
-const readSnapshot = (body: ArrayBuffer | null): SnapshotFacts | null =>
+export const readUploadedThreadFacts = (body: ArrayBuffer | null): SnapshotFacts | null =>
   body === null
     ? null
     : attempt(() => snapshotFactsOf(JSON.parse(new TextDecoder().decode(body)) as UploadedThread));
+
+const readSnapshot = readUploadedThreadFacts;
 
 const readShell = (
   shell: SyncedShell | null,
@@ -149,7 +151,18 @@ export class WorkstreamOverviews {
     if (changed) this.host.wakeChanged();
   }
 
-  uploadedThread(threadId: string, body: ArrayBuffer): void {
+  hasTrackedThread(threadId: string): boolean {
+    return (
+      this.sql
+        .exec<{ thread_id: string }>(
+          "SELECT thread_id FROM workstream_thread_facts WHERE thread_id = ? LIMIT 1",
+          threadId,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  uploadedThreadFacts(threadId: string, snapshotFacts: SnapshotFacts | null): void {
     const [row] = this.sql
       .exec<Row & { told_at: number }>(
         "SELECT thread_id, shell, snapshot, told_at FROM workstream_thread_facts WHERE thread_id = ?",
@@ -157,7 +170,7 @@ export class WorkstreamOverviews {
       )
       .toArray();
     if (row === undefined) return;
-    const facts = JSON.stringify(readSnapshot(body));
+    const facts = JSON.stringify(snapshotFacts);
     if (facts === row.snapshot) return;
     this.sql.exec(
       "UPDATE workstream_thread_facts SET snapshot = ? WHERE thread_id = ?",
@@ -173,6 +186,11 @@ export class WorkstreamOverviews {
       ),
     );
     this.host.wakeChanged();
+  }
+
+  uploadedThread(threadId: string, body: ArrayBuffer): void {
+    if (!this.hasTrackedThread(threadId)) return;
+    this.uploadedThreadFacts(threadId, readSnapshot(body));
   }
 
   private tellAt(threadId: string, at: number): void {

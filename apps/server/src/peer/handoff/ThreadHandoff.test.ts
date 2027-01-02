@@ -44,6 +44,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../../assets/AttachmentUpload.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as DockyardTaskClient from "../../cloud/DockyardTaskClient.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../../http.ts";
@@ -334,6 +335,7 @@ const makeLaptop = (
   afterSettleReadsTurns?: Effect.Effect<void>,
   // An import argument the box is too old to know.
   unknownImportArgument?: string,
+  dockyard?: Partial<DockyardTaskClient.DockyardTaskClient["Service"]>,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -452,10 +454,26 @@ const makeLaptop = (
               }),
             ),
           );
+    const layerDockyard =
+      dockyard === undefined
+        ? Layer.empty
+        : Layer.succeed(
+            DockyardTaskClient.DockyardTaskClient,
+            DockyardTaskClient.DockyardTaskClient.of(
+              dockyard as DockyardTaskClient.DockyardTaskClient["Service"],
+            ),
+          );
     const layerHere = ThreadHandoff.layer.pipe(
       Layer.provideMerge(forwarding),
       Layer.provide(handoffGit),
       Layer.provide(layerTaskFolders),
+      Layer.provide(layerDockyard),
+      Layer.provide(
+        ThreadImportService.layer.pipe(
+          Layer.provide(Layer.succeedContext(core)),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      ),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
       Layer.provide(seedProjects(laptopProjects)),
       Layer.provide(
@@ -2328,4 +2346,259 @@ it.live("moves a thread whose title is longer than the import accepts", () =>
       expect(there.thread.title).toBe("a".repeat(509));
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "inspects an offline thread with partial-fidelity warnings, refuses without confirmation, and imports when confirmed",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { laptopRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const recorded = yield* Ref.make<
+          ReadonlyArray<
+            Parameters<DockyardTaskClient.DockyardTaskClient["Service"]["recordOfflineHandoff"]>[0]
+          >
+        >([]);
+        const offlineEnvId = EnvironmentId.make("environment-offline-mac");
+        const offlineThreadId = ThreadId.make("thread:offline-source");
+        const now = yield* DateTime.now;
+        const userMessageId = MessageId.make("msg:offline:user:1");
+        const assistantMessageId = MessageId.make("msg:offline:assistant:1");
+        const savedProjection: DockyardTaskClient.SavedThread["projection"] = {
+          thread: {
+            createdBy: "user",
+            creationSource: "web",
+            id: offlineThreadId,
+            projectId: ProjectId.make("project:offline-mac"),
+            title: "Offline feature work",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: "feature/not-pushed-yet",
+            worktreePath: "/Users/ramon/worktrees/offline",
+            linkedPullRequest: null,
+            branchPullRequest: null,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: offlineThreadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            unsettledAt: null,
+            snoozedUntil: null,
+            snoozedAt: null,
+            pinnedAt: null,
+            pinOrderKey: null,
+            activeOrderKey: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          runs: [],
+          providerTurns: [],
+          messages: [
+            {
+              id: userMessageId,
+              threadId: offlineThreadId,
+              runId: null,
+              nodeId: null,
+              role: "user",
+              text: "Let's shard thread snapshots into ThreadDO.",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+            {
+              id: assistantMessageId,
+              threadId: offlineThreadId,
+              runId: null,
+              nodeId: null,
+              role: "assistant",
+              text: "I started implementing ThreadDO and kept revisions in MachineDO.",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+          visibleTurnItems: [
+            {
+              sourceThreadId: offlineThreadId,
+              sourceItemId: TurnItemId.make("ti:offline:1"),
+              visibility: "local",
+              position: 0,
+              item: {
+                id: TurnItemId.make("ti:offline:1"),
+                threadId: offlineThreadId,
+                runId: null,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "user_message",
+                messageId: userMessageId,
+                inputIntent: "turn_start",
+                text: "Let's shard thread snapshots into ThreadDO.",
+                attachments: [],
+                createdBy: "user",
+                creationSource: "web",
+              },
+            },
+            {
+              sourceThreadId: offlineThreadId,
+              sourceItemId: TurnItemId.make("ti:offline:2"),
+              visibility: "local",
+              position: 1,
+              item: {
+                id: TurnItemId.make("ti:offline:2"),
+                threadId: offlineThreadId,
+                runId: null,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "assistant_message",
+                messageId: assistantMessageId,
+                text: "I started implementing ThreadDO and kept revisions in MachineDO.",
+                streaming: false,
+              },
+            },
+          ],
+          updatedAt: now,
+        };
+
+        const a = yield* makeLaptop(
+          laptopRepo,
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          [projectAt("project:laptop", laptopRepo)],
+          undefined,
+          undefined,
+          undefined,
+          {
+            getOfflineHandoffSource: (tid, envId) =>
+              Ref.get(recorded).pipe(
+                Effect.map((entries) => {
+                  if (tid !== offlineThreadId || envId !== offlineEnvId) return null;
+                  const latest = entries.at(-1);
+                  return {
+                    repository: null,
+                    sourceLabel: "Ramon's MacBook Pro",
+                    scratch: false,
+                    offlineHandoff: latest
+                      ? {
+                          state: "departed" as const,
+                          handoffId: latest.handoffId,
+                          environmentId: latest.targetEnvironmentId,
+                          label: latest.targetLabel,
+                          threadId: latest.targetThreadId,
+                          movedAt: latest.movedAt,
+                          fidelity: latest.fidelity,
+                        }
+                      : null,
+                    snapshot: {
+                      projection: savedProjection,
+                      hasMoreHistory: true,
+                    },
+                  };
+                }),
+              ),
+            recordOfflineHandoff: (entry) => Ref.update(recorded, (entries) => [...entries, entry]),
+          },
+        );
+
+        const inspected = yield* a.handoff.inspectOffline({
+          sourceEnvironmentId: offlineEnvId,
+          sourceThreadId: offlineThreadId,
+          projectId: ProjectId.make("project:laptop"),
+        });
+        expect(inspected.fidelity).toBe("partial");
+        expect(inspected.sourceLabel).toBe("Ramon's MacBook Pro");
+        expect(inspected.messageCount).toBe(2);
+        expect(inspected.hasMoreHistory).toBe(true);
+        expect(inspected.branchAvailableOnRemote).toBe(false);
+        expect(inspected.warnings.map((w) => w.code)).toEqual([
+          "source_offline_uncommitted_code",
+          "branch_missing_on_remote",
+          "history_truncated",
+        ]);
+
+        // Must refuse when acceptReducedFidelity is false.
+        const refused = yield* Effect.result(
+          a.handoff.importOffline({
+            sourceEnvironmentId: offlineEnvId,
+            sourceThreadId: offlineThreadId,
+            projectId: ProjectId.make("project:laptop"),
+            acceptReducedFidelity: false,
+          }),
+        );
+        expect(refused._tag).toBe("Failure");
+
+        // Succeeds when the user explicitly confirms continuing with partial fidelity.
+        const moved = yield* a.handoff.importOffline({
+          sourceEnvironmentId: offlineEnvId,
+          sourceThreadId: offlineThreadId,
+          projectId: ProjectId.make("project:laptop"),
+          acceptReducedFidelity: true,
+        });
+        expect(moved.environmentId).toBe(laptop.environmentId);
+        expect(moved.projectId).toBe(ProjectId.make("project:laptop"));
+        expect(moved.created).toBe(true);
+        expect(moved.fidelity).toBe("partial");
+
+        const imported = yield* idle(a.orchestrator, moved.threadId);
+        expect(imported.thread.title).toBe("Offline feature work");
+        expect(imported.thread.movedFrom).toEqual({
+          environmentId: offlineEnvId,
+          threadId: offlineThreadId,
+        });
+        expect(imported.messages.map((m) => m.text)).toContain(
+          "Let's shard thread snapshots into ThreadDO.",
+        );
+        expect(imported.messages.map((m) => m.text)).toContain(
+          "I started implementing ThreadDO and kept revisions in MachineDO.",
+        );
+
+        // Departure is recorded in Dockyard Cloud so a subsequent inspect surfaces alreadyMovedTo.
+        const recordedEntries = yield* Ref.get(recorded);
+        expect(recordedEntries).toHaveLength(1);
+        expect(recordedEntries[0]?.targetThreadId).toBe(moved.threadId);
+
+        const inspectedAgain = yield* a.handoff.inspectOffline({
+          sourceEnvironmentId: offlineEnvId,
+          sourceThreadId: offlineThreadId,
+          projectId: ProjectId.make("project:laptop"),
+        });
+        expect(inspectedAgain.alreadyMovedTo?.threadId).toBe(moved.threadId);
+        expect(inspectedAgain.warnings.map((w) => w.code)).toContain("already_moved");
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );

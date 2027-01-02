@@ -65,6 +65,7 @@ import {
   IsoDateTime,
   NonNegativeInt,
   ProjectId,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
@@ -731,6 +732,8 @@ export const WS_METHODS = {
   threadHandoffStart: "threadHandoff.start",
   threadHandoffCancel: "threadHandoff.cancel",
   threadHandoffAdopt: "threadHandoff.adopt",
+  threadHandoffOfflineInspect: "threadHandoff.offlineInspect",
+  threadHandoffOfflineStart: "threadHandoff.offlineStart",
   peerLinksSubscribeThread: "peerLinks.subscribeThread",
   peerLinksThreadHistoryPage: "peerLinks.threadHistoryPage",
   peerLinksThreadItem: "peerLinks.threadItem",
@@ -1189,6 +1192,92 @@ const WsThreadHandoffCancelRpc = Rpc.make(WS_METHODS.threadHandoffCancel, {
 const WsThreadHandoffAdoptRpc = Rpc.make(WS_METHODS.threadHandoffAdopt, {
   payload: Schema.Struct({ threadId: ThreadId }),
   success: Schema.Struct({}),
+  error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
+});
+
+export const ThreadHandoffOfflineFidelity = Schema.Literals(["full", "partial"]);
+export type ThreadHandoffOfflineFidelity = typeof ThreadHandoffOfflineFidelity.Type;
+
+export const ThreadHandoffOfflineWarningCode = Schema.Literals([
+  "source_offline_uncommitted_code",
+  "source_offline_scratch_files",
+  "history_truncated",
+  "branch_missing_on_remote",
+  "active_run_at_last_sync",
+  "already_moved",
+]);
+export type ThreadHandoffOfflineWarningCode = typeof ThreadHandoffOfflineWarningCode.Type;
+
+export const ThreadHandoffOfflineWarning = Schema.Struct({
+  code: ThreadHandoffOfflineWarningCode,
+  severity: Schema.Literals(["warning", "info"]),
+  title: Schema.String,
+  detail: Schema.String,
+});
+export type ThreadHandoffOfflineWarning = typeof ThreadHandoffOfflineWarning.Type;
+
+export const ThreadHandoffOfflineAlreadyMoved = Schema.Struct({
+  handoffId: TrimmedNonEmptyString,
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  threadId: ThreadId,
+  movedAt: IsoDateTime,
+  fidelity: ThreadHandoffOfflineFidelity,
+});
+export type ThreadHandoffOfflineAlreadyMoved = typeof ThreadHandoffOfflineAlreadyMoved.Type;
+
+export const ThreadHandoffOfflineInspectResult = Schema.Struct({
+  sourceEnvironmentId: EnvironmentId,
+  sourceLabel: Schema.String,
+  sourceThreadId: ThreadId,
+  title: Schema.String,
+  snapshotUpdatedAt: IsoDateTime,
+  messageCount: NonNegativeInt,
+  hasMoreHistory: Schema.Boolean,
+  sourceBranch: Schema.NullOr(Schema.String),
+  branchAvailableOnRemote: Schema.NullOr(Schema.Boolean),
+  hadActiveRun: Schema.Boolean,
+  scratch: Schema.Boolean,
+  fidelity: ThreadHandoffOfflineFidelity,
+  warnings: Schema.Array(ThreadHandoffOfflineWarning),
+  projectId: Schema.NullOr(ProjectId),
+  reason: Schema.NullOr(Schema.String),
+  projectSelectionRequired: Schema.optionalKey(Schema.Boolean),
+  projectChoices: Schema.optionalKey(Schema.Array(ThreadHandoffProjectChoice)),
+  alreadyMovedTo: Schema.optionalKey(Schema.NullOr(ThreadHandoffOfflineAlreadyMoved)),
+});
+export type ThreadHandoffOfflineInspectResult = typeof ThreadHandoffOfflineInspectResult.Type;
+
+export const ThreadHandoffOfflineStartResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  projectId: ProjectId,
+  created: Schema.Boolean,
+  runId: Schema.NullOr(RunId),
+  fidelity: ThreadHandoffOfflineFidelity,
+  warnings: Schema.Array(ThreadHandoffOfflineWarning),
+});
+export type ThreadHandoffOfflineStartResult = typeof ThreadHandoffOfflineStartResult.Type;
+
+const WsThreadHandoffOfflineInspectRpc = Rpc.make(WS_METHODS.threadHandoffOfflineInspect, {
+  payload: Schema.Struct({
+    sourceEnvironmentId: EnvironmentId,
+    sourceThreadId: ThreadId,
+    projectId: Schema.optional(ProjectId),
+  }),
+  success: ThreadHandoffOfflineInspectResult,
+  error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadHandoffOfflineStartRpc = Rpc.make(WS_METHODS.threadHandoffOfflineStart, {
+  payload: Schema.Struct({
+    sourceEnvironmentId: EnvironmentId,
+    sourceThreadId: ThreadId,
+    projectId: Schema.optional(ProjectId),
+    acceptReducedFidelity: Schema.Boolean,
+    continuationPrompt: Schema.optional(Schema.String.check(Schema.isMaxLength(120_000))),
+  }),
+  success: ThreadHandoffOfflineStartResult,
   error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
 });
 
@@ -3071,6 +3160,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadHandoffStartRpc,
   WsThreadHandoffCancelRpc,
   WsThreadHandoffAdoptRpc,
+  WsThreadHandoffOfflineInspectRpc,
+  WsThreadHandoffOfflineStartRpc,
   WsPeerLinksSubscribeThreadRpc,
   WsPeerLinksThreadHistoryPageRpc,
   WsPeerLinksThreadItemRpc,

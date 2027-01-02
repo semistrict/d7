@@ -21,6 +21,7 @@ export default defineConfig((ctx) => {
         IntegrationDO: cfExports.durableObject({ storage: "sqlite" }),
         MachineDO: cfExports.durableObject({ storage: "sqlite" }),
         CloudMachineDO: cfExports.durableObject({ storage: "sqlite" }),
+        ThreadDO: cfExports.durableObject({ storage: "sqlite" }),
         UserProfileDO: cfExports.durableObject({ storage: "sqlite" }),
         OrgDO: cfExports.durableObject({ storage: "sqlite" }),
         // Tombstones for removed cloud sandbox & hub Durable Objects.
@@ -58,6 +59,10 @@ export default defineConfig((ctx) => {
         CLOUD_MACHINE_DO: bindings.durableObject({
           worker: "dockyard7",
           exportName: "CloudMachineDO",
+        }),
+        THREAD_DO: bindings.durableObject({
+          worker: "dockyard7",
+          exportName: "ThreadDO",
         }),
         LINUX_VM_DO: bindings.durableObject({
           worker: "dockyard7-vm",
