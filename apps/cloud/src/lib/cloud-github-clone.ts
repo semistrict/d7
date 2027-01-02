@@ -36,7 +36,7 @@ export interface CloudProjectRepoRow {
   readonly web_url: string;
   readonly default_branch: string | null;
   readonly created_at: number;
-  /** The commit of the root machine's checkout. Null if that may have someone's work in it. */
+  /** The commit that the root machine's checkout was last brought to. Null while that is not known. */
   readonly head: string | null;
 }
 
@@ -629,32 +629,32 @@ function cloneProject(checkout: ProjectCheckout, destinationPath: string): Promi
   });
 }
 
-// What was cut off in the middle, by a fork or a stop, has left its locks.
+// Agents may work in the checkout meanwhile. What was cut off in the middle has left its locks.
 const UPDATE_ROOT_CHECKOUT = `set -e
 cd -- "$1"
 find .git -name '*.lock' -type f -mmin +60 -delete
-[ -z "$(git status --porcelain)" ] && [ "$(git symbolic-ref HEAD)" = "refs/heads/$2" ] &&
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse "refs/remotes/origin/$2")" ] ||
-  { echo "$1 has work in it that is not on GitHub." >&2; exit 1; }
+refuse() { echo "The checkout has work in it that is not on GitHub: $PWD" >&2; exit 1; }
+at() { echo "$(git symbolic-ref HEAD) $(git rev-parse HEAD)"; }
+changes=$(git status --porcelain)
+before="refs/heads/$2 $(git rev-parse "refs/remotes/origin/$2")"
+[ -z "$changes" ] && [ "$(at)" = "$before" ] || refuse
 git fetch --quiet origin "$2"
-git reset --quiet --hard "refs/remotes/origin/$2"
+[ "$(at)" = "$before" ] || refuse
+git reset --quiet --keep "refs/remotes/origin/$2"
 git rev-parse HEAD`;
 
-/**
- * Brings the root machine's checkout to the newest commit on GitHub, unless it has work in it.
- * True if it changed.
- */
+/** Brings the root machine's checkout to the newest commit on GitHub, unless it has work in it. */
 export async function updateRootCheckout(
   checkout: ProjectCheckout & { readonly sql: DoSqlStorage },
-): Promise<boolean> {
+): Promise<void> {
   const { vm, repo, sql } = checkout;
   const latest = await readGitHubHead(checkout);
-  if (!latest || latest === repo.head) return false;
+  if (!latest || latest === repo.head) return;
   setCloudProjectHead(sql, repo.project_id, null);
   const found = await vm.exec("test", ["-d", `${repo.repo_root}/.git`]);
   if (found.exitCode !== 0) {
     setCloudProjectHead(sql, repo.project_id, await cloneProject(checkout, repo.repo_root));
-    return true;
+    return;
   }
   const updated = await vm.exec(
     "/bin/bash",
@@ -663,46 +663,56 @@ export async function updateRootCheckout(
   );
   if (updated.exitCode !== 0) throw new Error(updated.stderr.trim());
   setCloudProjectHead(sql, repo.project_id, updated.stdout.trim());
-  return true;
 }
 
-const CHECKOUTS_WITH_WORK = `while [ $# -gt 0 ]; do
-  [ "$(git -C "$1" rev-parse HEAD)" = "$2" ] && [ -z "$(git -C "$1" status --porcelain)" ] || echo "$1"
-  shift 2
-done`;
+const REMOVE_ROOT_CHECKOUT = `set -e
+cd -- "$1"
+changes=$(git status --porcelain --ignored)
+commits=$(git rev-list --max-count=1 HEAD --branches --not --remotes)
+stash=$(git for-each-ref refs/stash)
+[ -z "$changes$commits$stash" ] || exit 0
+cd /
+rm -rf -- "$1"`;
 
-/** Clears the head of each checkout of the root machine that someone has worked in since. */
-export async function checkRootHeads(vm: DoAgentToolExec, sql: DoSqlStorage): Promise<void> {
-  const repos = listCloudProjectRepos(sql).filter((repo) => repo.head !== null);
-  if (repos.length === 0) return;
-  const { stdout } = await vm.exec(
-    "/bin/bash",
-    ["-c", CHECKOUTS_WITH_WORK, "check", ...repos.flatMap((repo) => [repo.repo_root, repo.head!])],
-    { timeout: CLONE_TIMEOUT_MS },
-  );
-  const withWork = new Set(stdout.split("\n"));
-  for (const repo of repos) {
-    if (withWork.has(repo.repo_root)) setCloudProjectHead(sql, repo.project_id, null);
-  }
-}
-
-const WARM_CHECKOUT = `git --no-optional-locks -C "$1" status --porcelain >/dev/null
-git -C "$1" ls-tree -r HEAD >/dev/null`;
-
-/**
- * Has a new fork get what git reads for a status (each file's metadata) and for a fetch (each
- * directory of the commit), so that a thread doesn't wait for that. Leaves no lock if it is cut off.
- */
-export async function warmCheckout(vm: DoAgentToolExec, repo: CloudProjectRepoRow): Promise<void> {
-  await vm.exec("/bin/bash", ["-c", WARM_CHECKOUT, "warm", repo.repo_root], {
+/** Removes the root machine's checkout, unless anything in it is not on GitHub. */
+export async function removeRootCheckout(
+  vm: DoAgentToolExec,
+  repo: CloudProjectRepoRow,
+): Promise<void> {
+  await vm.exec("/bin/bash", ["-c", REMOVE_ROOT_CHECKOUT, "remove", repo.repo_root], {
     timeout: CLONE_TIMEOUT_MS,
   });
 }
 
+const WARM_CHECKOUT = `set -e
+cd -- "$1"
+changes=$(git --no-optional-locks status --porcelain)
+git ls-tree -r HEAD >/dev/null
+locks=$(find .git -name '*.lock' -type f)
+[ -n "$changes$locks" ] || [ "$(git symbolic-ref HEAD)" != "refs/heads/$2" ] || git rev-parse HEAD`;
+
+/**
+ * Has a new fork get what git reads for a status (each file's metadata) and for a fetch (each
+ * directory of the commit), so that a thread doesn't wait for that. Changes nothing, for the thread
+ * may come meanwhile. Returns the commit of the default branch that is checked out, if that is all.
+ */
+export async function warmCheckout(
+  vm: DoAgentToolExec,
+  repo: CloudProjectRepoRow,
+): Promise<string | null> {
+  const { stdout } = await vm.exec(
+    "/bin/bash",
+    ["-c", WARM_CHECKOUT, "warm", repo.repo_root, defaultBranchOf(repo)],
+    { timeout: CLONE_TIMEOUT_MS },
+  );
+  return stdout.trim() || null;
+}
+
+// Another project may have been in the same folder when the disk was forked.
 const NO_CHECKOUT = 3;
 const MOVE_TO_WORKTREE = `set -e
 [ ! -e "$2" ] || exit 0
-[ -d "$1/.git" ] || exit ${NO_CHECKOUT}
+[ -d "$1/.git" ] && [ "$(git -C "$1" config remote.origin.url)" = "$3" ] || exit ${NO_CHECKOUT}
 mkdir -p -- "$(dirname -- "$2")"
 mv -- "$1" "$2"`;
 
@@ -731,8 +741,8 @@ git clean -fdq`;
 /**
  * Moves the project's checkout, in a fork of the root machine, to `worktreePath`, and brings it to
  * the newest commit of the thread's branch. A branch that GitHub does not have starts at `baseRef`.
- * `head` is the commit of the checkout, if it has no work in it. True if that is not the newest one
- * of the default branch.
+ * `head` is the commit of the checkout, if that is known to be all there is. True if it is not the
+ * newest one of the default branch.
  */
 export async function createWorktree(
   checkout: ProjectCheckout & {
@@ -754,7 +764,14 @@ export async function createWorktree(
   };
   const [latest, moved] = await Promise.all([
     readGitHubHead(checkout),
-    vm.exec("/bin/bash", ["-c", MOVE_TO_WORKTREE, "move", repo.repo_root, worktreePath]),
+    vm.exec("/bin/bash", [
+      "-c",
+      MOVE_TO_WORKTREE,
+      "move",
+      repo.repo_root,
+      worktreePath,
+      repo.remote_url,
+    ]),
   ]);
   const isMissing = moved.exitCode === NO_CHECKOUT;
   if (isMissing) await cloneProject(checkout, worktreePath);

@@ -625,6 +625,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   async #forkFrom(parent: string, epoch: number): Promise<void> {
     if (this.#readMeta("cladefs_cell_id")) return;
     const cellId = generateRandomCladefsCellId();
+    // First, for a reset can cut this off after the fork exists. `#destroy` removes those too.
+    this.#writeMeta("cladefs_fork_cell_ids", [...this.#readForkCellIds(), cellId].join(" "));
     const machines = (this.ctx.exports as unknown as LinuxVmExports).LinuxVmDO;
     await machines.getByName(parent).forkDisk(cellId);
     if (this.#lifecycleEpoch !== epoch) {
@@ -632,6 +634,10 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       throw new Error("Linux VM was destroyed while its disk was forked.");
     }
     this.#writeMeta("cladefs_cell_id", cellId);
+  }
+
+  #readForkCellIds(): string[] {
+    return this.#readMeta("cladefs_fork_cell_ids")?.split(" ") ?? [];
   }
 
   /** Forks the disk, with all files as they are now, to the new CladeFS cell `cellId`. */
@@ -661,6 +667,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     await this.#stopping;
 
     const existingCellId = this.#booted?.cellId ?? this.#readMeta("cladefs_cell_id");
+    const cellIds = new Set(this.#readForkCellIds());
+    if (existingCellId) cellIds.add(existingCellId);
     const inFlightFlush = this.#flushInFlight;
     const inFlightBoot = this.#bootPromise;
     const handle = this.#booted;
@@ -686,15 +694,13 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       }
     }
 
-    if (existingCellId && this.env.WORKSPACE_DISK) {
-      await deleteR2Prefix(this.env.WORKSPACE_DISK, cladefsCellPrefix(existingCellId)).catch(
-        (err) => {
-          console.warn(
-            "[dockyard7-vm] Failed to delete CladeFS cell objects on destroy:",
-            err instanceof Error ? err.message : String(err),
-          );
-        },
-      );
+    for (const cellId of this.env.WORKSPACE_DISK ? cellIds : []) {
+      await deleteR2Prefix(this.env.WORKSPACE_DISK!, cladefsCellPrefix(cellId)).catch((err) => {
+        console.warn(
+          "[dockyard7-vm] Failed to delete CladeFS cell objects on destroy:",
+          err instanceof Error ? err.message : String(err),
+        );
+      });
     }
 
     // With the disk, its swap and its identity. The next machine here starts with a blank disk.

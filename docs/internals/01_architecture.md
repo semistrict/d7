@@ -40,5 +40,8 @@ know nothing of this. Threads without one, such as those of a project without a 
 
 - A fork reads what it did not change from the root's disk. Never destroy the root before its forks.
 - The disk may be forked at any moment, so scripts that run in a fork must expect git's stale locks.
-- Only a checkout at its recorded `head` counts as free of work. Clear it before changing the checkout.
+- Whether a checkout has work in it is asked of git, never of our records: on the root's disk right before
+  changing it, and in a fork while it is a spare one.
+- The guest cannot push yet, so a thread's disk can be the only copy of its work. It is kept for a week
+  after the thread was deleted.
 - A running kernel keeps its Durable Object awake. Machines stop when nobody uses them and nothing runs.

@@ -26,6 +26,8 @@ export function createLinuxVms(
     readonly runPi?: (
       ...args: [...Parameters<LinuxVmDoStub["runPi"]>, machine: string]
     ) => ReturnType<LinuxVmDoStub["runPi"]>;
+    /** The machine stays if this throws. */
+    readonly destroy?: (machine: string) => void;
   } = {},
 ): { readonly namespace: LinuxVmDoNamespace; readonly machines: Map<string, FakeLinuxVm> } {
   /** Without those that were destroyed. */
@@ -75,6 +77,7 @@ export function createLinuxVms(
       };
     },
     async destroy() {
+      options.destroy?.(name);
       machines.delete(name);
     },
   });

@@ -2903,13 +2903,35 @@ describe("CloudMachineDO", () => {
       expect(
         (await rpcCall("refs", WS_METHODS.vcsListRefs, { cwd: worktreePath }))?.value,
       ).toMatchObject({ isRepo: true });
-      await rpcCall("delete-thread", dispatch, {
-        type: "thread.delete",
-        commandId: "delete-thread",
-        threadId: own.threadId,
+      const joined = await rpcCall("launch-3", ORCHESTRATION_V2_WS_METHODS.launchThread, {
+        commandId: "launch-3",
+        projectId,
+        title: "Joined",
+        workspaceStrategy: { type: "existing_worktree", worktreePath },
       });
+      const deleteThread = async (threadId: string) => {
+        await rpcCall(`delete-${threadId}`, dispatch, {
+          type: "thread.delete",
+          commandId: `delete-${threadId}`,
+          threadId,
+        });
+        await ctx.background();
+      };
+      await deleteThread(own.threadId);
+      // The other thread in the worktree goes on working there.
+      await rpcCall("w3", WS_METHODS.projectsWriteFile, { ...notes, contents: "joined" });
+      expect((await rpcCall("r3", WS_METHODS.projectsReadFile, notes))?.value).toMatchObject({
+        contents: "joined",
+      });
+      await deleteThread((joined!.value as { threadId: string }).threadId);
+      // It can be the only copy of the thread's work, so it stays for a week.
+      const isThere = () => vms.machines.has(runs.at(-1)!.machine);
+      expect(isThere()).toBe(true);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 24 * 60 * 60_000);
+      await machineDo.alarm();
       await ctx.background();
-      expect(vms.machines.has(runs.at(-1)!.machine)).toBe(false);
+      clock.mockRestore();
+      expect(isThere()).toBe(false);
       gitTokens.length = 4;
 
       const deleted = await rpcCall("delete", dispatch, {

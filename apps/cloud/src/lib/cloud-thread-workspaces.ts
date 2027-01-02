@@ -3,12 +3,12 @@ import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import type { DoAgentToolExec } from "../../../server/src/cloudflare/doAgentLoop.ts";
 import type { AppEnv, LinuxVmDoNamespace, LinuxVmDoStub } from "../env.ts";
 import {
-  checkRootHeads,
   CLOUD_WORKSPACE_BASE_DIR,
   createWorktree,
   listCloudProjectRepos,
   normalizeCloudCloneDestinationPath,
   readCloudProjectRepoByProjectId,
+  removeRootCheckout,
   updateRootCheckout,
   warmCheckout,
   type CloudProjectRepoRow,
@@ -53,10 +53,12 @@ interface CloudThreadWorkspacesDeps {
   readonly rootName: string;
   readonly owner: () => string;
   readonly exec: (machine: LinuxVmDoStub) => DoAgentToolExec;
-  /** Null if the thread, or its project, was deleted. */
+  /** Null if its project, or every thread in the worktree, was deleted. */
   readonly worktreeOf: (
     threadId: string,
   ) => { readonly repo: CloudProjectRepoRow; readonly branch: string | null } | null;
+  /** Whether nobody can want the files of the thread's worktree back. */
+  readonly isAbandoned: (threadId: string) => boolean;
   readonly background: (work: Promise<unknown>) => void;
 }
 
@@ -74,8 +76,11 @@ export class CloudThreadWorkspaces {
 
   constructor(deps: CloudThreadWorkspacesDeps) {
     this.#deps = deps;
-    this.#machines = new CloudThreadMachines(deps.sql, deps.machines, deps.rootName, () =>
-      checkRootHeads(deps.exec(this.root), deps.sql),
+    this.#machines = new CloudThreadMachines(
+      deps.sql,
+      deps.machines,
+      deps.rootName,
+      deps.isAbandoned,
     );
   }
 
@@ -109,15 +114,9 @@ export class CloudThreadWorkspaces {
     if (machine && !this.#unlinked) this.#deps.background(machine.exec("true").catch(() => {}));
   }
 
-  /** A file of a worktree that does not exist yet is the one that it will start with. */
-  readFile(path: string): ReturnType<LinuxVmDoStub["readFile"]> {
-    const owner = worktreeOwner(path);
-    const machine = owner === null ? this.root : this.#machines.find(owner);
-    if (owner === null || machine) return (machine ?? this.root).readFile(path);
-    const repo = this.#deps.worktreeOf(owner)?.repo;
-    if (!repo) return Promise.resolve({ exists: false });
-    const inRepo = path.slice(repoInWorktree(repo, owner).repo_root.length);
-    return this.root.readFile(repo.repo_root + inRepo);
+  /** Waits for the worktree, because its branch may have another version than the root has. */
+  async readFile(path: string): ReturnType<LinuxVmDoStub["readFile"]> {
+    return (await this.open(path)).readFile(path);
   }
 
   async writeFile(path: string, contentBase64: string): Promise<void> {
@@ -158,34 +157,37 @@ export class CloudThreadWorkspaces {
   async removeCheckout(removed: CloudProjectRepoRow): Promise<void> {
     await this.changeRoot(async (vm) => {
       const repos = listCloudProjectRepos(this.#deps.sql);
-      if (!removed.head || repos.some((repo) => repo.repo_root === removed.repo_root)) return;
-      await vm.exec("rm", ["-rf", "--", removed.repo_root]);
+      if (repos.some((repo) => repo.repo_root === removed.repo_root)) return;
+      await removeRootCheckout(vm, removed);
     });
   }
 
-  async deleteWorktree(threadId: string): Promise<void> {
-    this.#machines.delete(threadId);
-    await this.#machines.destroyDeleted();
-  }
-
-  /** In the background, has a machine ready for the next new worktree. */
+  /** In the background, has a machine ready for the next new worktree, and no more than needed. */
   prepareSpare(): void {
     if (this.#spareRequested) return;
     this.#spareRequested = true;
     this.#spareWork = this.#spareWork
       .then(async () => {
         this.#spareRequested = false;
+        if (this.#unlinked) return;
         const repos = listCloudProjectRepos(this.#deps.sql);
-        if (this.#unlinked || repos.length === 0) return;
-        await this.#machines.prepareSpare(repos, (machine, repo) =>
-          warmCheckout(this.#deps.exec(machine), repo),
-        );
+        if (repos.length > 0) {
+          await this.#machines.prepareSpare(repos, (machine, repo) =>
+            warmCheckout(this.#deps.exec(machine), repo),
+          );
+        }
+        await this.destroyDeleted();
       })
       .catch((error) => console.warn(`[cloud-thread-workspaces] ${String(error)}`));
     this.#deps.background(this.#spareWork);
   }
 
-  /** Destroys all files. */
+  /** False if a machine that nobody needs could not be destroyed, and has to be later. */
+  destroyDeleted(): Promise<boolean> {
+    return this.#machines.destroyDeleted();
+  }
+
+  /** Destroys all files. If `destroyDeleted` is false after this, some are left. */
   async unlink(): Promise<void> {
     this.#unlinked = true;
     await this.#machines.destroyAll();

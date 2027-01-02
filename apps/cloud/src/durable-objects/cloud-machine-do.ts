@@ -218,6 +218,19 @@ const USER_QUESTION_WAIT_MS = 20_000;
 /** For a command the user runs with `!`. */
 const SHELL_COMMAND_TIMEOUT_MS = 10 * 60_000;
 const PROJECT_REFRESH_INTERVAL_MS = 24 * 60 * 60_000;
+/** The files of a deleted thread may be the only copy of its work, so they stay for a while. */
+const DELETED_WORKTREE_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const DESTROY_RETRY_MS = 10 * 60_000;
+
+interface ThreadRow {
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly deletedAt: number | null;
+}
+
+const isLiveThread = (thread: ThreadRow) => thread.deletedAt === null;
 
 function parseValidatedScopes(
   rawScope: string,
@@ -621,31 +634,40 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
   }
 
-  /** Null if there is no such thread, also because it was deleted. */
-  #readThreadRow(threadId: string): {
-    readonly projectId: string;
-    readonly branch: string | null;
-    readonly worktreePath: string | null;
-  } | null {
+  #readThreadRows(where: string, threadId: string): ThreadRow[] {
     try {
-      const row = this.#sql
+      return this.#sql
         .exec(
-          `SELECT project_id, json_extract(payload_json, '$.branch') AS branch,
-             json_extract(payload_json, '$.worktreePath') AS worktree_path
-           FROM orchestration_v2_projection_threads
-           WHERE thread_id = ? AND json_extract(payload_json, '$.deletedAt') IS NULL`,
+          `SELECT thread_id, project_id, json_extract(payload_json, '$.branch') AS branch,
+             json_extract(payload_json, '$.worktreePath') AS worktree_path,
+             json_extract(payload_json, '$.deletedAt') AS deleted_at
+           FROM orchestration_v2_projection_threads WHERE ${where}`,
           threadId,
         )
-        .toArray()[0];
-      if (!row) return null;
-      return {
-        projectId: String(row.project_id),
-        branch: row.branch ? String(row.branch).trim() || null : null,
-        worktreePath: row.worktree_path ? String(row.worktree_path) : null,
-      };
+        .toArray()
+        .map((row) => ({
+          threadId: String(row.thread_id),
+          projectId: String(row.project_id),
+          branch: row.branch ? String(row.branch).trim() || null : null,
+          worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+          deletedAt: row.deleted_at ? Date.parse(String(row.deleted_at)) : null,
+        }));
     } catch {
-      return null; // The tables of the server come with its runtime.
+      return []; // The tables of the server come with its runtime.
     }
+  }
+
+  /** Null if there is no such thread, also because it was deleted. */
+  #readThreadRow(threadId: string): ThreadRow | null {
+    return this.#readThreadRows("thread_id = ?", threadId).find(isLiveThread) ?? null;
+  }
+
+  /** The thread that a worktree was made for, and those that joined it. Also if they were deleted. */
+  #readWorktreeThreads(owner: string): ThreadRow[] {
+    return this.#readThreadRows("thread_id = ? OR worktree_path IS NOT NULL", owner).filter(
+      ({ threadId, worktreePath }) =>
+        threadId === owner || (worktreePath !== null && worktreeOwner(worktreePath) === owner),
+    );
   }
 
   /** Where the thread's commands run. */
@@ -663,34 +685,26 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return project ? String(project.workspace_root) : CLOUD_WORKSPACE_BASE_DIR;
   }
 
+  /** Null if its project, or every thread in the worktree, was deleted. */
   #worktreeOf(
-    threadId: string,
+    owner: string,
   ): { readonly repo: CloudProjectRepoRow; readonly branch: string | null } | null {
-    const thread = this.#readThreadRow(threadId);
+    const thread =
+      this.#readThreadRow(owner) ?? this.#readWorktreeThreads(owner).find(isLiveThread);
     const repo = thread && readCloudProjectRepoByProjectId(this.#sql, thread.projectId);
     return repo ? { repo, branch: thread.branch } : null;
   }
 
-  /** Once no thread works in the deleted thread's worktree any more, it goes too. */
-  async #releaseWorktree(threadId: string): Promise<void> {
-    const [deleted] = this.#sql
-      .exec(
-        `SELECT json_extract(payload_json, '$.worktreePath') AS path
-         FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
-        threadId,
-      )
-      .toArray();
-    const owner = deleted?.path ? worktreeOwner(String(deleted.path)) : null;
-    if (owner === null) return;
-    const others = this.#sql
-      .exec(
-        `SELECT 1 FROM orchestration_v2_projection_threads
-         WHERE json_extract(payload_json, '$.worktreePath') = ?
-           AND json_extract(payload_json, '$.deletedAt') IS NULL LIMIT 1`,
-        String(deleted!.path),
-      )
-      .toArray();
-    if (others.length === 0) await this.#workspaces?.deleteWorktree(owner);
+  /** Whether the last thread of the worktree was deleted long ago. */
+  #isWorktreeAbandoned(owner: string): boolean {
+    const wasDeleted = ({ deletedAt }: ThreadRow) =>
+      deletedAt !== null && deletedAt < Date.now() - DELETED_WORKTREE_RETENTION_MS;
+    const thread = this.#readThreadRows("thread_id = ?", owner)[0];
+    return (
+      thread !== undefined &&
+      wasDeleted(thread) &&
+      this.#readWorktreeThreads(owner).every(wasDeleted)
+    );
   }
 
   #getWorkstreamOrgId(threadId: string): string | null {
@@ -788,6 +802,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       },
       exec: (machine) => this.#linuxVmExec(machine),
       worktreeOf: (threadId) => this.#worktreeOf(threadId),
+      isAbandoned: (threadId) => this.#isWorktreeAbandoned(threadId),
       background: (work) => this.ctx.waitUntil(work),
     });
   }
@@ -1587,7 +1602,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
              AND name NOT LIKE 'sqlite_%'
              AND name NOT LIKE '_cf_%'
              AND name <> '_dockyard_migrations'
-             AND name <> 'effect_sql_migrations'`,
+             AND name <> 'effect_sql_migrations'
+             AND name <> 'd7_cloud_do_thread_machines'`,
         )
         .toArray()
         .map((r) => r.name);
@@ -1608,6 +1624,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (typeof this.ctx.storage.deleteAlarm === "function") {
       await this.ctx.storage.deleteAlarm();
     }
+    await this.#destroyLeftovers();
+  }
+
+  /** Of a machine that was unlinked. */
+  async #destroyLeftovers(): Promise<void> {
+    if (!this.#workspaces || (await this.#workspaces.destroyDeleted())) return;
+    await this.ctx.storage.setAlarm(Date.now() + DESTROY_RETRY_MS);
   }
 
   #codexAuthMethods(): ReadonlyArray<ProviderAuthMethod> {
@@ -2469,7 +2492,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   override async alarm(): Promise<void> {
     const machine = this.#machine;
-    if (!machine) return;
+    if (!machine) return this.#destroyLeftovers();
 
     this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'agent_loop'");
     await this.#agentLoop.stepNext();
@@ -2793,6 +2816,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
               defaultBranch: input.defaultBranch,
               head,
             });
+            await this.#scheduleProjectRefresh();
           });
           if (signal.aborted) return;
           this.#emitProjectCloneSnapshot({
@@ -3392,7 +3416,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       onThreadOpened: (threadId) => this.#workspaces?.wake(this.#workspaceRootOf(threadId)),
       onThreadLifecycle: (event) => {
         const work = Promise.allSettled([
-          event.status === "deleted" ? this.#releaseWorktree(event.threadId) : null,
           this.#reportThreadToWorkstreamOrgs(event.threadId, event),
           this.#notifyDelegatedTaskLifecycle(event),
         ]);

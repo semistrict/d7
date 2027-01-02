@@ -14,6 +14,7 @@ type Exec = NonNullable<NonNullable<Parameters<typeof createLinuxVms>[0]>["exec"
 
 function setUp(exec?: Exec) {
   let latest = OLD;
+  let reached = true;
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(latest));
   const ctx = createDurableObjectState();
   runSqlMigrations(ctx.storage.sql, [
@@ -37,10 +38,16 @@ function setUp(exec?: Exec) {
     head: OLD,
   });
   const branches = new Map<string, string | null>();
+  const abandoned = new Set<string>();
+  const destroyed: string[] = [];
   const vms = createLinuxVms({
     exec: (cmd, args, opts, machine) =>
       exec?.(cmd, args, opts, machine) ??
-      (args[1]?.includes("git reset --quiet --hard") ? { stdout: `${latest}\n` } : undefined),
+      (/git reset|ls-tree/.test(args[1] ?? "") ? { stdout: `${latest}\n` } : undefined),
+    destroy: (machine) => {
+      destroyed.push(machine);
+      if (!reached) throw new Error("Network connection lost.");
+    },
   });
   const workspaces = new CloudThreadWorkspaces({
     sql,
@@ -53,6 +60,7 @@ function setUp(exec?: Exec) {
     exec: (machine) => ({ exec: (cmd, args, opts) => machine.exec(cmd, args, opts) }),
     worktreeOf: (threadId) =>
       branches.has(threadId) ? { repo, branch: branches.get(threadId)! } : null,
+    isAbandoned: (threadId) => abandoned.has(threadId),
     background: (work) => ctx.waitUntil(work),
   });
   const pathOf = (threadId: string) => repoInWorktree(repo, threadId).workspace_root;
@@ -61,6 +69,13 @@ function setUp(exec?: Exec) {
     workspaces,
     settle: () => ctx.background(),
     push: () => (latest = NEW),
+    abandon: (threadId: string) => abandoned.add(threadId),
+    destroyed,
+    connect: (isConnected: boolean) => (reached = isConnected),
+    commandsOf: (text: string) =>
+      [...vms.machines].flatMap(([name, { commands }]) =>
+        commands.filter((command) => command.includes(text)).map(() => name),
+      ),
     addThread: (threadId: string, branch: string | null = null) => {
       branches.set(threadId, branch);
       return pathOf(threadId);
@@ -80,7 +95,7 @@ describe("CloudThreadWorkspaces", () => {
     await t.workspaces.writeFile("/home/agent/workspace/notes.txt", btoa("all"));
     await t.settle();
     const [spare] = t.forks();
-    expect(spare![1].commands.at(-1)).toMatch(/ls-tree.* \/home\/agent\/workspace\/app$/s);
+    expect(spare![1].commands.at(-1)).toMatch(/ls-tree.* \/home\/agent\/workspace\/app main$/s);
 
     await t.workspaces.writeFile(`${one}/a.txt`, btoa("one"));
     await t.settle();
@@ -94,21 +109,36 @@ describe("CloudThreadWorkspaces", () => {
     expect(await t.workspaces.readFile(`${two}/a.txt`)).toEqual({ exists: false });
     expect(t.machines.get("root")!.files.has(`${one}/a.txt`)).toBe(false);
 
-    await t.workspaces.deleteWorktree("one");
+    t.abandon("one");
+    t.workspaces.prepareSpare();
+    await t.settle();
     expect(t.machines.has(spare![0])).toBe(false);
     expect(t.workspaces.has(one)).toBe(false);
-    await t.workspaces.unlink();
-    expect(t.machines.size).toBe(0);
-    await expect(t.workspaces.open(two)).rejects.toThrow("deleted");
   });
 
-  it("reads the files that a worktree will start with from the root", async () => {
+  it("destroys the root after its forks, and those that it could not destroy later", async () => {
+    const t = setUp();
+    const one = t.addThread("one");
+    await t.workspaces.open(one);
+    await t.settle();
+    t.connect(false);
+    await t.workspaces.unlink();
+    expect(t.destroyed.at(-1)).toBe("root");
+    expect(await t.workspaces.destroyDeleted()).toBe(false);
+    t.connect(true);
+    expect(await t.workspaces.destroyDeleted()).toBe(true);
+    expect([...t.machines.keys()]).toEqual(["root"]);
+    await expect(t.workspaces.open(one)).rejects.toThrow("deleted");
+  });
+
+  it("reads a file from the worktree, not from the root, while that is being made", async () => {
     const t = setUp();
     await t.workspaces.writeFile("/home/agent/workspace/app/web/a.txt", btoa("root"));
-    const path = t.addThread("one");
-    expect(await t.workspaces.readFile(`${path}/a.txt`)).toMatchObject({
-      contentBase64: btoa("root"),
-    });
+    const path = t.addThread("one", "feature");
+    t.workspaces.createWorktree("one", null);
+    expect(await t.workspaces.readFile(`${path}/a.txt`)).toEqual({ exists: false });
+    expect(t.commandsOf("git checkout")).toHaveLength(1);
+    await t.settle();
   });
 
   it("brings the thread's project to the newest commit, and then the root's too", async () => {
@@ -120,10 +150,9 @@ describe("CloudThreadWorkspaces", () => {
           .filter((command) => command.includes("git checkout"))
           .map((it) => it.split(" ").slice(-3)),
       );
-    const commandsOf = (text: string) =>
-      [...t.machines].flatMap(([name, { commands }]) =>
-        commands.filter((command) => command.includes(text)).map(() => name),
-      );
+    const { commandsOf } = t;
+    t.workspaces.prepareSpare();
+    await t.settle();
     await t.workspaces.open(t.addThread("current"));
     await t.settle();
     expect(commandsOf("git checkout")).toEqual([]);
@@ -132,7 +161,7 @@ describe("CloudThreadWorkspaces", () => {
     await t.workspaces.open(t.addThread("moved"));
     await t.settle();
     expect(commandsOf("git checkout")).toHaveLength(1);
-    expect(commandsOf("git reset --quiet --hard")).toEqual(["root"]);
+    expect(commandsOf("git reset")).toEqual(["root"]);
 
     await t.workspaces.open(t.addThread("next"));
     await t.settle();
@@ -145,19 +174,17 @@ describe("CloudThreadWorkspaces", () => {
     ]);
   });
 
-  it("checks a project out again in each thread while the root's checkout has work in it", async () => {
-    const t = setUp((_cmd, args, _opts, machine) =>
-      machine === "root" && args[1]?.includes("status --porcelain")
-        ? args[1].includes("shift 2")
-          ? { stdout: "/home/agent/workspace/app\n" }
-          : { exitCode: 1, stderr: "has work in it" }
-        : undefined,
-    );
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    await t.workspaces.open(t.addThread("one"));
-    const [fork] = t.forks();
-    expect(fork![1].commands.some((command) => command.includes("git checkout"))).toBe(true);
+  it("checks a project out again in each thread whose fork may have work in it", async () => {
+    const t = setUp((_cmd, args) => (args[1]?.includes("ls-tree") ? { stdout: "" } : undefined));
+    t.workspaces.prepareSpare();
     await t.settle();
+    await t.workspaces.open(t.addThread("one"));
+    await t.settle();
+    await Promise.all(["two", "three"].map((id) => t.workspaces.open(t.addThread(id))));
+    await t.settle();
+    expect(t.commandsOf("git checkout")).toHaveLength(3);
+    // Nobody waits for the root to look at all of its projects.
+    expect(t.commandsOf("git status").every((machine) => machine !== "root")).toBe(true);
   });
 
   it("starts again when Cloudflare resets a new machine", async () => {
