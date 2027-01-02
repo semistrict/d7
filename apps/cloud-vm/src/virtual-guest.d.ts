@@ -197,7 +197,6 @@ declare module "virtual:d7-cloud-vm-guest" {
           readonly connect: typeof import("cloudflare:sockets").connect;
         };
     readonly hotbed?: { readonly baseUrl?: string; readonly token?: string } | false;
-    readonly curl?: Record<string, unknown> | false;
     readonly git?:
       | { readonly authorize?: (url: URL) => Promise<Record<string, string> | undefined> }
       | false;

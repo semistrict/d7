@@ -13,6 +13,7 @@ import {
 } from "./cell-id.ts";
 import { dataDiskTemplate } from "./data-disk-template.ts";
 import { authorizeGitHub } from "./git-auth.ts";
+import { OutgoingTcp } from "./outgoing-tcp.ts";
 import { createPiCommand } from "./pi-command.ts";
 import { runCommand } from "./run-command.ts";
 
@@ -193,5 +194,31 @@ describe("runCommand", () => {
     setTimeout(() => cancel.abort(new Error("Cancelled")), 200);
     await expect(run).rejects.toThrow("Cancelled");
     groupIsGone();
+  });
+});
+
+describe("OutgoingTcp", () => {
+  it("says why Cloudflare refused a command's connections, and nothing of other failures", async () => {
+    const tcp = new OutgoingTcp(((address: { readonly hostname: string }) => ({
+      opened: Promise.reject(
+        new Error(
+          address.hostname === "104.16.2.35"
+            ? "proxy request failed, cannot connect to the specified address"
+            : "connection timed out",
+        ),
+      ),
+    })) as never);
+    const command = (hostname: string) =>
+      tcp.explainRefusals(async () => {
+        await tcp.connect({ hostname, port: 443 }).opened.catch(() => {});
+        return { stderr: "curl: (7)", exitCode: 7 };
+      });
+
+    expect(await command("192.0.2.1")).toEqual({ stderr: "curl: (7)", exitCode: 7 });
+    expect(await command("104.16.2.35")).toEqual({
+      stderr:
+        "curl: (7)\nCloud machines cannot connect to sites behind Cloudflare. Refused while this command ran: 104.16.2.35.\n",
+      exitCode: 7,
+    });
   });
 });

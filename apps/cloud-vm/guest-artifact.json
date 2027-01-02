@@ -1,7 +1,7 @@
 {
   "bucket": "d7-cloud-vm-artifacts",
-  "key": "_artifacts/cloud-vm-guest-0bb526e-eddb473b1ad3.tar.gz",
-  "sha256": "eddb473b1ad3ad71527f8bccd4f556e6f73deaaaf1e8669c64cbf0e7139b6727",
-  "rekernelCommit": "0bb526e37bc6b0f568f8b88408affab93657a787",
+  "key": "_artifacts/cloud-vm-guest-e736adb-0bdf4d071b80.tar.gz",
+  "sha256": "0bdf4d071b801fb48b9bcf0aeaee94e4e9d5381f32d780d52e4ad1a87e65af96",
+  "rekernelCommit": "e736adb51fa3838d56dbdef9180bd56f83beba14",
   "unkernelCommit": "1492f716038009863be9a9498e44e9b2cc79a6e7"
 }
