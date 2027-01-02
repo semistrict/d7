@@ -87,16 +87,23 @@ declare module "virtual:d7-cloud-vm-guest" {
   export interface CladefsCellStoreInstance {
     readonly id: string;
     close(): Promise<void>;
+    makeVersion(): Promise<{ readonly id: string }>;
+    forkVersion(versionId: string, childCellId: string): Promise<unknown>;
   }
 
   export const CladefsCellStore: {
     openLazy(opts: OpenCladefsDiskOptions): CladefsCellStoreInstance;
   };
 
-  export function createDoSqlitePartCache(sql: SqlStorageLike): PartCacheBridge;
+  export function createDoSqlitePartCache(
+    sql: SqlStorageLike,
+    opts?: { readonly maxParts?: number },
+  ): PartCacheBridge;
 
   export interface DoSqliteBlockDeviceInstance {
     flushBacking(): Promise<void>;
+    /** Runs `take` while the backing store holds the disk as it was at one moment. */
+    cut<T>(take: () => Promise<T>): Promise<T>;
   }
 
   export const DoSqliteBlockDevice: new (opts: {

@@ -84,6 +84,7 @@ import {
   startCodexDeviceAuth,
 } from "../lib/cloud-codex-oauth.ts";
 import {
+  CLOUD_WORKSPACE_BASE_DIR,
   buildCloudRepositoryIdentity,
   cloneGitHubRepoIntoVm,
   deleteCloudProjectRepo,
@@ -96,6 +97,7 @@ import {
   readCloudProjectRepoByWorkspaceRoot,
   readProjectGitHubToken,
   upsertCloudProjectRepo,
+  type CloudProjectRepoRow,
   type ParsedGitHubRepoSpec,
 } from "../lib/cloud-github-clone.ts";
 import {
@@ -119,7 +121,6 @@ import {
   listGitHubDirectoryEntries,
   readGitHubFileContents,
   searchGitHubProjectEntries,
-  type CloudGithubWorkspaceContext,
 } from "../lib/cloud-pi-github-workspace-tools.ts";
 import {
   CLOUD_THREAD_TOOLS_MIGRATIONS,
@@ -136,6 +137,13 @@ import {
 } from "../lib/cloud-pi-thread-tools.ts";
 import { createCloudPiLinuxExtension } from "../lib/cloud-pi-tools.ts";
 import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-tools.ts";
+import { CLOUD_THREAD_MACHINES_MIGRATION, isMachineReset } from "../lib/cloud-thread-machines.ts";
+import {
+  CloudThreadWorkspaces,
+  normalizeCloudWorkspacePath,
+  repoInWorktree,
+  worktreeOwner,
+} from "../lib/cloud-thread-workspaces.ts";
 import { decryptJson, encryptJson, randomToken } from "../lib/crypto.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { verifyRequestDpop } from "../lib/session.ts";
@@ -209,6 +217,20 @@ const MAX_COLLAB_SOCKETS = 64;
 const USER_QUESTION_WAIT_MS = 20_000;
 /** For a command the user runs with `!`. */
 const SHELL_COMMAND_TIMEOUT_MS = 10 * 60_000;
+const PROJECT_REFRESH_INTERVAL_MS = 24 * 60 * 60_000;
+/** How long the files of a deleted thread stay. Those with work that is nowhere else stay longer. */
+const DELETED_WORKTREE_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const DESTROY_RETRY_MS = 10 * 60_000;
+
+interface ThreadRow {
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly deletedAt: number | null;
+}
+
+const isLiveThread = (thread: ThreadRow) => thread.deletedAt === null;
 
 function parseValidatedScopes(
   rawScope: string,
@@ -290,17 +312,6 @@ function decodeHeaderValue(value: string | null): string {
   }
 }
 
-export interface CloudMachineVmFactory {
-  (ctx: DurableObjectState, env: AppEnv): Promise<DoAgentToolExec>;
-}
-
-/** Optional runtime hook allowing deployments with bundled static `.wasm` guest artifacts to attach `WorkerLinuxVm`. */
-let registeredVmFactory: CloudMachineVmFactory | null = null;
-
-export function registerCloudMachineVmFactory(factory: CloudMachineVmFactory | null): void {
-  registeredVmFactory = factory;
-}
-
 function unauthorized(reason = "invalid_credential"): Response {
   return Response.json(
     { code: "auth_invalid", reason },
@@ -321,8 +332,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   readonly #agentLoop: DoAgentLoop;
   readonly #wsHub = new DoWsRpcHub();
   #serverRuntime: ReturnType<typeof makeDoServerCoreRuntime> | null = null;
-  #vmPromise: Promise<DoAgentToolExec> | null = null;
-  readonly #ensuredWorkspaceDirs = new Set<string>();
+  /** Null without Linux machines. */
+  #workspaces: CloudThreadWorkspaces | null = null;
   #activeAuthFlow: {
     readonly flowId: string;
     readonly method: "device" | "browser";
@@ -502,7 +513,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           "DELETE FROM d7_cloud_do_alarm_sources WHERE source='pi'",
         ],
       },
+      CLOUD_THREAD_MACHINES_MIGRATION,
     ]);
+    this.#workspaces = this.#makeWorkspaces();
 
     if (typeof ctx.getWebSockets === "function") {
       this.#wsHub.hydrateFromSockets(ctx.getWebSockets("rpc"));
@@ -532,7 +545,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   async #setAlarmSource(
-    source: "agent_loop" | "scheduled_tasks" | "recovery",
+    source: "agent_loop" | "scheduled_tasks" | "recovery" | "projects",
     atMs: number | null,
     options?: { readonly preserveRecovery?: boolean },
   ): Promise<void> {
@@ -547,6 +560,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       );
     }
     await this.#syncNextAlarm(options);
+  }
+
+  /** Every day, next to what threads do when they start. Also cleans up after deleted ones. */
+  async #scheduleProjectRefresh(): Promise<void> {
+    const scheduled = this.#sql
+      .exec("SELECT 1 FROM d7_cloud_do_alarm_sources WHERE source = 'projects'")
+      .toArray();
+    if (scheduled.length > 0 || !this.#workspaces?.needsMaintenance) return;
+    await this.#setAlarmSource("projects", Date.now() + PROJECT_REFRESH_INTERVAL_MS);
   }
 
   #hasRecoverableWork(): boolean {
@@ -611,52 +633,77 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
   }
 
-  #resolveThreadWorkspaceSync(threadId: string): {
-    readonly workspaceRoot: string;
-    readonly repoContext: CloudGithubWorkspaceContext | null;
-  } {
-    let workspaceRoot = "/home/agent/workspace";
-    let projectId: string | null = null;
-    let branch: string | null = null;
+  #readThreadRows(where: string, threadId: string): ThreadRow[] {
     try {
-      const threadRow = this.ctx.storage.sql
-        .exec<{ project_id: string; payload_json: string }>(
-          "SELECT project_id, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ? LIMIT 1",
+      return this.#sql
+        .exec(
+          `SELECT thread_id, project_id, json_extract(payload_json, '$.branch') AS branch,
+             json_extract(payload_json, '$.worktreePath') AS worktree_path,
+             json_extract(payload_json, '$.deletedAt') AS deleted_at
+           FROM orchestration_v2_projection_threads WHERE ${where}`,
           threadId,
         )
-        .toArray()[0];
-      if (threadRow) {
-        projectId = threadRow.project_id;
-        try {
-          const parsed = JSON.parse(threadRow.payload_json) as { branch?: unknown };
-          if (typeof parsed.branch === "string" && parsed.branch.trim()) {
-            branch = parsed.branch.trim();
-          }
-        } catch {
-          // Ignore malformed thread payload JSON.
-        }
-      }
-      if (projectId) {
-        const projRow = this.ctx.storage.sql
-          .exec<{ workspace_root: string }>(
-            "SELECT workspace_root FROM projection_projects WHERE project_id = ? LIMIT 1",
-            projectId,
-          )
-          .toArray()[0];
-        if (projRow?.workspace_root) {
-          workspaceRoot = projRow.workspace_root;
-        }
-      }
+        .toArray()
+        .map((row) => ({
+          threadId: String(row.thread_id),
+          projectId: String(row.project_id),
+          branch: row.branch ? String(row.branch).trim() || null : null,
+          worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+          deletedAt: row.deleted_at ? Date.parse(String(row.deleted_at)) : null,
+        }));
     } catch {
-      // Orchestration V2 projection tables may not be initialized yet.
+      return []; // The tables of the server come with its runtime.
     }
-    const repoRow =
-      (projectId ? readCloudProjectRepoByProjectId(this.#sql, projectId) : null) ??
-      readCloudProjectRepoByWorkspaceRoot(this.#sql, workspaceRoot);
-    return {
-      workspaceRoot,
-      repoContext: repoRow ? buildGithubWorkspaceContext(repoRow, branch) : null,
-    };
+  }
+
+  /** Null if there is no such thread, also because it was deleted. */
+  #readThreadRow(threadId: string): ThreadRow | null {
+    return this.#readThreadRows("thread_id = ?", threadId).find(isLiveThread) ?? null;
+  }
+
+  /** The thread that a worktree was made for, and those that joined it. Also if they were deleted. */
+  #readWorktreeThreads(owner: string): ThreadRow[] {
+    return this.#readThreadRows("thread_id = ? OR worktree_path IS NOT NULL", owner).filter(
+      ({ threadId, worktreePath }) =>
+        threadId === owner || (worktreePath !== null && worktreeOwner(worktreePath) === owner),
+    );
+  }
+
+  /** Where the thread's commands run. */
+  #workspaceRootOf(threadId: string): string {
+    const thread = this.#readThreadRow(threadId);
+    if (thread?.worktreePath) return thread.worktreePath;
+    const project =
+      thread &&
+      this.#sql
+        .exec(
+          "SELECT workspace_root FROM projection_projects WHERE project_id = ?",
+          thread.projectId,
+        )
+        .toArray()[0];
+    return project ? String(project.workspace_root) : CLOUD_WORKSPACE_BASE_DIR;
+  }
+
+  /** Null if its project, or every thread in the worktree, was deleted. */
+  #worktreeOf(
+    owner: string,
+  ): { readonly repo: CloudProjectRepoRow; readonly branch: string | null } | null {
+    const thread =
+      this.#readThreadRow(owner) ?? this.#readWorktreeThreads(owner).find(isLiveThread);
+    const repo = thread && readCloudProjectRepoByProjectId(this.#sql, thread.projectId);
+    return repo ? { repo, branch: thread.branch } : null;
+  }
+
+  /** Whether the last thread of the worktree was deleted long ago. */
+  #isWorktreeAbandoned(owner: string): boolean {
+    const wasDeleted = ({ deletedAt }: ThreadRow) =>
+      deletedAt !== null && deletedAt < Date.now() - DELETED_WORKTREE_RETENTION_MS;
+    const thread = this.#readThreadRows("thread_id = ?", owner)[0];
+    return (
+      thread !== undefined &&
+      wasDeleted(thread) &&
+      this.#readWorktreeThreads(owner).every(wasDeleted)
+    );
   }
 
   #getWorkstreamOrgId(threadId: string): string | null {
@@ -740,16 +787,30 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return this.#serverRuntime;
   }
 
-  #linuxVmStub(): LinuxVmDoStub | null {
+  #makeWorkspaces(): CloudThreadWorkspaces | null {
     if (!this.env.LINUX_VM_DO) return null;
-    const vmKey = this.ctx.id
-      ? this.ctx.id.toString()
-      : (this.#machine?.environment_id ?? "default");
-    return this.env.LINUX_VM_DO.get(this.env.LINUX_VM_DO.idFromName(vmKey));
+    return new CloudThreadWorkspaces({
+      sql: this.#sql,
+      env: this.env,
+      machines: this.env.LINUX_VM_DO,
+      rootName: this.#readMeta("root_machine") ?? this.ctx.id.toString(),
+      owner: () => {
+        const owner = this.#machine?.owner;
+        if (!owner) throw new Error("The machine was unlinked.");
+        return owner;
+      },
+      exec: (machine) => this.#linuxVmExec(machine),
+      worktreeOf: (threadId) => this.#worktreeOf(threadId),
+      isAbandoned: (threadId) => this.#isWorktreeAbandoned(threadId),
+      background: (work) => this.ctx.waitUntil(work),
+    });
   }
 
   /** Runs commands in the guest, whose git may read this machine's projects on GitHub. */
-  #linuxVmExec(stub: LinuxVmDoStub, piRunId?: string): DoAgentToolExec {
+  #linuxVmExec(
+    stub: LinuxVmDoStub,
+    turn?: { readonly workspaceRoot: string; readonly piRunId: string },
+  ): DoAgentToolExec {
     const expectedEpoch = this.#enrollmentEpoch;
     const githubToken = async (repository: string) => {
       const owner = this.#machine?.owner;
@@ -757,54 +818,32 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     };
     return {
       exec: async (cmd, args, opts) => {
-        // A command after an unlink would start a new guest, which nobody would ever remove.
+        // A command after either would start a new guest, which nobody would ever remove.
         if (this.#enrollmentEpoch !== expectedEpoch) throw new Error("The machine was unlinked.");
-        return stub.exec(cmd, args, { githubToken, ...opts, ...(piRunId ? { piRunId } : {}) });
+        if (turn && !this.#workspaces?.has(turn.workspaceRoot)) {
+          throw new Error("The thread was deleted.");
+        }
+        return stub.exec(cmd, args, {
+          githubToken,
+          ...opts,
+          ...(turn ? { piRunId: turn.piRunId } : {}),
+        });
       },
     };
   }
 
   #hasVm(): boolean {
-    return registeredVmFactory !== null || this.env.LINUX_VM_DO !== undefined;
+    return this.#workspaces !== null;
   }
 
+  #requireWorkspaces(): CloudThreadWorkspaces {
+    if (!this.#workspaces) throw new Error("No Linux guest is attached to this cloud environment.");
+    return this.#workspaces;
+  }
+
+  /** The root machine, for what belongs to no thread. */
   async #getVm(): Promise<DoAgentToolExec> {
-    if (this.#vmPromise) return this.#vmPromise;
-    if (registeredVmFactory) {
-      const p = registeredVmFactory(this.ctx, this.env);
-      this.#vmPromise = p;
-      p.catch(() => {
-        if (this.#vmPromise === p) this.#vmPromise = null;
-      });
-      return p;
-    }
-    const stub = this.#linuxVmStub();
-    if (stub) {
-      const p = Promise.resolve(this.#linuxVmExec(stub));
-      this.#vmPromise = p;
-      return p;
-    }
-    throw new Error(
-      "No Linux guest bundle registered on CloudMachineDO (bind LINUX_VM_DO or call registerCloudMachineVmFactory with WorkerLinuxVm).",
-    );
-  }
-
-  async #ensureWorkspaceDir(workspaceRoot: string): Promise<void> {
-    if (!this.#hasVm()) return;
-    const normalized = workspaceRoot.trim().replace(/\/+$/, "");
-    if (
-      !normalized ||
-      normalized === "/home/agent/workspace" ||
-      !normalized.startsWith("/home/agent/workspace/") ||
-      this.#ensuredWorkspaceDirs.has(normalized)
-    ) {
-      return;
-    }
-    const vm = await this.#getVm();
-    const res = await vm.exec("mkdir", ["-p", normalized], { timeout: 10_000 }).catch(() => null);
-    if (res && (res.exitCode ?? 1) === 0) {
-      this.#ensuredWorkspaceDirs.add(normalized);
-    }
+    return this.#linuxVmExec(this.#requireWorkspaces().root);
   }
 
   #consumeDpopJti(thumbprint: string, jti: string): boolean {
@@ -1548,16 +1587,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
     const oldRuntime = this.#serverRuntime;
     this.#serverRuntime = null;
-    this.#vmPromise = null;
-    this.#ensuredWorkspaceDirs.clear();
     if (oldRuntime) {
       await oldRuntime.dispose().catch(() => {});
     }
-    if (!registeredVmFactory) {
-      await this.#linuxVmStub()
-        ?.destroy()
-        .catch(() => {});
-    }
+    await this.#workspaces?.unlink();
 
     this.ctx.storage.transactionSync(() => {
       const tables = this.ctx.storage.sql
@@ -1567,7 +1600,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
              AND name NOT LIKE 'sqlite_%'
              AND name NOT LIKE '_cf_%'
              AND name <> '_dockyard_migrations'
-             AND name <> 'effect_sql_migrations'`,
+             AND name <> 'effect_sql_migrations'
+             AND name <> 'd7_cloud_do_thread_machines'`,
         )
         .toArray()
         .map((r) => r.name);
@@ -1584,10 +1618,19 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
         remaining = failed;
       }
+      this.#writeMeta("root_machine", `${this.ctx.id.toString()}/${crypto.randomUUID()}`);
     });
+    this.#workspaces = this.#makeWorkspaces();
     if (typeof this.ctx.storage.deleteAlarm === "function") {
       await this.ctx.storage.deleteAlarm();
     }
+    await this.#destroyLeftovers();
+  }
+
+  /** Of a machine that was unlinked. */
+  async #destroyLeftovers(): Promise<void> {
+    if (!this.#workspaces || (await this.#workspaces.destroyDeleted())) return;
+    await this.ctx.storage.setAlarm(Date.now() + DESTROY_RETRY_MS);
   }
 
   #codexAuthMethods(): ReadonlyArray<ProviderAuthMethod> {
@@ -1954,14 +1997,17 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   #turnExtensions(
     input: DoWsRpcTurnInput,
-    workspace: { workspaceRoot: string; repoContext: CloudGithubWorkspaceContext | null },
+    workspaceRoot: string,
     vm: LinuxVmDoStub,
     canMutate: () => boolean,
   ): Extension[] {
     const extensions: Extension[] = [];
     const getActiveThreadId = () => String(input.threadId);
     const activeRunId = String(input.runId);
-    const getVm = async () => this.#linuxVmExec(vm, activeRunId);
+    const repo = this.#findRepoByCwd(workspaceRoot);
+    const branch = this.#readThreadRow(getActiveThreadId())?.branch ?? null;
+    const repoContext = repo && buildGithubWorkspaceContext(repo, branch);
+    const getVm = async () => this.#linuxVmExec(vm, { workspaceRoot, piRunId: activeRunId });
     let sequence = 0;
     const activeToolIds = new Map<string, string>();
     const onToolStart = (call: { name: string; input: string }) => {
@@ -1990,7 +2036,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     extensions.push(
       createCloudPiLinuxExtension({
         getVm,
-        getWorkspaceRoot: () => workspace.workspaceRoot,
+        getWorkspaceRoot: () => workspaceRoot,
         getExtraEnv: () => ({
           ...(this.env.HOTBED_URL ? { HOTBED_URL: this.env.HOTBED_URL } : {}),
           ...(this.env.HOTBED_TOKEN ? { HOTBED_TOKEN: this.env.HOTBED_TOKEN } : {}),
@@ -2004,7 +2050,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       createCloudPiGithubWorkspaceExtension({
         env: this.env,
         getOwner: () => this.#machine?.owner ?? null,
-        getWorkspaceContext: () => workspace.repoContext,
+        getWorkspaceContext: () => repoContext,
         toolPrefix: "github_",
         onToolStart,
         onToolEnd,
@@ -2046,6 +2092,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         getActiveThreadId,
         getWorkstreamOrgId: (threadId) => this.#getWorkstreamOrgId(threadId),
         canMutate,
+        getWorktreePath: (id) => this.#readThreadRow(id)?.worktreePath ?? null,
         getDefaultModelSelection: () => this.#defaultModelSelection(),
         getServerRuntime: () => this.#ensureServerRuntime(),
         getRpcContext: () => {
@@ -2215,6 +2262,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const canMutate = input.interactionMode !== "plan" && input.runtimeMode !== "approval-required";
     const runIdStr = String(input.runId);
     const expectedEpoch = this.#enrollmentEpoch;
+    const workspaces = this.#workspaces;
 
     const initialRow = this.#readPendingTurnRow(runIdStr);
     if (!initialRow || initialRow.state !== "pending") {
@@ -2229,13 +2277,14 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           failed: true,
         };
       }
-      if (!this.#hasVm()) {
+      if (!workspaces) {
         return {
           text: "Shell commands (`! <cmd>`) are unavailable because no Linux guest is attached to this cloud environment.",
           failed: true,
         };
       }
-      const vm = await this.#getVm();
+      const workspaceRoot = this.#workspaceRootOf(input.threadId);
+      const vm = this.#linuxVmExec(await workspaces.open(workspaceRoot));
       const rowBeforeExec = this.#readPendingTurnRow(runIdStr);
       if (
         this.#enrollmentEpoch !== expectedEpoch ||
@@ -2244,12 +2293,10 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       ) {
         return { text: "", aborted: true };
       }
-      const threadWorkspace = this.#resolveThreadWorkspaceSync(input.threadId);
-      await this.#ensureWorkspaceDir(threadWorkspace.workspaceRoot);
       const command = trimmed.replace(/^!\s*/, "");
       const t0 = performance.now();
       const res = await vm.exec("/bin/bash", ["-c", command], {
-        cwd: threadWorkspace.workspaceRoot,
+        cwd: workspaceRoot,
         timeout: SHELL_COMMAND_TIMEOUT_MS,
       });
       const elapsedMs = Math.round(performance.now() - t0);
@@ -2282,8 +2329,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       };
     }
 
-    const vm = this.#linuxVmStub();
-    if (!vm) return { text: "Cloud chat requires a Linux guest.", failed: true };
+    if (!workspaces) return { text: "Cloud chat requires a Linux guest.", failed: true };
     const models = createCloudPiModels(this.env, this.#sql, {
       shouldCommitCredential: this.#makeCredentialCommitGuard(
         expectedEpoch,
@@ -2292,8 +2338,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     });
     const model = models.getModel(target.provider, target.id);
     if (!model) return { text: `Unknown Cloud model: ${target.slug}`, failed: true };
-    const workspace = this.#resolveThreadWorkspaceSync(String(input.threadId));
-    await this.#ensureWorkspaceDir(workspace.workspaceRoot);
+    const workspaceRoot = this.#workspaceRootOf(input.threadId);
+    const vm = await workspaces.open(workspaceRoot);
     const projection = await this.#ensureServerRuntime().runPromise(
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -2327,11 +2373,11 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         models,
         messages: projection?.messages ?? [],
         userId: initialRow.user_message_id,
-        extensions: this.#turnExtensions(input, workspace, vm, () => canMutate && active()),
+        extensions: this.#turnExtensions(input, workspaceRoot, vm, () => canMutate && active()),
         signal: controller.signal,
         assertActive,
       });
-      const result = await vm.runPi(workspace.workspaceRoot, turn);
+      const result = await vm.runPi(workspaceRoot, turn);
       if (!active()) return { text: "", aborted: true };
       if (result.exitCode !== 0)
         return {
@@ -2343,6 +2389,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       return { text: result.stdout || "(completed)" };
     } catch (error) {
       if (!active()) return { text: "", aborted: true };
+      if (isMachineReset(error)) throw error; // The turn goes on in a new one (`#recoverTurns`).
       return { text: error instanceof Error ? error.message : String(error), failed: true };
     } finally {
       controller.abort();
@@ -2448,7 +2495,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
 
   override async alarm(): Promise<void> {
     const machine = this.#machine;
-    if (!machine) return;
+    if (!machine) return this.#destroyLeftovers();
 
     this.ctx.storage.sql.exec("DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'agent_loop'");
     await this.#agentLoop.stepNext();
@@ -2462,7 +2509,19 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
     }).catch(() => null);
 
+    const refreshDue =
+      this.ctx.storage.sql
+        .exec(
+          "DELETE FROM d7_cloud_do_alarm_sources WHERE source = 'projects' AND due_at <= ? RETURNING source",
+          Date.now(),
+        )
+        .toArray().length > 0;
+    if (refreshDue) await this.#scheduleProjectRefresh();
     await this.#syncNextAlarm();
+    if (refreshDue) {
+      await this.#workspaces?.refresh();
+      this.#workspaces?.prepareSpare();
+    }
   }
 
   async #notifyDelegatedTaskLifecycle(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
@@ -2666,6 +2725,11 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   #findRepoByCwd(cwd: string) {
     const normalized = cwd.trim().replace(/\/+$/, "");
     if (!normalized) return null;
+    const owner = worktreeOwner(normalized);
+    if (owner !== null) {
+      const repo = this.#worktreeOf(owner)?.repo;
+      return repo ? repoInWorktree(repo, owner) : null;
+    }
     const direct = readCloudProjectRepoByWorkspaceRoot(this.#sql, normalized);
     if (direct) return direct;
     return (
@@ -2685,7 +2749,11 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#cloneAttempts.get(projectId)?.abort();
     this.#cloneAttempts.delete(projectId);
     this.#lastCloneRequests.delete(projectId);
+    const repo = readCloudProjectRepoByProjectId(this.#sql, projectId);
     deleteCloudProjectRepo(this.#sql, projectId);
+    if (repo && this.#workspaces) {
+      this.ctx.waitUntil(this.#workspaces.removeCheckout(repo).catch(() => {}));
+    }
     if (this.#projectClones.delete(projectId)) {
       this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
     }
@@ -2720,8 +2788,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       .then(async () => {
         if (signal.aborted) return;
         try {
-          const vm = await this.#getVm();
-          if (signal.aborted) return;
           this.#emitProjectCloneSnapshot({
             projectId: input.projectId,
             remoteUrl: TrimmedNonEmptyString.make(input.spec.httpsUrl),
@@ -2736,23 +2802,29 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             endedAt: null,
             sequence: NonNegativeInt.make(++this.#projectCloneSeq),
           });
-          await cloneGitHubRepoIntoVm({
-            vm,
-            env: this.env,
-            ownerUserId: machine.owner,
-            destinationPath: input.destinationPath,
-            spec: input.spec,
-            ref: input.defaultBranch,
-            signal,
+          await this.#requireWorkspaces().changeRoot(async (vm) => {
+            if (signal.aborted) return;
+            const head = await cloneGitHubRepoIntoVm({
+              vm,
+              env: this.env,
+              ownerUserId: machine.owner,
+              destinationPath: input.destinationPath,
+              spec: input.spec,
+              ref: input.defaultBranch,
+              signal,
+            });
+            if (signal.aborted) return;
+            upsertCloudProjectRepo(this.#sql, {
+              projectId: projectIdStr,
+              workspaceRoot: input.workspaceRoot,
+              repoRoot: input.destinationPath,
+              spec: input.spec,
+              defaultBranch: input.defaultBranch,
+              head,
+            });
+            await this.#scheduleProjectRefresh();
           });
           if (signal.aborted) return;
-          upsertCloudProjectRepo(this.#sql, {
-            projectId: projectIdStr,
-            workspaceRoot: input.workspaceRoot,
-            repoRoot: input.destinationPath,
-            spec: input.spec,
-            defaultBranch: input.defaultBranch,
-          });
           this.#emitProjectCloneSnapshot({
             projectId: input.projectId,
             remoteUrl: TrimmedNonEmptyString.make(input.spec.httpsUrl),
@@ -2830,17 +2902,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           input.destinationPath,
           lookedUp.spec.name,
         );
-        if (this.#hasVm()) {
-          const vm = await this.#getVm();
-          await cloneGitHubRepoIntoVm({
+        await this.#workspaces?.changeRoot((vm) =>
+          cloneGitHubRepoIntoVm({
             vm,
             env: this.env,
             ownerUserId: machine.owner,
             destinationPath,
             spec: lookedUp.spec,
             ref: lookedUp.defaultBranch,
-          });
-        }
+          }),
+        );
         return {
           cwd: destinationPath,
           remoteUrl: lookedUp.spec.httpsUrl,
@@ -3155,21 +3226,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           .replaceAll("\\", "/")
           .split("/")
           .filter(Boolean);
-        const stub = registeredVmFactory ? null : this.#linuxVmStub();
+        const workspaces = this.#workspaces;
         if (
-          stub &&
+          workspaces &&
           relSegments.length > 0 &&
           !input.relativePath.startsWith("/") &&
           !relSegments.some((segment) => segment === "." || segment === "..")
         ) {
-          const trimmedCwd = input.cwd.trim().replace(/\/+$/, "");
-          const baseDir =
-            trimmedCwd === "/home/agent/workspace"
-              ? "/home/agent/workspace"
-              : normalizeCloudCloneDestinationPath(trimmedCwd, "workspace");
           const cleanRel = relSegments.join("/");
-          const fullPath = `${baseDir}/${cleanRel}`;
-          const vmFile = await stub.readFile(fullPath).catch(() => null);
+          const fullPath = `${normalizeCloudWorkspacePath(input.cwd)}/${cleanRel}`;
+          const vmFile = await workspaces.readFile(fullPath).catch(() => null);
           if (vmFile?.exists) {
             if (vmFile.isDirectory) {
               throw new Error(`Path "${cleanRel}" is a directory, not a file.`);
@@ -3209,7 +3275,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
               contents: "",
               byteLength: 0,
               truncated: false,
-              readOnly: !stub,
+              readOnly: !workspaces,
             };
           }
           throw new Error(`No repository found for workspace ${input.cwd}.`);
@@ -3239,7 +3305,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         };
       },
       writeProjectFile: async (input) => {
-        if (!this.#hasVm()) {
+        const workspaces = this.#workspaces;
+        if (!workspaces) {
           throw new Error(
             "Writing local files is not available on this Dockyard Cloud environment without an attached Linux workspace.",
           );
@@ -3256,14 +3323,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         ) {
           throw new Error("Invalid relativePath for projects.writeFile.");
         }
-        const trimmedCwd = input.cwd.trim().replace(/\/+$/, "");
-        const baseDir =
-          trimmedCwd === "/home/agent/workspace"
-            ? "/home/agent/workspace"
-            : normalizeCloudCloneDestinationPath(trimmedCwd, "workspace");
         const cleanRel = relSegments.join("/");
-        const fullPath = `${baseDir}/${cleanRel}`;
-        const parentDir = fullPath.slice(0, fullPath.lastIndexOf("/")) || baseDir;
+        const fullPath = `${normalizeCloudWorkspacePath(input.cwd)}/${cleanRel}`;
         let b64: string;
         if (input.encoding === "base64") {
           b64 = input.contents.replace(/\s+/g, "");
@@ -3275,33 +3336,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           }
           b64 = btoa(binary);
         }
-        const stub = registeredVmFactory ? null : this.#linuxVmStub();
-        if (stub && typeof stub.writeFile === "function") {
-          await stub.writeFile(fullPath, b64);
-          return { relativePath: cleanRel };
-        }
-        const vm = await this.#getVm();
-        const initRes = await vm.exec(
-          "/bin/bash",
-          ["-c", 'mkdir -p "$1" && : > "$2"', "--", parentDir, fullPath],
-          { timeout: 15_000 },
-        );
-        if ((initRes.exitCode ?? 1) !== 0) {
-          throw new Error(initRes.stderr?.trim() || `Failed to create ${cleanRel}.`);
-        }
-        // Chunk base64 writes below Linux MAX_ARG_STRLEN (128 KiB) so large files never hit E2BIG.
-        const CHUNK_SIZE = 48_000;
-        for (let offset = 0; offset < b64.length; offset += CHUNK_SIZE) {
-          const chunk = b64.slice(offset, offset + CHUNK_SIZE);
-          const res = await vm.exec(
-            "/bin/bash",
-            ["-c", 'printf %s "$2" | base64 -d >> "$1"', "--", fullPath, chunk],
-            { timeout: 15_000 },
-          );
-          if ((res.exitCode ?? 1) !== 0) {
-            throw new Error(res.stderr?.trim() || `Failed to write ${cleanRel}.`);
-          }
-        }
+        await workspaces.writeFile(fullPath, b64);
         return { relativePath: cleanRel };
       },
       runTurn: (turnInput) => this.#runLinuxTurn(turnInput),
@@ -3379,6 +3414,12 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         this.#turnControllers.get(claimed.run_id)?.abort();
         return true;
       },
+      worktreePathFor: (projectId, threadId) => {
+        const repo = this.#workspaces && readCloudProjectRepoByProjectId(this.#sql, projectId);
+        return repo ? repoInWorktree(repo, threadId).workspace_root : null;
+      },
+      onWorktreeCreated: (threadId, baseRef) => this.#workspaces?.createWorktree(threadId, baseRef),
+      onThreadOpened: (threadId) => this.#workspaces?.wake(this.#workspaceRootOf(threadId)),
       onThreadLifecycle: (event) => {
         const work = Promise.allSettled([
           this.#reportThreadToWorkstreamOrgs(event.threadId, event),
@@ -3695,20 +3736,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (typeof pair[1].serializeAttachment === "function") {
       pair[1].serializeAttachment({ kind: "rpc", grantedScopes });
     }
-    // Speculatively pre-warm the Linux guest + CladeFS handle in the background while the user
-    // types their prompt, without blocking the WebSocket handshake.
-    if (this.#hasVm()) {
-      const warm = this.#getVm()
-        .then((vm) =>
-          registeredVmFactory
-            ? undefined
-            : vm.exec("true", [], { timeout: 15_000 }).catch(() => {}),
-        )
-        .catch(() => {});
-      if (typeof this.ctx.waitUntil === "function") {
-        this.ctx.waitUntil(warm);
-      }
-    }
+    // While the user types their prompt, a machine gets ready for it.
+    this.#workspaces?.prepareSpare();
+    this.ctx.waitUntil(this.#scheduleProjectRefresh());
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 

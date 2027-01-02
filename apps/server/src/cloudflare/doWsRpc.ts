@@ -27,6 +27,7 @@ import {
   isListedThreadLineage,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2AppThread,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2DomainEvent,
   OrchestrationV2OlderSettledThreadsPage,
@@ -297,6 +298,12 @@ export interface DoWsRpcContext {
   readonly onTurnFinalized?: (runId: RunId, status: "completed" | "failed" | "interrupted") => void;
   readonly ensureRecoveryAlarm?: () => Promise<void>;
   readonly onThreadLifecycle?: (event: DoWsRpcThreadLifecycleEvent) => void;
+  /** The path of a new thread's own checkout. Null if its project has no repository. */
+  readonly worktreePathFor?: (projectId: ProjectId, threadId: ThreadId) => string | null;
+  /** A thread has the path of `worktreePathFor` now. A new branch starts at `baseRef`. */
+  readonly onWorktreeCreated?: (threadId: ThreadId, baseRef: string | null) => void;
+  /** Someone has the thread on their screen. */
+  readonly onThreadOpened?: (threadId: ThreadId) => void;
   /** A question was posted or answered, which no run's lifecycle tells. */
   readonly onUserInputRequestChanged?: (threadId: ThreadId) => void;
   readonly onThreadProjectionUpdated?: (
@@ -1874,9 +1881,15 @@ async function handleDispatchCommand(
     return { sequence: existingThreadReceipt.value.resultSequence };
   }
 
+  // A thread works in a worktree of its own, unless the command names another place.
+  const baseRef = typeof cmd.baseRef === "string" ? cmd.baseRef : null;
+  const newWorktreePath = (projectId: ProjectId, threadId: ThreadId) =>
+    cmd.worktreePath === undefined ? (ctx.worktreePathFor?.(projectId, threadId) ?? null) : null;
+
   if (type === "thread.create") {
     const threadId = ThreadId.make(String(cmd.threadId));
     const projectId = ProjectId.make(String(cmd.projectId));
+    const ownWorktreePath = newWorktreePath(projectId, threadId);
     const defaultSel = ctx.getDefaultModelSelection?.();
     const rawSelection =
       (cmd.modelSelection as {
@@ -1909,7 +1922,8 @@ async function handleDispatchCommand(
           : "full-access",
       interactionMode: cmd.interactionMode === "plan" ? "plan" : "default",
       branch: typeof cmd.branch === "string" ? (cmd.branch as never) : null,
-      worktreePath: typeof cmd.worktreePath === "string" ? (cmd.worktreePath as never) : null,
+      worktreePath:
+        typeof cmd.worktreePath === "string" ? (cmd.worktreePath as never) : ownWorktreePath,
       activeProviderThreadId: null,
       lineage: {
         parentThreadId: null,
@@ -1953,6 +1967,7 @@ async function handleDispatchCommand(
       }),
     );
     if (committed) {
+      if (ownWorktreePath) ctx.onWorktreeCreated?.(threadId, baseRef);
       await broadcastShellUpdate(ctx);
     }
     return { sequence: receipt.resultSequence };
@@ -2396,6 +2411,7 @@ async function handleDispatchCommand(
   // Handle common thread lifecycle mutations cleanly
   if (typeof cmd.threadId === "string") {
     const threadId = ThreadId.make(cmd.threadId);
+    let ownWorktreePath: string | null = null;
     const { seq, changed } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -2475,6 +2491,16 @@ async function handleDispatchCommand(
             },
           };
         } else if (type === "thread.metadata.update") {
+          if (cmd.launch === true) {
+            ownWorktreePath = newWorktreePath(thread.projectId, threadId);
+            nextThread = {
+              ...nextThread,
+              worktreePath:
+                typeof cmd.worktreePath === "string"
+                  ? (cmd.worktreePath as never)
+                  : (ownWorktreePath as never),
+            };
+          }
           eventType = "thread.metadata-updated";
           if (typeof cmd.title === "string" && cmd.title.trim()) {
             nextThread = { ...nextThread, title: cmd.title.trim() };
@@ -2530,6 +2556,7 @@ async function handleDispatchCommand(
       }),
     );
     if (changed) {
+      if (ownWorktreePath) ctx.onWorktreeCreated?.(threadId, baseRef);
       await broadcastThreadUpdate(ctx, threadId);
       await broadcastShellUpdate(ctx);
       if (type === "thread.settle" || type === "thread.archive") {
@@ -2746,6 +2773,7 @@ export async function handleDoWsRpcMessage(
         }
         const threadId = ThreadId.make(rawThreadId);
         ctx.hub?.addThreadSub(ws, requestId, threadId);
+        ctx.onThreadOpened?.(threadId);
         const items = await buildThreadSnapshotItems(ctx, threadId);
         sendChunk(ws, requestId, items);
         continue;
@@ -2795,16 +2823,20 @@ export async function handleDoWsRpcMessage(
             ? input.title.trim()
             : initText.trim().slice(0, 64) || "New Thread";
         const strategy = input.workspaceStrategy as
-          | { readonly branch?: unknown; readonly baseRef?: unknown }
+          | OrchestrationV2ThreadLaunchWorkspaceStrategy
           | undefined;
-        const strategyBranch =
-          typeof strategy?.branch === "string" && strategy.branch.trim().length > 0
-            ? strategy.branch.trim()
-            : typeof strategy?.baseRef === "string" &&
-                strategy.baseRef.trim().length > 0 &&
-                strategy.baseRef.trim() !== "HEAD"
-              ? strategy.baseRef.trim()
-              : undefined;
+        const baseRef =
+          strategy?.type === "worktree" && strategy.baseRef && strategy.baseRef !== "HEAD"
+            ? strategy.baseRef
+            : null;
+        const workspace = {
+          ...(strategy?.branch || baseRef ? { branch: strategy?.branch ?? baseRef } : {}),
+          ...(strategy?.type === "root" ? { worktreePath: null } : {}),
+          ...(strategy?.type === "existing_worktree"
+            ? { worktreePath: strategy.worktreePath }
+            : {}),
+          ...(baseRef ? { baseRef } : {}),
+        };
         let lastSeq: number;
         if (Option.isSome(existingReceipt)) {
           lastSeq = existingReceipt.value.resultSequence;
@@ -2860,7 +2892,8 @@ export async function handleDoWsRpcMessage(
             type: "thread.metadata.update",
             commandId: createCommandId,
             threadId,
-            ...(strategyBranch ? { branch: strategyBranch } : {}),
+            launch: true,
+            ...workspace,
           });
           lastSeq = reuseMetaRes.sequence;
         } else {
@@ -2876,7 +2909,7 @@ export async function handleDoWsRpcMessage(
             modelSelection: input.modelSelection,
             runtimeMode: input.runtimeMode,
             interactionMode: input.interactionMode,
-            ...(strategyBranch ? { branch: strategyBranch } : {}),
+            ...workspace,
           };
           lastSeq = (await handleDispatchCommand(ctx, createCmd)).sequence;
         }

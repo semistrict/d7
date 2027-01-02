@@ -635,7 +635,9 @@ export function buildCloudPiServerProvider(
 export function buildCloudPiServerSettings(): ServerSettings {
   return {
     ...DEFAULT_SERVER_SETTINGS,
-    defaultThreadEnvMode: "local",
+    defaultThreadEnvMode: "worktree",
+    // A worktree has a machine of its own, which goes some days after its last thread if it has no work.
+    storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: true },
     addProjectBaseDirectory: "/home/agent/workspace",
     providerInstances: {
       ...DEFAULT_SERVER_SETTINGS.providerInstances,
