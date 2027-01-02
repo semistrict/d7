@@ -21,6 +21,7 @@ import { resolvePersistentAgentAvatarTint } from "@t3tools/shared/persistentAgen
 import * as shelfHooks from "../state/olderSettledShelf";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { UserQuestionId } from "@t3tools/contracts/userQuestion";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -54,6 +55,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useEnvironmentIdentities } from "../state/environments";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
+import { useAllUserQuestions } from "../state/userQuestions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
@@ -88,6 +90,7 @@ vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
 vi.mock("./cloud/DockyardOrgSwitcher", { spy: true });
 vi.mock("../state/terminalSessions", { spy: true });
+vi.mock("../state/userQuestions", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
@@ -2757,5 +2760,191 @@ describe("sidebar thread project name", () => {
         lines[1]!.querySelector('svg[role="img"][aria-label="Rollout Coordinator"]'),
       ).not.toBeNull();
     }
+  });
+
+  it("lets Workstreams, Questions, and Shared Threads collapse while searching and restores their pre-search state", async () => {
+    using stack = new DisposableStack();
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    stack.defer(() => resetMultiplayerLiveStoreForTests());
+    resetMultiplayerLiveStoreForTests();
+
+    const web = project("web");
+    const reviewThread = makeThreadFixture({
+      environmentId: web.environmentId,
+      projectId: web.id,
+      id: ThreadId.make("review-thread"),
+      title: "Review sidebar search",
+    });
+    vi.mocked(useProjects).mockReturnValue([web]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([reviewThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useAllUserQuestions).mockReturnValue([
+      {
+        environmentId: web.environmentId,
+        question: {
+          id: UserQuestionId.make("uq_review"),
+          threadId: reviewThread.id,
+          projectId: web.id,
+          threadTitle: reviewThread.title,
+          runId: null,
+          nodeId: null,
+          requestId: null,
+          status: "awaiting_user",
+          questions: [
+            {
+              id: "q1",
+              header: "Extra review",
+              question: "Should I run another review pass?",
+              options: [
+                { label: "Yes", description: "Run review" },
+                { label: "No", description: "Skip review" },
+              ],
+            },
+          ],
+          waitingReason: "Timed out waiting for answer",
+          assumption: null,
+          answer: null,
+          acceptedAt: null,
+          dismissedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    ]);
+    stack.defer(() => vi.mocked(useAllUserQuestions).mockRestore());
+
+    applyWorkstreamUpserted({
+      id: "ws_review",
+      title: "Review CI breakages",
+      goal: "Keep main green",
+      status: "active",
+      teamId: null,
+      teamSlug: null,
+      coordinator: null,
+    });
+    applyThreadAccessUpdated({
+      threadId: ThreadId.make("shared-review-thread"),
+      environmentId: EnvironmentId.make("peer-env"),
+      title: "Shared review thread",
+      accessMode: "org_view",
+      myRole: "view",
+      ownerUserId: "user_collab",
+      ownerDisplayName: "Collab",
+      ownerAvatarUrl: null,
+      collaboratorUserIds: [],
+      collaboratorTeamIds: [],
+      linkedWorkstreams: [],
+    });
+
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [],
+      sidebarExcludedEnvironmentIds: [],
+      sidebarWorkstreamScopeId: null,
+    });
+    vi.mocked(useDockyardContext).mockReturnValue({
+      forge: {
+        kind: "github",
+        displayName: "GitHub",
+        host: "github.com",
+        orgUrl: "https://github.com/semistrict",
+        membersUrl: "https://github.com/orgs/semistrict/people",
+        teamsUrl: "https://github.com/orgs/semistrict/teams",
+      },
+      user: {
+        userId: "u1",
+        login: "ramon",
+        username: "ramon",
+        githubLogin: "ramon",
+        displayName: "Ramon",
+        avatarUrl: null,
+        profileUrl: "https://github.com/ramon",
+        githubConnected: true,
+        myTeamIds: [],
+        myTeamSlugs: [],
+      },
+      activeOrg: {
+        orgId: "org1",
+        slug: "semistrict",
+        login: "semistrict",
+        name: "semistrict",
+        avatarUrl: null,
+        htmlUrl: "https://github.com/semistrict",
+        isPersonal: false,
+        role: "owner",
+        roles: ["owner"],
+        permissions: [],
+        isAdmin: true,
+      },
+      orgs: [],
+      members: [],
+      teams: [],
+    });
+    stack.defer(() => vi.mocked(useDockyardContext).mockRestore());
+
+    await using screen = await render(
+      <SharedTooltipProvider>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </SharedTooltipProvider>,
+    );
+
+    const workstreamsToggle = () => screen.getByRole("button", { name: /^Workstreams/i });
+    const questionsToggle = () => screen.getByRole("button", { name: /^Questions/i });
+    const sharedThreadsToggle = () => screen.getByRole("button", { name: /^Shared Threads/i });
+
+    // Collapse Workstreams before searching; Shared Threads starts collapsed by default.
+    await expect.element(workstreamsToggle()).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(workstreamsToggle());
+    await expect.element(workstreamsToggle()).toHaveAttribute("aria-expanded", "false");
+    await expect.element(questionsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(sharedThreadsToggle()).toHaveAttribute("aria-expanded", "false");
+
+    // Searching auto-expands all matching sections so results are discoverable.
+    const search = screen.getByRole("combobox", { name: "Search threads" });
+    await userEvent.fill(search, "review");
+    await expect.element(workstreamsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(questionsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(sharedThreadsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Review CI breakages")).toBeVisible();
+    await expect.element(screen.getByText("Extra review")).toBeVisible();
+    await expect.element(screen.getByText("Shared review thread")).toBeVisible();
+
+    // Every section can be collapsed while searching so thread results move into view.
+    await userEvent.click(workstreamsToggle());
+    await userEvent.click(questionsToggle());
+    await userEvent.click(sharedThreadsToggle());
+    await expect.element(workstreamsToggle()).toHaveAttribute("aria-expanded", "false");
+    await expect.element(questionsToggle()).toHaveAttribute("aria-expanded", "false");
+    await expect.element(sharedThreadsToggle()).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Review CI breakages")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Extra review")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Shared review thread")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Review sidebar search")).toBeVisible();
+
+    // Refining the query (even through a zero-match keystroke) keeps sections collapsed.
+    await userEvent.fill(search, "reviewzzz");
+    await userEvent.fill(search, "review");
+    await expect.element(workstreamsToggle()).toHaveAttribute("aria-expanded", "false");
+    await expect.element(questionsToggle()).toHaveAttribute("aria-expanded", "false");
+    await expect.element(sharedThreadsToggle()).toHaveAttribute("aria-expanded", "false");
+
+    // Re-expanding while searching works too.
+    await userEvent.click(questionsToggle());
+    await expect.element(questionsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Extra review")).toBeVisible();
+
+    // Clearing search restores the pre-search expanded/collapsed state of each section.
+    await userEvent.fill(search, "");
+    await expect.element(workstreamsToggle()).toHaveAttribute("aria-expanded", "false");
+    await expect.element(questionsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(sharedThreadsToggle()).toHaveAttribute("aria-expanded", "false");
+
+    // A fresh search auto-expands again.
+    await userEvent.fill(search, "review");
+    await expect.element(workstreamsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(questionsToggle()).toHaveAttribute("aria-expanded", "true");
+    await expect.element(sharedThreadsToggle()).toHaveAttribute("aria-expanded", "true");
   });
 });

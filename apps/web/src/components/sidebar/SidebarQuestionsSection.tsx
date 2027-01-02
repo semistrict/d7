@@ -22,6 +22,7 @@ import {
   SidebarMenuItem,
   useSidebarMobile,
 } from "../ui/sidebar";
+import { useSearchCollapsible } from "./useSearchCollapsible";
 
 export interface SidebarQuestionsSectionProps {
   readonly scopedProjectKeys?: ReadonlySet<string> | null;
@@ -49,7 +50,8 @@ export function SidebarQuestionsSection({
   const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const allUnfilteredQuestions = useAllUserQuestions();
-  const [collapsed, setCollapsed] = useState(false);
+  const isSearching = (searchQuery ?? "").trim().length > 0;
+  const { isExpanded, toggleExpanded } = useSearchCollapsible(true, isSearching);
   const [showResolved, setShowResolved] = useState(false);
   const [selectedQuestionKey, setSelectedQuestionKey] = useState<string | null>(null);
 
@@ -86,8 +88,6 @@ export function SidebarQuestionsSection({
 
   if (filteredQuestions.length === 0) return null;
 
-  const isSearching = (searchQuery ?? "").trim().length > 0;
-  const isCollapsed = collapsed && !isSearching;
   const attentionQuestions = filteredQuestions.filter((entry) =>
     isUserQuestionAttentionStatus(entry.question.status),
   );
@@ -109,11 +109,12 @@ export function SidebarQuestionsSection({
           <div className="flex items-center justify-between gap-1 px-2 pb-1">
             <button
               type="button"
-              onClick={() => setCollapsed((value) => !value)}
+              aria-expanded={isExpanded}
+              onClick={toggleExpanded}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-2xs font-semibold tracking-wider text-sidebar-muted-foreground uppercase hover:text-sidebar-foreground"
             >
               <ChevronDownIcon
-                className={cn("size-3 shrink-0 transition-transform", isCollapsed && "-rotate-90")}
+                className={cn("size-3 shrink-0 transition-transform", !isExpanded && "-rotate-90")}
                 aria-hidden
               />
               <span className="truncate">
@@ -139,7 +140,7 @@ export function SidebarQuestionsSection({
             </Button>
           </div>
 
-          {!isCollapsed ? (
+          {isExpanded ? (
             <SidebarMenu>
               {shownQuestions.map((entry) => {
                 const { environmentId, question: record } = entry;
