@@ -11,6 +11,7 @@ import "~/index.css";
 import { reviewCommentFromRecord } from "~/lib/composerContextRecords";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { render } from "../../../test/render";
+import { Dialog, DialogPanel, DialogPopup } from "../ui/dialog";
 import { RichText } from "../RichText";
 import {
   CiteableProseRegion,
@@ -183,5 +184,63 @@ describe("ProseSelectionToolbar", () => {
     expect(committed).toHaveLength(1);
     expect(committed[0]?.filePath).toBe("Review #1 · Review guide");
     expect(committed[0]?.text).toBe("Explain this stop");
+  });
+
+  it("hides the toolbar when a DialogPanel ScrollArea scrolls the selected passage out of view", async () => {
+    const actions: RightPanelSelectionQuoteActions = {
+      cite: vi.fn(() => true),
+      updateComment: vi.fn(),
+      remove: vi.fn(),
+      askInSideChat: vi.fn(() => true),
+    };
+
+    function DialogScrollHarness() {
+      const [panelViewport, setPanelViewport] = useState<HTMLDivElement | null>(null);
+      return (
+        <ProseSelectionActionsContext value={actions}>
+          <Dialog open>
+            <DialogPopup className="h-48">
+              <DialogPanel viewportRef={setPanelViewport}>
+                <CiteableProseRegion
+                  viewport={panelViewport}
+                  environmentId={EnvironmentId.make("env-1")}
+                  buildQuote={({ text, sourceLabel }) =>
+                    reviewCommentFromRecord(
+                      proseTextQuoteContext({
+                        id: "quote:scroll",
+                        sectionId: "review:scroll",
+                        title: "Review #2",
+                        sourceLabel: sourceLabel || "Review",
+                        quote: text,
+                      }),
+                    )
+                  }
+                >
+                  <div className="flex flex-col gap-3">
+                    <RichText text="ScrollableDialogPassage at the very top of the review." />
+                    <div style={{ height: 600 }} />
+                    <RichText text="Bottom spacer content." />
+                  </div>
+                </CiteableProseRegion>
+              </DialogPanel>
+            </DialogPopup>
+          </Dialog>
+        </ProseSelectionActionsContext>
+      );
+    }
+
+    await using _screen = await render(<DialogScrollHarness />);
+    const topPassage = page.getByText("ScrollableDialogPassage at the very top of the review.");
+    await topPassage.dblClick();
+
+    const menu = page.getByRole("toolbar", { name: "Selection actions" });
+    await expect.element(menu).toBeVisible();
+
+    const viewport = document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    expect(viewport).not.toBeNull();
+    viewport!.scrollTop = 500;
+    viewport!.dispatchEvent(new Event("scroll"));
+
+    await expect.element(menu).not.toBeInTheDocument();
   });
 });

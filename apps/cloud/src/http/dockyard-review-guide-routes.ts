@@ -29,6 +29,11 @@ function parsePositiveInt(raw: unknown): number | null {
   return Number.isInteger(num) && num > 0 ? num : null;
 }
 
+function parseNonNegativeInt(raw: unknown): number | null {
+  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
+  return Number.isInteger(num) && num >= 0 ? num : null;
+}
+
 export async function handleDockyardReviewGuideRoutes(
   request: Request,
   env: AppEnv,
@@ -49,8 +54,8 @@ export async function handleDockyardReviewGuideRoutes(
     if (!host || !repository || number === null) {
       return json({ error: "host, repository, and positive integer number are required." }, 400);
     }
-    const guide = await orgDo.getCloudReviewGuide({ host, repository, number });
-    return json({ guide });
+    const result = await orgDo.getCloudReviewGuide({ host, repository, number });
+    return json({ guide: result.guide, revision: result.revision, orgId: session.orgId });
   }
 
   if (method === "PUT" || method === "POST") {
@@ -70,14 +75,22 @@ export async function handleDockyardReviewGuideRoutes(
         400,
       );
     }
+    let expectedRevision: number | undefined;
+    if (body.expectedRevision !== undefined && body.expectedRevision !== null) {
+      const parsedRevision = parseNonNegativeInt(body.expectedRevision);
+      if (parsedRevision === null) {
+        return json({ error: "expectedRevision must be a non-negative integer." }, 400);
+      }
+      expectedRevision = parsedRevision;
+    }
     const displayName = formatOrgMemberLabel({
       userId: session.userId,
       displayName: session.displayName,
       githubLogin: session.githubLogin,
     });
     try {
-      const guide = await orgDo.putCloudReviewGuide(
-        { host, repository, number, guide: body.guide },
+      const result = await orgDo.putCloudReviewGuide(
+        { host, repository, number, guide: body.guide, expectedRevision },
         {
           userId: session.userId,
           displayName,
@@ -85,7 +98,18 @@ export async function handleDockyardReviewGuideRoutes(
           avatarUrl: session.avatarUrl,
         },
       );
-      return json({ guide });
+      if (result.status === "conflict") {
+        return json(
+          {
+            error: "A newer review guide was already published.",
+            guide: result.guide,
+            revision: result.revision,
+            orgId: session.orgId,
+          },
+          409,
+        );
+      }
+      return json({ guide: result.guide, revision: result.revision, orgId: session.orgId });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not save review guide.";
       return json({ error: message }, 400);

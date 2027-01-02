@@ -168,7 +168,9 @@ export async function handleDockyardRoutes(
     pathname === "/api/dockyard/memories" ||
     pathname.startsWith("/api/dockyard/memories/") ||
     pathname === "/api/dockyard/reviews" ||
-    pathname.startsWith("/api/dockyard/reviews/")
+    pathname.startsWith("/api/dockyard/reviews/") ||
+    pathname === "/api/dockyard/review-guides" ||
+    pathname.startsWith("/api/dockyard/review-guides/")
   ) {
     return handleDockyardMultiplayerRoutes(request, env, session);
   }

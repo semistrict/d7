@@ -1506,7 +1506,6 @@ export function PullRequestDetailPanel({
               pendingStandaloneQuoteRef.current = null;
             }
           },
-          askInSideChat: (quote) => openStandaloneQuote(quote),
         };
   const effectiveSelectionQuoteActions =
     selectionQuoteActions ?? inheritedSelectionQuoteActions ?? standaloneSelectionQuoteActions;

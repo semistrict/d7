@@ -157,6 +157,7 @@ export interface ReviewGuideGeneratedStop {
 
 export interface ReviewGuideGenerationResult {
   readonly stops: ReadonlyArray<ReviewGuideGeneratedStop>;
+  readonly modelSelection?: ModelSelection | undefined;
 }
 
 export interface TranscriptionPostProcessingInput {

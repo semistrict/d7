@@ -150,17 +150,17 @@ export function GuideStop({
         </ProseQuoteSource>
 
         {stop.attention !== null ? (
-          <Alert controlAlignment="first-line">
-            <EyeIcon />
-            <ProseQuoteSource label="guide" className="contents">
+          <ProseQuoteSource label="guide">
+            <Alert controlAlignment="first-line">
+              <EyeIcon />
               <AlertTitle>{resolve(ATTENTION_LABELS[stop.attention.kind])}</AlertTitle>
               <AlertDescription>
                 <div>
                   <GuideProse text={stop.attention.note} citeable={false} />
                 </div>
               </AlertDescription>
-            </ProseQuoteSource>
-          </Alert>
+            </Alert>
+          </ProseQuoteSource>
         ) : null}
 
         {stop.excerpts.length > 0 ? (

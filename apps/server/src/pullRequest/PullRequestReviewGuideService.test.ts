@@ -13,6 +13,7 @@ import * as Tracer from "effect/Tracer";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestActivity, PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -627,70 +628,270 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
     }),
   );
 
-  it.effect("stores and reads review guides through D7 Cloud with creator and agent metadata", () =>
-    Effect.gen(function* () {
-      const repositories = yield* makeRepositories;
-      const stored = yield* Deferred.make<void>();
-      let cloudStored:
-        | import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide
-        | null = null;
-      const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
-        isLinked: Effect.succeed(true),
-        get: () => Effect.succeed(Option.fromNullishOr(cloudStored)),
-        put: (_key, guide) =>
-          Effect.sync(() => {
-            cloudStored = {
-              ...guide,
-              createdBy: {
-                userId: "u_alice",
-                displayName: "Alice",
-                login: "alice",
-                avatarUrl: "https://avatars.example/alice.png",
-              },
-            };
-            return cloudStored;
-          }),
-      };
-      const service = yield* makeService({
-        ...repositories,
-        stored,
-        cloudGuides,
-        generate: () =>
-          Effect.succeed({
+  it.effect(
+    "stores and reads review guides through D7 Cloud with creator, fallback agent, and org pinning",
+    () =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        let cloudStored:
+          | import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide
+          | null = null;
+        let cloudRevision = 0;
+        const seenPutOptions: Array<CloudReviewGuides.CloudReviewGuidePutOptions | undefined> = [];
+        const seenGetOptions: Array<CloudReviewGuides.CloudReviewGuideGetOptions | undefined> = [];
+        const fallbackSelection = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-5-6",
+          options: [{ id: "effort", value: "high" }],
+        };
+        const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
+          isLinked: Effect.succeed(true),
+          get: (_key, options) => {
+            seenGetOptions.push(options);
+            return Effect.succeed({
+              guide: Option.fromNullishOr(cloudStored),
+              revision: cloudRevision,
+              orgId: "org_acme",
+            });
+          },
+          put: (_key, guide, options) => {
+            seenPutOptions.push(options);
+            return Effect.sync(() => {
+              cloudRevision += 1;
+              cloudStored = {
+                ...guide,
+                createdBy: {
+                  userId: "u_alice",
+                  displayName: "Alice",
+                  login: "alice",
+                  avatarUrl: "https://avatars.example/alice.png",
+                },
+              };
+              return {
+                _tag: "Saved" as const,
+                guide: cloudStored,
+                revision: cloudRevision,
+                orgId: "org_acme",
+              };
+            });
+          },
+        };
+        const service = yield* makeService({
+          ...repositories,
+          stored,
+          cloudGuides,
+          generate: () =>
+            Effect.succeed({
+              modelSelection: fallbackSelection,
+              stops: [
+                {
+                  title: "Shared stop",
+                  summary: "Stored in cloud.",
+                  attention: null,
+                  excerpts: [
+                    {
+                      path: "feature.txt",
+                      side: "new",
+                      startMatch: "line 1",
+                      endMatch: "line 2",
+                      caption: "",
+                    },
+                  ],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        });
+        const runs = yield* watchRuns;
+        yield* runs.generate(service, reference);
+        const result = yield* runs.settled(service, reference);
+        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+        assert.deepStrictEqual(result.guide?.createdBy, {
+          userId: "u_alice",
+          displayName: "Alice",
+          login: "alice",
+          avatarUrl: "https://avatars.example/alice.png",
+        });
+        assert.deepStrictEqual(result.guide?.modelSelection, fallbackSelection);
+        assert.strictEqual(result.guide?.agent?.model, "claude-opus-5-6");
+        assert.deepStrictEqual(result.guide?.agent?.options, { effort: "high" });
+        assert.isNotNull(cloudStored);
+        assert.strictEqual(seenGetOptions[0]?.localProjectId, projectId);
+        assert.deepStrictEqual(seenPutOptions[0], {
+          localProjectId: projectId,
+          orgId: "org_acme",
+          expectedRevision: 0,
+        });
+      }),
+  );
+
+  it.effect(
+    "keeps a locally saved rewrite visible when the cloud write fails until cloud advances",
+    () =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        let cloudRevision = 1;
+        let cloudStored: import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide =
+          {
+            headSha: repositories.lowerSha,
+            generatedAt: "2026-07-01T00:00:00.000Z",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            createdBy: { userId: "u_alice", displayName: "Alice" },
             stops: [
               {
-                title: "Shared stop",
-                summary: "Stored in cloud.",
+                title: "Older cloud stop",
+                summary: "",
                 attention: null,
-                excerpts: [
-                  {
-                    path: "feature.txt",
-                    side: "new",
-                    startMatch: "line 1",
-                    endMatch: "line 2",
-                    caption: "",
-                  },
-                ],
+                excerpts: [],
                 files: [],
                 notes: [],
                 questions: [],
               },
             ],
-          }),
-      });
-      const runs = yield* watchRuns;
-      yield* runs.generate(service, reference);
-      const result = yield* runs.settled(service, reference);
-      assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
-      assert.deepStrictEqual(result.guide?.createdBy, {
-        userId: "u_alice",
-        displayName: "Alice",
-        login: "alice",
-        avatarUrl: "https://avatars.example/alice.png",
-      });
-      assert.isDefined(result.guide?.agent?.model);
-      assert.isNotNull(cloudStored);
-    }),
+          };
+        const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
+          isLinked: Effect.succeed(true),
+          get: () =>
+            Effect.succeed({
+              guide: Option.some(cloudStored),
+              revision: cloudRevision,
+              orgId: "org_acme",
+            }),
+          put: () =>
+            Effect.fail(new CloudReviewGuides.CloudReviewGuideError({ reason: "unauthorized" })),
+        };
+        const service = yield* makeService({
+          ...repositories,
+          stored,
+          cloudGuides,
+          generate: () =>
+            Effect.succeed({
+              stops: [
+                {
+                  title: "Local rewrite stop",
+                  summary: "Saved locally when PUT was denied.",
+                  attention: null,
+                  excerpts: [],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        });
+        const runs = yield* watchRuns;
+        yield* runs.generate(service, reference);
+        const result = yield* runs.settled(service, reference);
+        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+        assert.strictEqual(result.guide?.headSha, repositories.headSha);
+        assert.strictEqual(result.guide?.stops[0]?.title, "Local rewrite stop");
+
+        // Once cloud advances to a newer revision, reads pick up the newer shared guide.
+        cloudRevision = 2;
+        cloudStored = {
+          ...cloudStored,
+          headSha: repositories.upperSha,
+          generatedAt: "2026-07-02T00:00:00.000Z",
+          stops: [
+            {
+              title: "Newer shared stop",
+              summary: "",
+              attention: null,
+              excerpts: [],
+              files: [],
+              notes: [],
+              questions: [],
+            },
+          ],
+        };
+        const afterCloudAdvance = yield* service.get(reference);
+        assert.strictEqual(afterCloudAdvance.guide?.headSha, repositories.upperSha);
+        assert.strictEqual(afterCloudAdvance.guide?.stops[0]?.title, "Newer shared stop");
+      }),
+  );
+
+  it.effect(
+    "keeps the newer shared cloud guide when a concurrent writer wins during generation",
+    () =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        const newerCloudGuide: import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide =
+          {
+            headSha: repositories.upperSha,
+            generatedAt: "2026-07-02T00:00:00.000Z",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-opus-5-6",
+            },
+            createdBy: { userId: "u_bob", displayName: "Bob" },
+            stops: [
+              {
+                title: "Bob's newer guide",
+                summary: "",
+                attention: null,
+                excerpts: [],
+                files: [],
+                notes: [],
+                questions: [],
+              },
+            ],
+          };
+        let cloudGuide:
+          | import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide
+          | null = null;
+        let cloudRevision = 0;
+        const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
+          isLinked: Effect.succeed(true),
+          get: () =>
+            Effect.succeed({
+              guide: Option.fromNullishOr(cloudGuide),
+              revision: cloudRevision,
+              orgId: "org_acme",
+            }),
+          put: () =>
+            Effect.sync(() => {
+              cloudGuide = newerCloudGuide;
+              cloudRevision = 1;
+              return {
+                _tag: "Conflict" as const,
+                guide: newerCloudGuide,
+                revision: 1,
+                orgId: "org_acme",
+              };
+            }),
+        };
+        const service = yield* makeService({
+          ...repositories,
+          stored,
+          cloudGuides,
+          generate: () =>
+            Effect.succeed({
+              stops: [
+                {
+                  title: "Stale local stop",
+                  summary: "",
+                  attention: null,
+                  excerpts: [],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        });
+        const runs = yield* watchRuns;
+        yield* runs.generate(service, reference);
+        const result = yield* runs.settled(service, reference);
+        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+        assert.strictEqual(result.guide?.headSha, repositories.upperSha);
+        assert.strictEqual(result.guide?.stops[0]?.title, "Bob's newer guide");
+        assert.strictEqual(result.guide?.createdBy?.displayName, "Bob");
+      }),
   );
 
   it.effect("includes settled overview threads after inline threads in settled review", () =>

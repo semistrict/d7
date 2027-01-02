@@ -27,7 +27,6 @@ import type {
   CloudReviewState,
   CloudReviewSubmissionVerdict,
 } from "@t3tools/contracts/cloudReviews";
-import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import type { WorkstreamWatchHoldSync } from "@t3tools/contracts/dockyardProtocol";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
@@ -36,6 +35,8 @@ import {
   CloudReviewGuides,
   type CloudReviewGuideActor,
   type CloudReviewGuideKey,
+  type CloudReviewGuidePutResult,
+  type CloudReviewGuideReadResult,
 } from "../guides/cloudReviewGuides.ts";
 import { CloudMemories, type CloudMemoryActor } from "../memories/cloudMemories.ts";
 import { CloudProjects, maskCloudProjectForViewer } from "../projects/cloudProjects.ts";
@@ -13247,14 +13248,17 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     this.inBackground(deliver);
   }
 
-  async getCloudReviewGuide(key: CloudReviewGuideKey): Promise<PullRequestReviewGuide | null> {
-    return this.reviewGuides.getSync(key);
+  async getCloudReviewGuide(key: CloudReviewGuideKey): Promise<CloudReviewGuideReadResult> {
+    return this.reviewGuides.getWithRevisionSync(key);
   }
 
   async putCloudReviewGuide(
-    input: CloudReviewGuideKey & { readonly guide: unknown },
+    input: CloudReviewGuideKey & {
+      readonly guide: unknown;
+      readonly expectedRevision?: number | undefined;
+    },
     actor: CloudReviewGuideActor,
-  ): Promise<PullRequestReviewGuide> {
+  ): Promise<CloudReviewGuidePutResult> {
     return this.reviewGuides.put(input, actor);
   }
 

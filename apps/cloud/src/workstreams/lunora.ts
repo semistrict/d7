@@ -271,6 +271,7 @@ const schema = defineSchema({
     agent_provider_label: nullableText,
     agent_model: v.string(),
     agent_model_label: nullableText,
+    revision: v.optional(v.number()),
     updated_at: v.number(),
   })
     .commitOrdered()

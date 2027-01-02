@@ -342,8 +342,11 @@ it.effect.each(["openrouter", "opencode"] as const)(
         modelSelection: { instanceId: writerId, model: "some/model" },
       };
       const writers = writer === "opencode" ? [openCode] : [];
-      yield* (yield* serviceWith([...writers, instance])).generateReviewGuide(input);
+      const generated = yield* (yield* serviceWith([...writers, instance])).generateReviewGuide(
+        input,
+      );
       expect(calls.map((selection) => selection.instanceId)).toEqual([claude]);
+      expect(generated.modelSelection?.instanceId).toEqual(claude);
 
       // With no agent ready, it says what is missing instead of calling the selected writer.
       const failure = yield* Effect.flip((yield* serviceWith(writers)).generateReviewGuide(input));

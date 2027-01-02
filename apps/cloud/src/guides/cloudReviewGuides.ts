@@ -27,6 +27,23 @@ export interface CloudReviewGuideKey {
   readonly number: number;
 }
 
+export interface CloudReviewGuideReadResult {
+  readonly guide: PullRequestReviewGuide | null;
+  readonly revision: number;
+}
+
+export type CloudReviewGuidePutResult =
+  | {
+      readonly status: "saved";
+      readonly guide: PullRequestReviewGuide;
+      readonly revision: number;
+    }
+  | {
+      readonly status: "conflict";
+      readonly guide: PullRequestReviewGuide | null;
+      readonly revision: number;
+    };
+
 type StoredCloudReviewGuideRow = {
   readonly id: string;
   readonly pr_key: string;
@@ -44,6 +61,7 @@ type StoredCloudReviewGuideRow = {
   readonly agent_provider_label: string | null;
   readonly agent_model: string;
   readonly agent_model_label: string | null;
+  readonly revision: number | null;
   readonly updated_at: number;
 };
 
@@ -93,6 +111,7 @@ function guideSelectSql(whereClause = ""): string {
     json_extract(__doc__, '$.agent_provider_label') AS agent_provider_label,
     json_extract(__doc__, '$.agent_model') AS agent_model,
     json_extract(__doc__, '$.agent_model_label') AS agent_model_label,
+    json_extract(__doc__, '$.revision') AS revision,
     json_extract(__doc__, '$.updated_at') AS updated_at
   FROM cloudReviewGuides ${whereClause}`;
 }
@@ -162,20 +181,38 @@ export class CloudReviewGuides {
     }
   }
 
-  getSync(key: CloudReviewGuideKey): PullRequestReviewGuide | null {
+  getWithRevisionSync(key: CloudReviewGuideKey): CloudReviewGuideReadResult {
     const normalized = normalizeCloudReviewGuideKey(key);
-    if (!normalized) return null;
+    if (!normalized) return { guide: null, revision: 0 };
     const row = this.getRowSync(normalized.id);
-    return row ? this.toGuide(row) : null;
+    if (!row) return { guide: null, revision: 0 };
+    const revision =
+      typeof row.revision === "number" && Number.isInteger(row.revision) && row.revision > 0
+        ? row.revision
+        : 1;
+    return { guide: this.toGuide(row), revision };
+  }
+
+  getSync(key: CloudReviewGuideKey): PullRequestReviewGuide | null {
+    return this.getWithRevisionSync(key).guide;
   }
 
   async put(
-    input: CloudReviewGuideKey & { readonly guide: unknown },
+    input: CloudReviewGuideKey & {
+      readonly guide: unknown;
+      readonly expectedRevision?: number | undefined;
+    },
     actor: CloudReviewGuideActor,
-  ): Promise<PullRequestReviewGuide> {
+  ): Promise<CloudReviewGuidePutResult> {
     const normalized = normalizeCloudReviewGuideKey(input);
     if (!normalized) {
       throw new Error("Invalid pull request review guide key.");
+    }
+    if (
+      input.expectedRevision !== undefined &&
+      (!Number.isInteger(input.expectedRevision) || input.expectedRevision < 0)
+    ) {
+      throw new Error("expectedRevision must be a non-negative integer.");
     }
     let decoded: PullRequestReviewGuide;
     try {
@@ -196,7 +233,7 @@ export class CloudReviewGuides {
     }
 
     const now = Date.now();
-    const docFields = {
+    const baseDocFields = {
       pr_key: normalized.prKey,
       host: normalized.host,
       repository: normalized.repository,
@@ -215,8 +252,24 @@ export class CloudReviewGuides {
       updated_at: now,
     };
 
-    const existing = this.getRowSync(normalized.id);
-    await this.shard.write(async (db) => {
+    return await this.shard.write(async (db): Promise<CloudReviewGuidePutResult> => {
+      const existing = this.getRowSync(normalized.id);
+      const currentRevision = existing
+        ? typeof existing.revision === "number" &&
+          Number.isInteger(existing.revision) &&
+          existing.revision > 0
+          ? existing.revision
+          : 1
+        : 0;
+      if (input.expectedRevision !== undefined && currentRevision !== input.expectedRevision) {
+        return {
+          status: "conflict",
+          guide: existing ? this.toGuide(existing) : null,
+          revision: currentRevision,
+        };
+      }
+      const nextRevision = currentRevision + 1;
+      const docFields = { ...baseDocFields, revision: nextRevision };
       if (existing) {
         await db.patch("cloudReviewGuides", normalized.id, docFields);
       } else {
@@ -230,8 +283,7 @@ export class CloudReviewGuides {
           { allowExplicitId: true },
         );
       }
+      return { status: "saved", guide: stored, revision: nextRevision };
     });
-
-    return stored;
   }
 }
