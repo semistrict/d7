@@ -250,3 +250,52 @@ it("redacts the OpenAI key and handles missing key on realtime session minting",
     reason: "missing-key",
   });
 });
+
+it("rejects malformed or oversized realtime session requests without calling OpenAI", async () => {
+  const openAi = openAiAnswers(() => Response.json({ value: "ek_should_not_mint" }));
+
+  const badJson = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{not json",
+  });
+  expect(badJson.status).toBe(400);
+
+  const badTypes = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ keywords: 123 }),
+  });
+  expect(badTypes.status).toBe(400);
+
+  const oversized = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ language: "en", keywords: ["x".repeat(20_000)] }),
+  });
+  expect(oversized.status).toBe(413);
+
+  expect(openAi).not.toHaveBeenCalled();
+});
+
+it("never logs ephemeral client secrets when upstream session decode fails", async () => {
+  const leakedSecret = "ek_never_log_this_secret";
+  openAiAnswers(() => Response.json({ value: leakedSecret, expires_at: "not-a-number" }));
+  const errorLogSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  const res = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  expect(res.status).toBe(502);
+  expect(res.text).not.toContain(leakedSecret);
+  expect(res.text).not.toContain(KEY);
+  const logged = errorLogSpy.mock.calls.flat().map(String).join("\n");
+  expect(logged).not.toContain(leakedSecret);
+  expect(logged).not.toContain(KEY);
+});

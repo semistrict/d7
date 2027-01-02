@@ -107,9 +107,13 @@ export function createRealtimeTranscriptionStream(input: {
   readonly hints: DockyardTranscriptionHints;
   readonly onPartial: (transcript: string) => void;
   readonly createWebSocket?: RealtimeVoiceWebSocketFactory | undefined;
+  readonly connectTimeoutMs?: number | undefined;
+  readonly commitTimeoutMs?: number | undefined;
 }): RealtimeTranscriptionStream {
   const abortController = new AbortController();
   const createWs = input.createWebSocket ?? defaultCreateWebSocket;
+  const connectTimeoutMs = input.connectTimeoutMs ?? REALTIME_CONNECT_WAIT_MS;
+  const commitTimeoutMs = input.commitTimeoutMs ?? REALTIME_COMMIT_WAIT_MS;
   const items = new Map<string, RealtimeTranscriptionItem>();
   const pendingPcmChunks: string[] = [];
   let pendingPcmBytes = 0;
@@ -327,56 +331,57 @@ export function createRealtimeTranscriptionStream(input: {
       pendingPcmBytes += pcm.byteLength;
     },
     async commit(signal) {
-      if (cancelled || failed) return null;
+      if (cancelled || failed) {
+        this.cancel();
+        return null;
+      }
       if (signal.aborted) {
         this.cancel();
         return null;
       }
-      if (!socketOpen) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            openWaiters = openWaiters.filter((w) => w !== done);
-            resolve();
-          }, REALTIME_CONNECT_WAIT_MS);
-          const onAbort = () => {
-            clearTimeout(timer);
-            openWaiters = openWaiters.filter((w) => w !== done);
-            resolve();
-          };
-          const done = () => {
-            clearTimeout(timer);
-            signal.removeEventListener("abort", onAbort);
-            resolve();
-          };
-          signal.addEventListener("abort", onAbort, { once: true });
-          openWaiters.push(done);
-        });
-      }
-      if (cancelled || failed || signal.aborted || !socket || !socketOpen) {
-        closeSocket();
-        return null;
-      }
-
-      flushPendingChunks();
-      if (failed || !appendedAudio) {
-        closeSocket();
-        return null;
-      }
-
-      committed = true;
       try {
-        socket.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
-      } catch {
-        markFailed();
-        return null;
-      }
+        if (!socketOpen) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              openWaiters = openWaiters.filter((w) => w !== done);
+              resolve();
+            }, connectTimeoutMs);
+            const onAbort = () => {
+              clearTimeout(timer);
+              openWaiters = openWaiters.filter((w) => w !== done);
+              resolve();
+            };
+            const done = () => {
+              clearTimeout(timer);
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            openWaiters.push(done);
+          });
+        }
+        if (cancelled || failed || signal.aborted || !socket || !socketOpen) {
+          return null;
+        }
 
-      try {
+        flushPendingChunks();
+        if (failed || !appendedAudio) {
+          return null;
+        }
+
+        committed = true;
+        try {
+          socket.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+        } catch {
+          markFailed();
+          return null;
+        }
+
         return await new Promise<string | null>((resolve) => {
           const timer = setTimeout(() => {
             if (completionWaiter?.resolve === finish) completionWaiter = null;
             resolve(null);
-          }, REALTIME_COMMIT_WAIT_MS);
+          }, commitTimeoutMs);
           const onAbort = () => {
             clearTimeout(timer);
             if (completionWaiter?.resolve === finish) completionWaiter = null;
@@ -392,7 +397,8 @@ export function createRealtimeTranscriptionStream(input: {
           maybeResolveCommitted();
         });
       } finally {
-        closeSocket();
+        // Retire the stream completely on every exit path so a late mint can never open a socket after fallback.
+        this.cancel();
       }
     },
     cancel() {

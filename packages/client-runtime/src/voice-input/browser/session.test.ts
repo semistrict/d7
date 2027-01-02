@@ -567,4 +567,200 @@ describe("BrowserVoiceSession", () => {
     expect(contexts.every((ctx) => ctx.state === "closed")).toBe(true);
     session.dispose();
   });
+
+  it("retires the realtime stream before batch fallback so a late mint never opens a socket", async () => {
+    let activeCtx: FakeAudioContext | null = null;
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal(
+      "AudioContext",
+      class extends FakeAudioContext {
+        constructor() {
+          super();
+          activeCtx = this;
+        }
+      },
+    );
+
+    let resolveMint!: (response: Response) => void;
+    let mintAborted = false;
+    const createWebSocket = vi.fn((url: string, protocols: ReadonlyArray<string>) => {
+      return new FakeWebSocket(url, protocols);
+    });
+
+    const session = new BrowserVoiceSession({
+      realtimeConnectTimeoutMs: 25,
+      createWebSocket,
+      fetchDockyard: async (path, init) => {
+        if (path === DOCKYARD_VOICE_SESSION_PATH) {
+          init?.signal?.addEventListener("abort", () => {
+            mintAborted = true;
+          });
+          return await new Promise<Response>((resolve) => {
+            resolveMint = resolve;
+          });
+        }
+        return Response.json({ text: "batch fallback ok" });
+      },
+      openMicrophone: async () =>
+        ({ getTracks: () => [new FakeTrack()] }) as unknown as MediaStream,
+    });
+
+    let draft = "";
+    await session.start({
+      ownerKey: "draft-late-mint",
+      mode: "transcribe",
+      readDraft: () => ({ text: draft, selection: { start: draft.length, end: draft.length } }),
+      commitDraft: (text) => {
+        draft = text;
+      },
+    });
+    activeCtx!.emitAudio(new Float32Array(1_600).fill(0.2));
+
+    await session.stop();
+    expect(draft).toBe("batch fallback ok");
+    expect(mintAborted).toBe(true);
+
+    // Resolving the mint late after fallback must never open a WebSocket.
+    resolveMint(
+      Response.json({
+        clientSecret: "ek_too_late",
+        model: DOCKYARD_VOICE_REALTIME_MODEL,
+        sampleRate: DOCKYARD_VOICE_REALTIME_SAMPLE_RATE,
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(createWebSocket).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("tracks the live preview span across user edits on Done, queued Send, and Cancel", async () => {
+    let activeCtx: FakeAudioContext | null = null;
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal(
+      "AudioContext",
+      class extends FakeAudioContext {
+        constructor() {
+          super();
+          activeCtx = this;
+        }
+      },
+    );
+
+    let ws: FakeWebSocket | null = null;
+    const session = new BrowserVoiceSession({
+      fetchDockyard: async (path) => {
+        if (path === DOCKYARD_VOICE_SESSION_PATH) {
+          return Response.json({
+            clientSecret: "ek_edit_secret",
+            model: DOCKYARD_VOICE_REALTIME_MODEL,
+            sampleRate: DOCKYARD_VOICE_REALTIME_SAMPLE_RATE,
+          });
+        }
+        return new Response(null, { status: 500 });
+      },
+      createWebSocket: (url, protocols) => {
+        ws = new FakeWebSocket(url, protocols);
+        return ws;
+      },
+      openMicrophone: async () =>
+        ({ getTracks: () => [new FakeTrack()] }) as unknown as MediaStream,
+    });
+
+    // 1. User types "!" after streamed preview, then finishes with Done: no duplication and "!" survives.
+    let draft = "";
+    await session.start({
+      ownerKey: "draft-edit-done",
+      mode: "transcribe",
+      readDraft: () => ({ text: draft, selection: { start: draft.length, end: draft.length } }),
+      commitDraft: (text) => {
+        draft = text;
+      },
+    });
+    await vi.waitFor(() => expect(ws).not.toBeNull());
+    ws!.emitOpen();
+    activeCtx!.emitAudio(new Float32Array(1_600).fill(0.2));
+    ws!.emitServerEvent({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "item_1",
+      delta: "hello",
+    });
+    expect(draft).toBe("hello");
+    draft = "hello!";
+
+    const stopPromise = session.stop();
+    await vi.waitFor(() =>
+      expect(ws!.sent.some((m) => m.type === "input_audio_buffer.commit")).toBe(true),
+    );
+    ws!.emitServerEvent({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item_1",
+      transcript: "hello world",
+    });
+    await stopPromise;
+    expect(draft).toContain("hello world");
+    expect(draft).toContain("!");
+    expect(draft.match(/hello/g)).toHaveLength(1);
+
+    // 2. User types "!" after streamed preview, then cancels: preview is removed and "!" survives.
+    ws = null;
+    draft = "";
+    await session.start({
+      ownerKey: "draft-edit-cancel",
+      mode: "transcribe",
+      readDraft: () => ({ text: draft, selection: { start: draft.length, end: draft.length } }),
+      commitDraft: (text) => {
+        draft = text;
+      },
+    });
+    await vi.waitFor(() => expect(ws).not.toBeNull());
+    ws!.emitOpen();
+    activeCtx!.emitAudio(new Float32Array(1_600).fill(0.2));
+    ws!.emitServerEvent({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "item_2",
+      delta: "hello",
+    });
+    expect(draft).toBe("hello");
+    draft = "hello!";
+    session.cancel();
+    expect(draft).toBe("!");
+
+    // 3. User types "!" after streamed preview, then queues Send: no duplication and "!" survives.
+    ws = null;
+    draft = "";
+    const submitted: string[] = [];
+    await session.start({
+      ownerKey: "draft-edit-send",
+      mode: "transcribe",
+      readDraft: () => ({ text: draft, selection: { start: draft.length, end: draft.length } }),
+      commitDraft: (text) => {
+        draft = text;
+      },
+    });
+    await vi.waitFor(() => expect(ws).not.toBeNull());
+    ws!.emitOpen();
+    activeCtx!.emitAudio(new Float32Array(1_600).fill(0.2));
+    ws!.emitServerEvent({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "item_3",
+      delta: "hello",
+    });
+    draft = "hello!";
+    expect(session.queueSubmission("draft-edit-send", (text) => submitted.push(text))).toBe(true);
+    await vi.waitFor(() =>
+      expect(ws!.sent.some((m) => m.type === "input_audio_buffer.commit")).toBe(true),
+    );
+    ws!.emitServerEvent({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item_3",
+      transcript: "hello world",
+    });
+    await vi.waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toContain("hello world");
+    expect(submitted[0]).toContain("!");
+    expect(submitted[0]!.match(/hello/g)).toHaveLength(1);
+    session.dispose();
+  });
 });

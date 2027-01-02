@@ -26,12 +26,36 @@ import type { CloudSession } from "../lib/session.ts";
 
 const OPENAI_TRANSCRIBE_TIMEOUT_MS = 90_000;
 const OPENAI_SESSION_TIMEOUT_MS = 20_000;
+const MAX_SESSION_REQUEST_BYTES = 16 * 1024;
 const ALLOWED_SESSION_METHODS: ReadonlySet<CloudSession["sessionMethod"]> = new Set([
   "browser-session-cookie",
   "machine-proxy",
 ]);
 
 const decodeSessionRequest = Schema.decodeUnknownOption(DockyardVoiceSessionRequest);
+
+function extractSafeOpenAiErrorMeta(body: string): {
+  readonly openAiErrorType?: string;
+  readonly openAiErrorCode?: string;
+} {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!parsed || typeof parsed !== "object" || !("error" in parsed)) return {};
+    const err = (parsed as { error?: unknown }).error;
+    if (!err || typeof err !== "object") return {};
+    const record = err as Record<string, unknown>;
+    const openAiErrorType =
+      typeof record.type === "string" && record.type.length <= 64 ? record.type : undefined;
+    const openAiErrorCode =
+      typeof record.code === "string" && record.code.length <= 64 ? record.code : undefined;
+    return {
+      ...(openAiErrorType ? { openAiErrorType } : {}),
+      ...(openAiErrorCode ? { openAiErrorCode } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
 
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -84,10 +108,35 @@ export async function handleVoiceRoutes(
   const who = { userId: session.userId, orgId: session.orgId, caller: session.sessionMethod };
 
   if (pathname === DOCKYARD_VOICE_SESSION_PATH) {
-    const rawBody: unknown = await request.json().catch(() => ({}));
-    const input = Option.getOrElse(decodeSessionRequest(rawBody), () => ({}));
+    const contentLengthHeader = request.headers.get("Content-Length");
+    if (contentLengthHeader !== null) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_SESSION_REQUEST_BYTES) {
+        return failed("too-large", 413);
+      }
+    }
+
+    const rawText = await request.text().catch(() => null);
+    if (rawText === null) return json({ error: "Invalid voice session request." }, 400);
+    if (new TextEncoder().encode(rawText).byteLength > MAX_SESSION_REQUEST_BYTES) {
+      return failed("too-large", 413);
+    }
+
+    let rawBody: unknown = {};
+    if (rawText.trim().length > 0) {
+      try {
+        rawBody = JSON.parse(rawText);
+      } catch {
+        return json({ error: "Invalid voice session request." }, 400);
+      }
+    }
+    const decodedInput = Option.getOrNull(decodeSessionRequest(rawBody));
+    if (decodedInput === null) {
+      return json({ error: "Invalid voice session request." }, 400);
+    }
+
     const safetyIdentifier = await sha256Hex(`${env.SESSION_SECRET}|voice|${session.userId}`);
-    const body = buildOpenAiRealtimeTranscriptionSessionBody(input);
+    const body = buildOpenAiRealtimeTranscriptionSessionBody(decodedInput);
 
     let status = 0;
     let responseText = "";
@@ -110,7 +159,7 @@ export async function handleVoiceRoutes(
         ...who,
         status: 0,
         reason: "unavailable",
-        detail: String(error).slice(0, 600),
+        errorName: error instanceof Error ? error.name : "Error",
       });
       return failed("unavailable", 502);
     }
@@ -123,7 +172,7 @@ export async function handleVoiceRoutes(
         ...who,
         status,
         reason,
-        detail: responseText.replaceAll(key, "[redacted]").slice(0, 600),
+        ...extractSafeOpenAiErrorMeta(responseText),
       });
       return failed(reason, 502);
     }
