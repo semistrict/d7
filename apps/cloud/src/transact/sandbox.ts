@@ -1,6 +1,5 @@
 import { sha256Hex } from "../lib/crypto.ts";
 import { refusal, type ActionCaller } from "./action.ts";
-import { declarationParts } from "./declaration.ts";
 import { remoteApi, type Call } from "./objects.ts";
 
 /** Real work takes milliseconds. The transaction holds up everyone in the organization until then. */
@@ -116,7 +115,11 @@ export function scriptModule(code: string): string {
 }
 
 /** What a script works on. Workers RPC gives it stubs of the functions in here. */
-function scriptHost(call: Call, { userId, login, threadId, environmentId }: ActionCaller) {
+function scriptHost(
+  call: Call,
+  { userId, login, threadId, environmentId }: ActionCaller,
+  declarationParts: Readonly<Record<string, string>>,
+) {
   // One after the other, so that when the last call has ended, all have.
   let previous: Promise<unknown> = Promise.resolve();
   let calls = 0;
@@ -172,8 +175,9 @@ export async function loadScript(
   } catch (error) {
     throw refusal(400, error instanceof Error ? error.message : String(error));
   }
+  const { declarationParts } = await import("./declaration.ts");
   return async (call) => {
-    const { d7, settled, end } = scriptHost(call, caller);
+    const { d7, settled, end } = scriptHost(call, caller, declarationParts);
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       const reply = await Promise.race([
