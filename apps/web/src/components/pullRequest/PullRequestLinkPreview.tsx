@@ -11,7 +11,6 @@ import {
   cloneElement,
   useRef,
   useState,
-  type ComponentPropsWithoutRef,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
@@ -43,19 +42,19 @@ import {
   resolvePullRequestState,
 } from "./pullRequestPresentation";
 
-interface PullRequestLinkPreviewTarget {
+export interface PullRequestLinkPreviewTarget {
   readonly environmentId: EnvironmentId;
   readonly input: PullRequestRef;
 }
 
-type PullRequestLinkElement = ReactElement<
-  ComponentPropsWithoutRef<"a"> | ComponentPropsWithoutRef<"button">
->;
+export type PullRequestLinkElement = ReactElement;
 
 export function PullRequestLinkPreview({
   link,
   originalUrl,
   target,
+  side = "top",
+  align = "center",
   confirmBeforeOpen,
   startOpen,
   onOpenPullRequest,
@@ -65,6 +64,8 @@ export function PullRequestLinkPreview({
   link: PullRequestLinkElement;
   originalUrl: string;
   target: PullRequestLinkPreviewTarget;
+  side?: "top" | "bottom" | "left" | "right";
+  align?: "start" | "center" | "end";
   confirmBeforeOpen?: boolean;
   /** Called on click; the check it returns says whether the click may still open its result. */
   startOpen?: () => () => boolean;
@@ -108,32 +109,37 @@ export function PullRequestLinkPreview({
   });
   const trigger =
     confirmBeforeOpen === true
-      ? cloneElement(link, {
-          onClick: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            event.stopPropagation();
-            if (resolvingClick) return;
-            setOpen(false);
-            setResolvingClick(true);
-            const isCurrent = startOpen?.() ?? (() => true);
-            void readPreview(target)
-              .then(async (result) => {
-                if (isAtomCommandInterrupted(result) || !isCurrent()) return;
-                if (result._tag === "Success" && onOpenPullRequest?.(result.value.url)) return;
-                await onOpenFallback?.(originalUrl);
-              })
-              .catch((error: unknown) => {
-                console.error("[pull-request-link-preview] failed to open link", error);
-              })
-              .finally(() => setResolvingClick(false));
+      ? cloneElement(
+          link as ReactElement<{
+            onClick?: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => void;
+          }>,
+          {
+            onClick: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (resolvingClick) return;
+              setOpen(false);
+              setResolvingClick(true);
+              const isCurrent = startOpen?.() ?? (() => true);
+              void readPreview(target)
+                .then(async (result) => {
+                  if (isAtomCommandInterrupted(result) || !isCurrent()) return;
+                  if (result._tag === "Success" && onOpenPullRequest?.(result.value.url)) return;
+                  await onOpenFallback?.(originalUrl);
+                })
+                .catch((error: unknown) => {
+                  console.error("[pull-request-link-preview] failed to open link", error);
+                })
+                .finally(() => setResolvingClick(false));
+            },
           },
-        })
+        )
       : link;
   const preview = previewQuery.data;
   const card = preview ?? summary;
   const showCard = card !== null || (previewQuery.error !== null && fallback !== undefined);
-  const showUrlTooltip = open && previewQuery.error !== null && !showCard;
+  const showUrlTooltip = open && previewQuery.error !== null && !showCard && originalUrl.length > 0;
   const state =
     card === null
       ? null
@@ -162,7 +168,7 @@ export function PullRequestLinkPreview({
         <TooltipPopup side="top">{originalUrl}</TooltipPopup>
       </Tooltip>
       {showCard ? (
-        <PreviewCardPopup align="center" className="w-80 max-w-[calc(100vw-2rem)]">
+        <PreviewCardPopup side={side} align={align} className="w-80 max-w-[calc(100vw-2rem)]">
           <div className="p-3">
             {card === null ? (
               fallback

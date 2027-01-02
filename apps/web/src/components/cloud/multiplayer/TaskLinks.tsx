@@ -4,11 +4,11 @@ import {
   type TaskRelation,
   type WorkstreamTaskLink,
 } from "@t3tools/contracts/workstreams";
-import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { CheckIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
+import { WorkstreamItemLink } from "../../entityLinks/EntityLink";
 import { Button } from "../../ui/button";
 import {
   Dialog,
@@ -65,17 +65,17 @@ export function TaskLinks({
           >
             <Relation relation={relation} />
           </span>
-          <Link
-            to="/workstreams/$workstreamId"
-            params={{ workstreamId }}
-            search={{ item: taskId }}
+          <WorkstreamItemLink
+            workstreamId={workstreamId}
+            itemId={taskId}
+            label={title}
             className={cn(
               "truncate text-primary hover:underline",
               done && "text-muted-foreground line-through",
             )}
           >
             <RichText text={title} inline inert />
-          </Link>
+          </WorkstreamItemLink>
           {relation !== "mentioned_by" && relation !== "mentions" ? (
             <Button
               type="button"

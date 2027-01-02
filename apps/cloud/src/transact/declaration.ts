@@ -178,8 +178,8 @@ const SECTIONS: Readonly<Record<string, Section>> = {
   reviews: {
     kind: "review",
     readFirst: true,
-    fields: `id: string; title: string; state: string; repo?: string; branch?: string; base?: string; head?: string; workstreamId?: string; counts: { important: number; preExisting: number; nits: number; open: number; accepted: number }; reviewers: { id: number; model?: string; state: string; summary?: string }[]; findings: Finding[];`,
-    types: `type Finding = { id: number; title: string; summary?: string; failureScenario?: string; severity: "important" | "pre_existing" | "nit"; verdict?: string; decision: "open" | "accepted" | "dismissed" | "wont_fix" | "deferred" | "fixed" | "invalid"; locations: { path: string; startLine?: number; endLine?: number; excerpt?: string }[] };
+    fields: `id: string; title: string; state: string; repo?: string; branch?: string; base?: string; head?: string; workstreamId?: string; implementerThreadId?: string; userGuidance?: string /* length-limited (<= 32 KB) summary of how the user guided the task */; userGuidanceTruncated?: boolean /* true if userGuidance was cut off; use t3_thread_read on implementerThreadId for full messages */; counts: { important: number; preExisting: number; nits: number; deviations?: number; open: number; accepted: number }; reviewers: { id: number; model?: string; state: string; summary?: string }[]; findings: Finding[];`,
+    types: `type Finding = { id: number; kind?: "code" | "deviation" /* "deviation" when the model deviated from, creatively interpreted, or went outside user requirements */; title: string; summary?: string; failureScenario?: string; severity: "important" | "pre_existing" | "nit"; verdict?: string; decision: "open" | "accepted" | "dismissed" | "wont_fix" | "deferred" | "fixed" | "invalid"; locations: { path: string; startLine?: number; endLine?: number; excerpt?: string }[] };
 type Reviewed = Review & { warning?: string };`,
   },
 };

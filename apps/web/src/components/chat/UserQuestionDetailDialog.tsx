@@ -46,6 +46,7 @@ import { useUserQuestionRecord } from "../../state/userQuestions";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
 import { Badge } from "../ui/badge";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { Button } from "../ui/button";
 import { CheckboxMark } from "../ui/checkbox";
 import {
@@ -441,26 +442,33 @@ export function UserQuestionDetailDialog({
               <span className="block truncate">{activeQuestion?.header ?? gt`Question`}</span>
             </DialogTitle>
             {showThreadLink && record ? (
-              <Button
-                size="xs"
-                variant="ghost"
+              <ThreadLink
+                environmentId={environmentId}
+                threadId={record.threadId}
+                title={record.threadTitle}
                 render={
-                  <Link
-                    to="/$environmentId/$threadId"
-                    params={{
-                      environmentId: String(environmentId),
-                      threadId: String(record.threadId),
-                    }}
-                    onClick={() => {
-                      onNavigateThread?.();
-                      onClose();
-                    }}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    render={
+                      <Link
+                        to="/$environmentId/$threadId"
+                        params={{
+                          environmentId: String(environmentId),
+                          threadId: String(record.threadId),
+                        }}
+                        onClick={() => {
+                          onNavigateThread?.();
+                          onClose();
+                        }}
+                      />
+                    }
                   />
                 }
               >
                 <span className="max-w-44 truncate">{record.threadTitle ?? record.threadId}</span>
                 <ArrowUpRightIcon />
-              </Button>
+              </ThreadLink>
             ) : null}
           </div>
           {questions.length > 1 ? (

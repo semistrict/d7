@@ -16,7 +16,7 @@ import {
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   IssueAssigneeCandidate,
@@ -41,11 +41,17 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import { preloadPullRequestDetailPanel } from "~/components/chat/rightPanelSurfacePreload";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
@@ -78,6 +84,7 @@ import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
 import { PullRequestDetailTitleRow } from "../pullRequest/PullRequestDetailLayout";
+import { IssueLink, PullRequestLink } from "../entityLinks/EntityLink";
 import { PullRequestOpenThreadButton } from "../pullRequest/PullRequestOpenThreadButton";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
 import {
@@ -374,6 +381,7 @@ function LinkedPullRequestRow({
   link,
   scope,
   environmentId,
+  projectId,
   host,
   onSelect,
   openLink,
@@ -382,6 +390,7 @@ function LinkedPullRequestRow({
   /** The issue's own repository, left off a pull request that lives in it. */
   scope: string;
   environmentId: EnvironmentId;
+  projectId: ProjectId;
   host?: string | undefined;
   onSelect: (() => void) | null;
   openLink: ReturnType<typeof useOpenLink>;
@@ -410,20 +419,28 @@ function LinkedPullRequestRow({
   return (
     <div className="flex items-center gap-1">
       {onSelect ? (
-        <button
-          type="button"
+        <PullRequestLink
+          url={link.url}
+          target={{
+            environmentId,
+            input: {
+              projectId,
+              ...(host === undefined ? {} : { host }),
+              repository: link.repository,
+              number: link.number,
+            },
+          }}
+          render={<button type="button" />}
           className={className}
-          onPointerEnter={preloadPullRequestDetailPanel}
-          onFocus={preloadPullRequestDetailPanel}
           onClick={onSelect}
         >
           {body}
-        </button>
+        </PullRequestLink>
       ) : (
-        <a
-          href={link.url}
-          target="_blank"
-          rel="noopener noreferrer"
+        <PullRequestLink
+          url={link.url}
+          environmentId={environmentId}
+          projectId={projectId}
           className={className}
           onClick={(event) => {
             event.preventDefault();
@@ -431,7 +448,7 @@ function LinkedPullRequestRow({
           }}
         >
           {body}
-        </a>
+        </PullRequestLink>
       )}
       <PullRequestOpenThreadButton
         target={{
@@ -451,11 +468,15 @@ function LinkedPullRequestRow({
 function IssueEventText({
   event,
   sentence,
+  environmentId,
+  projectId,
   onOpen,
   openLink,
 }: {
   event: IssueEvent;
   sentence: string;
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
   /** Opens the source beside this issue, and says whether it did; if not, `openLink` takes it. */
   onOpen: (source: IssueEventReference) => boolean;
   openLink: ReturnType<typeof useOpenLink>;
@@ -463,23 +484,53 @@ function IssueEventText({
   const source = event.reference;
   const at = event.detail === null ? -1 : sentence.indexOf(event.detail);
   if (source === undefined || event.detail === null || at < 0) return <span>{sentence}</span>;
+  const handleClick = (click: MouseEvent<HTMLElement>) => {
+    click.preventDefault();
+    const modified = click.metaKey || click.ctrlKey || click.shiftKey || click.altKey;
+    if (!modified && onOpen(source)) return;
+    void openLink(source.url, { event: click }).catch(console.error);
+  };
   return (
     <span>
       {sentence.slice(0, at)}
-      <InlineButton
-        tone="muted"
-        render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
-        onPointerEnter={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
-        onFocus={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
-        onClick={(click) => {
-          click.preventDefault();
-          const modified = click.metaKey || click.ctrlKey || click.shiftKey || click.altKey;
-          if (!modified && onOpen(source)) return;
-          void openLink(source.url, { event: click }).catch(console.error);
-        }}
-      >
-        {event.detail}
-      </InlineButton>
+      {source.kind === "pull-request" ? (
+        <PullRequestLink
+          url={source.url}
+          environmentId={environmentId}
+          projectId={projectId}
+          render={
+            <InlineButton
+              tone="muted"
+              render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
+            />
+          }
+          onClick={handleClick}
+        >
+          {event.detail}
+        </PullRequestLink>
+      ) : source.kind === "issue" ? (
+        <IssueLink
+          url={source.url}
+          environmentId={environmentId}
+          render={
+            <InlineButton
+              tone="muted"
+              render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
+            />
+          }
+          onClick={handleClick}
+        >
+          {event.detail}
+        </IssueLink>
+      ) : (
+        <InlineButton
+          tone="muted"
+          render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
+          onClick={handleClick}
+        >
+          {event.detail}
+        </InlineButton>
+      )}
       {sentence.slice(at + event.detail.length)}
     </span>
   );
@@ -1046,6 +1097,7 @@ export function IssueDetailPanel({
                   link={link}
                   scope={detail.scope}
                   environmentId={environmentId}
+                  projectId={reference.projectId}
                   host={reference.host}
                   openLink={openLink}
                   onSelect={
@@ -1164,6 +1216,8 @@ export function IssueDetailPanel({
                   <IssueEventText
                     event={item.event}
                     sentence={issueEventSentence(item.event, messages)}
+                    environmentId={environmentId}
+                    projectId={reference.projectId}
                     onOpen={openEventSource}
                     openLink={openLink}
                   />

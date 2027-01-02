@@ -2,7 +2,7 @@ import type { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { IssueDetail, IssueRef } from "@t3tools/contracts/issue";
 import { T, Var } from "gt-react";
-import { useRef, useState, type ComponentPropsWithoutRef, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
 import { issueEnvironment } from "~/state/issues";
@@ -23,16 +23,21 @@ export function IssueLinkPreview({
   link,
   originalUrl,
   target,
+  side = "top",
+  align = "center",
 }: {
-  link: ReactElement<ComponentPropsWithoutRef<"a">>;
+  link: ReactElement;
   originalUrl: string;
   target: IssueLinkPreviewTarget;
+  side?: "top" | "bottom" | "left" | "right";
+  align?: "start" | "center" | "end";
 }) {
   const [open, setOpen] = useState(false);
   const previewActionsRef = useRef<PreviewCardPrimitive.Root.Actions | null>(null);
   const detailQuery = useEnvironmentQuery(open ? issueEnvironment.detail(target) : null);
   const detail = detailQuery.data;
-  const showUrlTooltip = open && detailQuery.error !== null && detail === null;
+  const showUrlTooltip =
+    open && detailQuery.error !== null && detail === null && originalUrl.length > 0;
 
   return (
     <PreviewCard open={open} onOpenChange={setOpen} actionsRef={previewActionsRef}>
@@ -47,10 +52,10 @@ export function IssueLinkPreview({
           delay={350}
           closeDelay={120}
         />
-        <TooltipPopup side="top">{originalUrl}</TooltipPopup>
+        <TooltipPopup side={side}>{originalUrl}</TooltipPopup>
       </Tooltip>
       {detail === null ? null : (
-        <PreviewCardPopup align="center" className="w-80 max-w-[calc(100vw-2rem)]">
+        <PreviewCardPopup side={side} align={align} className="w-80 max-w-[calc(100vw-2rem)]">
           <div className="p-3">
             <IssuePreviewCardBody detail={detail} />
           </div>

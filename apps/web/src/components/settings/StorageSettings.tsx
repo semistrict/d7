@@ -9,7 +9,6 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { Link } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
   atomCommandFailureMessage,
@@ -23,12 +22,12 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { useThreadTitle } from "../../state/threadTitles";
-import { buildThreadRouteParams } from "../../threadRoutes";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { WORKTREE_KEEP_WHEN } from "@t3tools/client-runtime/worktree-cleanup-settings";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useDebouncedValue } from "../../state/queries";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -340,13 +339,14 @@ function CleanupThread({
   const known = useThreadTitle(ref, environmentId);
   if (ref === null || known === null) return title;
   return (
-    <Link
-      to="/$environmentId/$threadId"
-      params={buildThreadRouteParams(ref)}
+    <ThreadLink
+      environmentId={ref.environmentId}
+      threadId={ref.threadId}
+      title={title}
       className="underline underline-offset-2 hover:text-foreground"
     >
       {title}
-    </Link>
+    </ThreadLink>
   );
 }
 

@@ -1,4 +1,5 @@
 import {
+  CloudFindingKind,
   CloudFindingSeverity,
   CloudReviewState,
   CloudReviewSubmissionVerdict,
@@ -40,14 +41,24 @@ const modelOf = ({ local }: ActionContext) => (local.model ? { model: local.mode
 const withoutNumber = <A extends { readonly number?: number }>({ number: _, ...review }: A) =>
   review;
 
-const reviewed = <A extends { readonly review: { readonly number?: number } }>(
+/** Drops the potentially 32 KB user guidance body from write replies that do not need it. */
+const withoutUserGuidance = <A extends { readonly userGuidance?: string }>({
+  userGuidance: _,
+  ...review
+}: A) => review;
+
+const reviewed = <
+  A extends { readonly review: { readonly number?: number; readonly userGuidance?: string } },
+>(
   result: A | null,
+  options?: { readonly includeUserGuidance?: boolean },
 ) => {
   const { review, ...rest } = found(result, "Review");
   const skipped = (rest as { readonly deferredFilingSkipped?: number }).deferredFilingSkipped ?? 0;
+  const cleaned = withoutNumber(review);
   return {
     ...rest,
-    review: withoutNumber(review),
+    review: options?.includeUserGuidance ? cleaned : withoutUserGuidance(cleaned),
     ...(skipped > 0
       ? {
           warning: `${skipped} deferred finding(s) were not filed as workstream tasks because no active workstream is linked to this review.`,
@@ -55,6 +66,30 @@ const reviewed = <A extends { readonly review: { readonly number?: number } }>(
       : {}),
   };
 };
+
+function buildReviewerGuidance(review: {
+  readonly userGuidance?: string;
+  readonly userGuidanceTruncated?: boolean;
+  readonly implementerThreadId?: string;
+  readonly requestedThreadId?: string;
+}): string {
+  const threadId = review.implementerThreadId ?? review.requestedThreadId;
+  const parts = [
+    'Review both code correctness (kind: "code") and fidelity to the user\'s instructions. Flag any way the implementation deviated from, "creatively interpreted", or went outside what the user asked for as a separate finding with kind: "deviation".',
+  ];
+  if (review.userGuidance) {
+    if (review.userGuidanceTruncated) {
+      parts.push(
+        `userGuidance was truncated to fit the 32 KB limit${threadId ? `; inspect thread "${threadId}" with t3_thread_read (view: "messages" or view: "activity" with itemId/textOffset) to read any cut-off or omitted user messages` : "; use t3_thread_read on the implementer thread to inspect any cut-off or omitted user messages"}.`,
+      );
+    }
+  } else if (threadId) {
+    parts.push(
+      `No userGuidance summary was attached to this review; use t3_thread_read on thread "${threadId}" if you need to check the user's original requests.`,
+    );
+  }
+  return parts.join(" ");
+}
 
 const snakeCase: Readonly<Record<string, string>> = {
   short_summary: "title",
@@ -82,6 +117,12 @@ function normalizeFindings(raw: unknown): unknown {
 }
 
 const Finding = Schema.Struct({
+  kind: opt(
+    note(
+      CloudFindingKind,
+      '"deviation" when the model deviated from, creatively interpreted, or went outside user requirements; default "code"',
+    ),
+  ),
   title: opt(text(120)),
   summary: opt(text(8_000)),
   failureScenario: opt(text(8_000)),
@@ -129,6 +170,13 @@ export const reviewActions = {
     input: {
       title: filled(240),
       instructions: opt(note(text(8_000), "what to focus on")),
+      userGuidance: opt(
+        note(
+          text(32 * 1024),
+          "length-limited summary of user guidance (automatically captured from the thread when available)",
+        ),
+      ),
+      userGuidanceTruncated: opt(Flag),
       repo: Optional,
       branch: Optional,
       base: opt(note(Schema.String, "commit")),
@@ -141,10 +189,25 @@ export const reviewActions = {
     run: async (input, context) => {
       const { org, caller, local, legacyNames } = context;
       const { watcher } = context.thread();
+      // Machine-collected guidance from the actual thread transcript takes precedence over caller text.
+      const guidanceInput = local.userGuidance
+        ? {
+            userGuidance: local.userGuidance.summary,
+            userGuidanceTruncated: local.userGuidance.truncated,
+          }
+        : input.userGuidance !== undefined
+          ? {
+              userGuidance: input.userGuidance,
+              ...(input.userGuidanceTruncated !== undefined
+                ? { userGuidanceTruncated: input.userGuidanceTruncated }
+                : {}),
+            }
+          : {};
       const result = await org.requestCloudReview(
         {
           ...defined({ ...local.checkout }),
           ...defined(input),
+          ...guidanceInput,
           title: input.title,
           ...(local.model ? { implementerModel: local.model } : {}),
           ...(local.localProjectId ? { localProjectId: local.localProjectId } : {}),
@@ -164,10 +227,13 @@ export const reviewActions = {
       const calls = legacyNames
         ? `call ${legacyNames["reviews.start"]}, ${legacyNames["reviews.findings"]}, and ${legacyNames["reviews.finish"]} with reviewId "${id}"`
         : `record it in d7_transact on d7.reviews.get("${id}"): start(), then report(findings) and finish({ summary })`;
+      const truncationNote = result.review.userGuidanceTruncated
+        ? ` Note that userGuidance was truncated at 32 KB; they can use t3_thread_read on thread "${watcher}" for full messages.`
+        : "";
       return {
         ...result,
-        review: withoutNumber(result.review),
-        guidance: `Delegate review ${id} via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(target)}). Instruct the reviewer to inspect read-only and ${calls}. Refer to this review by its id (${id}), never a #number. Limit to at most 4 review rounds.`,
+        review: withoutUserGuidance(withoutNumber(result.review)),
+        guidance: `Delegate review ${id} via delegate_task (role: "review", isolation: "shared", target: ${JSON.stringify(target)}). Instruct the reviewer to inspect read-only, compare the changes against the review's userGuidance and flag any deviations, creative interpretations of user requirements, or unrequested changes as separate findings with kind: "deviation", and ${calls}.${truncationNote} Refer to this review by its id (${id}), never a #number. Limit to at most 4 review rounds.`,
       };
     },
   }),
@@ -214,9 +280,9 @@ export const reviewActions = {
     writes: true,
     legacy: { name: "d7_review_start" },
     input: { reviewId: ReviewId, subagent: reviewer.subagent },
-    returns: "Review & { reviewer: { id: number } }",
-    run: async ({ reviewId, subagent }, context) =>
-      reviewed(
+    returns: "Review & { reviewer: { id: number }; reviewerGuidance: string }",
+    run: async ({ reviewId, subagent }, context) => {
+      const started = reviewed(
         await context.org.startCloudReviewReviewer(
           reviewId,
           {
@@ -227,7 +293,13 @@ export const reviewActions = {
           actorOf(context),
           viewerOf(context),
         ),
-      ),
+        { includeUserGuidance: true },
+      );
+      return {
+        ...started,
+        reviewerGuidance: buildReviewerGuidance(started.review),
+      };
+    },
   }),
 
   findings: action({
@@ -420,7 +492,7 @@ export const reviewActions = {
         actorOf(context),
         viewer,
       );
-      return { review: withoutNumber(found(review, "Review")) };
+      return { review: withoutUserGuidance(withoutNumber(found(review, "Review"))) };
     },
   }),
 };

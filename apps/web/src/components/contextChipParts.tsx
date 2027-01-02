@@ -10,9 +10,7 @@ import { middleTruncateAttachmentName } from "./composerInlineChip";
 import { PullRequestContextDetails } from "./PullRequestContextDetails";
 import { ContextChip, ContextChipLabel, type ContextChipKind } from "./ContextChip";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./ui/popover";
-import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
-import { usePullRequestPreviewTarget } from "~/lib/openPullRequestLink";
-import { preloadPullRequestDetailPanel } from "./chat/rightPanelSurfacePreload";
+import { PullRequestLink } from "./entityLinks/EntityLink";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 export const PULL_REQUEST_CHIP_KINDS = {
@@ -100,47 +98,27 @@ export function PullRequestChip(props: {
   onOpen: (event: MouseEvent<HTMLElement>, url: string) => void;
 }) {
   const gt = useGT();
-  const previewTarget = usePullRequestPreviewTarget(
-    props.environmentId,
-    props.metadata.url,
-    props.projectId,
-  );
   const displayState =
     props.metadata.state === "open" && props.metadata.isDraft ? "draft" : props.metadata.state;
   const StateIcon = PULL_REQUEST_STATE_PRESENTATION[displayState].Icon;
-  const button = (
-    <ContextChip
-      kind={props.kind}
-      render={<button type="button" />}
-      aria-label={gt`Open ${{ kind: props.kindLabel }} ${{ label: props.label }}: ${{ title: props.metadata.title }}`}
-      data-markdown-copy={props.copyMarkdown}
-      onPointerEnter={preloadPullRequestDetailPanel}
-      onFocus={preloadPullRequestDetailPanel}
-      onClick={(event) => props.onOpen(event, props.metadata.url)}
-      onAuxClick={(event) => props.onOpen(event, props.metadata.url)}
-    >
-      <StateIcon />
-      <ContextChipLabel>{props.label}</ContextChipLabel>
-    </ContextChip>
-  );
-  if (previewTarget !== null) {
-    return (
-      <PullRequestLinkPreview
-        link={button}
-        originalUrl={props.metadata.url}
-        target={previewTarget}
-        confirmBeforeOpen={false}
-        fallback={<PullRequestContextDetails metadata={props.metadata} />}
-      />
-    );
-  }
   return (
-    <SharedTooltipTrigger
-      render={button}
-      label={
-        <>
-          <PullRequestContextDetails metadata={props.metadata} />
-        </>
+    <PullRequestLink
+      url={props.metadata.url}
+      environmentId={props.environmentId}
+      projectId={props.projectId}
+      onOpen={props.onOpen}
+      confirmBeforeOpen={false}
+      fallback={<PullRequestContextDetails metadata={props.metadata} />}
+      render={
+        <ContextChip
+          kind={props.kind}
+          render={<button type="button" />}
+          aria-label={gt`Open ${{ kind: props.kindLabel }} ${{ label: props.label }}: ${{ title: props.metadata.title }}`}
+          data-markdown-copy={props.copyMarkdown}
+        >
+          <StateIcon />
+          <ContextChipLabel>{props.label}</ContextChipLabel>
+        </ContextChip>
       }
     />
   );

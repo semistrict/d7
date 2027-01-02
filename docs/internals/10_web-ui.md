@@ -76,6 +76,22 @@ second parser or a hand-built link.
 Mobile renders such text with `SelectableMarkdownText` in `apps/mobile` and `MessageMarkdown` in
 `apps/mobile-nitro`.
 
+## Entity links and hover previews
+
+Direct links or references to special entities with hover previews — pull requests, issues,
+threads, workstreams and workstream items — render through
+[EntityLink](../../apps/web/src/components/entityLinks/EntityLink.tsx) (or its typed facades
+`PullRequestLink`, `IssueLink`, `ThreadLink`, `WorkstreamLink` and `WorkstreamItemLink`), never a
+raw `<a>`, `<button>` or router `<Link>`.
+
+- Each facade owns hover preview resolution, panel preloading and canonical navigation (in-app
+  panel opening for pull requests and issues, side-chat routing for threads, merged-workstream
+  redirects for workstreams).
+- Pass a custom trigger element via `render` (such as `<Button>`, `<Badge>`, `<ContextChip>` or
+  `<InlineButton>`) so the hover preview stays attached without duplicating preview wiring.
+- Keep `entityLinks/` free of `RichText` / `ChatMarkdown` imports: `ChatMarkdown` imports from
+  `entityLinks/`, and importing back creates a cycle.
+
 ## Handlers in large components
 
 V8 gives every closure created in one render a single shared scope. A memoized handler keeps
