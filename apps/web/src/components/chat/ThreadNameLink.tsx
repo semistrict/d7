@@ -7,8 +7,8 @@ import { use, type KeyboardEvent } from "react";
 import { SideThreadsOpenContext } from "../../hooks/useSideThreadTrigger";
 import { useThreadTitle } from "../../state/threadTitles";
 import { textDirection } from "../../textDirection";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { InlineButton } from "../ui/button";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 /**
  * The name of a thread that something came from or is about, which opens it. Nothing where a view
@@ -27,7 +27,10 @@ export function ThreadNameLink(props: {
   if (!canOpen) return null;
   const title = known || gt`Open thread`;
   return (
-    <SharedTooltipTrigger
+    <ThreadLink
+      environmentId={ref.environmentId}
+      threadId={ref.threadId}
+      title={known ?? undefined}
       render={
         <InlineButton
           tone="muted"
@@ -41,11 +44,10 @@ export function ThreadNameLink(props: {
           onKeyDown={(event: KeyboardEvent) => event.stopPropagation()}
         />
       }
-      label={known ? gt`Open thread ${{ title: known }}` : gt`Open thread`}
     >
       <span className="truncate" dir={textDirection(title)}>
         {title}
       </span>
-    </SharedTooltipTrigger>
+    </ThreadLink>
   );
 }

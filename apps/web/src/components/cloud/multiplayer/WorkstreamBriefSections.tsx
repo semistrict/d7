@@ -28,6 +28,7 @@ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
+import { PullRequestLink } from "../../entityLinks/EntityLink";
 import { PullRequestOpenThreadButton } from "../../pullRequest/PullRequestOpenThreadButton";
 import { PullRequestReviewDecisionGlyph } from "../../pullRequest/pullRequestPresentation";
 import { Badge } from "../../ui/badge";
@@ -406,7 +407,7 @@ function PullRequestRow({
         isActive && "bg-accent/60",
       )}
     >
-      <a
+      <PullRequestLink
         {...linkProps}
         className="group flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
@@ -425,7 +426,7 @@ function PullRequestRow({
             ].join(" · ")}
           </span>
         </span>
-      </a>
+      </PullRequestLink>
       {state === "open" && review !== null ? (
         <span className="shrink-0 text-2xs text-muted-foreground">
           <PullRequestReviewDecisionGlyph decision={review} labeled />

@@ -76,6 +76,7 @@ import { textDirection } from "~/textDirection";
 import type { MessageResolver } from "~/i18n/messages";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, TurnItemDetailStatus, V2ItemInspector } from "./V2ItemInspector";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { ThreadNameLink } from "./ThreadNameLink";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
@@ -220,10 +221,11 @@ export function ThreadReadLabel({
       }}
     />
   ) : (
-    <Link
+    <ThreadLink
       {...linkProps}
-      to="/$environmentId/$threadId"
-      params={{ environmentId: label.environmentId, threadId: label.threadId }}
+      environmentId={label.environmentId}
+      threadId={label.threadId}
+      title={label.title}
     />
   );
   return (

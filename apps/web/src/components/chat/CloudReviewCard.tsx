@@ -15,6 +15,7 @@ import {
   type CloudReviewPullRequestCandidate,
 } from "@t3tools/client-runtime/cloud-reviews";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   CloudFindingDecision,
   CloudFindingSeverity,
@@ -39,6 +40,7 @@ import type { CloudFindingFeedbackHandlers } from "../../hooks/useCloudFindingFe
 import { cn, isMacPlatform } from "../../lib/utils";
 import { textDirection } from "~/textDirection";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { PullRequestLink } from "../entityLinks/EntityLink";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -471,6 +473,7 @@ function CloudReviewExpandedBody({
  */
 export function CloudReviewInlineCard({
   environmentId,
+  threadRef,
   review,
   pullRequest,
   findingFeedback,
@@ -478,6 +481,7 @@ export function CloudReviewInlineCard({
   onMutated,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly threadRef?: ScopedThreadRef | undefined;
   readonly review: CloudReview;
   readonly pullRequest?: CloudReviewPullRequestCandidate | null;
   readonly findingFeedback?: CloudFindingFeedbackHandlers | undefined;
@@ -526,16 +530,18 @@ export function CloudReviewInlineCard({
               </span>
             ) : null}
           </button>
-          {pullRequest && onOpenPr ? (
-            <Button
-              size="xs"
-              variant="ghost"
+          {pullRequest && (threadRef || onOpenPr) ? (
+            <PullRequestLink
+              url={pullRequest.url}
+              environmentId={environmentId}
+              threadRef={threadRef}
+              onOpen={onOpenPr}
+              render={<Button size="xs" variant="ghost" />}
               aria-label={gt`Open pull request #${{ number: pullRequest.number }}`}
-              onClick={(event) => onOpenPr(event, pullRequest.url)}
             >
               <PullRequestGlyph.pullRequest aria-hidden className="size-3" />
               <span>#{pullRequest.number}</span>
-            </Button>
+            </PullRequestLink>
           ) : null}
           <SharedTooltipTrigger
             render={

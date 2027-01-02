@@ -1,5 +1,5 @@
 import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
-import { Link } from "@tanstack/react-router";
+import { WorkstreamLink } from "../../entityLinks/EntityLink";
 import { T, useGT, Var } from "gt-react";
 import { BotIcon, CalendarClockIcon, CheckIcon, PlayIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -434,14 +434,13 @@ function SuggestedTaskCard({
                 <T>Suggested task</T>
               </Badge>
               {task.item.priority ? <TaskPriorityBadge priority={task.item.priority} /> : null}
-              <Link
-                to="/workstreams/$workstreamId"
-                params={{ workstreamId: task.workstreamId }}
+              <WorkstreamLink
+                workstreamId={task.workstreamId}
                 className="inline-flex max-w-44 items-center gap-1 truncate font-medium text-muted-foreground hover:text-foreground hover:underline"
               >
                 <WorkstreamAvatar workstreamId={task.workstreamId} size={12} className="size-3" />
                 <span className="truncate">{task.workstreamTitle}</span>
-              </Link>
+              </WorkstreamLink>
               <span
                 data-suggested-task-countdown="true"
                 className="text-2xs font-medium text-muted-foreground tabular-nums"

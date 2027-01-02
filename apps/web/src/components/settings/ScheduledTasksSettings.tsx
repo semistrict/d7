@@ -116,7 +116,6 @@ import {
   useQuietThreadShellSelector,
   useThreadModelSelection,
 } from "../../state/entities";
-import { buildThreadRouteParams } from "../../threadRoutes";
 import { linkedThreadRouteParams } from "../../linkedThreadSurface";
 import { useLinkedThreadOpen } from "../../state/linkedThreadView";
 import { useThreadTitle } from "../../state/threadTitles";
@@ -128,6 +127,7 @@ import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/qu
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
@@ -1164,9 +1164,14 @@ function ScheduledTaskThreadLink({
     dir: textDirection(title),
   };
   return open === "direct" ? (
-    <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(ref)} {...linkProps}>
+    <ThreadLink
+      environmentId={ref.environmentId}
+      threadId={ref.threadId}
+      title={title}
+      {...linkProps}
+    >
       {title}
-    </Link>
+    </ThreadLink>
   ) : (
     <Link
       to="/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId"

@@ -45,7 +45,7 @@ import { textDirection } from "~/textDirection";
 import { formatUpcomingTimestamp } from "~/timestampFormat";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
-import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
+import { PullRequestLink, ThreadLink } from "../../entityLinks/EntityLink";
 import { useWorkstreamPullRequest } from "./useWorkstreamPullRequest";
 import { RichText } from "../../RichText";
 import {
@@ -223,11 +223,20 @@ function PullRequestChip({
     environmentId === null ? [] : [environmentId],
   );
   return (
-    <Badge variant="outline" size="sm" render={<a {...linkProps} />}>
+    <PullRequestLink
+      {...linkProps}
+      render={
+        <Badge
+          variant="outline"
+          size="sm"
+          render={<a href={pullRequest.url} target="_blank" rel="noopener noreferrer" />}
+        />
+      }
+    >
       <WorkstreamPullRequestGlyph pullRequest={pullRequest} className="size-3" />
       <span className="tabular-nums">#{pullRequest.number}</span>
       <WorkstreamPullRequestChecks pullRequest={pullRequest} className="size-3" />
-    </Badge>
+    </PullRequestLink>
   );
 }
 
@@ -368,8 +377,10 @@ function OpenableThreadRow({
               ) : null}
               {since ? <Elapsed since={since} /> : null}
               {environmentId ? (
-                <SharedTooltipTrigger
-                  label={gt`Open thread`}
+                <ThreadLink
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  title={title}
                   render={
                     <Button
                       size="icon-micro"
@@ -382,7 +393,7 @@ function OpenableThreadRow({
                   }
                 >
                   <ArrowUpRightIcon />
-                </SharedTooltipTrigger>
+                </ThreadLink>
               ) : null}
             </div>
           </div>

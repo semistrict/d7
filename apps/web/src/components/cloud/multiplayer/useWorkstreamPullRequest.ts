@@ -10,7 +10,6 @@ import {
   type PullRequestSurface,
 } from "~/rightPanelStore";
 import { usePrimaryEnvironmentId } from "~/state/environments";
-import { preloadPullRequestDetailPanel } from "../../chat/rightPanelSurfacePreload";
 import { WorkstreamPanelRefContext } from "./workstreamPanelRef";
 
 type PullRequestAddress = Pick<ReportedPullRequest, "url" | "repository" | "number">;
@@ -35,7 +34,7 @@ function matchesPullRequestSurface(
   );
 }
 
-/** A link that opens the pull request beside the workstream, and whether it is open there now. */
+/** Props for `PullRequestLink` to open a pull request beside the workstream and show its preview. */
 export function useWorkstreamPullRequest(
   pullRequest: PullRequestAddress,
   threadEnvironmentIds: ReadonlyArray<string>,
@@ -48,7 +47,7 @@ export function useWorkstreamPullRequest(
     const surface = selectActiveRightPanelSurface(store.byThreadKey, panelRef);
     return surface?.kind === "pull-request" && matchesPullRequestSurface(surface, pullRequest);
   });
-  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+  const handleClick = (event: MouseEvent<HTMLElement>) => {
     // Prefer a linked thread's own environment when it is connected with this repository;
     // otherwise leave environment unset so teammates' PRs resolve through the viewer's client.
     const preferredEnvironmentId = threadEnvironmentIds
@@ -68,12 +67,10 @@ export function useWorkstreamPullRequest(
   return {
     isActive,
     linkProps: {
-      href: url,
-      target: "_blank",
-      rel: "noopener noreferrer",
+      url,
+      preferredEnvironmentIds: threadEnvironmentIds,
+      panelRef: panelRef ?? undefined,
       "aria-current": isActive ? ("true" as const) : undefined,
-      onPointerEnter: preloadPullRequestDetailPanel,
-      onFocus: preloadPullRequestDetailPanel,
       onClick: handleClick,
     },
   };
